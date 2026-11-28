@@ -191,10 +191,11 @@ describe.skipIf(!enabled)('Search sessions and Pulpo account handoff', () => {
     expect((await patch({ accountId: randomUUID(), patch: { limit: 10 } })).statusCode).toBe(403)
     expect((await patch({ patch: { limit: 10 } }, pulpoHeaders.origin)).statusCode).toBe(403)
 
-    const initial = { ...defaultSearchAccountPreferences, limit: 20, domains: { 'example.com': 'hide' } }
+    const initial = { ...defaultSearchAccountPreferences, limit: 20, domains: { 'example.com': 'hide' as const } }
+    const normalizedInitial = { ...initial, domains: { 'example.com': 'block' as const } }
     const imported = await patch({ initial, patch: {} })
     expect(imported.statusCode).toBe(200)
-    expect(imported.json()).toEqual({ preferences: initial })
+    expect(imported.json()).toEqual({ preferences: normalizedInitial })
     const concurrent = await Promise.all([
       patch({ patch: { newTab: true } }),
       patch({ initial: defaultSearchAccountPreferences, patch: { defaultRegion: 'gb', safeSearch: false } }),
@@ -203,7 +204,7 @@ describe.skipIf(!enabled)('Search sessions and Pulpo account handoff', () => {
     const categoryProviders = { images: { defaultProvider: 'firecrawl', fallbackProvider: 'none' } }
     expect((await patch({ patch: { categoryProviders } })).statusCode).toBe(200)
     expect((await patch({ patch: { categoryProviders: { web: categoryProviders.images } } })).statusCode).not.toBe(200)
-    const expected = { ...initial, newTab: true, defaultRegion: 'gb', safeSearch: false, categoryProviders }
+    const expected = { ...normalizedInitial, newTab: true, defaultRegion: 'gb', safeSearch: false, categoryProviders }
     expect((await get()).json()).toEqual({ preferences: expected })
     const [row] = await db.select().from(userPreferences).where(eq(userPreferences.userId, accountId))
     expect(row?.values).toMatchObject({ theme: 'dark', unrelated: 'keep', searchPreferences: expected })
