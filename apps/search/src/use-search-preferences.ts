@@ -201,6 +201,8 @@ export function useSearchPreferences(
     if (userId && accountActions.current?.userId === userId) {
       const patch = Object.fromEntries(Object.entries(accountPreferences(next)).filter(([field, value]) =>
         !sameValue(preferences[field as keyof SearchAccountPreferences], value))) as PreferencePatch
+      // The server requires explicit opt-in on every patch containing search history.
+      if (patch.recentQueries?.length && next.syncRecentQueries) patch.syncRecentQueries = true
       if (Object.keys(patch).length) accountActions.current.patch(patch)
     }
   }

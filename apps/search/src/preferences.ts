@@ -1,11 +1,12 @@
 import {
-  defaultSearchAccountPreferences, normalizeSearchBangTrigger, searchDomainRules, searchModes, searchProviders,
+  builtInSearchLenses, defaultSearchAccountPreferences, normalizeSearchBangTrigger, normalizeSearchDomainRule, searchDomainRules, searchLanguages, searchModes, searchProviders,
   searchProviderCategories, searchRegions,
-  type SearchAccountPreferences, type SearchDomainRule, type SearchProviderChoice,
+  type SearchAccountPreferences, type SearchCategory, type SearchCustomLens, type SearchDomainRule, type SearchProviderChoice,
 } from '@pulpo/contracts/search'
-import type { Category, Provider, SearchConfig } from './api'
+import type { Provider, SearchConfig } from './api'
 import { validateCustomBang, type CustomBang } from './bangs'
-import type { SearchLocation } from './navigation'
+import { isDirectVertical, lensSelection, type SearchLocation } from './navigation'
+import { normalizeRecentQueries } from './recent-queries'
 
 export type Theme = 'pulpo' | 'system' | 'light' | 'dark'
 export type DomainRule = SearchDomainRule
@@ -51,6 +52,14 @@ function readCategoryProviders(value: unknown): SearchAccountPreferences['catego
   }))
 }
 
+function isCustomLens(value: unknown): value is SearchCustomLens {
+  if (!value || typeof value !== 'object') return false
+  const { id, name, includeDomains, excludeDomains, keywords } = value as Partial<SearchCustomLens>
+  return typeof id === 'string' && lensSelection(id).lens === id && !builtInSearchLenses.some(lens => lens === id)
+    && typeof name === 'string' && name.trim().length > 0
+    && [includeDomains, excludeDomains, keywords].every(list => Array.isArray(list) && list.every(item => typeof item === 'string'))
+}
+
 export function accountPreferences({
   defaultProvider, fallbackProvider, categoryProviders, limit, newTab, keyboardShortcuts,
   localPlaces, defaultRegion, safeSearch, domains, bangs, lenses, defaultMode, defaultLanguage, syncRecentQueries, recentQueries,
@@ -80,13 +89,12 @@ export function readAccountPreferences(saved: Record<string, unknown>): SearchAc
     safeSearch: saved.safeSearch !== false,
     domains: Object.fromEntries(domains),
     bangs,
-    lenses: Array.isArray(saved.lenses) ? saved.lenses.slice(0, 25) : [],
+    lenses: Array.isArray(saved.lenses) ? saved.lenses.filter(isCustomLens).slice(0, 25) : [],
     defaultMode: searchModes.find(mode => mode === saved.defaultMode) ?? 'auto',
-    defaultLanguage: typeof saved.defaultLanguage === 'string' && /^[a-z]{2}$/.test(saved.defaultLanguage) ? saved.defaultLanguage : '',
+    defaultLanguage: searchLanguages.find(([value]) => value === saved.defaultLanguage)?.[0] ?? '',
     syncRecentQueries: saved.syncRecentQueries === true,
     recentQueries: saved.syncRecentQueries === true && Array.isArray(saved.recentQueries)
-      ? saved.recentQueries.filter((query): query is string => typeof query === 'string' && query.length > 0 && query.length <= 500).slice(0, 50)
-      : [],
+      ? normalizeRecentQueries(saved.recentQueries) : [],
   }
 }
 
@@ -113,11 +121,12 @@ export function savePreferences(prefs: Preferences) {
 }
 
 /** The engine choice a search type uses: its own when one is saved, otherwise the Web choice. */
-export function categoryProviderChoice(prefs: SearchAccountPreferences, category: Category): SearchProviderChoice | undefined {
-  return category === 'web' ? undefined : prefs.categoryProviders[category]
+export function categoryProviderChoice(prefs: SearchAccountPreferences, category: SearchCategory): SearchProviderChoice | undefined {
+  return category === 'web' || isDirectVertical(category) ? undefined : prefs.categoryProviders[category]
 }
 
-export function providerOrder(prefs: SearchAccountPreferences, config: SearchConfig, category: Category = 'web'): Provider[] {
+export function providerOrder(prefs: SearchAccountPreferences, config: SearchConfig, category: SearchCategory = 'web'): Provider[] {
+  if (isDirectVertical(category)) return []
   const choice = categoryProviderChoice(prefs, category)
   const { defaultProvider, fallbackProvider } = choice ?? prefs
   // News follows Pulpo's own order, which leads with Firecrawl's publisher details, until a provider is chosen.
@@ -134,9 +143,10 @@ export function providerOrder(prefs: SearchAccountPreferences, config: SearchCon
 
 export function compatibleProviders(config: SearchConfig, order: Provider[], input: SearchLocation) {
   return config.providers.filter(provider => order.includes(provider.id)
-    && provider.categories.includes(input.category)
+    && provider.categories.some(category => category === input.category)
+    && (!input.verbatim || provider.id !== 'exa')
     && (!input.date || provider.dates.includes(input.date))
-    && (!input.dateRange || provider.customDateRanges?.includes(input.category))
+    && (!input.dateRange || provider.customDateRanges?.some(category => category === input.category))
     && (!input.region || provider.region))
 }
 
@@ -145,5 +155,6 @@ export function searchRegion(input: Pick<SearchLocation, 'region' | 'regionOverr
 }
 
 export function domainRule(host: string, rules: Preferences['domains']): DomainRule | undefined {
-  return Object.hasOwn(rules, host) ? rules[host] : undefined
+  const rule = Object.hasOwn(rules, host) ? rules[host] : undefined
+  return rule && normalizeSearchDomainRule(rule)
 }

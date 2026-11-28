@@ -172,13 +172,14 @@ interface ResultItemProps {
   toggleSource: (url: string) => void
   collections?: readonly SearchCollection[]
   onSaveToCollection?: ResultsProps['onSaveToCollection']
+  highlightedUrl?: string
   legacyDomainLabels: boolean
 }
 
 function ResultItem(props: ResultItemProps) {
   const {
     entry, additional, versions, compact, preview, imageTile, media, video, newsNow, newTab, setDomain, showHidden,
-    searchSite, terms, pageColor, query, summarize, selectedUrls, toggleSource, collections, onSaveToCollection, legacyDomainLabels,
+    searchSite, terms, pageColor, query, summarize, selectedUrls, toggleSource, collections, onSaveToCollection, highlightedUrl, legacyDomainLabels,
   } = props
   const [versionsOpen, setVersionsOpen] = useState(false)
   const [pickingCollection, setPickingCollection] = useState(false)
@@ -304,9 +305,9 @@ function ResultItem(props: ResultItemProps) {
       {path && <span className="result-path"> › {path}</span>}
     </span>
     {news && date && <span className="news-result-date"> · {reportedDate}</span>}
-    {rule === 'pin' && <Pin size={13} className="result-pin" aria-label="Pinned site" />}
-    {rule === 'boost' && <ArrowUp size={13} className="result-pin" aria-label="Boosted site" />}
-    {rule === 'lower' && <ArrowDown size={13} className="result-pin" aria-label="Lowered site" />}
+    {rule === 'pin' && <span className="result-rule" aria-label="Pinned site"><Pin size={12} aria-hidden="true" />Pinned</span>}
+    {rule === 'boost' && <span className="result-rule" aria-label="Boosted site"><ArrowUp size={12} aria-hidden="true" />Boosted</span>}
+    {rule === 'lower' && <span className="result-rule" aria-label="Lowered site"><ArrowDown size={12} aria-hidden="true" />Lowered</span>}
     {selected && <span className="result-date">Selected for Pulpo</span>}
     {result.sources && result.sources.length > 1 && <span className="result-corroboration result-date"
       title={result.sources.map(source => Object.hasOwn(providerNames, source) ? providerNames[source as SearchResponseProvider] : source).join(', ')}>
@@ -378,7 +379,8 @@ function ResultItem(props: ResultItemProps) {
       {video && !thumbnail && <VideoPreview url={url.href} title={title} newTab={newTab} />}
     </>
   return (
-    <li className={compact ? 'result result-compact' : 'result'} data-selected={selected || undefined} data-video-thumbnail={Boolean(video && thumbnail) || undefined} data-news-thumbnail={Boolean(news && thumbnail) || undefined}
+    <li className={compact ? 'result result-compact' : 'result'} data-result-url={url.href} data-source-highlighted={highlightedUrl === url.href || undefined}
+      data-selected={selected || undefined} data-video-thumbnail={Boolean(video && thumbnail) || undefined} data-news-thumbnail={Boolean(news && thumbnail) || undefined}
       data-row-start={imageTile?.rowStart || undefined} style={imageTile ? { width: imageTile.width } : undefined}>
       {preview && <ImageThumbnail key={result.imageUrl + ' ' + result.thumbnailUrl}
         thumbnail={result.thumbnailUrl} image={result.imageUrl} title={title} source={host} contain={containImage} open={preview}
@@ -405,6 +407,7 @@ interface ResultsProps {
   collections?: readonly SearchCollection[]
   onSaveToCollection?: (item: CollectionItem, collectionId?: string) => void
   onVerbatimQuery?: (query: string) => void
+  highlightedUrl?: string
   spellingFallback?: boolean
   legacyDomainLabels?: boolean
   imageRefinements?: { value: ImageRefinements; update: (value: ImageRefinements) => void }
@@ -433,7 +436,7 @@ function withinBatches<T extends { result: SearchResult }, U>(entries: T[], batc
 export function Results({
   data, location, preferences, pageColor, setDomain, onQuery, onClearScope, imageRefinements, imageToolbar, mediaToolbar,
   batchOf, more, gallery, stats, onShown, summarizeEnabled, pulpoOrigin = defaultPulpoOrigin, collections, onSaveToCollection,
-  onVerbatimQuery, spellingFallback = false, legacyDomainLabels = true,
+  onVerbatimQuery, highlightedUrl, spellingFallback = false, legacyDomainLabels = true,
 }: ResultsProps) {
   const [expandedQuery, setExpandedQuery] = useState<string | null>(null)
   const [preview, setPreview] = useState<{ entries: ResultWithUrl[]; startIndex: number; opener: HTMLButtonElement }>()
@@ -636,12 +639,12 @@ export function Results({
                 imageTile={imageTiles[index]}
                 media={media} video={videos} newsNow={news ? now : undefined}
                 query={location.query} summarize={summarize} selectedUrls={selectedUrls} toggleSource={toggleSource}
-                legacyDomainLabels={legacyDomainLabels} collections={collections} onSaveToCollection={onSaveToCollection}
+                highlightedUrl={highlightedUrl} legacyDomainLabels={legacyDomainLabels} collections={collections} onSaveToCollection={onSaveToCollection}
                 newTab={preferences.newTab} setDomain={setDomain} showHidden={showHidden} searchSite={searchSite} terms={terms} pageColor={pageColor} />
             ))}
           </ol>
           </>
-        ) : !data.answer && !knowledge && !podcastShows.length && (
+        ) : !data.answer && !knowledge && !podcastShows.length && !data.devCard && (
           <section className="search-message">
             <h2>{noMatchingImages ? 'No images match these filters' : noMatchingVideos ? 'No videos match this duration' : hiddenCount ? 'All results are hidden' : 'No results found'}</h2>
             {noMatchingImages && <p>{more?.next ? 'Clear the image filters or load more images.' : 'Clear the image filters to see every image.'}</p>}

@@ -1,36 +1,45 @@
-import { SEARCH_LINKED_PANELS, type SearchLinkedPanel } from '@pulpo/contracts/search'
-import { ArrowUpRight, ChevronDown, CreditCard, ExternalLink, Keyboard, LogOut, MapPin, Settings2 } from 'lucide-react'
+import { SEARCH_LINKED_PANELS, searchProviders, type SearchCategory, type SearchLinkedPanel } from '@pulpo/contracts/search'
+import { ArrowUpRight, ChevronDown, CreditCard, ExternalLink, FolderBookmark, Keyboard, LogOut, MapPin, Settings2 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { pulpoUrl, useAccountSummary } from './account'
 import { AccountAvatar, AccountCredits, LimitAction } from './AccountParts'
 import {
   api, clearSearchBootstrap, primeSearchAppearance, providerNames, readSearchBootstrap, saveSearchBootstrap, SearchApiError, searchSessionExpiredEvent,
-  type Category, type SearchConfig, type SearchRequest, type SearchResponse, type SearchUser,
+  type CollectionItem, type SearchConfig, type SearchInput, type SearchRequest, type SearchResponse, type SearchUser,
 } from './api'
 import { useSearchAppearance } from './appearance'
 import { consumeCallback, pulpoOrigin, setPulpoOrigin, startSignIn } from './auth'
 import { firstResultQuery, resolveBang, unknownBang, type CustomBang } from './bangs'
 import { Calculator } from './Calculator'
+import { ClockAnswer } from './ClockAnswer'
 import { CoinFlip } from './CoinFlip'
+import { CollectionsPanel } from './CollectionsPanel'
 import { CurrencyAnswer } from './CurrencyAnswer'
 import { parseCurrencyQuery } from './currency'
+import { DevToolAnswer } from './DevToolAnswer'
+import { DiceAnswer } from './DiceAnswer'
+import { DictionaryAnswer } from './DictionaryAnswer'
 import { instantAnswer } from './instant-answer'
-import { categories, homeLocation, localMapSearch, MAX_QUERY_LENGTH, parseSearchLocation, recentNewsQuery, searchPath, searchScopes, withoutSiteOperators, type SearchLocation } from './navigation'
+import { LensEditor } from './LensEditor'
+import { categories, homeLocation, isDirectVertical, lensSelection, localMapSearch, MAX_QUERY_LENGTH, parseSearchLocation, recentNewsQuery, safeHttpUrl, searchPath, searchScopes, withoutSiteOperators, type SearchLocation } from './navigation'
 import { PlacesAnswer, PlacesLocation } from './PlacesAnswer'
 import { placeIntent } from './places'
 import { categoryProviderChoice, compatibleProviders, providerOrder, searchRegion, type DomainRule, type Preferences } from './preferences'
 import { QuickAnswer } from './QuickAnswer'
 import { ReusableImageControls } from './ReusableImageControls'
 import { shorterReusableImageQuery, type ReusableImageFilters } from './reusable-images'
-import { firstVisibleResultUrl } from './result-order'
+import { firstVisibleResultUrl, resultEntries, visibleEntries } from './result-order'
 import { useRecentQueries } from './recent-queries'
 import { Results } from './Results'
 import { SearchBox } from './SearchBox'
 import { SearchFilters } from './SearchFilters'
 import { Bangs, BrowserSetup, Modal, Settings, Shortcuts, type Panel } from './Settings'
-import { suggestedSpelling } from './spelling'
+import { TimerAnswer } from './TimerAnswer'
 import { UnitConversion } from './UnitConversion'
+import { parseClockLocation, useClockAnswer } from './use-clock'
+import { useCollections } from './use-collections'
 import { useCurrencyQuote } from './use-currency'
+import { parseDefineQuery, useDictionaryAnswer } from './use-dictionary'
 import { useImageRefinements } from './use-image-refinements'
 import { useMoreResults } from './use-more-results'
 import { usePlaces } from './use-places'
@@ -40,11 +49,18 @@ import { WeatherAnswer } from './WeatherAnswer'
 import { useWeatherAlerts, useWeatherAnswer, weatherLocation } from './weather'
 
 const smiley = new URL('../../web/public/pulpo-smiley.png', import.meta.url).href
-const labels = { web: 'Web', images: 'Images', news: 'News', videos: 'Videos', podcasts: 'Podcasts' } as const
+const labels = { web: 'Web', images: 'Images', news: 'News', videos: 'Videos', podcasts: 'Podcasts', academic: 'Academic', discussions: 'Discussions' } as const
 const isBangDiscovery = (query: string) => /^[!\s]+$/u.test(query)
 const answerPath = (location: SearchLocation) => searchPath({ ...location, provider: undefined })
 // Web results start once a weather, currency or places lookup takes longer than this; its answer joins them when it arrives.
 const answerDeadlineMs = 350
+const emptyQueries: readonly string[] = []
+
+function resultUrl(value: string) {
+  const url = safeHttpUrl(value)
+  if (url) url.hash = ''
+  return url?.href
+}
 
 /** Pulpo's settings link to Search panels with `#settings`, `#bangs`, or `#browser`. */
 function linkedPanel(): SearchLinkedPanel | null {
@@ -152,7 +168,22 @@ export function App({ callback }: { callback: Callback }) {
   const lastScroll = useRef(0)
   const leaveResults = useRef<(scrollY: number) => void>(undefined)
   const { account, refreshAccount } = useAccountSummary(user?.id)
-  const { recentQueries, rememberQuery, clearRecentQueries } = useRecentQueries(user?.id, preferences.rememberRecentQueries)
+  const { recentQueries, rememberQuery, clearRecentQueries } = useRecentQueries(userId, preferences.rememberRecentQueries,
+    userId && preferences.syncRecentQueries ? {
+      queries: preferences.recentQueries ?? emptyQueries,
+      update: recentQueries => update({ ...preferences, recentQueries }),
+    } : undefined)
+  const collectionsEnabled = Boolean(userId && config?.collections)
+  const collections = useCollections(collectionsEnabled ? userId : undefined)
+  const [citation, setCitation] = useState<{ path: string; url: string }>()
+  const [pendingSave, setPendingSave] = useState<{ userId: string; item: CollectionItem }>()
+  const firstCollection = collections.collections.find(collection => !collection.id.startsWith('pending:'))
+  const saveItem = collections.saveItem
+  useEffect(() => {
+    if (!pendingSave || !firstCollection || pendingSave.userId !== userId || panel !== 'collections') return
+    setPendingSave(undefined)
+    void saveItem(firstCollection.id, pendingSave.item)
+  }, [firstCollection, panel, pendingSave, saveItem, userId])
 
   useEffect(() => {
     function openLinkedPanel() {
@@ -170,6 +201,7 @@ export function App({ callback }: { callback: Callback }) {
     function onPopState() {
       leaveResults.current?.(lastScroll.current)
       const next = parseSearchLocation(new URL(window.location.href))
+      setCitation(undefined)
       setLocation(next)
       setDraft(firstResultQuery(next.query) ?? next.query)
       setAppliedPreferences(activePreferences.current)
@@ -264,14 +296,50 @@ export function App({ callback }: { callback: Callback }) {
   // The answer lookup missed its deadline, so web results run without it.
   const lateAnswer = companion?.late === true
   const allowAnswers = !bang && !unrecognizedBang && !luckyQuery && view.category === 'web'
-    && !view.scope && !view.region && !view.date && !view.dateRange && !view.invalidDateRange && !view.web
+    && !view.scope && !view.lens && !view.verbatim && !view.region && !view.date && !view.dateRange && !view.invalidDateRange && !view.web
     && (companion?.expanded || !view.provider)
+  const orderFor = (category: SearchCategory) => config ? providerOrder(searchPreferences, config, category) : []
+  // A one-off engine choice carries across search types that follow the Web choice, not into one with its own.
+  const keepsProvider = (category: SearchCategory) => !isDirectVertical(category) && Boolean(view.provider) && !categoryProviderChoice(searchPreferences, view.category)
+    && !categoryProviderChoice(searchPreferences, category)
+  const vertical = isDirectVertical(view.category) ? view.category : undefined
+  const verticalEnabled = Boolean(vertical && config?.[vertical])
+  const defaultOrder = orderFor(view.category)
+  const order = !config || vertical ? [] : view.provider
+    ? config.providers.filter(provider => provider.id === view.provider).map(provider => provider.id)
+    : defaultOrder
+  const recentNews = view.category === 'news' && recentNewsQuery(view.query)
+  const effectiveDate = view.date || (recentNews && !view.dateOverride && !view.dateRange ? 'week' : '')
+  const alternatives = config ? compatibleProviders(config, config.providers.map(provider => provider.id),
+    { ...view, date: effectiveDate }) : []
+  const chosen = config?.providers.filter(provider => order.includes(provider.id)) ?? []
+  const compatible = config ? compatibleProviders(config, order, { ...view, date: effectiveDate }) : []
+  const categoryProviders = chosen.filter(provider => provider.categories.some(type => type === view.category))
+  const enabledCategories = categories.filter(category => isDirectVertical(category) ? config?.[category]
+    : config?.providers.some(provider => provider.categories.some(type => type === category)
+      && ((keepsProvider(category) && provider.id === view.provider) || orderFor(category).includes(provider.id)))
+      || (category === 'images' && config?.reusableImages))
+  const filterDates = [...new Set(categoryProviders.flatMap(provider => provider.dates))]
+  const filterCustomDates = categoryProviders.some(provider => provider.customDateRanges?.some(type => type === view.category))
+  const filterRegion = categoryProviders.some(provider => provider.region)
+  const effectiveRegion = filterRegion ? searchRegion(view, searchPreferences.defaultRegion) : ''
+  const recoveryProviders = alternatives.filter(provider => !order.includes(provider.id))
+  const reuse = view.category === 'images' ? view.reusableImages : undefined
   const localAnswer = allowAnswers ? instantAnswer(view.query) : undefined
-  const currencyQuery = allowAnswers && !localAnswer && config?.currency ? parseCurrencyQuery(view.query) : undefined
+  const currencyQuery = allowAnswers && !localAnswer && config?.currency ? parseCurrencyQuery(view.query, effectiveRegion || searchPreferences.defaultRegion || undefined) : undefined
   const currencyQuote = useCurrencyQuote(currencyQuery, user?.id)
   const currencyLookup = !!(user && currencyQuery && currencyQuote === undefined)
   const currencyPending = currencyLookup && !lateAnswer
   const showCurrency = currencyQuote?.status === 'converted'
+  const clockLocation = allowAnswers && !localAnswer && config?.clock ? parseClockLocation(view.query) : undefined
+  const defineWord = allowAnswers && !localAnswer && config?.dictionary ? parseDefineQuery(view.query) : undefined
+  const clock = useClockAnswer(clockLocation, userId)
+  const dictionary = useDictionaryAnswer(defineWord, userId)
+  const dictionaryEntries = dictionary?.status === 'found' ? dictionary.entries : undefined
+  const showClock = clock?.status === 'found' || clock?.status === 'ambiguous'
+  const showDictionary = Boolean(dictionaryEntries?.length)
+  const specialtyLookup = Boolean(user && ((clockLocation && clock === undefined) || (defineWord && dictionary === undefined)))
+  const specialtyPending = specialtyLookup && !lateAnswer
   const forecastLocation = allowAnswers && !localAnswer && !currencyQuery && config?.weather ? weatherLocation(view.query) : undefined
   const forecast = useWeatherAnswer(forecastLocation, user?.id)
   const forecastLookup = !!(user && forecastLocation && forecast === undefined)
@@ -291,13 +359,13 @@ export function App({ callback }: { callback: Callback }) {
   const placesPending = placesLookup && !lateAnswer
   const showPlaces = !!(places && (places.results.length || localIntent?.openNow))
   const showUnavailableForecast = forecast?.status === 'unavailable'
-  const answerLookup = forecastLookup || currencyLookup || placesLookup
-  const answerPending = forecastPending || currencyPending || placesPending
-  const showAnswer = !!localAnswer || showForecast || showCurrency || showPlaces || !!choosePlaceLocation || (!!placesError && !placesUnavailable)
+  const answerLookup = forecastLookup || currencyLookup || placesLookup || specialtyLookup
+  const answerPending = forecastPending || currencyPending || placesPending || specialtyPending
+  const showAnswer = !!localAnswer || showForecast || showCurrency || showPlaces || showClock || showDictionary || !!choosePlaceLocation || (!!placesError && !placesUnavailable)
   const keepCompanionLookup = !!companion && (showPlaces || forecast?.status === 'forecast' || (lateAnswer && showAnswer))
   const webAlongsideAnswer = keepCompanionLookup && companion?.expanded === true
-  const showWebResults = !view.invalidDateRange && (webAlongsideAnswer || (!showAnswer && !forecastPending && !placesPending))
-  const mapSearch = view.category === 'web' && !view.scope && !luckyQuery && (!showAnswer || placesError) && !answerPending
+  const showWebResults = !view.invalidDateRange && (webAlongsideAnswer || (!showAnswer && !forecastPending && !placesPending && !specialtyPending))
+  const mapSearch = view.category === 'web' && !view.scope && !view.lens && !luckyQuery && (!showAnswer || placesError) && !answerPending
     ? localMapSearch(view.query) : undefined
   const lookupPath = answerLookup && userId ? answerPath(view) : ''
   useEffect(() => {
@@ -312,59 +380,46 @@ export function App({ callback }: { callback: Callback }) {
     const timer = window.setTimeout(() => refreshInstantAnswer(value => value + 1), Math.max(0, refreshAt - Date.now()) + 25)
     return () => window.clearTimeout(timer)
   }, [refreshAt])
-  const orderFor = (category: Category) => config ? providerOrder(searchPreferences, config, category) : []
-  // A one-off engine choice carries across search types that follow the Web choice, not into one with its own.
-  const keepsProvider = (category: Category) => Boolean(view.provider) && !categoryProviderChoice(searchPreferences, view.category)
-    && !categoryProviderChoice(searchPreferences, category)
-  const defaultOrder = orderFor(view.category)
-  const order = !config ? [] : view.provider
-    ? config.providers.filter(provider => provider.id === view.provider).map(provider => provider.id)
-    : defaultOrder
-  const recentNews = view.category === 'news' && recentNewsQuery(view.query)
-  const effectiveDate = view.date || (recentNews && !view.dateOverride && !view.dateRange ? 'week' : '')
-  const alternatives = config?.providers.filter(provider => provider.categories.includes(view.category)
-    && (!effectiveDate || provider.dates.includes(effectiveDate))
-    && (!view.dateRange || provider.customDateRanges?.includes(view.category))
-    && (!view.region || provider.region)) ?? []
-  const chosen = config?.providers.filter(provider => order.includes(provider.id)) ?? []
-  const compatible = config ? compatibleProviders(config, order, { ...view, date: effectiveDate }) : []
-  const categoryProviders = chosen.filter(provider => provider.categories.includes(view.category))
-  const enabledCategories = categories.filter(category => config?.providers.some(provider => provider.categories.includes(category)
-    && (keepsProvider(category) && provider.id === view.provider || orderFor(category).includes(provider.id)))
-    || (category === 'images' && config?.reusableImages))
-  const filterDates = [...new Set(categoryProviders.flatMap(provider => provider.dates))]
-  const filterCustomDates = categoryProviders.some(provider => provider.customDateRanges?.includes(view.category))
-  const filterRegion = categoryProviders.some(provider => provider.region)
-  const effectiveRegion = filterRegion ? searchRegion(view, searchPreferences.defaultRegion) : ''
-  const recoveryProviders = alternatives.filter(provider => !order.includes(provider.id))
-  const reuse = view.category === 'images' ? view.reusableImages : undefined
-  const searchRequest: SearchRequest | null = unrecognizedBang || !preferencesReady ? null : reuse ? config?.reusableImages && view.query.length <= 200 && !view.invalidDateRange ? {
-    reusable: true, query: view.query, ...reuse,
-  } : null : view.query && compatible.length && !bang && (!showAnswer || keepCompanionLookup) && !answerPending && !view.invalidDateRange ? {
+  const searchMode = view.provider ? 'single' : view.mode ?? searchPreferences.defaultMode ?? 'auto'
+  const searchLanguage = view.lang || searchPreferences.defaultLanguage
+  const standardRequest: SearchInput | null = (verticalEnabled || compatible.length) && view.query
+    && !bang && (!showAnswer || keepCompanionLookup) && !answerPending && !view.invalidDateRange ? {
     query: view.query,
-    providers: order.filter(id => compatible.some(provider => provider.id === id)),
+    ...(!vertical ? { providers: order.filter(id => compatible.some(provider => provider.id === id)) } : {}),
     category: view.category,
     date: effectiveDate || undefined,
     ...(view.dateRange ? { dateRange: view.dateRange } : {}),
     region: effectiveRegion || undefined,
     safeSearch: view.safeSearch ?? searchPreferences.safeSearch,
-    scope: view.category === 'web' ? view.scope : undefined,
+    ...(view.category === 'web' ? { scope: view.scope, lens: view.lens } : {}),
+    ...(config?.blended || view.mode || searchPreferences.defaultMode && searchPreferences.defaultMode !== 'auto' ? { mode: searchMode } : {}),
+    ...(searchLanguage ? { lang: searchLanguage } : {}),
+    ...(view.verbatim ? { verbatim: true } : {}),
     limit: searchPreferences.limit,
-    ...(view.category === 'images' && compatible.some(provider => provider.expandedImages) ? { expandedImages: true as const } : {}),
+    ...(view.category === 'images' && compatible.some(provider => provider.expandedImages) ? { expandedImages: true } : {}),
   } : null
+  // SearchInput supports the direct verticals. The preexisting search hook forwards its request unchanged.
+  const searchRequest: SearchRequest | null = unrecognizedBang || !preferencesReady ? null : reuse ? config?.reusableImages && view.query.length <= 200 && !view.invalidDateRange ? {
+    reusable: true, query: view.query, ...reuse,
+  } : null : standardRequest as SearchRequest | null
   // Only the original address-bar query can run before we know the active account. Wait for
   // bootstrap on named bangs, instant-answer candidates, and filters that need the browser's config.
-  const possibleRemoteAnswer = allowAnswers && (parseCurrencyQuery(view.query) || weatherLocation(view.query) || placeIntent(view.query))
+  const possibleRemoteAnswer = allowAnswers && (parseCurrencyQuery(view.query) || weatherLocation(view.query) || placeIntent(view.query)
+    || parseClockLocation(view.query) || parseDefineQuery(view.query))
+  const coldCategory = isDirectVertical(view.category) ? undefined : view.category
   const coldSearch: SearchRequest | undefined = coldLocation.current === location && user !== null
-    && view.query && !luckyQuery && !bang && !unknownBang(location.query) && !reuse
-    && !view.provider && !view.regionOverride && !view.invalidDateRange && !localAnswer && !possibleRemoteAnswer
+    && coldCategory && view.query && !luckyQuery && !bang && !unknownBang(location.query) && !reuse
+    && !view.provider && !view.regionOverride && !view.invalidDateRange && !view.lens && !localAnswer && !possibleRemoteAnswer
     ? {
-        query: view.query, category: view.category,
+        query: view.query, category: coldCategory,
         ...(effectiveDate ? { date: effectiveDate } : {}),
         ...(view.dateRange ? { dateRange: view.dateRange } : {}),
         ...(view.region ? { region: view.region } : {}),
         ...(view.safeSearch !== undefined ? { safeSearch: view.safeSearch } : {}),
         ...(view.scope ? { scope: view.scope } : {}),
+        ...(view.lang ? { lang: view.lang } : {}),
+        ...(view.mode ? { mode: view.mode } : {}),
+        ...(view.verbatim ? { verbatim: true } : {}),
         ...(view.category === 'images' ? { expandedImages: true } : {}),
       }
     : undefined
@@ -372,24 +427,26 @@ export function App({ callback }: { callback: Callback }) {
   const searchKey = user && searchRequest ? JSON.stringify([user.id, searchRequest]) : ''
   const imageRefinements = useImageRefinements(view.category === 'images' && user ? JSON.stringify([user.id, searchPath(view)]) : undefined)
   // Engines that can continue these results, most preferred first.
-  const continuationOrder = [...order, ...defaultOrder, ...config?.defaultOrder ?? []]
-  const pagers = config && !reuse ? compatibleProviders(config, continuationOrder, { ...view, date: effectiveDate })
+  const continuationOrder = view.mode === 'single' || (!view.mode && searchPreferences.defaultMode === 'single')
+    ? order.filter(id => compatible.some(provider => provider.id === id)).slice(0, 1)
+    : [...order, ...defaultOrder, ...config?.defaultOrder ?? []]
+  const pagers = config && !reuse && !vertical ? compatibleProviders(config, continuationOrder, { ...view, date: effectiveDate })
     .filter(provider => (provider.maxPage ?? 1) > 1)
     .sort((left, right) => continuationOrder.indexOf(left.id) - continuationOrder.indexOf(right.id)) : []
   const more = useMoreResults({
-    key: searchKey, request: searchRequest, first: state.status === 'success' ? state.data : undefined, category: view.category, pagers,
+    key: searchKey, request: searchRequest, first: state.status === 'success' ? state.data : undefined, category: coldCategory ?? 'web', pagers,
     restore: restoreScroll.current,
   })
   const sparseImages = state.status === 'success' && state.data.results.length < 4 && !state.data.hasMore
   const imageTimeout = state.status === 'error' && state.error.code === 'reusable_images_timeout'
   const shorterImageQuery = reuse && (sparseImages || imageTimeout) ? shorterReusableImageQuery(view.query) : undefined
-  const spelling = state.status === 'success' && view.category === 'web'
-    ? suggestedSpelling(view.query, state.data) : undefined
-  const resultsData = state.status === 'success' ? {
-    ...state.data,
-    results: more.results,
-    ...(spelling ? { related: state.data.related?.filter(query => query !== spelling) } : {}),
-  } : undefined
+  const resultsData = state.status === 'success'
+    ? { ...state.data, results: more.results.length ? more.results : state.data.discussions ?? more.results }
+    : undefined
+  const answerSources = view.category === 'web' && config?.quickAnswer?.mode === 'grounded' && resultsData
+    ? visibleEntries(resultEntries(resultsData, preferences), false).slice(0, 10).map(({ result }) => result)
+    : undefined
+  const quickAnswerReady = config?.quickAnswer?.mode !== 'grounded' || (!answerPending && state.status !== 'loading')
   const nextProvider = more.next?.provider
   const moreControl = state.status === 'success' ? {
     next: nextProvider ? {
@@ -408,7 +465,7 @@ export function App({ callback }: { callback: Callback }) {
     providers: more.providers,
   } : undefined
   const noResults = state.status === 'success' && !state.data.results.length && !state.data.answer && !state.data.knowledge
-    && !state.data.podcastShows?.length
+    && !state.data.podcastShows?.length && !state.data.devCard && !state.data.discussions?.length
   const degraded = noResults && state.data.degraded && (state.data.degraded.budget || state.data.degraded.failed?.length)
     ? state.data.degraded : undefined
   const savedScroll = more.savedScroll
@@ -436,6 +493,29 @@ export function App({ callback }: { callback: Callback }) {
   const waitingForSession = user === undefined
   const isResults = Boolean(view.query)
   const resultsPath = searchPath(view)
+  useEffect(() => {
+    if (!citation) return
+    const timer = window.setTimeout(() => setCitation(undefined), 2_400)
+    return () => window.clearTimeout(timer)
+  }, [citation])
+
+  function highlightSource(url: string) {
+    const source = safeHttpUrl(url)
+    if (!source) return
+    const links = [...document.querySelectorAll<HTMLAnchorElement>('.results-list .result-link')]
+    const link = links.find(item => item.href === source.href)
+      ?? links.find(item => resultUrl(item.href) === resultUrl(source.href))
+    if (!link) {
+      window.open(source.href, '_blank', 'noopener,noreferrer')
+      return
+    }
+    const result = link.closest<HTMLElement>('[data-result-url]') ?? link.closest<HTMLElement>('.result')
+    setCitation({ path: resultsPath, url: result?.dataset.resultUrl ?? link.href })
+    link.focus({ preventScroll: true })
+    result?.scrollIntoView?.({ block: 'center',
+      behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  }
+
   const [shownCount, setShownCount] = useState<{ path: string; count: number }>()
   const reportShown = useCallback((count: number) => setShownCount(previous => (
     previous?.path === resultsPath && previous.count === count ? previous : { path: resultsPath, count }
@@ -562,7 +642,10 @@ export function App({ callback }: { callback: Callback }) {
   function setDomain(host: string, rule: DomainRule | undefined) {
     const domains = { ...preferences.domains }
     if (rule) {
-      if (!Object.hasOwn(domains, host) && Object.keys(domains).length >= 1_000) delete domains[Object.keys(domains)[0]]
+      if (!Object.hasOwn(domains, host) && Object.keys(domains).length >= 1_000) {
+        setPanel('settings')
+        return
+      }
       domains[host] = rule
     }
     else delete domains[host]
@@ -577,6 +660,7 @@ export function App({ callback }: { callback: Callback }) {
       window.history.pushState(null, '', path)
       window.scrollTo({ top: 0, behavior: 'instant' })
     }
+    setCitation(undefined)
     setLocation(next)
     setDraft(firstResultQuery(next.query) ?? next.query)
     setAppliedPreferences(preferenceSnapshot)
@@ -596,19 +680,21 @@ export function App({ callback }: { callback: Callback }) {
 
   function changeCategory(category: SearchLocation['category']) {
     if (category === view.category) return
-    const provider = keepsProvider(category) && chosen.some(item => item.categories.includes(category)) ? view.provider : undefined
+    const provider = keepsProvider(category) && chosen.some(item => item.categories.some(type => type === category)) ? view.provider : undefined
     const providers = config?.providers.filter(item => (provider ? [provider] : orderFor(category)).includes(item.id)
-      && item.categories.includes(category)) ?? []
+      && item.categories.some(type => type === category)) ?? []
     const date = view.date
+    const direct = isDirectVertical(category)
     const matchingDate = providers.filter(provider => (!date || provider.dates.includes(date))
-      && (!view.dateRange || provider.customDateRanges?.includes(category)))
+      && (!view.dateRange || provider.customDateRanges?.some(type => type === category)))
     const reusableImages = category === 'images' && !providers.length && config?.reusableImages ? {} : undefined
     go({
       ...view,
       category,
       provider,
       scope: category === 'web' ? view.scope : undefined,
-      date: matchingDate.length ? date : '',
+      lens: category === 'web' ? view.lens : undefined,
+      date: direct || matchingDate.length ? date : '',
       dateRange: matchingDate.length ? view.dateRange : undefined,
       invalidDateRange: undefined,
       reusableImages,
@@ -643,7 +729,8 @@ export function App({ callback }: { callback: Callback }) {
       && window.matchMedia?.('(pointer: fine)').matches
     go({ ...view, query: trimmed, category: firstResultQuery(trimmed) ? 'web' : view.category,
       ...(firstResultQuery(trimmed) ? { reusableImages: undefined } : {}),
-      invalidDateRange: undefined, dateOverride: undefined, web: undefined, provider: undefined })
+      invalidDateRange: undefined, dateOverride: undefined, web: undefined, provider: undefined,
+      mode: view.provider && view.mode === 'single' ? undefined : view.mode })
     if (!unknown && view.category === 'web' && /[?？]$/u.test(trimmed)) setSubmittedQuestion(trimmed)
     if (restoreInput) requestAnimationFrame(() => input.current?.focus())
   }
@@ -682,14 +769,47 @@ export function App({ callback }: { callback: Callback }) {
     requestAnimationFrame(() => input.current?.focus())
   }
 
+  function searchWeb() {
+    go({ ...view, web: true })
+  }
+
+  function saveToCollection(item: CollectionItem, collectionId?: string) {
+    if (!userId) return
+    if (collectionId) {
+      void saveItem(collectionId, item).then(saved => {
+        if (!saved) setPanel('collections')
+      })
+    } else {
+      setPendingSave({ userId, item })
+      setPanel('collections')
+    }
+  }
+
+  function searchArea(lat: number, lng: number) {
+    if (!localIntent) return
+    const term = localIntent.query.replace(/\s+(?:near|around|in)\s+.+$/i, '')
+      .replace(/\s+\d{5}(?:-\d{4})?$/, '')
+    onSearch(term + ' in ' + lat.toFixed(5) + ', ' + lng.toFixed(5) + (localIntent.openNow ? ' open now' : ''))
+  }
+
+  function submitVerbatim(query: string) {
+    go({ ...view, query, verbatim: true })
+  }
+
+  const configuredLenses = [...searchScopes, ...preferences.lenses.map(({ id, name }) => [id, name] as const)]
+  const currentLens = view.lens ?? view.scope ?? ''
+  const currentLensLabel = configuredLenses.find(([id]) => id === currentLens)?.[1] ?? currentLens
   const searchBox = <SearchBox value={draft} setValue={setDraft} onSearch={onSearch} customBangs={preferences.bangs}
-    recentQueries={recentQueries} input={input} />
+    recentQueries={recentQueries} input={input} suggestEnabled={Boolean(user && config?.suggest)}
+    region={effectiveRegion || searchPreferences.defaultRegion || undefined} />
   const signInButton = <button className="button" onClick={signIn} disabled={authBusy}>Sign in with Pulpo</button>
   const titles = {
     settings: 'Search settings',
     bangs: 'Bangs',
     shortcuts: 'Keyboard shortcuts',
     browser: 'Add to your browser',
+    collections: 'Collections',
+    lenses: 'Lenses',
   }
 
   return (
@@ -707,6 +827,10 @@ export function App({ callback }: { callback: Callback }) {
             }}>
               <Settings2 size={20} aria-hidden="true" />
             </button>
+            {collectionsEnabled && <button className="icon-button" aria-label="Collections" title="Collections"
+              onClick={event => { event.currentTarget.focus(); setPanel('collections') }}>
+              <FolderBookmark size={19} aria-hidden="true" />
+            </button>}
             {user ? (
               <details ref={accountMenu} className="account-menu" onToggle={event => {
                 if (event.currentTarget.open) refreshAccount()
@@ -750,7 +874,7 @@ export function App({ callback }: { callback: Callback }) {
         <main id="main-content" className={'results-main' + (view.category === 'images' ? ' gallery-main' : '')}>
           <div className="results-content">
             <h1 className="sr-only">Search results for {view.query}</h1>
-            <div className="search-tools">
+            <div className="search-tools" data-full-categories={enabledCategories.length > 5 || undefined}>
               <div className="filter-bar">
                 <div className="categories" role="group" aria-label="Search type">
                   {(enabledCategories.length ? enabledCategories : [view.category]).map(category => (
@@ -762,40 +886,48 @@ export function App({ callback }: { callback: Callback }) {
                   {mapSearch && <a className="map-search" href={mapSearch} target="_blank" rel="noreferrer">
                     <MapPin size={15} aria-hidden="true" /> Google Maps <ExternalLink size={12} aria-hidden="true" />
                   </a>}
-                  {view.category === 'web' && !showAnswer && !answerPending && user && config && <span className="scope-select">
+                  {view.category === 'web' && user && config && <span className="scope-select">
                     <span className="scope-select-value" aria-hidden="true">
-                      {searchScopes.find(([id]) => id === (view.scope ?? ''))?.[1] ?? searchScopes[0][1]}
+                      {currentLensLabel}
                     </span>
-                    <select aria-label="Search focus" value={view.scope ?? ''} onChange={event => {
-                      const scope = searchScopes.find(([id]) => id === event.target.value)?.[0] || undefined
-                      go({ ...view, scope })
+                    <select aria-label="Search focus" value={currentLens} onChange={event => {
+                      const selected = event.target.value
+                      if (selected === ':edit') setPanel('lenses')
+                      else go({ ...view, scope: undefined, lens: undefined, ...lensSelection(selected) })
                     }}>
-                      {searchScopes.map(([id, name]) => <option value={id} key={id}>{name}</option>)}
+                      {configuredLenses.map(([id, name]) => <option value={id} key={id}>{name}</option>)}
+                      {currentLens && !configuredLenses.some(([id]) => id === currentLens) && <option value={currentLens}>{currentLensLabel}</option>}
+                      <option value=":edit">Manage lenses…</option>
                     </select>
                     <ChevronDown size={13} aria-hidden="true" />
                   </span>}
                   {(view.category === 'news' || view.category === 'videos') && <div className="media-toolbar-slot" ref={setMediaToolbar} />}
                   {!showAnswer && !answerPending && !reuse && <SearchFilters date={effectiveDate} dateRange={view.dateRange} region={view.region}
                     label={view.category === 'images' ? 'Search options' : undefined}
-                    dates={filterDates} allowCustomDates={filterCustomDates} allowRegion={filterRegion}
+                    dates={vertical ? ['day', 'week', 'month', 'year'] : filterDates} allowCustomDates={filterCustomDates} allowRegion={filterRegion}
                     regionOverride={view.regionOverride} safeSearch={view.safeSearch}
                     defaultRegion={searchPreferences.defaultRegion} defaultSafeSearch={searchPreferences.safeSearch}
-                    searchProvider={user && (alternatives.length > 1 || view.provider) ? {
+                    language={view.lang} defaultLanguage={searchPreferences.defaultLanguage} allowLanguage
+                    verbatim={Boolean(view.verbatim)} searchMode={config?.blended && !vertical ? view.provider ? 'single' : view.mode ?? 'auto' : undefined}
+                    searchProvider={user && !vertical && (config?.blended || alternatives.length > 1 || view.provider) ? {
                       selected: view.provider,
-                      used: state.status === 'success' && state.data.provider !== 'openverse' ? state.data.provider : undefined,
+                      used: state.status === 'success' ? searchProviders.find(provider => provider === state.data.provider) : undefined,
                       choices: alternatives.map(provider => provider.id),
                       onChange: provider => go({ ...view, provider }),
                     } : undefined}
-                    onApply={filters => go({ ...view, ...filters,
+                    onApply={({ language, ...filters }) => go({ ...view, ...filters, lang: language || undefined,
                       dateOverride: recentNews && !filters.date && !filters.dateRange ? true : undefined,
                       invalidDateRange: undefined,
                     })} />}
                 </div>
               </div>
               {user && preferencesReady && config?.quickAnswer && view.category === 'web' && !bang && !unrecognizedBang && !luckyQuery && !view.invalidDateRange
-                && ((!showAnswer && !answerPending) || view.query.endsWith('?')) && (
+                && ((!showAnswer && !answerPending) || view.query.endsWith('?'))
+                && quickAnswerReady && (
                 <QuickAnswer key={user.id + '\n' + view.query} query={view.query}
-                  automatic={submittedQuestion === view.query} onAutomaticStart={consumeSubmittedQuestion} pulpoOrigin={pulpoOrigin} account={account} />
+                  automatic={submittedQuestion === view.query} onAutomaticStart={consumeSubmittedQuestion} pulpoOrigin={pulpoOrigin} account={account}
+                  sources={answerSources} config={config} grounded={config.quickAnswer.mode === 'grounded' && Boolean(answerSources?.length)}
+                  fastModelName={config.quickAnswer.fastModelName} modelName={config.quickAnswer.modelName} onHighlightSource={highlightSource} />
               )}
             </div>
             {view.category === 'images' && !!user && config?.reusableImages && (
@@ -831,6 +963,18 @@ export function App({ callback }: { callback: Callback }) {
             ) : localAnswer?.label === 'Unit conversion' ? (
               <UnitConversion key={view.query} initialConversion={localAnswer.conversion}
                 onConvert={onSearch} onSearchWeb={query => go({ ...view, query, web: true })} />
+            ) : localAnswer?.label === 'Developer tool' ? (
+              <div className="specialty-widget dev-tool-widget" data-tool={localAnswer.devTool.kind}>
+                <DevToolAnswer key={view.query} tool={localAnswer.devTool} onSearchWeb={searchWeb} />
+              </div>
+            ) : localAnswer?.label === 'Timer' ? (
+              <div className="specialty-widget timer-widget">
+                <TimerAnswer key={view.query} timer={localAnswer.timer} onSearchWeb={searchWeb} />
+              </div>
+            ) : localAnswer?.label === 'Dice' ? (
+              <div className="specialty-widget dice-widget">
+                <DiceAnswer key={view.query} dice={localAnswer.dice} onSearchWeb={searchWeb} />
+              </div>
             ) : localAnswer ? (
               <section className="answer instant-answer" aria-label={localAnswer.label}>
                 <h2>{localAnswer.label}</h2>
@@ -838,12 +982,16 @@ export function App({ callback }: { callback: Callback }) {
                 <output>{localAnswer.result}</output>
                 <button className="text-button" onClick={() => go({ ...view, web: true })}>Search the web</button>
               </section>
+            ) : showClock ? (
+              <ClockAnswer answer={clock} onSelectLocation={place => onSearch('time in ' + place)} />
+            ) : showDictionary && dictionaryEntries ? (
+              <DictionaryAnswer key={view.query} entry={dictionaryEntries[0]} onQuery={word => onSearch('define ' + word)} />
             ) : showForecast ? (
               <WeatherAnswer response={forecast} alerts={alerts} onLocation={place => onSearch('weather in ' + place)}
                 webExpanded={forecast.status === 'forecast' ? webAlongsideAnswer : undefined}
                 onWeb={forecast.status === 'forecast' ? toggleAnswerWeb : () => go({ ...view, web: true })} />
             ) : showCurrency ? (
-              <CurrencyAnswer key={view.query} quote={currencyQuote} onConvert={onSearch} onWeb={() => go({ ...view, web: true })} />
+              <CurrencyAnswer key={view.query} quote={currencyQuote} query={currencyQuery} onConvert={onSearch} onWeb={() => go({ ...view, web: true })} />
             ) : showUnavailableForecast ? (
               <p className="answer-notice">
                 {forecast.place ? `No forecast is available for ${[forecast.place.name, forecast.place.admin, forecast.place.country].filter(Boolean).join(', ')}`
@@ -854,7 +1002,7 @@ export function App({ callback }: { callback: Callback }) {
                 localIntent?.openNow ? 'open now' : ''].filter(Boolean).join(' '))} onWeb={() => go({ ...view, web: true })} />
             ) : showPlaces && places ? (
               <PlacesAnswer key={view.query} response={places} openNow={!!localIntent?.openNow}
-                webExpanded={webAlongsideAnswer} onWeb={toggleAnswerWeb} />
+                webExpanded={webAlongsideAnswer} onWeb={toggleAnswerWeb} onSearchArea={({ lat, lng }) => searchArea(lat, lng)} />
             ) : placesUnavailable ? (
               <p className="answer-notice">Showing web results while Places is unavailable.</p>
             ) : placesError && placesError.status !== 401 ? (
@@ -868,9 +1016,9 @@ export function App({ callback }: { callback: Callback }) {
                   <button className="secondary-button" onClick={() => go({ ...view, web: true })}>Search the web</button>
                 </div>
               </section>
-            ) : forecastPending || placesPending ? (
+            ) : forecastPending || placesPending || specialtyPending ? (
               <section className="search-message">
-                <p role="status">{forecastPending ? 'Checking forecast…' : 'Finding places…'}</p>
+                <p role="status">{forecastPending ? 'Checking forecast…' : placesPending ? 'Finding places…' : clockLocation ? 'Finding local time…' : 'Looking up definition…'}</p>
                 <button className="secondary-button" onClick={() => go({ ...view, web: true })}>Search the web</button>
               </section>
             ) : null}
@@ -897,12 +1045,16 @@ export function App({ callback }: { callback: Callback }) {
                 {config.reusableImages && <p>Reusable images supports up to 200 characters.</p>}
                 <button className="secondary-button" onClick={() => changeReusableImages(undefined)}>Search all images</button>
               </section>
-            ) : !reuse && !order.length ? (
+            ) : vertical && !verticalEnabled ? (
+              <section className="search-message"><h2>{labels[view.category]} search is unavailable</h2>
+                <button className="secondary-button" onClick={() => changeCategory('web')}>Try Web results</button>
+              </section>
+            ) : !reuse && !vertical && !order.length ? (
               <section className="search-message"><h2>No search providers available</h2>
                 {view.provider ? <button className="secondary-button" onClick={() => go({ ...view, provider: undefined })}>Use default providers</button>
                   : <p>Ask your Pulpo administrator to enable a search provider.</p>}
               </section>
-            ) : !reuse && !compatible.length ? (
+            ) : !reuse && !vertical && !compatible.length ? (
               <section className="search-message"><h2>These filters are unavailable</h2><p>Try Web results with no filters.</p>
                 <button className="secondary-button" onClick={() => go({
                   ...view, category: 'web', date: '', dateRange: undefined, region: '',
@@ -910,9 +1062,6 @@ export function App({ callback }: { callback: Callback }) {
               </section>
             ) : state.status === 'success' && luckyQuery ? <LoadingResults /> : state.status === 'success' ? (
               <>
-                {spelling && <p className="spelling-suggestion">
-                  Did you mean <button className="text-button" onClick={() => onSearch(spelling)}>{spelling}</button>?
-                </p>}
                 {noResults ? (
                   <section className="search-message">
                     <h2>No results found</h2>
@@ -928,8 +1077,8 @@ export function App({ callback }: { callback: Callback }) {
                         onClick={() => onSearch(view.query.replace(/"([^"]+)"/g, '$1'))}>Search without quotes</button>}
                       {withoutSiteOperators(view.query) && <button className="secondary-button"
                         onClick={() => onSearch(withoutSiteOperators(view.query))}>Remove site operators</button>}
-                      {view.scope && <button className="secondary-button"
-                        onClick={() => go({ ...view, scope: undefined })}>Search all sites</button>}
+                      {(view.scope || view.lens) && <button className="secondary-button"
+                        onClick={() => go({ ...view, scope: undefined, lens: undefined })}>Search all sites</button>}
                       {(effectiveDate || view.dateRange || effectiveRegion) && <button className="secondary-button"
                         onClick={() => go({ ...view, date: '', dateRange: undefined, region: '',
                           dateOverride: recentNews ? true : undefined,
@@ -940,7 +1089,11 @@ export function App({ callback }: { callback: Callback }) {
                     </div>
                   </section>
                 ) : <Results key={resultsPath} onShown={reportShown} data={resultsData ?? state.data} location={{ ...view, date: effectiveDate }} preferences={preferences}
-                  pageColor={pageColor} setDomain={setDomain} onQuery={onSearch} imageRefinements={imageRefinements} imageToolbar={imageToolbar}
+                  pageColor={pageColor} setDomain={setDomain} onQuery={onSearch}
+                  onVerbatimQuery={submitVerbatim} spellingFallback={view.category === 'web' && !view.verbatim}
+                  pulpoOrigin={pulpoOrigin} summarizeEnabled={Boolean(config.summarize)} collections={collections.collections}
+                  onSaveToCollection={collections.ready ? saveToCollection : undefined}
+                  highlightedUrl={citation?.path === resultsPath ? citation.url : undefined} imageRefinements={imageRefinements} imageToolbar={imageToolbar}
                   mediaToolbar={mediaToolbar} batchOf={more.batchOf} more={moreControl}
                   gallery={{ limit: more.galleryLimit, setLimit: more.setGalleryLimit }} stats={resultStats} />}
                 {!!state.data.results.length && shorterImageQuery && <div className="image-show-more">
@@ -978,12 +1131,19 @@ export function App({ callback }: { callback: Callback }) {
         </div>
       </footer>
       {panel && (
-        <Modal title={titles[panel]} close={() => setPanel(null)} settings={panel === 'settings'}>
+        <Modal title={titles[panel]} close={() => { setPanel(null); setPendingSave(undefined) }} settings={panel === 'settings'}>
           {panel === 'settings' && <Settings config={config} preferences={preferences} update={update} syncStatus={syncStatus} retrySync={retrySync}
-            recentQueryCount={recentQueries.length} clearRecentQueries={clearRecentQueries} />}
+            recentQueryCount={recentQueries.length} clearRecentQueries={clearRecentQueries} onOpenLenses={() => setPanel('lenses')}
+            onSyncRecentQueries={enabled => update({ ...preferences, syncRecentQueries: enabled,
+              recentQueries: enabled ? [...recentQueries] : [] })} />}
           {panel === 'bangs' && <Bangs customBangs={preferences.bangs} update={bangs => update({ ...preferences, bangs })} onChooseBang={handleBang} />}
           {panel === 'shortcuts' && <Shortcuts singleKeys={preferences.keyboardShortcuts} />}
           {panel === 'browser' && <BrowserSetup />}
+          {panel === 'lenses' && <LensEditor lenses={preferences.lenses} onChange={lenses => update({ ...preferences, lenses })} />}
+          {panel === 'collections' && <div className="collections-dialog">
+            {pendingSave?.userId === userId && pendingSave && <p className="hint">Create a collection to save “{pendingSave.item.title}”.</p>}
+            <CollectionsPanel userId={collectionsEnabled ? userId : undefined} state={collections} />
+          </div>}
         </Modal>
       )}
     </div>
