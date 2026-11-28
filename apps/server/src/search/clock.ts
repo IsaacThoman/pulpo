@@ -17,7 +17,7 @@ export async function lookupCityTime(location: string, now = new Date()) {
   const utcOffset = (parts.find(part => part.type === 'timeZoneName')?.value ?? 'GMT').replace('GMT', '') || '+00:00'
   return {
     status: 'found' as const, place, timeZone, utcOffset, utc: now.toISOString(), sources,
-    localTime: parts.filter(part => part.type !== 'timeZoneName').map(part => part.value).join('').trim(),
+    localTime: parts.filter(part => part.type !== 'timeZoneName').map(part => part.value).join('').replace(/\s+/g, ' ').trim(),
     localDate: new Intl.DateTimeFormat('en', { timeZone, dateStyle: 'full' }).format(now),
   }
 }
