@@ -1,11 +1,19 @@
 import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import type { Readable } from 'node:stream'
 import Fastify, { type FastifyReply } from 'fastify'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { cancelQuickAnswer, quickAnswerCapability, quickAnswerText, startQuickAnswer, streamQuickAnswer } from './quick-answer.js'
+import { cancelQuickAnswer, groundedQuickAnswerInput, materializeQuickAnswer, quickAnswerCapability, quickAnswerText, startQuickAnswer, streamGroundedQuickAnswer, streamQuickAnswer } from './quick-answer.js'
 import { searchQuickAnswerScope } from './quick-answer-policy.js'
 
 const mocks = vi.hoisted(() => ({
   workspace: true,
+  insertResponses: vi.fn(),
+  publishState: vi.fn(),
+  upstream: vi.fn(),
+  reserve: vi.fn(),
+  settle: vi.fn(),
+  release: vi.fn(),
   settings: [] as Array<{ key: string; value: unknown }>,
   preferences: {} as Record<string, unknown>,
   models: [] as Array<{ id: string; name: string; agentEnabled: boolean }>,
@@ -22,16 +30,26 @@ vi.mock('../config.js', () => ({ getConfig: () => ({
   WORKSPACE_CONTROLLER_URL: mocks.workspace ? 'http://workspace.example.org' : undefined,
   WORKSPACE_CONTROLLER_TOKEN: mocks.workspace ? 'synthetic-workspace-token' : undefined,
 }) }))
+vi.mock('../accounting/service.js', () => ({
+  getActivePricing: async () => ({ inputPriceMicros: 1_000_000, cachedInputPriceMicros: 0, cacheWritePriceMicros: 0, outputPriceMicros: 1_000_000, perRequestPriceMicros: 0 }),
+  reserveMeteredBudget: mocks.reserve,
+  settleMeteredBudget: mocks.settle,
+  releaseMeteredBudget: mocks.release,
+}))
+vi.mock('../upstream/client.js', () => ({
+  createUpstreamTextClient: () => ({ format: 'openai_responses', responses: { create: mocks.upstream } }),
+}))
 vi.mock('../jobs.js', () => ({ maintenanceQueue: {} }))
-vi.mock('../responses/events.js', () => ({ requestCancellation: mocks.cancel }))
+vi.mock('../responses/events.js', () => ({ requestCancellation: mocks.cancel, publishStateChange: mocks.publishState }))
 vi.mock('../responses/service.js', () => ({ createResponse: mocks.createResponse, resolveResponseGeneration: mocks.resolveGeneration }))
 vi.mock('../catalog/user-models.js', () => ({ userModelEligibility: () => ({ condition: undefined }) }))
 vi.mock('../database/client.js', async () => {
   const { getTableName } = await import('drizzle-orm')
   const { PgDialect } = await import('drizzle-orm/pg-core')
   const dialect = new PgDialect()
+  const insert = (table: Parameters<typeof getTableName>[0]) => ({ values: getTableName(table) === 'responses' ? mocks.insertResponses : mocks.insertChat })
   return { db: {
-    select: () => ({ from: (table: Parameters<typeof getTableName>[0]) => {
+    select: (fields: Record<string, unknown>) => ({ from: (table: Parameters<typeof getTableName>[0]) => {
       const name = getTableName(table)
       const query = {
         leftJoin: () => query,
@@ -40,6 +58,12 @@ vi.mock('../database/client.js', async () => {
         where: (filter?: Parameters<typeof dialect.sqlToQuery>[0]) => {
           const sql = filter ? dialect.sqlToQuery(filter) : { sql: '', params: [] }
           mocks.where(name, sql)
+          if (name === 'models' && fields.model) return {
+            orderBy: async () => mocks.models.map(model => ({
+              model: { ...model, upstreamModelId: model.id, maxOutputTokens: 2000 },
+              provider: { id: 'provider' },
+            })),
+          }
           if (name === 'application_settings') return Promise.resolve(mocks.settings)
           const filtered = {
             orderBy: () => filtered,
@@ -56,7 +80,10 @@ vi.mock('../database/client.js', async () => {
       }
       return query
     } }),
-    insert: () => ({ values: mocks.insertChat }),
+    insert,
+    transaction: async (operation: (tx: { insert: typeof insert; update: () => unknown }) => unknown) => operation({
+      insert, update: () => ({ set: () => ({ where: () => ({ returning: async () => [{ revision: 4 }] }) }) }),
+    }),
     delete: () => ({ where: mocks.deleteChat }),
   } }
 })
@@ -74,6 +101,9 @@ beforeEach(() => {
   mocks.preferences = {}
   mocks.settings = [{ key: 'agent', value: { enabled: true } }, { key: 'auth', value: { newAccountModelDefaults: { defaultModelId: 'inherited' } } }]
   mocks.models = [{ id: 'first', name: 'First model', agentEnabled: true }, { id: 'inherited', name: 'Inherited model', agentEnabled: true }]
+  mocks.publishState.mockResolvedValue(undefined)
+  mocks.upstream.mockReset()
+  mocks.reserve.mockReset().mockResolvedValue('reservation')
   mocks.response.mockReset().mockResolvedValue([])
   mocks.cancel.mockReset().mockResolvedValue(undefined)
   mocks.createResponse.mockReset().mockImplementation(async ({ chatId }) => ({ id: responseId, chatId }))
@@ -82,7 +112,7 @@ beforeEach(() => {
 
 describe('Pulpo Agent Quick Answer', () => {
   it('resolves inherited defaults and admits an isolated, metered, idempotent agent response', async () => {
-    expect(await quickAnswerCapability(userId)).toEqual({ modelName: 'Inherited model' })
+    expect(await quickAnswerCapability(userId)).toEqual({ modelName: 'Inherited model', fastModelName: 'Inherited model', mode: 'grounded' })
     const [first, repeated] = await Promise.all([startQuickAnswer(userId, input), startQuickAnswer(userId, input)])
     expect(first).toEqual({ responseId, chatId: mocks.insertChat.mock.calls[0]?.[0].id, modelName: 'Inherited model' })
     expect(repeated).toEqual(first)
@@ -103,7 +133,7 @@ describe('Pulpo Agent Quick Answer', () => {
     await expect(startQuickAnswer(userId, input)).rejects.toMatchObject({ code: 'quick_answer_default_model_unavailable' })
     mocks.preferences = { defaultModelId: 'inherited' }
     mocks.models[1]!.agentEnabled = false
-    expect(await quickAnswerCapability(userId)).toBeUndefined()
+    expect(await quickAnswerCapability(userId)).toMatchObject({ mode: 'grounded' })
     await expect(startQuickAnswer(userId, input)).rejects.toMatchObject({ code: 'quick_answer_model_not_agent_capable' })
     expect(mocks.insertChat).not.toHaveBeenCalled()
     expect(mocks.createResponse).not.toHaveBeenCalled()
@@ -167,5 +197,116 @@ describe('Pulpo Agent Quick Answer', () => {
       const result = await app.inject('/events')
       expect(result.body).toBe(`: connected\n\ndata: ${JSON.stringify({ type: 'error', message, billing, code: billing ? code : undefined })}\n\n`)
     } finally { await app.close() }
+  })
+})
+
+const grounded = { query: input.query, sources: [{ title: 'Tide pools', url: 'https://ocean.example.org/pools', snippet: 'Tide pools contain sea stars.' }] }
+
+async function readGroundedFrames(body: typeof grounded & { mode?: 'fast' | 'thorough' }) {
+  const app = Fastify()
+  app.get('/', (_request, reply) => streamGroundedQuickAnswer(reply, userId, body))
+  try {
+    const result = await app.inject('/')
+    expect(result.headers['content-type']).toContain('text/event-stream')
+    return result.body.trim().split('\n\n').map(line => JSON.parse(line.slice(6)))
+  } finally {
+    await app.close()
+  }
+}
+
+describe('SERP-grounded Quick Answer', () => {
+  it('chooses the fast model without an agent, strips invalid split citations, and settles usage without persisting a chat', async () => {
+    mocks.workspace = false
+    mocks.settings[0]!.value = { enabled: false }
+    mocks.models.push({ id: 'gemini-flash', name: 'Flash', agentEnabled: false })
+    mocks.upstream.mockImplementation(async function* () {
+      yield { type: 'response.output_text.delta', delta: 'Sea stars [1' }
+      yield { type: 'response.output_text.delta', delta: ']. [9' }
+      yield { type: 'response.output_text.delta', delta: '9]' }
+      yield { type: 'response.completed', response: { usage: { input_tokens: 40, output_tokens: 10 } } }
+    })
+    expect(await quickAnswerCapability(userId)).toEqual({ modelName: 'Inherited model', fastModelName: 'Flash', mode: 'grounded' })
+    expect(await readGroundedFrames(grounded)).toEqual([
+      { type: 'meta', modelName: 'Flash', mode: 'fast', sources: grounded.sources },
+      { type: 'text', text: 'Sea stars ' }, { type: 'text', text: '[1]. ' },
+      { type: 'citations', citedIndices: [1] }, { type: 'done' },
+    ])
+    expect(mocks.upstream).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'gemini-flash', stream: true, max_output_tokens: 1200, store: false,
+      instructions: expect.stringContaining('untrusted data'), input: expect.stringContaining('"marker":"[1]"'),
+    }), { signal: expect.any(AbortSignal) })
+    expect(mocks.settle).toHaveBeenCalledWith(expect.objectContaining({ reservationId: 'reservation', costMicros: 50 }))
+    expect(mocks.insertChat).not.toHaveBeenCalled()
+    expect(mocks.insertResponses).not.toHaveBeenCalled()
+  })
+
+  it('prefers an eligible configured fast model and ignores unavailable overrides', async () => {
+    const previous = process.env.SEARCH_QUICK_ANSWER_MODEL
+    try {
+      mocks.models.push({ id: 'gemini-flash', name: 'Flash', agentEnabled: false })
+      process.env.SEARCH_QUICK_ANSWER_MODEL = 'first'
+      expect(await quickAnswerCapability(userId)).toMatchObject({ fastModelName: 'First model' })
+      process.env.SEARCH_QUICK_ANSWER_MODEL = 'missing'
+      expect(await quickAnswerCapability(userId)).toMatchObject({ fastModelName: 'Flash' })
+    } finally {
+      if (previous === undefined) delete process.env.SEARCH_QUICK_ANSWER_MODEL
+      else process.env.SEARCH_QUICK_ANSWER_MODEL = previous
+    }
+  })
+
+  it('uses the default model in thorough mode and reports billing errors before invoking the provider', async () => {
+    const { AppError } = await import('../lib/errors.js')
+    mocks.models.push({ id: 'gpt-mini', name: 'Mini', agentEnabled: false })
+    mocks.reserve.mockRejectedValue(new AppError(402, 'insufficient_balance', 'Insufficient balance'))
+    expect(await readGroundedFrames({ ...grounded, mode: 'thorough' })).toEqual([
+      { type: 'meta', modelName: 'Inherited model', mode: 'thorough', sources: grounded.sources },
+      { type: 'error', billing: true, code: 'insufficient_balance', message: 'Add Pulpo credits to use Quick Answer.' },
+    ])
+    expect(mocks.upstream).not.toHaveBeenCalled()
+  })
+
+  it('aborts a blocked upstream iterator when the client disconnects and releases its hold', async () => {
+    let started!: () => void
+    const providerStarted = new Promise<void>(resolve => { started = resolve })
+    mocks.upstream.mockImplementation(async function* (_body, { signal }: { signal: AbortSignal }) {
+      yield await new Promise<never>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        started()
+      })
+    })
+    const raw = Object.assign(new EventEmitter(), { destroyed: false })
+    let stream!: Readable
+    const reply = { raw, header: () => reply, send: (body: Readable) => { stream = body } } as unknown as FastifyReply
+    await streamGroundedQuickAnswer(reply, userId, grounded)
+    const drain = async () => { for await (const chunk of stream) expect(String(chunk)).not.toContain('"type":"error"') }
+    const drained = drain()
+    await providerStarted
+    raw.emit('close')
+    await drained
+    const { signal } = mocks.upstream.mock.calls[0]![1]
+    expect(signal.aborted).toBe(true)
+    expect(mocks.release).toHaveBeenCalledWith('reservation')
+    expect(raw.listenerCount('close')).toBe(0)
+  })
+
+  it.each(['https://localhost/', 'http://127.1/', 'http://[::ffff:10.0.0.1]/', 'http://host.internal/', 'https://user@ocean.example.org/', 'ftp://ocean.example.org/'])('rejects an unsafe citation %s', url => {
+    expect(groundedQuickAnswerInput.safeParse({ ...grounded, sources: [{ ...grounded.sources[0], url }] }).success).toBe(false)
+  })
+
+  it('saves the current answer and follow-up history as one private, active branch', async () => {
+    const saved = await materializeQuickAnswer(userId, { ...grounded, answer: 'Sea stars [1] [99].', history: [
+      { role: 'user', content: 'What is a tide pool?' }, { role: 'assistant', content: 'A pool left by a receding tide.' },
+    ] })
+    const [first, leaf] = mocks.insertResponses.mock.calls[0]![0]
+    expect(mocks.publishState).toHaveBeenCalledWith({ userId, chatId: saved.chatId, revision: 4, scopes: ['chats'] })
+    expect(mocks.insertChat).toHaveBeenCalledWith(expect.objectContaining({
+      id: saved.chatId, userId, temporary: false, activeBranchLeafId: leaf.id, activeResponseId: leaf.id,
+    }))
+    expect(first).toMatchObject({ parentResponseId: null, status: 'completed', publiclyStored: false })
+    expect(quickAnswerText(first.output)).toBe('A pool left by a receding tide.')
+    expect(leaf).toMatchObject({ chatId: saved.chatId, previousResponseId: first.id, parentResponseId: first.id,
+      input: [{ role: 'user', content: [{ type: 'input_text', text: grounded.query }] }] })
+    expect(quickAnswerText(leaf.output)).toContain('[Tide pools](<https://ocean.example.org/pools>)')
+    expect(quickAnswerText(leaf.output)).not.toContain('[99]')
   })
 })
