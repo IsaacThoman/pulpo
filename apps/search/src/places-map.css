@@ -3,6 +3,26 @@
 .places-map-canvas { width: 100%; height: clamp(12rem, 39svh, 22rem); }
 .places-map-canvas[data-loading] { visibility: hidden; }
 .places-map-loading { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; color: var(--muted); }
+.places-map .places-map-search {
+  position: absolute;
+  top: .65rem;
+  left: 50%;
+  z-index: 2;
+  transform: translateX(-50%);
+  background: var(--surface);
+  box-shadow: 0 2px 8px rgb(0 0 0 / .2);
+  white-space: nowrap;
+}
+@media (900px <= width < 66rem) {
+  .places-answer[data-map-open] { width: min(100%, 65rem); }
+  .places-answer[data-map-open] .places-map-and-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(16rem, .85fr);
+    gap: 1.5rem;
+  }
+  .places-map-and-list .place-map-panel { grid-column: 2; grid-row: 1; }
+  .places-map-and-list .place-list, .places-map-and-list > .places-note { grid-column: 1; grid-row: 1; }
+}
 .places-map .places-map-pin {
   display: grid;
   place-items: center;
