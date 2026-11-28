@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { webToolProviderSchema, type SearchRequestOutcome, type WebToolProvider } from '@pulpo/contracts'
-import { searchDateRange, type SearchDegraded } from '@pulpo/contracts/search'
+import { defaultSearchAccountPreferences, searchDateRange, type SearchDegraded } from '@pulpo/contracts/search'
 import { releaseMeteredBudget, reserveMeteredBudget, settleMeteredBudget } from '../accounting/service.js'
 import { FIRECRAWL_DEFAULT_API_BASE } from '../agent/firecrawl.js'
 import { KAGI_IMAGE_RESULT_LIMIT, KAGI_MAX_SEARCH_PAGE, KAGI_RESULT_LIMIT } from '../agent/kagi.js'
@@ -11,15 +11,19 @@ import { requireUser } from '../auth/service.js'
 import { getConfig } from '../config.js'
 import { decryptSecret } from '../lib/crypto.js'
 import { AppError } from '../lib/errors.js'
+import { redis } from '../redis.js'
+import { savedSearchPreferences } from '../settings/search-preferences.js'
 import type { StoredWebToolsSettings } from '../settings/application-settings.js'
 import { registerSearchAccountRoute } from './account.js'
+import { readSearchPreferenceValues, registerSearchBootstrapRoute } from './bootstrap.js'
+import { createSearchCache, searchCacheKey, searchCachePolicies, untilAborted } from './cache.js'
 import { registerSearchCurrencyRoute } from './currency.js'
 import { fetchSearchFavicon } from './favicon.js'
-import { placesCapability, placeSearchInput, searchFirecrawlPlaces, searchPlaces } from './places.js'
+import { placesCapability, placeSearchInput, searchFirecrawlPlaces, searchPlaces, type PlaceSearchResponse } from './places.js'
 import { quickAnswerInput, quickAnswerParams } from './quick-answer-policy.js'
 import { cancelQuickAnswer, quickAnswerCapability, startQuickAnswer, streamQuickAnswer } from './quick-answer.js'
 import { ReusableImagesProviderError, ReusableImagesRateLimitError, reusableImagesInput, searchReusableImages } from './reusable-images.js'
-import { createProviderHealth } from './provider-health.js'
+import { createProviderHealth, type ProviderHealth } from './provider-health.js'
 import { filterSearchHosts, searchHostFilters, searchScopes } from './scope.js'
 import { readSearchSettings } from './settings.js'
 import { isTimeoutError, recordSearchRequest, SearchTimer } from './timing.js'
@@ -38,7 +42,7 @@ const searchInputSchema = z.object({
   providers: z.array(webToolProviderSchema).min(1).max(2)
     .refine((providers) => new Set(providers).size === providers.length, 'Choose different primary and fallback providers')
     .optional(),
-  limit: z.number().int().min(1).max(KAGI_RESULT_LIMIT).default(KAGI_RESULT_LIMIT),
+  limit: z.number().int().min(1).max(KAGI_RESULT_LIMIT).optional(),
   expandedImages: z.literal(true).optional(),
   page: z.number().int().min(1).max(KAGI_MAX_SEARCH_PAGE).default(1),
   category: z.enum(searchCategories).default('web'),
@@ -117,9 +121,239 @@ function searchUser(request: FastifyRequest, reply: FastifyReply) {
   return requireUser(request)
 }
 
+async function readSearchConfig(userId: string) {
+  const [settings, quickAnswer] = await Promise.all([readSearchSettings(), quickAnswerCapability(userId)])
+  const defaultOrder = availableWebSearchProviders(settings)
+  const places = await configuredPlaces(settings)
+  const newsPriceMicros = defaultOrder.includes('firecrawl') ? firecrawlNewsPrice(settings) : undefined
+  return {
+    defaultOrder,
+    newsDefaultOrder: defaultNewsOrder(defaultOrder),
+    currency: true,
+    weather: true,
+    ...(places ? { places: { provider: places.provider, priceMicros: places.priceMicros } } : {}),
+    ...(quickAnswer ? { quickAnswer } : {}),
+    ...(getConfig().SEARCH_OPENVERSE_ENABLED ? { reusableImages: true } : {}),
+    providers: defaultOrder.map((id) => ({
+      id, ...providerCapabilities[id], dates, customDateRanges, region: true, priceMicros: billedPrice(id, 'search', settings),
+      ...(id === 'firecrawl' && newsPriceMicros ? { newsPriceMicros } : {}),
+    })),
+  }
+}
+
+type SerpResponse = SearchResults & { provider: WebToolProvider; degraded?: SearchDegraded }
+type RequestOutcome = { outcome: SearchRequestOutcome; provider?: string; resultCount?: number }
+
+function selectProviders(
+  input: z.infer<typeof searchInputSchema>, available: WebToolProvider[],
+  preferences: ReturnType<typeof savedSearchPreferences>,
+) {
+  const requested = input.providers?.filter(provider => available.includes(provider))
+  if (requested?.length) return requested
+  const choice = input.category === 'web' ? undefined : preferences?.categoryProviders[input.category]
+  const { defaultProvider, fallbackProvider } = choice ?? preferences ?? defaultSearchAccountPreferences
+  const automaticNews = input.category === 'news' && !choice && !defaultProvider && !fallbackProvider
+  const order = automaticNews ? defaultNewsOrder(available) : available
+  const primary = available.find(provider => provider === defaultProvider) ?? order[0]
+  if (!primary) return []
+  if (fallbackProvider === 'none') return [primary]
+  const fallback = available.find(provider => provider === fallbackProvider && provider !== primary)
+    ?? order.find(provider => provider !== primary)
+  return fallback ? [primary, fallback] : [primary]
+}
+
+function disconnectSignal(reply: FastifyReply) {
+  const controller = new AbortController()
+  const onClose = () => { if (!reply.raw.writableFinished) controller.abort() }
+  reply.raw.on('close', onClose)
+  if (reply.raw.destroyed) onClose()
+  return { signal: controller.signal, dispose: () => reply.raw.off('close', onClose) }
+}
+
+async function releaseSearchBudget(request: FastifyRequest, timer: SearchTimer, provider: string, reservationId: string) {
+  await timer.time('releaseMs', () => releaseMeteredBudget(reservationId)).catch(() => {
+    request.log.warn({ provider, reservationId }, 'Search reservation cleanup failed')
+  })
+}
+
+type SerpAttempt =
+  | { status: 'results'; data: SerpResponse; costMicros: number; reservationId?: string }
+  | { status: 'empty'; data: SerpResponse }
+  | { status: 'failed'; provider: WebToolProvider }
+  | { status: 'budget'; error: AppError }
+
+const hedgeMs: Record<WebToolProvider, number> = { kagi: 850, firecrawl: 1500 }
+
+async function executeSerp({
+  request, timer, settings, input, providers, providerInput, filters, providerHealth, userId, signal, refresh,
+}: {
+  request: FastifyRequest
+  timer: SearchTimer
+  settings: StoredWebToolsSettings
+  input: z.infer<typeof searchInputSchema>
+  providers: WebToolProvider[]
+  providerInput: ProviderSearchInput
+  filters: ReturnType<typeof searchHostFilters>
+  providerHealth: ProviderHealth
+  userId: string
+  signal: AbortSignal
+  refresh: boolean
+}) {
+  const clients = createWebProviderClients(settings, getConfig().ENCRYPTION_KEY)
+  const newsPriceMicros = input.category === 'news' ? firecrawlNewsPrice(settings) : undefined
+  const skipped: WebToolProvider[] = []
+  const candidates = providers.filter((provider, index) => {
+    if (index === providers.length - 1 || !providerHealth.unhealthy(provider, input.category)) return true
+    timer.attempt(provider)('skipped_unhealthy')
+    skipped.push(provider)
+    return false
+  })
+  const [primary, secondary] = candidates as [WebToolProvider, WebToolProvider?]
+  const attempts: Array<{ controller: AbortController; result: Promise<SerpAttempt> }> = []
+
+  function start(provider: WebToolProvider, last: boolean) {
+    const controller = new AbortController()
+    const attemptSignal = AbortSignal.any([signal, controller.signal])
+    const result = (async (): Promise<SerpAttempt> => {
+      attemptSignal.throwIfAborted()
+      const publisherPrice = provider === 'firecrawl' ? newsPriceMicros : undefined
+      const costMicros = publisherPrice ?? billedPrice(provider, 'search', settings)
+      let reservationId: string | undefined
+      let keepReservation = false
+      try {
+        if (!refresh && costMicros > 0) {
+          try {
+            reservationId = await timer.time('reserveMs', () => reserveMeteredBudget({ userId, costMicros }))
+          } catch (error) {
+            attemptSignal.throwIfAborted()
+            if (!(error instanceof AppError) || error.statusCode !== 402) throw error
+            timer.attempt(provider)('skipped_budget')
+            return { status: 'budget', error }
+          }
+        }
+        attemptSignal.throwIfAborted()
+        const timeoutMs = providerDeadlineMs(provider, last, Boolean(publisherPrice))
+        const providerSignal = AbortSignal.any([attemptSignal, AbortSignal.timeout(timeoutMs)])
+        const finish = timer.attempt(provider)
+        const startedAt = performance.now()
+        let result: SearchResults
+        try {
+          const limit = provider === 'kagi' && input.expandedImages ? KAGI_IMAGE_RESULT_LIMIT : providerInput.limit
+          const upstream: ProviderSearchInput = { ...providerInput, limit, timeoutMs, ...(publisherPrice ? { includePublisherMetadata: true } : {}) }
+          result = filterSearchHosts(await untilAborted(providerSignal, () => clients[provider]!.searchResults(upstream, providerSignal)), filters)
+          providerSignal.throwIfAborted()
+        } catch (error) {
+          if (attemptSignal.aborted) {
+            finish('cancelled')
+            throw attemptSignal.reason
+          }
+          // Firecrawl can time out internally just before our deadline.
+          const timedOut = isTimeoutError(error, providerSignal) || (provider === 'firecrawl' && performance.now() - startedAt >= timeoutMs - 1_000)
+          finish(timedOut ? 'timeout' : 'error')
+          providerHealth.failed(provider, input.category)
+          request.log.warn({ provider, timedOut }, 'Search provider failed')
+          return { status: 'failed', provider }
+        }
+        providerHealth.succeeded(provider, input.category)
+        const data = { provider, ...result }
+        if (!hasResults(data)) {
+          finish('empty', 0)
+          return { status: 'empty', data }
+        }
+        finish('success', data.results.length)
+        keepReservation = true
+        return { status: 'results', data, costMicros, reservationId }
+      } finally {
+        if (reservationId && !keepReservation) await releaseSearchBudget(request, timer, provider, reservationId)
+      }
+    })()
+    const attempt = { controller, result }
+    attempts.push(attempt)
+    return attempt
+  }
+
+  let settled: string | undefined
+  let hedgeTimer: NodeJS.Timeout | undefined
+  let winner: SerpAttempt | undefined
+  const completed: SerpAttempt[] = []
+  const nextResult = (result: SerpAttempt) => {
+    completed.push(result)
+    if (result.status === 'results') winner = result
+  }
+
+  try {
+    const first = start(primary, !secondary)
+    if (secondary && !providerHealth.unhealthy(secondary, input.category)) {
+      const hedge = new Promise<'hedge'>(resolve => { hedgeTimer = setTimeout(resolve, hedgeMs[primary], 'hedge') })
+      const firstOrHedge = await untilAborted(signal, () => Promise.race([first.result, hedge]))
+      clearTimeout(hedgeTimer)
+      if (firstOrHedge === 'hedge') {
+        timer.hedged = true
+        const second = start(secondary, true)
+        const earliest = await untilAborted(signal, () => Promise.race([
+          first.result.then(result => ({ result, remaining: second })),
+          second.result.then(result => ({ result, remaining: first })),
+        ]))
+        nextResult(earliest.result)
+        if (!winner) nextResult(await untilAborted(signal, () => earliest.remaining.result))
+        // The primary's hold can temporarily prevent a speculative reservation.
+        if (!winner) {
+          const speculative = await second.result
+          if (speculative.status === 'budget') {
+            completed.splice(completed.indexOf(speculative), 1)
+            nextResult(await untilAborted(signal, () => start(secondary, true).result))
+          }
+        }
+      } else {
+        nextResult(firstOrHedge)
+        if (!winner) nextResult(await untilAborted(signal, () => start(secondary, true).result))
+      }
+    } else {
+      nextResult(await untilAborted(signal, () => first.result))
+      if (!winner && secondary) nextResult(await untilAborted(signal, () => start(secondary, true).result))
+    }
+
+    signal.throwIfAborted()
+    const failed = [...skipped, ...completed.flatMap(result => result.status === 'failed' ? [result.provider] : [])]
+    const budget = completed.find(result => result.status === 'budget')
+    if (winner?.status === 'results') {
+      for (const attempt of attempts) attempt.controller.abort()
+      if (winner.reservationId) {
+        const { reservationId, costMicros, data } = winner
+        await timer.time('settleMs', () => settleMeteredBudget({
+          reservationId, costMicros, type: 'web_search',
+          metadata: { provider: data.provider, category: input.category, resultCount: data.results.length },
+        }))
+        settled = reservationId
+      }
+      return { data: winner.data, cacheable: !failed.length && !budget }
+    }
+    const empty = completed.find(result => result.status === 'empty' && result.data.provider === primary)
+      ?? completed.find(result => result.status === 'empty')
+    if (empty?.status === 'empty') {
+      const degraded: SearchDegraded = { ...(failed.length ? { failed } : {}), ...(budget ? { budget: true as const } : {}) }
+      return { data: failed.length || budget ? { ...empty.data, degraded } : empty.data, cacheable: false }
+    }
+    if (budget) throw budget.error
+    throw new AppError(502, 'search_failed', 'Search is temporarily unavailable. Try again.', 'server_error')
+  } finally {
+    clearTimeout(hedgeTimer)
+    for (const attempt of attempts) attempt.controller.abort()
+    await Promise.all(attempts.map(async ({ result }) => {
+      const completed = await result.catch(() => undefined)
+      if (completed?.status === 'results' && completed.reservationId && completed.reservationId !== settled) {
+        await releaseSearchBudget(request, timer, completed.data.provider, completed.reservationId)
+      }
+    }))
+  }
+}
+
 export function registerSearchRoutes(app: FastifyInstance) {
   let openverseRetryAt = 0
-  const providerHealth = createProviderHealth()
+  const providerHealth = createProviderHealth(Date.now, redis)
+  const serpCache = createSearchCache<SerpResponse>(redis)
+  const placesCache = createSearchCache<PlaceSearchResponse>(redis)
+  registerSearchBootstrapRoute(app, searchOrigin, readSearchConfig)
   registerSearchAccountRoute(app, searchUser)
   registerSearchCurrencyRoute(app, searchUser)
   registerSearchWeatherRoute(app, searchUser)
@@ -147,36 +381,18 @@ export function registerSearchRoutes(app: FastifyInstance) {
 </OpenSearchDescription>`)
   })
 
-  app.get('/api/search/config', async (request, reply) => {
-    const user = searchUser(request, reply)
-    const [settings, quickAnswer] = await Promise.all([readSearchSettings(), quickAnswerCapability(user.id)])
-    const defaultOrder = availableWebSearchProviders(settings)
-    const places = await configuredPlaces(settings)
-    const newsPriceMicros = defaultOrder.includes('firecrawl') ? firecrawlNewsPrice(settings) : undefined
-    return {
-      defaultOrder,
-      newsDefaultOrder: defaultNewsOrder(defaultOrder),
-      currency: true,
-      weather: true,
-      ...(places ? { places: { provider: places.provider, priceMicros: places.priceMicros } } : {}),
-      ...(quickAnswer ? { quickAnswer } : {}),
-      ...(getConfig().SEARCH_OPENVERSE_ENABLED ? { reusableImages: true } : {}),
-      providers: defaultOrder.map((id) => ({
-        id, ...providerCapabilities[id], dates, customDateRanges, region: true, priceMicros: billedPrice(id, 'search', settings),
-        ...(id === 'firecrawl' && newsPriceMicros ? { newsPriceMicros } : {}),
-      })),
-    }
-  })
+  app.get('/api/search/config', async (request, reply) => readSearchConfig(searchUser(request, reply).id))
 
   app.post('/api/search/reusable-images', {
     bodyLimit: 2048,
     config: { rateLimit: {
       max: 16, timeWindow: '1 minute', hook: 'preHandler',
-      keyGenerator: (request: FastifyRequest) => request.user ? 'openverse' : request.ip,
+      keyGenerator: (request: FastifyRequest) => request.user?.id ?? request.ip,
     } },
   }, async (request, reply) => {
     searchUser(request, reply)
-    if (!getConfig().SEARCH_OPENVERSE_ENABLED) {
+    const { SEARCH_OPENVERSE_ENABLED, SEARCH_OPENVERSE_CLIENT_ID: clientId, SEARCH_OPENVERSE_CLIENT_SECRET: clientSecret } = getConfig()
+    if (!SEARCH_OPENVERSE_ENABLED) {
       throw new AppError(404, 'reusable_images_disabled', 'Reusable images are unavailable')
     }
     const input = reusableImagesInput.parse(request.body)
@@ -190,7 +406,7 @@ export function registerSearchRoutes(app: FastifyInstance) {
     reply.raw.on('close', onClose)
     if (reply.raw.destroyed) controller.abort()
     try {
-      return await searchReusableImages(input, controller.signal)
+      return await searchReusableImages(input, controller.signal, clientId && clientSecret ? { clientId, clientSecret } : undefined)
     } catch (error) {
       if (controller.signal.aborted) throw new AppError(408, 'search_cancelled', 'Search was cancelled')
       if (error instanceof ReusableImagesRateLimitError) {
@@ -260,57 +476,66 @@ export function registerSearchRoutes(app: FastifyInstance) {
     if (!places) throw new AppError(404, 'places_disabled', 'Place search is unavailable')
     const input = placeSearchInput.parse(request.body)
     const { provider, priceMicros: costMicros } = places
-    const controller = new AbortController()
-    const onClose = () => { if (!reply.raw.writableFinished) controller.abort() }
-    reply.raw.on('close', onClose)
-    const outcome: { outcome: SearchRequestOutcome; provider?: string; resultCount?: number } = { outcome: 'error' }
-    let reservationId: string | undefined
-    let settled = false
+    const { signal, dispose } = disconnectSignal(reply)
+    const outcome: RequestOutcome = { outcome: 'error' }
     try {
-      try {
-        reservationId = await timer.time('reserveMs', () => reserveMeteredBudget({ userId: user.id, costMicros }))
-      } catch (error) {
-        if (error instanceof AppError && error.statusCode === 402) {
-          outcome.outcome = 'budget'
-          timer.attempt(provider)('skipped_budget')
+      const key = searchCacheKey({ kind: 'places', ...input, provider })
+      const cacheStarted = performance.now()
+      const { data, cached } = await placesCache.get(key, searchCachePolicies.places, user.id, signal, async (flightSignal, refresh) => {
+        const flightTimer = refresh ? new SearchTimer() : timer
+        let reservationId: string | undefined
+        let settled = false
+        try {
+          if (!refresh) {
+            try {
+              reservationId = await flightTimer.time('reserveMs', () => reserveMeteredBudget({ userId: user.id, costMicros }))
+            } catch (error) {
+              if (error instanceof AppError && error.statusCode === 402) flightTimer.attempt(provider)('skipped_budget')
+              throw error
+            }
+          }
+          const finish = flightTimer.attempt(provider)
+          let result
+          try {
+            result = await untilAborted(flightSignal, () => places.provider === 'firecrawl'
+              ? searchFirecrawlPlaces(input, decryptSecret(places.encryptedApiKey, getConfig().ENCRYPTION_KEY), flightSignal)
+              : searchPlaces(input, places.apiKey, flightSignal))
+            flightSignal.throwIfAborted()
+            finish(result.results.length ? 'success' : 'empty', result.results.length)
+          } catch (error) {
+            if (flightSignal.aborted) {
+              finish('cancelled')
+              throw flightSignal.reason
+            }
+            finish(isTimeoutError(error) ? 'timeout' : 'error')
+            request.log.warn({ provider }, 'Place search provider failed')
+            throw new AppError(502, 'places_unavailable', 'Place search is temporarily unavailable. Try again.', 'server_error')
+          }
+          if (result.results.length && reservationId) {
+            const held = reservationId
+            await flightTimer.time('settleMs', () => settleMeteredBudget({
+              reservationId: held, costMicros, type: 'web_search',
+              metadata: { provider, category: 'places', resultCount: result.results.length },
+            }))
+            settled = true
+          }
+          return { data: result, cacheable: Boolean(result.results.length) }
+        } finally {
+          if (reservationId && !settled) await releaseSearchBudget(request, flightTimer, provider, reservationId)
         }
-        throw error
+      })
+      Object.assign(outcome, { outcome: data.results.length ? 'success' : 'empty', provider, resultCount: data.results.length })
+      if (cached) timer.cacheHit(performance.now() - cacheStarted)
+      return cached ? { ...data, cached: true } : data
+    } catch (error) {
+      if (signal.aborted) {
+        outcome.outcome = 'cancelled'
+        throw new AppError(408, 'search_cancelled', 'Search was cancelled')
       }
-      let result
-      const finish = timer.attempt(provider)
-      try {
-        result = places.provider === 'firecrawl'
-          ? await searchFirecrawlPlaces(input, decryptSecret(places.encryptedApiKey, getConfig().ENCRYPTION_KEY), controller.signal)
-          : await searchPlaces(input, places.apiKey, controller.signal)
-        controller.signal.throwIfAborted()
-        finish(result.results.length ? 'success' : 'empty', result.results.length)
-      } catch (error) {
-        if (controller.signal.aborted) {
-          finish('cancelled')
-          outcome.outcome = 'cancelled'
-          throw new AppError(408, 'search_cancelled', 'Search was cancelled')
-        }
-        finish(isTimeoutError(error) ? 'timeout' : 'error')
-        request.log.warn({ provider }, 'Place search provider failed')
-        throw new AppError(502, 'places_unavailable', 'Place search is temporarily unavailable. Try again.', 'server_error')
-      }
-      Object.assign(outcome, { outcome: result.results.length ? 'success' : 'empty', provider, resultCount: result.results.length })
-      if (result.results.length) {
-        await timer.time('settleMs', () => settleMeteredBudget({
-          reservationId: reservationId!, costMicros, type: 'web_search',
-          metadata: { provider, category: 'places', resultCount: result.results.length },
-        }))
-        settled = true
-      }
-      return result
+      if (error instanceof AppError && error.statusCode === 402) outcome.outcome = 'budget'
+      throw error
     } finally {
-      reply.raw.off('close', onClose)
-      if (reservationId && !settled) {
-        const held = reservationId
-        await timer.time('releaseMs', () => releaseMeteredBudget(held)).catch(() => {
-          request.log.warn({ provider, reservationId }, 'Search reservation cleanup failed')
-        })
-      }
+      dispose()
       const durationMs = timer.elapsed()
       reply.header('server-timing', timer.serverTiming(durationMs))
       recordSearchRequest(request.log, {
@@ -328,23 +553,18 @@ export function registerSearchRoutes(app: FastifyInstance) {
     if (filters.includeDomains.length > 20 || filters.excludeDomains.length > 20) {
       throw new AppError(400, 'too_many_search_domains', 'Use up to 20 included and 20 excluded sites.')
     }
-    const outcome: { outcome: SearchRequestOutcome; provider?: string; resultCount?: number } = { outcome: 'error' }
-    const controller = new AbortController()
-    const onClose = () => {
-      if (!reply.raw.writableFinished) controller.abort()
-    }
+    const outcome: RequestOutcome = { outcome: 'error' }
+    const { signal, dispose } = disconnectSignal(reply)
     try {
-      const settings = await timer.time('settingsMs', () => readSearchSettings())
-      const available = availableWebSearchProviders(settings)
-      const newsPriceMicros = input.category === 'news' ? firecrawlNewsPrice(settings) : undefined
-      // A client can hold a provider list from before an admin disabled one; then use today's default order.
-      const requested = input.providers?.filter((provider) => available.includes(provider))
-      const selected = requested?.length ? requested : input.category === 'news' ? defaultNewsOrder(available) : available
+      const [settings, preferences] = await timer.time('settingsMs', () => Promise.all([
+        readSearchSettings(), input.providers ? null : readSearchPreferenceValues(user.id).then(savedSearchPreferences),
+      ]))
+      const selected = selectProviders(input, availableWebSearchProviders(settings), preferences)
       if (!selected.length) {
         outcome.outcome = 'unavailable'
         throw new AppError(503, 'search_provider_unavailable', 'No selected search provider is available', 'server_error')
       }
-      const providers = selected.filter((provider) => {
+      const providers = selected.filter(provider => {
         const capabilities = providerCapabilities[provider]
         return capabilities.categories.includes(input.category) && input.page <= capabilities.maxPage
       })
@@ -357,111 +577,37 @@ export function registerSearchRoutes(app: FastifyInstance) {
         return { provider: providers[0], results: [] }
       }
 
-      const clients = createWebProviderClients(settings, getConfig().ENCRYPTION_KEY)
+      const region = input.region ?? (preferences?.defaultRegion || undefined)?.toUpperCase()
+      const safeSearch = input.safeSearch ?? preferences?.safeSearch ?? true
+      const limit = input.limit ?? preferences?.limit ?? KAGI_RESULT_LIMIT
       const providerInput: ProviderSearchInput = {
-        query: filters.query, limit: input.limit, page: input.page, category: input.category, region: input.region, timeRelative: input.date,
-        safeSearch: input.safeSearch ?? true,
+        query: filters.query, limit, page: input.page, category: input.category, region, timeRelative: input.date, safeSearch,
         ...(input.dateRange ? { dateRange: input.dateRange } : {}),
         ...(filters.includeDomains.length ? { includeDomains: filters.includeDomains } : {}),
         ...(filters.excludeDomains.length ? { excludeDomains: filters.excludeDomains } : {}),
       }
-      reply.raw.on('close', onClose)
-      let empty: (SearchResults & { provider: WebToolProvider }) | undefined
-      let budgetError: AppError | undefined
-      const failed: WebToolProvider[] = []
-      for (const [index, provider] of providers.entries()) {
-        controller.signal.throwIfAborted()
-        const last = index === providers.length - 1
-        if (!last && providerHealth.unhealthy(provider)) {
-          timer.attempt(provider)('skipped_unhealthy')
-          failed.push(provider)
-          continue
-        }
-        const publisherPrice = provider === 'firecrawl' ? newsPriceMicros : undefined
-        const costMicros = publisherPrice ?? billedPrice(provider, 'search', settings)
-        let reservationId: string | undefined
-        if (costMicros > 0) {
-          try {
-            reservationId = await timer.time('reserveMs', () => reserveMeteredBudget({ userId: user.id, costMicros }))
-          } catch (error) {
-            if (!(error instanceof AppError) || error.statusCode !== 402) throw error
-            timer.attempt(provider)('skipped_budget')
-            budgetError ??= error
-            continue
-          }
-        }
-
-        let settled = false
-        try {
-          let result: SearchResults
-          const timeoutMs = providerDeadlineMs(provider, last, Boolean(publisherPrice))
-          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)])
-          const finish = timer.attempt(provider)
-          const startedAt = performance.now()
-          try {
-            signal.throwIfAborted()
-            const limit = provider === 'kagi' && input.expandedImages ? KAGI_IMAGE_RESULT_LIMIT : providerInput.limit
-            const requestInput: ProviderSearchInput = { ...providerInput, limit, timeoutMs, ...(publisherPrice ? { includePublisherMetadata: true } : {}) }
-            result = filterSearchHosts(await clients[provider]!.searchResults(requestInput, signal), filters)
-            signal.throwIfAborted()
-            finish(hasResults(result) ? 'success' : 'empty', result.results.length)
-            providerHealth.succeeded(provider)
-          } catch (error) {
-            if (controller.signal.aborted) {
-              finish('cancelled')
-              throw controller.signal.reason
-            }
-            // Firecrawl ends its own search just before our deadline, so its error that late is a timeout too.
-            const timedOut = isTimeoutError(error, signal) || (provider === 'firecrawl' && performance.now() - startedAt >= timeoutMs - 1_000)
-            finish(timedOut ? 'timeout' : 'error')
-            providerHealth.failed(provider)
-            failed.push(provider)
-            request.log.warn({ provider, timedOut }, 'Search provider failed')
-            continue
-          }
-          if (!hasResults(result)) {
-            empty ??= { provider, ...result }
-            continue
-          }
-          if (reservationId) {
-            const held = reservationId
-            await timer.time('settleMs', () => settleMeteredBudget({
-              reservationId: held, costMicros, type: 'web_search',
-              metadata: { provider, category: input.category, resultCount: result.results.length },
-            }))
-            settled = true
-          }
-          Object.assign(outcome, { outcome: 'success', provider, resultCount: result.results.length })
-          return { provider, ...result }
-        } finally {
-          if (reservationId && !settled) {
-            const held = reservationId
-            await timer.time('releaseMs', () => releaseMeteredBudget(held)).catch(() => {
-              request.log.warn({ provider, reservationId }, 'Search reservation cleanup failed')
-            })
-          }
-        }
-      }
-      if (empty) {
-        Object.assign(outcome, { outcome: 'empty', provider: empty.provider, resultCount: 0 })
-        // An empty answer may only mean the providers that could have answered did not.
-        if (!failed.length && !budgetError) return empty
-        const degraded: SearchDegraded = { ...(failed.length ? { failed } : {}), ...(budgetError ? { budget: true as const } : {}) }
-        return { ...empty, degraded }
-      }
-      if (budgetError) {
-        outcome.outcome = 'budget'
-        throw budgetError
-      }
-      throw new AppError(502, 'search_failed', 'Search is temporarily unavailable. Try again.', 'server_error')
+      const key = searchCacheKey({
+        ...input, kind: 'query', query: filters.query, region, safeSearch, limit, providers,
+        expandedImages: input.expandedImages && providers.includes('kagi'),
+        includeDomains: filters.includeDomains, excludeDomains: filters.excludeDomains,
+      })
+      const cacheStarted = performance.now()
+      const { data, cached } = await serpCache.get(key, searchCachePolicies[input.category], user.id, signal, (flightSignal, refresh) => executeSerp({
+        request, timer: refresh ? new SearchTimer() : timer, settings, input, providers, providerInput,
+        filters, providerHealth, userId: user.id, signal: flightSignal, refresh,
+      }))
+      Object.assign(outcome, { outcome: hasResults(data) ? 'success' : 'empty', provider: data.provider, resultCount: data.results.length })
+      if (cached) timer.cacheHit(performance.now() - cacheStarted)
+      return cached ? { ...data, cached: true } : data
     } catch (error) {
-      if (controller.signal.aborted) {
+      if (signal.aborted) {
         outcome.outcome = 'cancelled'
         throw new AppError(408, 'search_cancelled', 'Search was cancelled')
       }
+      if (error instanceof AppError && error.statusCode === 402) outcome.outcome = 'budget'
       throw error
     } finally {
-      reply.raw.off('close', onClose)
+      dispose()
       const durationMs = timer.elapsed()
       reply.header('server-timing', timer.serverTiming(durationMs))
       recordSearchRequest(request.log, {

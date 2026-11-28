@@ -43,6 +43,8 @@ const configSchema = z.object({
   SEARCH_FIRECRAWL_PLACES_PRICE_MICROS: optionalEnvironmentValue(z.coerce.number().int().positive()),
   SEARCH_FIRECRAWL_NEWS_PRICE_MICROS: optionalEnvironmentValue(z.coerce.number().int().positive()),
   SEARCH_OPENVERSE_ENABLED: booleanString,
+  SEARCH_OPENVERSE_CLIENT_ID: optionalEnvironmentValue(z.string().trim().min(1)),
+  SEARCH_OPENVERSE_CLIENT_SECRET: optionalEnvironmentValue(z.string().trim().min(1)),
   // Setting a contact opts this deployment into MET Norway's weather service.
   SEARCH_WEATHER_MET_CONTACT: optionalEnvironmentValue(z.string().trim().max(250).pipe(z.union([
     z.email(), z.url({ protocol: /^https$/ }).refine(value => /^[!-~]+$/.test(value)),

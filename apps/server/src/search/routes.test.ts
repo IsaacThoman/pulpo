@@ -1,12 +1,17 @@
 import rateLimit from '@fastify/rate-limit'
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SEARCH_ACCOUNT_PREFERENCES_KEY } from '@pulpo/contracts/search'
+import { userPreferences } from '../database/schema.js'
 import { AppError, unauthorized } from '../lib/errors.js'
 import { registerSearchRoutes } from './routes.js'
 import { invalidateSearchSettings } from './settings.js'
 
 const mocks = vi.hoisted(() => ({
   authenticated: true,
+  userId: 'search-user',
+  preferences: undefined as Record<string, unknown> | undefined,
+  redis: { status: 'end', get: vi.fn(), set: vi.fn(), del: vi.fn(), eval: vi.fn() },
   enabled: true,
   placeKey: undefined as string | undefined,
   firecrawlPlacePrice: undefined as number | undefined,
@@ -27,6 +32,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../config.js', () => ({
   getConfig: () => ({
+    PUBLIC_URL: 'https://app.example.com',
     SEARCH_PUBLIC_URL: mocks.enabled ? 'https://search.example.com' : undefined,
     SEARCH_BRAVE_PLACES_API_KEY: mocks.placeKey,
     SEARCH_FIRECRAWL_PLACES_PRICE_MICROS: mocks.firecrawlPlacePrice,
@@ -39,7 +45,7 @@ vi.mock('../lib/crypto.js', () => ({ decryptSecret: (value: string) => value }))
 vi.mock('../auth/service.js', () => ({
   requireUser: () => {
     if (!mocks.authenticated) throw unauthorized()
-    return { id: 'search-user' }
+    return { id: mocks.userId }
   },
 }))
 vi.mock('../accounting/service.js', () => ({
@@ -47,9 +53,11 @@ vi.mock('../accounting/service.js', () => ({
   settleMeteredBudget: mocks.settle,
   releaseMeteredBudget: mocks.release,
 }))
+vi.mock('../redis.js', () => ({ redis: mocks.redis }))
 vi.mock('../database/client.js', () => ({
   db: {
-    select: () => ({ from: () => ({ where: () => ({ limit: async () => {
+    select: () => ({ from: (table: unknown) => ({ where: () => ({ limit: async () => {
+      if (table === userPreferences) return [{ values: mocks.preferences }]
       mocks.settingsReads += 1
       return [{ value: mocks.settings }]
     } }) }) }),
@@ -71,6 +79,13 @@ const reusableImages = (payload: Record<string, unknown>) => app.inject({ method
 
 beforeEach(async () => {
   mocks.authenticated = true
+  mocks.userId = 'search-user'
+  mocks.preferences = undefined
+  mocks.redis.status = 'end'
+  mocks.redis.get.mockReset().mockResolvedValue(null)
+  mocks.redis.set.mockReset().mockResolvedValue('OK')
+  mocks.redis.del.mockReset().mockResolvedValue(1)
+  mocks.redis.eval.mockReset().mockResolvedValue(null)
   mocks.enabled = true
   mocks.placeKey = undefined
   mocks.firecrawlPlacePrice = undefined
@@ -106,7 +121,7 @@ beforeEach(async () => {
     errorResponseBuilder: (_request, context) => new AppError(context.statusCode, 'rate_limit_exceeded', 'Rate limit exceeded'),
   })
   app.addHook('onRequest', async request => {
-    request.user = mocks.authenticated ? { id: 'search-user' } as FastifyRequest['user'] : null
+    request.user = mocks.authenticated ? { id: mocks.userId, name: 'Test Searcher', email: 'test@example.com' } as FastifyRequest['user'] : null
   })
   registerSearchRoutes(app)
 })
@@ -171,6 +186,15 @@ describe('Pulpo Search API', () => {
     expect(response.json()).toMatchObject({ provider: 'openverse', results: [] })
     expect(mocks.fetch).toHaveBeenCalledOnce()
     expect(mocks.reserve).not.toHaveBeenCalled()
+  })
+
+  it('keeps the Openverse request limit independent for signed-in accounts', async () => {
+    mocks.openverse = true
+    mocks.fetch.mockImplementation(async () => Response.json({ page: 1, page_count: 0, results: [] }))
+    for (let i = 0; i < 16; i += 1) expect((await reusableImages({ query: 'study ' + i })).statusCode).toBe(200)
+    expect((await reusableImages({ query: 'one more study' })).statusCode).toBe(429)
+    mocks.userId = 'another-searcher'
+    expect((await reusableImages({ query: 'someone else’s study' })).statusCode).toBe(200)
   })
 
   it('honors an upstream Openverse cooldown for subsequent searches', async () => {
@@ -336,6 +360,24 @@ describe('Pulpo Search API', () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(1)
     expect(mocks.release).toHaveBeenCalledExactlyOnceWith('kagi-hold')
     expect(mocks.settle).not.toHaveBeenCalled()
+  })
+
+  it('serves a canonical Places hit without another reservation', async () => {
+    const entries = new Map<string, string>()
+    mocks.redis.status = 'ready'
+    mocks.redis.get.mockImplementation(async (key: string) => entries.get(key) ?? null)
+    mocks.redis.set.mockImplementation(async (key: string, value: string) => { entries.set(key, value) })
+    mocks.placeKey = 'brave-test-secret'
+    mocks.fetch.mockResolvedValueOnce(Response.json({ type: 'locations', results: [
+      { type: 'location_result', title: 'Coffee Shop', postal_address: { displayAddress: '12 Main St, Boston' } },
+    ] }))
+    expect((await places({ query: 'Coffee Shop', location: 'Boston' })).statusCode).toBe(200)
+    const hit = await places({ query: 'coffee   shop', location: 'boston', openNow: false })
+    expect(hit.json()).toMatchObject({ provider: 'brave', cached: true, results: [{ name: 'Coffee Shop' }] })
+    expect(hit.headers['server-timing']).toContain('cache;dur=')
+    expect(mocks.reserve).toHaveBeenCalledOnce()
+    expect(mocks.settle).toHaveBeenCalledOnce()
+    expect(mocks.fetch).toHaveBeenCalledOnce()
   })
 
   it('releases empty and failed Places attempts and does not fetch when credits fall short', async () => {
@@ -753,6 +795,65 @@ describe('Search provider chain', () => {
   const firecrawlResults = () => Response.json({ success: true, data: { web: [{ url: 'https://example.com', title: 'Example', description: 'Hi' }] } })
   const firecrawlEmpty = () => Response.json({ success: true, data: { web: [] } })
   const firecrawlBody = (call: number) => JSON.parse(mocks.fetch.mock.calls[call]![1].body)
+
+  it('resolves account category, region, SafeSearch and limit defaults without a browser provider list', async () => {
+    mocks.preferences = { [SEARCH_ACCOUNT_PREFERENCES_KEY]: {
+      defaultProvider: 'kagi', categoryProviders: { news: { defaultProvider: 'firecrawl', fallbackProvider: 'none' } },
+      defaultRegion: 'ca', safeSearch: false, limit: 10,
+    } }
+    mocks.fetch.mockResolvedValueOnce(Response.json({ success: true, data: { news: [] } }))
+    expect((await query({ query: 'news', category: 'news' })).json().provider).toBe('firecrawl')
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+    expect(firecrawlBody(0)).toMatchObject({ country: 'CA', safe: false, limit: 10, sources: ['news'] })
+  })
+
+  it('shares canonical Redis results across users without a second provider call or charge', async () => {
+    const entries = new Map<string, string>()
+    mocks.redis.status = 'ready'
+    mocks.redis.get.mockImplementation(async (key: string) => entries.get(key) ?? null)
+    mocks.redis.set.mockImplementation(async (key: string, value: string) => { entries.set(key, value) })
+    mocks.fetch.mockResolvedValueOnce(kagiResults())
+    expect((await query({ query: '  TIDE   pools', providers: ['kagi'] })).statusCode).toBe(200)
+    mocks.userId = 'another-searcher'
+    const hit = await query({ query: 'tide pools', providers: ['kagi'] })
+    expect(hit.json()).toMatchObject({ provider: 'kagi', cached: true })
+    expect(hit.headers['server-timing']).toMatch(/cache;dur=\d+/)
+    expect(hit.headers['server-timing']).not.toMatch(/reserve|settle/)
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+    expect(mocks.reserve).toHaveBeenCalledOnce()
+    expect(mocks.settle).toHaveBeenCalledOnce()
+  })
+
+  it('hedges after the primary budget and immediately cancels and releases the loser', async () => {
+    let primarySignal: AbortSignal | undefined
+    mocks.fetch.mockImplementationOnce((_url, init: RequestInit) => {
+      primarySignal = init.signal ?? undefined
+      return new Promise(() => {})
+    }).mockResolvedValueOnce(firecrawlResults())
+    const response = await query({ query: 'hedged', providers: ['kagi', 'firecrawl'] })
+    expect(response.json()).toMatchObject({ provider: 'firecrawl' })
+    expect(response.headers['server-timing']).toContain('hedged')
+    expect(response.headers['server-timing']).toContain('desc="cancelled"')
+    expect(primarySignal?.aborted).toBe(true)
+    expect(mocks.release).toHaveBeenCalledExactlyOnceWith('kagi-hold')
+    expect(mocks.settle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reservationId: 'firecrawl-hold' }))
+  })
+
+  it('retries a speculative budget refusal after the empty primary has released its hold', async () => {
+    mocks.reserve.mockReset().mockResolvedValueOnce('primary-hold')
+      .mockRejectedValueOnce(new AppError(402, 'insufficient_balance', 'Insufficient balance'))
+      .mockResolvedValueOnce('fallback-hold')
+    let finishPrimary!: (response: Response) => void
+    const primary = new Promise<Response>(resolve => { finishPrimary = resolve })
+    mocks.fetch.mockReturnValueOnce(primary).mockResolvedValueOnce(firecrawlResults())
+    const response = query({ query: 'funded fallback', providers: ['kagi', 'firecrawl'] }).then(result => result)
+    await vi.waitFor(() => expect(mocks.reserve).toHaveBeenCalledTimes(2), { timeout: 2_000 })
+    finishPrimary(Response.json({ data: { search: [] } }))
+    expect((await response).json().provider).toBe('firecrawl')
+    expect(mocks.reserve).toHaveBeenCalledTimes(3)
+    expect(mocks.release).toHaveBeenCalledExactlyOnceWith('primary-hold')
+    expect(mocks.settle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reservationId: 'fallback-hold' }))
+  })
 
   it('gives a provider with a fallback a shorter deadline than the last one, and tells Firecrawl when to stop', async () => {
     const timeout = vi.spyOn(AbortSignal, 'timeout')

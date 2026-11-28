@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from './App'
 import { pulpoOrigin } from './auth'
-import { api, SearchApiError, type SearchConfig, type SearchUser } from './api'
+import { api, readSearchBootstrap, saveSearchBootstrap, SearchApiError, type SearchConfig, type SearchUser } from './api'
 
 const user: SearchUser = { id: 'test-user', name: 'Casey', email: 'casey@example.com' }
 const quickAnswerChatId = '00000000-0000-4000-8000-000000000042'
@@ -17,6 +17,7 @@ const config: SearchConfig = {
 }
 
 describe('Pulpo Search', () => {
+  const bootstrap = vi.spyOn(api, 'bootstrap')
   const session = vi.spyOn(api, 'session')
   const getConfig = vi.spyOn(api, 'config')
   const search = vi.spyOn(api, 'search')
@@ -37,6 +38,12 @@ describe('Pulpo Search', () => {
 
   beforeEach(() => {
     session.mockResolvedValue({ user })
+    bootstrap.mockImplementation(async () => {
+      const sessionResult = await session()
+      if (!sessionResult.user) return { ...sessionResult, user: null }
+      const [searchConfig, prefs, palette] = await Promise.all([getConfig(), readPreferences(sessionResult.user.id), appearance()])
+      return { ...sessionResult, user: sessionResult.user, config: searchConfig, preferences: prefs.preferences, appearance: palette }
+    })
     getConfig.mockResolvedValue(config)
     search.mockImplementation(async ({ query }) => ({
       provider: 'kagi',
@@ -111,18 +118,48 @@ describe('Pulpo Search', () => {
     expect(search).toHaveBeenCalledTimes(2)
   })
 
-  it('carries a signed-out query without running it and restores it after the handoff', async () => {
+  it('carries a signed-out query through the sign-in handoff', async () => {
     session.mockResolvedValue({ user: null })
     window.history.replaceState(null, '', '/search?q=tide+pools')
     const { unmount } = render(<App callback={null} />)
     await screen.findByRole('heading', { name: 'Sign in to search' })
-    expect(search).not.toHaveBeenCalled()
+    expect(search).toHaveBeenCalledExactlyOnceWith({ query: 'tide pools', category: 'web' }, expect.any(AbortSignal))
     unmount()
 
+    session.mockResolvedValue({ user })
     exchange.mockResolvedValue({ user })
     render(<App callback={{ code: 'code', codeVerifier: 'verifier' }} />)
     await screen.findByRole('link', { name: 'tide pools field guide' })
     expect(exchange).toHaveBeenCalledWith('code', 'verifier')
+  })
+
+  it('starts a cold query alongside bootstrap and keeps the first response when settings arrive', async () => {
+    let resolve!: (value: Awaited<ReturnType<typeof api.bootstrap>>) => void
+    bootstrap.mockReturnValue(new Promise(done => { resolve = done }))
+    window.history.replaceState(null, '', '/search?q=tide+pools')
+    render(<App callback={null} />)
+    expect(bootstrap).toHaveBeenCalledOnce()
+    expect(search).toHaveBeenCalledExactlyOnceWith({ query: 'tide pools', category: 'web' }, expect.any(AbortSignal))
+    await act(async () => resolve({
+      user, config, pulpoUrl: 'https://pulpo.example.com', appearance: { theme: 'system', colorTheme: 'pulpo' },
+      preferences: { ...defaultSearchAccountPreferences, defaultRegion: 'ca' },
+    }))
+    await screen.findByRole('link', { name: 'tide pools field guide' })
+    expect(search).toHaveBeenCalledOnce()
+    expect(getConfig).not.toHaveBeenCalled()
+    expect(readPreferences).not.toHaveBeenCalled()
+    expect(readSearchBootstrap()?.user).toEqual(user)
+  })
+
+  it('clears a stored bootstrap when the active search session expires', async () => {
+    saveSearchBootstrap({ user, config, preferences: defaultSearchAccountPreferences })
+    bootstrap.mockReturnValue(new Promise(() => {}))
+    search.mockRejectedValueOnce(new SearchApiError('Sign in to Search.', 401))
+    window.history.replaceState(null, '', '/search?q=tides')
+    render(<App callback={null} />)
+    await screen.findByRole('heading', { name: 'Sign in to search' })
+    expect(readSearchBootstrap()).toBeUndefined()
+    expect(bootstrap.mock.calls[0]?.[0]?.aborted).toBe(true)
   })
 
   it('uses account filter defaults for the first search and supports query overrides', async () => {
@@ -147,9 +184,8 @@ describe('Pulpo Search', () => {
   })
 
   it('starts the first search from the account\'s confirmed preferences while the sync is slow', async () => {
-    window.localStorage.setItem('pulpo-search-account-settings-v1:' + user.id, JSON.stringify({
-      confirmed: { ...defaultSearchAccountPreferences, defaultRegion: 'ca' }, pending: {},
-    }))
+    saveSearchBootstrap({ user, config,
+      preferences: { ...defaultSearchAccountPreferences, defaultRegion: 'ca' } })
     let resolve!: (value: Awaited<ReturnType<typeof api.preferences>>) => void
     readPreferences.mockReturnValue(new Promise(done => { resolve = done }))
     window.history.replaceState(null, '', '/search?q=tides')
@@ -162,9 +198,8 @@ describe('Pulpo Search', () => {
   })
 
   it('runs the first search again when the synced preferences change it', async () => {
-    window.localStorage.setItem('pulpo-search-account-settings-v1:' + user.id, JSON.stringify({
-      confirmed: { ...defaultSearchAccountPreferences, defaultRegion: 'ca' }, pending: {},
-    }))
+    saveSearchBootstrap({ user, config,
+      preferences: { ...defaultSearchAccountPreferences, defaultRegion: 'ca' } })
     let resolve!: (value: Awaited<ReturnType<typeof api.preferences>>) => void
     readPreferences.mockReturnValue(new Promise(done => { resolve = done }))
     window.history.replaceState(null, '', '/search?q=tides')
@@ -518,7 +553,7 @@ describe('Pulpo Search', () => {
     render(<App callback={null} />)
     await screen.findByRole('link', { name: 'Starship field guide' })
     expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      category: 'news', providers: ['firecrawl', 'kagi'],
+      category: 'news', query: 'Starship',
     }), expect.any(AbortSignal))
   })
 
@@ -530,7 +565,7 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=Artemis+latest+news&type=news')
     render(<App callback={null} />)
     await screen.findByRole('link', { name: 'Artemis latest news field guide' })
-    expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ date: 'week', providers: ['firecrawl'] }), expect.any(AbortSignal))
+    expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ category: 'news', date: 'week' }), expect.any(AbortSignal))
     expect(screen.getByLabelText('Filters, Past week')).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
     await waitFor(() => expect(search).toHaveBeenCalledTimes(2))
@@ -721,7 +756,7 @@ describe('Pulpo Search', () => {
       expect(search).not.toHaveBeenCalled()
       // Alerts don't wait for the forecast, since their endpoint finds the place itself.
       expect(weatherAlerts).toHaveBeenCalledWith('Seattle', expect.any(AbortSignal))
-      await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(350) })
       expect(screen.getByRole('link', { name: 'Seattle weather field guide' })).toBeDefined()
       expect(screen.queryByText('Checking forecast…')).toBeNull()
       expect(search).toHaveBeenCalledTimes(1)

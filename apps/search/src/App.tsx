@@ -3,7 +3,10 @@ import { ArrowUpRight, ChevronDown, CreditCard, ExternalLink, Keyboard, LogOut, 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { pulpoUrl, useAccountSummary } from './account'
 import { AccountAvatar, AccountCredits, LimitAction } from './AccountParts'
-import { api, providerNames, SearchApiError, type Category, type SearchConfig, type SearchRequest, type SearchResponse, type SearchUser } from './api'
+import {
+  api, clearSearchBootstrap, primeSearchAppearance, providerNames, readSearchBootstrap, saveSearchBootstrap, SearchApiError, searchSessionExpiredEvent,
+  type Category, type SearchConfig, type SearchRequest, type SearchResponse, type SearchUser,
+} from './api'
 import { useSearchAppearance } from './appearance'
 import { consumeCallback, pulpoOrigin, setPulpoOrigin, startSignIn } from './auth'
 import { firstResultQuery, resolveBang, unknownBang, type CustomBang } from './bangs'
@@ -41,7 +44,7 @@ const labels = { web: 'Web', images: 'Images', news: 'News', videos: 'Videos', p
 const isBangDiscovery = (query: string) => /^[!\s]+$/u.test(query)
 const answerPath = (location: SearchLocation) => searchPath({ ...location, provider: undefined })
 // Web results start once a weather, currency or places lookup takes longer than this; its answer joins them when it arrives.
-const answerDeadlineMs = 2_000
+const answerDeadlineMs = 350
 
 /** Pulpo's settings link to Search panels with `#settings`, `#bangs`, or `#browser`. */
 function linkedPanel(): SearchLinkedPanel | null {
@@ -98,9 +101,19 @@ export function App({ callback }: { callback: Callback }) {
   const [panel, setPanel] = useState<Panel | null>(linkedPanel)
   const [imageToolbar, setImageToolbar] = useState<HTMLDivElement | null>(null)
   const [mediaToolbar, setMediaToolbar] = useState<HTMLDivElement | null>(null)
-  const [user, setUser] = useState<SearchUser | null | undefined>(undefined)
+  const [cachedBootstrap] = useState(() => {
+    if (callback) return
+    const cached = readSearchBootstrap()
+    setPulpoOrigin(cached?.pulpoUrl)
+    return cached
+  })
+  const [user, setUser] = useState<SearchUser | null | undefined>(cachedBootstrap?.user)
+  const [bootstrapPreferences, setBootstrapPreferences] = useState(() => cachedBootstrap && ({
+    userId: cachedBootstrap.user.id, preferences: cachedBootstrap.preferences,
+  }))
+  const coldLocation = useRef(!callback && !cachedBootstrap ? location : undefined)
   const userId = user?.id
-  const { preferences, initialAccountPreferences, update, syncStatus, retrySync } = useSearchPreferences(userId)
+  const { preferences, initialAccountPreferences, update, syncStatus, retrySync } = useSearchPreferences(userId, bootstrapPreferences)
   const [appliedPreferences, setAppliedPreferences] = useState<{ userId: string | undefined; preferences: Preferences }>()
   const preferencesReady = !userId || Boolean(initialAccountPreferences)
   const searchPreferences = appliedPreferences && appliedPreferences.userId === userId
@@ -108,7 +121,7 @@ export function App({ callback }: { callback: Callback }) {
   const [authError, setAuthError] = useState(callback && 'error' in callback ? callback.error : '')
   const [authBusy, setAuthBusy] = useState(false)
   const [authAttempt, setAuthAttempt] = useState(0)
-  const [config, setConfig] = useState<SearchConfig>()
+  const [config, setConfig] = useState<SearchConfig | undefined>(cachedBootstrap?.config)
   const [configError, setConfigError] = useState('')
   const [configAttempt, setConfigAttempt] = useState(0)
   const [submittedQuestion, setSubmittedQuestion] = useState<string>()
@@ -120,6 +133,15 @@ export function App({ callback }: { callback: Callback }) {
   const activePreferences = useRef(preferenceSnapshot)
   activePreferences.current = preferenceSnapshot
   const callbackRef = useRef(callback && 'code' in callback ? callback : null)
+  const exchange = useRef<ReturnType<typeof api.exchange>>(undefined)
+  const bootstrapController = useRef<AbortController>(undefined)
+  const invalidateSession = useCallback(() => {
+    bootstrapController.current?.abort()
+    clearSearchBootstrap()
+    setUser(null)
+    setConfig(undefined)
+    setBootstrapPreferences(undefined)
+  }, [])
   const accountMenu = useRef<HTMLDetailsElement>(null)
   const luckyRedirect = useRef('')
   // Reloading or going back returns to the results the reader loaded and where they were; a new search starts at the top.
@@ -129,7 +151,6 @@ export function App({ callback }: { callback: Callback }) {
   // next entry by the time popstate runs, so the last position seen by scroll events is the one to keep.
   const lastScroll = useRef(0)
   const leaveResults = useRef<(scrollY: number) => void>(undefined)
-  const pageColor = useSearchAppearance(user?.id, preferences.theme)
   const { account, refreshAccount } = useAccountSummary(user?.id)
   const { recentQueries, rememberQuery, clearRecentQueries } = useRecentQueries(user?.id, preferences.rememberRecentQueries)
 
@@ -161,38 +182,76 @@ export function App({ callback }: { callback: Callback }) {
   }, [])
 
   useEffect(() => {
-    const current = callbackRef.current
-    callbackRef.current = null
+    if (!userId) return
+    window.addEventListener(searchSessionExpiredEvent, invalidateSession)
+    return () => window.removeEventListener(searchSessionExpiredEvent, invalidateSession)
+  }, [invalidateSession, userId])
+
+  useEffect(() => {
     const controller = new AbortController()
-    const session = current ? api.exchange(current.code, current.codeVerifier) : api.session(controller.signal)
-    session.then(result => {
+    bootstrapController.current = controller
+    const code = callbackRef.current
+    if (code) exchange.current ??= api.exchange(code.code, code.codeVerifier)
+    const bootstrap = (async () => {
+      if (exchange.current) {
+        try {
+          setPulpoOrigin((await exchange.current).pulpoUrl)
+        } finally {
+          callbackRef.current = null
+          exchange.current = undefined
+        }
+      }
+      controller.signal.throwIfAborted()
+      return api.bootstrap(controller.signal)
+    })()
+    if (cachedBootstrap) {
+      primeSearchAppearance(bootstrap.then(result => {
+        if (!result.user || result.user.id !== cachedBootstrap.user.id) {
+          throw new SearchApiError('The Search account changed.', 401)
+        }
+        return result.appearance
+      }))
+    }
+    bootstrap.then(result => {
       if (controller.signal.aborted) return
       setPulpoOrigin(result.pulpoUrl)
+      if (!result.user) {
+        invalidateSession()
+        return
+      }
+      if (!cachedBootstrap || cachedBootstrap.user.id !== result.user.id) primeSearchAppearance(Promise.resolve(result.appearance))
+      saveSearchBootstrap(result)
+      setBootstrapPreferences({ userId: result.user.id, preferences: result.preferences })
+      setConfig(result.config)
+      setConfigError('')
       setUser(result.user)
     }).catch(error => {
       if (controller.signal.aborted) return
-      setUser(null)
-      setAuthError(error instanceof Error ? error.message : 'Sign-in failed. Try again.')
-    })
-    return () => controller.abort()
-  }, [authAttempt])
-
-  useEffect(() => {
-    if (!user) return
-    const controller = new AbortController()
-    api.config(controller.signal).then(result => {
-      if (!controller.signal.aborted) setConfig(result)
-    }).catch(error => {
-      if (controller.signal.aborted) return
-      if (error instanceof SearchApiError && error.status === 401) {
-        setUser(null)
-      } else {
-        setConfigError(error instanceof Error ? error.message : 'Search options are unavailable.')
+      if ((error instanceof SearchApiError && error.status === 401) || !cachedBootstrap) {
+        invalidateSession()
+        setAuthError(error instanceof Error ? error.message : 'Sign-in failed. Try again.')
       }
     })
     return () => controller.abort()
-  }, [user, configAttempt])
+  }, [authAttempt, cachedBootstrap, invalidateSession])
 
+  useEffect(() => {
+    if (!configAttempt || !userId) return
+    const controller = new AbortController()
+    api.config(controller.signal).then(result => {
+      if (!controller.signal.aborted) {
+        setConfig(result)
+        setConfigError('')
+      }
+    }).catch(error => {
+      if (controller.signal.aborted) return
+      if (error instanceof SearchApiError && error.status === 401) invalidateSession()
+      else setConfigError(error instanceof Error ? error.message : 'Search options are unavailable.')
+    })
+    return () => controller.abort()
+  }, [configAttempt, invalidateSession, userId])
+
+  const pageColor = useSearchAppearance(userId, preferences.theme)
   const activeBangs = user !== undefined && preferencesReady ? preferences.bangs : []
   const bang = location.query ? resolveBang(location.query, activeBangs) : null
   const unrecognizedBang = !bang && !location.web && user !== undefined && preferencesReady ? unknownBang(location.query) : undefined
@@ -293,7 +352,23 @@ export function App({ callback }: { callback: Callback }) {
     limit: searchPreferences.limit,
     ...(view.category === 'images' && compatible.some(provider => provider.expandedImages) ? { expandedImages: true as const } : {}),
   } : null
-  const { state, refresh } = useSearch(userId, searchRequest, restoreScroll.current)
+  // Only the original address-bar query can run before we know the active account. Wait for
+  // bootstrap on named bangs, instant-answer candidates, and filters that need the browser's config.
+  const possibleRemoteAnswer = allowAnswers && (parseCurrencyQuery(view.query) || weatherLocation(view.query) || placeIntent(view.query))
+  const coldSearch: SearchRequest | undefined = coldLocation.current === location && user !== null
+    && view.query && !luckyQuery && !bang && !unknownBang(location.query) && !reuse
+    && !view.provider && !view.regionOverride && !view.invalidDateRange && !localAnswer && !possibleRemoteAnswer
+    ? {
+        query: view.query, category: view.category,
+        ...(effectiveDate ? { date: effectiveDate } : {}),
+        ...(view.dateRange ? { dateRange: view.dateRange } : {}),
+        ...(view.region ? { region: view.region } : {}),
+        ...(view.safeSearch !== undefined ? { safeSearch: view.safeSearch } : {}),
+        ...(view.scope ? { scope: view.scope } : {}),
+        ...(view.category === 'images' ? { expandedImages: true } : {}),
+      }
+    : undefined
+  const { state, refresh } = useSearch(userId, searchRequest, restoreScroll.current, coldSearch)
   const searchKey = user && searchRequest ? JSON.stringify([user.id, searchRequest]) : ''
   const imageRefinements = useImageRefinements(view.category === 'images' && user ? JSON.stringify([user.id, searchPath(view)]) : undefined)
   // Engines that can continue these results, most preferred first.
@@ -438,10 +513,9 @@ export function App({ callback }: { callback: Callback }) {
 
   useEffect(() => {
     if (user && (placesError?.status === 401 || (state.status === 'error' && state.error.status === 401) || more.error?.status === 401)) {
-      setUser(null)
-      setConfig(undefined)
+      invalidateSession()
     }
-  }, [more.error, placesError, state, user])
+  }, [invalidateSession, more.error, placesError, state, user])
 
   useEffect(() => {
     function closeAccountMenu(event: PointerEvent) {
@@ -590,8 +664,7 @@ export function App({ callback }: { callback: Callback }) {
     setAuthError('')
     try {
       await api.logout()
-      setUser(null)
-      setConfig(undefined)
+      invalidateSession()
       setConfigError('')
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : 'Could not sign out. Try again.')

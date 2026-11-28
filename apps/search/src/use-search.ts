@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, SearchApiError, type SearchRequest, type SearchResponse } from './api'
 
 interface CacheEntry {
@@ -63,23 +63,38 @@ function forget(key: string) {
  * Runs a search for one account. Results stay in memory for a few minutes; `restore` (reloading or going back)
  * also accepts this tab's saved copy for longer, since the reader is returning to results they already paid for.
  */
-export function useSearch(userId: string | undefined, search: SearchRequest | null, restore = false) {
+export function useSearch(
+  userId: string | undefined, search: SearchRequest | null, restore = false, preload?: SearchRequest,
+) {
   const cache = useRef(new Map<string, CacheEntry>())
   const restoring = useRef(restore)
   restoring.current = restore
   const [retry, setRetry] = useState(0)
   const [response, setResponse] = useState<{ key: string; value: SearchState }>()
-  const serialized = search ? JSON.stringify(search) : ''
-  const key = userId && serialized ? JSON.stringify([userId, serialized]) : ''
+  const normalized = search && userId ? JSON.stringify([userId, JSON.stringify(search)]) : ''
+  const serialized = preload ? JSON.stringify(preload) : search ? JSON.stringify(search) : ''
+  const key = preload ? `preload:${serialized}` : normalized
+
+  const latest = useRef({ userId, normalized })
+  latest.current = { userId, normalized }
+  const preloaded = useRef<{ key: string; entry: CacheEntry }>(undefined)
+  const storePreload = useCallback(() => {
+    const { userId, normalized } = latest.current
+    if (!userId || !normalized || !preloaded.current) return
+    const entry = preloaded.current.entry
+    cache.current.set(normalized, entry)
+    store({ ...entry, key: normalized, user: userId })
+    preloaded.current = undefined
+  }, [])
+  useEffect(() => {
+    if (preloaded.current?.key === key) storePreload()
+  }, [key, normalized, storePreload])
 
   useEffect(() => {
-    cache.current.clear()
-  }, [userId])
-
-  useEffect(() => {
-    if (!key || !userId) return
+    if (!key) return
+    const accountKey = latest.current.normalized || key
     const returning = restoring.current
-    const existing = cache.current.get(key) ?? (returning ? readStored().find(entry => entry.key === key) : undefined)
+    const existing = cache.current.get(accountKey) ?? (returning ? readStored().find(entry => entry.key === accountKey) : undefined)
     if (existing && Date.now() - existing.savedAt < (returning ? storedFor : cachedFor)) {
       setResponse({ key, value: { status: 'success', data: existing.data, elapsedMs: existing.elapsedMs } })
       return
@@ -97,15 +112,20 @@ export function useSearch(userId: string | undefined, search: SearchRequest | nu
     request.then(data => {
       if (controller.signal.aborted) return
       const entry = { data, savedAt: Date.now(), elapsedMs: performance.now() - started }
-      cache.current.delete(key)
+      cache.current.delete(accountKey)
       // A search an engine couldn't fully answer isn't kept, so returning to it asks again.
       if (!data.degraded) {
         if (cache.current.size >= 20) {
           const oldest = cache.current.keys().next().value
           if (oldest) cache.current.delete(oldest)
         }
-        cache.current.set(key, entry)
-        store({ ...entry, key, user: userId })
+        if (key.startsWith('preload:')) {
+          preloaded.current = { key, entry }
+          storePreload()
+        } else if (latest.current.userId) {
+          cache.current.set(key, entry)
+          store({ ...entry, key, user: latest.current.userId })
+        }
       }
       setResponse({ key, value: { status: 'success', data, elapsedMs: entry.elapsedMs } })
     }).catch(error => {
@@ -114,7 +134,7 @@ export function useSearch(userId: string | undefined, search: SearchRequest | nu
         : new SearchApiError('Pulpo Search returned an unexpected response.', 0) } })
     })
     return () => controller.abort()
-  }, [key, retry, serialized, userId])
+  }, [key, retry, serialized, storePreload])
 
   const state: SearchState = key
     ? response?.key === key ? response.value : { status: 'loading' }
@@ -124,7 +144,9 @@ export function useSearch(userId: string | undefined, search: SearchRequest | nu
     state,
     refresh: () => {
       cache.current.delete(key)
-      forget(key)
+      if (normalized) cache.current.delete(normalized)
+      preloaded.current = undefined
+      forget(normalized || key)
       setResponse(undefined)
       setRetry(value => value + 1)
     },

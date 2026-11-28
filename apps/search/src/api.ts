@@ -94,6 +94,7 @@ export interface SearchResponse {
   knowledge?: Knowledge
   podcastShows?: SearchResult[]
   hasMore?: boolean
+  cached?: true
   /** Set when an engine failed or was refused for budget and the engine that answered found nothing. */
   degraded?: { failed?: Provider[]; budget?: true }
 }
@@ -159,6 +160,57 @@ export interface SearchAppearance {
   instanceTheme?: CustomTheme
 }
 
+export interface SignedInSearchBootstrap {
+  user: SearchUser
+  pulpoUrl?: string
+  config: SearchConfig
+  preferences: SearchAccountPreferences | null
+  appearance: SearchAppearance
+}
+
+export type SearchBootstrap = SignedInSearchBootstrap | { user: null; pulpoUrl?: string }
+
+export const searchSessionExpiredEvent = 'pulpo-search-session-expired'
+const bootstrapStorageKey = 'pulpo-search-bootstrap-v1'
+const bootstrapMaxAge = 30 * 60_000
+let bootstrapAppearance: Promise<SearchAppearance> | undefined
+
+/** The appearance hook takes the bootstrap projection on mount and uses its own endpoint on focus. */
+export function primeSearchAppearance(appearance?: Promise<SearchAppearance>) {
+  bootstrapAppearance = appearance
+  void appearance?.catch(() => {})
+}
+
+export function readSearchBootstrap(): Omit<SignedInSearchBootstrap, 'appearance'> | undefined {
+  try {
+    const entry = JSON.parse(window.sessionStorage.getItem(bootstrapStorageKey) ?? 'null')
+    if (!entry || entry.origin !== window.location.origin || !Number.isFinite(entry.savedAt)
+      || Date.now() - entry.savedAt >= bootstrapMaxAge || !entry.data?.user?.id
+      || !Array.isArray(entry.data.config?.providers)) return
+    return entry.data
+  } catch {
+    // Storage can be disabled or cleared at any time.
+  }
+}
+
+export function saveSearchBootstrap(data: Omit<SignedInSearchBootstrap, 'appearance'>) {
+  try {
+    const { id, name, email, avatarUrl } = data.user
+    const { config, preferences, pulpoUrl } = data
+    const stored = { user: { id, name, email, avatarUrl }, config, preferences, pulpoUrl }
+    window.sessionStorage.setItem(bootstrapStorageKey, JSON.stringify({
+      origin: window.location.origin, savedAt: Date.now(), data: stored,
+    }))
+  } catch {
+    // Bootstrapping works with or without session storage.
+  }
+}
+
+export function clearSearchBootstrap() {
+  primeSearchAppearance()
+  try { window.sessionStorage.removeItem(bootstrapStorageKey) } catch { /* Storage is optional. */ }
+}
+
 interface SearchPreferencesResponse {
   preferences: SearchAccountPreferences | null
 }
@@ -172,11 +224,16 @@ export class SearchApiError extends Error {
 
 async function searchFetch(path: string, init?: RequestInit): Promise<Response> {
   try {
-    return await fetch('/api/search' + path, {
+    const response = await fetch('/api/search' + path, {
       credentials: 'same-origin',
       cache: 'no-store',
       ...init,
     })
+    if (response.status === 401 && !init?.signal?.aborted) {
+      clearSearchBootstrap()
+      window.dispatchEvent(new Event(searchSessionExpiredEvent))
+    }
+    return response
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
     throw new SearchApiError('Could not reach Pulpo Search. Check your connection and try again.', 0)
@@ -271,7 +328,12 @@ export const api = {
       })),
     }
   },
-  appearance: (signal?: AbortSignal) => request<SearchAppearance>('/appearance', { signal }),
+  bootstrap: (signal?: AbortSignal) => request<SearchBootstrap>('/bootstrap', { signal }),
+  appearance: (signal?: AbortSignal) => {
+    const primed = bootstrapAppearance
+    bootstrapAppearance = undefined
+    return primed ?? request<SearchAppearance>('/appearance', { signal })
+  },
   account: (signal?: AbortSignal) => request<SearchAccountSummary>('/account', { signal }),
   preferences: (accountId: string, signal?: AbortSignal) => request<SearchPreferencesResponse>(
     '/preferences?' + new URLSearchParams({ accountId }), { signal },
@@ -282,7 +344,10 @@ export const api = {
     }),
   session: (signal?: AbortSignal) => request<{ user: SearchUser | null; pulpoUrl?: string }>('/auth/session', { signal }),
   exchange: (code: string, codeVerifier: string) => post<{ user: SearchUser; pulpoUrl?: string }>('/auth/exchange', { code, codeVerifier }),
-  logout: () => post<void>('/auth/logout'),
+  logout: async () => {
+    await post<void>('/auth/logout')
+    clearSearchBootstrap()
+  },
   config: (signal?: AbortSignal) => request<SearchConfig>('/config', { signal }),
   search: (input: SearchInput, signal?: AbortSignal) => post<SearchResponse>('/query', input, signal),
 }
