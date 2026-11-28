@@ -67,3 +67,16 @@ describe('search spelling suggestions', () => {
     expect(suggestedSpelling('usps chang of adress', data)).toBe('usps change of address')
   })
 })
+
+it.each([
+  ['cta care', 'cat care'],
+  ['teh', 'the'],
+  ['acommodatoin guide', 'accommodation guide'],
+  ['tihs eror', 'this error'],
+])('corrects corroborated %s', (query, correction) => {
+  const data: SearchResponse = { provider: 'brave', results: [
+    { title: correction + ' overview', url: 'https://one.example.com/guide', snippet: '' },
+    { title: correction + ' reference', url: 'https://two.example.com/guide', snippet: '' },
+  ] }
+  expect(suggestedSpelling(query, data)).toBe(correction)
+})

@@ -1,5 +1,7 @@
 import { History, Search, X } from 'lucide-react'
-import { useId, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
+import { useEffect, useId, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
+import { api, type SearchSuggestion } from './api'
+import { instantAnswer } from './instant-answer'
 import { suggestBangs, type CustomBang } from './bangs'
 import { MAX_QUERY_LENGTH } from './navigation'
 import { queryTokens } from './query-tokens'
@@ -11,27 +13,82 @@ interface SearchBoxProps {
   onSearch: (query: string) => void
   customBangs: CustomBang[]
   recentQueries?: readonly string[]
+  suggestEnabled?: boolean
+  region?: string
+  fetchSuggestions?: (query: string, signal: AbortSignal) => Promise<SearchSuggestion[]>
   input: RefObject<HTMLInputElement | null>
 }
 
-type Suggestion = { trigger: string; label: string } | { label: string }
+type Suggestion = { kind: 'bang'; trigger: string; label: string }
+  | { kind: 'recent' | 'web' | 'preview'; label: string; query: string; description?: string }
+
+const normalizeSuggestion = (text: string) => text.trim().normalize('NFKC').replace(/\s+/g, ' ').toLowerCase()
+
 const noRecentQueries: readonly string[] = []
 
-export function SearchBox({ value, setValue, onSearch, customBangs, recentQueries = noRecentQueries, input }: SearchBoxProps) {
+export function SearchBox({ value, setValue, onSearch, customBangs, recentQueries = noRecentQueries, suggestEnabled, region, fetchSuggestions, input }: SearchBoxProps) {
   const inputId = useId()
   const listId = useId()
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState<string>()
-  const lastToken = queryTokens(value).at(-1)
+  const [remote, setRemote] = useState<{ query: string; region?: string; rows: SearchSuggestion[] }>()
+  const tokens = queryTokens(value)
+  const lastToken = tokens.at(-1)
   const bangPrefix = lastToken?.end === value.length && lastToken.text.startsWith('!')
-    ? /^\s*!([\w-]*)$/.exec(value) ?? /\s!([\w-]+)$/.exec(value) : null
-  const candidates: Suggestion[] = bangPrefix
-    ? suggestBangs(bangPrefix[1], customBangs).slice(0, 6).map(bang => ({ trigger: bang.trigger, label: bang.name }))
-    : matchRecentQueries(recentQueries, value).map(query => ({ label: query }))
+    ? /^\s*!([\w-]*)$/.exec(value) ?? /\s!([\w-]*)$/.exec(value) : null
+  const query = value.trim()
+  const remoteEnabled = Boolean(suggestEnabled ?? fetchSuggestions)
+  const hasBang = tokens.some(token => /^![\w-]*$/.test(token.text))
+  const canSuggest = remoteEnabled && !hasBang && query.length >= 2 && query.length <= 180
+  useEffect(() => {
+    if (!open || !canSuggest) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const timer = window.setTimeout(async () => {
+      try {
+        const rows = fetchSuggestions
+          ? await fetchSuggestions(query, signal)
+          : (await api.suggest(query, region, signal)).suggestions
+        if (!signal.aborted) setRemote({ query, region, rows })
+      } catch {
+        // Local options remain usable when live suggestions are unavailable.
+      }
+    }, 150)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [canSuggest, fetchSuggestions, open, query, region])
+
+  const candidates: Suggestion[] = []
+  if (bangPrefix) {
+    candidates.push(...suggestBangs(bangPrefix[1], customBangs).slice(0, 6)
+      .map(bang => ({ kind: 'bang' as const, trigger: bang.trigger, label: bang.name })))
+  } else {
+    const preview = instantAnswer(query)
+    if (preview) candidates.push({
+      kind: 'preview', query, label: preview.result ? (preview.label === 'Calculator' ? '= ' : '') + preview.result : preview.label,
+    })
+    const seen = new Set(preview ? [normalizeSuggestion(query)] : [])
+    for (const recent of matchRecentQueries(recentQueries, value)) {
+      const key = normalizeSuggestion(recent)
+      if (seen.has(key)) continue
+      seen.add(key)
+      candidates.push({ kind: 'recent', label: recent, query: recent })
+    }
+    if (canSuggest && remote?.query === query && remote.region === region) {
+      for (const row of remote.rows) {
+        const key = normalizeSuggestion(row.text)
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        candidates.push({ kind: 'web', label: row.text, query: row.text, description: row.description })
+      }
+    }
+  }
   const matches = open ? candidates : []
 
   function keyOf(suggestion: Suggestion) {
-    return 'trigger' in suggestion ? 'bang:' + suggestion.trigger : 'recent:' + suggestion.label
+    return suggestion.kind + ':' + (suggestion.kind === 'bang' ? suggestion.trigger : suggestion.query)
   }
 
   const selected = matches.findIndex(suggestion => keyOf(suggestion) === active)
@@ -39,12 +96,12 @@ export function SearchBox({ value, setValue, onSearch, customBangs, recentQuerie
   function choose(suggestion: Suggestion) {
     setActive(undefined)
     setOpen(false)
-    if ('trigger' in suggestion) {
+    if (suggestion.kind === 'bang') {
       setValue(value.slice(0, value.lastIndexOf('!') + 1) + suggestion.trigger + ' ')
       input.current?.focus()
     } else {
-      setValue(suggestion.label)
-      onSearch(suggestion.label)
+      setValue(suggestion.query)
+      onSearch(suggestion.query)
     }
   }
 
@@ -61,6 +118,11 @@ export function SearchBox({ value, setValue, onSearch, customBangs, recentQuerie
 
   function handleKey(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing) return
+    if (event.key === 'Enter' && matches[selected]) {
+      event.preventDefault()
+      choose(matches[selected])
+      return
+    }
     if (event.key === 'Escape') {
       if (matches.length) event.preventDefault()
       setOpen(false)
@@ -116,7 +178,7 @@ export function SearchBox({ value, setValue, onSearch, customBangs, recentQuerie
         </button>
       )}
       {matches.length > 0 && (
-        <ul className="bang-suggestions" id={listId} role="listbox" aria-label={bangPrefix ? 'Bangs' : 'Recent searches'}>
+        <ul className="bang-suggestions" id={listId} role="listbox" aria-label={bangPrefix ? 'Bangs' : matches.every(row => row.kind === 'recent') ? 'Recent searches' : 'Search suggestions'}>
           {matches.map((suggestion, index) => (
             <li
               id={listId + '-' + index}
@@ -126,10 +188,15 @@ export function SearchBox({ value, setValue, onSearch, customBangs, recentQuerie
               onMouseDown={event => event.preventDefault()}
               onClick={() => choose(suggestion)}
             >
-              {'trigger' in suggestion ? (
+              {suggestion.kind === 'bang' ? (
                 <><code>!{suggestion.trigger}</code>{suggestion.label}</>
               ) : (
-                <><History size={16} className="recent-suggestion-icon" aria-hidden="true" /><span className="recent-suggestion-text">{suggestion.label}</span></>
+                <>
+                  {suggestion.kind === 'recent' ? <History size={16} className="recent-suggestion-icon" aria-hidden="true" />
+                    : suggestion.kind === 'web' ? <Search size={16} className="recent-suggestion-icon" aria-hidden="true" /> : null}
+                  <span className="recent-suggestion-text">{suggestion.label}</span>
+                  {suggestion.description && <small className="search-suggestion-description">{suggestion.description}</small>}
+                </>
               )}
             </li>
           ))}

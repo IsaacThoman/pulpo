@@ -1,3 +1,4 @@
+import { normalizeSearchDomainRule } from '@pulpo/contracts/search'
 import type { SearchResponse, SearchResult } from './api'
 import { safeHttpUrl } from './navigation'
 import { domainRule, type DomainRule, type Preferences } from './preferences'
@@ -9,21 +10,29 @@ export interface ResultWithUrl {
   rule: DomainRule | undefined
 }
 
-export function resultEntries(data: SearchResponse, preferences: Preferences): ResultWithUrl[] {
+export function resultEntries(data: Pick<SearchResponse, 'results'>, preferences: Preferences): ResultWithUrl[] {
   return data.results.flatMap(result => {
     const url = safeHttpUrl(result.url)
     if (!url) return []
     const host = url.hostname.replace(/^www\./, '').replace(/\.$/, '')
-    return [{ result, url, host, rule: domainRule(host, preferences.domains) }]
+    const rule = domainRule(host, preferences.domains)
+    return [{ result, url, host, rule: rule && normalizeSearchDomainRule(rule) }]
   })
+}
+
+const domainRank = { pin: 3, boost: 2, lower: -1, block: -2 }
+
+export function compareDomainTiers(left: ResultWithUrl, right: ResultWithUrl) {
+  const rank = (rule: DomainRule | undefined) => rule ? domainRank[normalizeSearchDomainRule(rule)] : 0
+  return rank(right.rule) - rank(left.rule)
 }
 
 export function visibleEntries(entries: ResultWithUrl[], showHidden: boolean) {
   return entries.filter(entry => showHidden || (entry.rule !== 'hide' && entry.rule !== 'block'))
-    .sort((a, b) => Number(b.rule === 'pin') - Number(a.rule === 'pin'))
+    .sort(compareDomainTiers)
 }
 
-export function firstVisibleResultUrl(data: SearchResponse, preferences: Preferences): URL | undefined {
+export function firstVisibleResultUrl(data: Pick<SearchResponse, 'results'>, preferences: Preferences): URL | undefined {
   return visibleEntries(resultEntries(data, preferences), false)[0]?.url
 }
 
@@ -31,7 +40,7 @@ interface ResultGroup {
   rank: number
   lead: ResultWithUrl
   additional: ResultWithUrl[]
-  versions: { url: URL; label: string }[]
+  versions: { url: URL; label: string; entry: ResultWithUrl }[]
 }
 
 const versionSegment = /^v?\d{1,3}(?:\.(?:\d{1,3}|x)){0,2}$/i
@@ -63,7 +72,7 @@ export function groupResults(entries: ResultWithUrl[], webQuery: string | undefi
     // A version can join the lead only if another version was among the preceding three results.
     if (version && nearby && index - nearby.index <= 3 && nearby.label !== version.label
       && !nearby.group.versions.some(item => item.label === version.label)) {
-      nearby.group.versions.push({ url: entry.url, label: version.label })
+      nearby.group.versions.push({ url: entry.url, label: version.label, entry })
       nearby.index = index
     } else {
       const group: ResultGroup = { rank: index, lead: entry, additional: [], versions: [] }

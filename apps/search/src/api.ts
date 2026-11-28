@@ -1,4 +1,4 @@
-import type { SearchAccountPreferences, SearchAccountSummary, SearchDateRange, SearchProvider } from '@pulpo/contracts/search'
+import type { SearchAccountPreferences, SearchAccountSummary, SearchCategory, SearchCollection, SearchDateRange, SearchMode, SearchProvider, SearchSavedItem } from '@pulpo/contracts/search'
 import type { CurrencyQuery, CurrencyResponse } from './currency'
 import type { PlaceProvider, PlaceQuery, PlaceResponse } from './places'
 import type { ReusableImageFilters } from './reusable-images'
@@ -8,12 +8,19 @@ export type Category = 'web' | 'news' | 'images' | 'videos' | 'podcasts'
 export type SearchDate = 'day' | 'week' | 'month' | 'year'
 export type SearchScope = 'developer' | 'discussions' | 'academic'
 
-export const providerNames: Record<Provider | 'openverse', string> = {
+type DirectSearchProvider = 'academic' | 'discussions' | 'hackernews' | 'stackexchange'
+export type SearchResponseProvider = Provider | 'openverse' | DirectSearchProvider
+
+export const providerNames: Record<SearchResponseProvider, string> = {
   kagi: 'Kagi',
   firecrawl: 'Firecrawl',
   brave: 'Brave',
   exa: 'Exa',
   openverse: 'Openverse',
+  academic: 'Academic',
+  discussions: 'Discussions',
+  hackernews: 'Hacker News',
+  stackexchange: 'Stack Exchange',
 }
 
 export function formatSearchPrice(micros: number) {
@@ -25,12 +32,16 @@ export interface SearchInput {
   providers?: Provider[]
   limit?: number
   expandedImages?: true
-  category?: Category
+  category?: SearchCategory
   region?: string
   safeSearch?: boolean
   date?: SearchDate
   dateRange?: SearchDateRange
   scope?: SearchScope
+  mode?: SearchMode
+  lens?: string
+  lang?: string
+  verbatim?: boolean
   page?: number
 }
 
@@ -39,7 +50,8 @@ export interface ReusableImagesInput extends ReusableImageFilters {
   page?: number
 }
 
-export type SearchRequest = SearchInput | (ReusableImagesInput & { reusable: true })
+type StandardSearchInput = Omit<SearchInput, 'category'> & { category?: Category }
+export type SearchRequest = StandardSearchInput | (ReusableImagesInput & { reusable: true })
 
 export interface ImageLicense {
   code: string
@@ -79,6 +91,28 @@ export interface SearchResult {
   creatorName?: string
   viewCount?: number
   publishedAt?: string
+  academic?: {
+    authors: string[]
+    venue?: string
+    year?: number
+    citationCount?: number
+    pdfUrl?: string
+    doi?: string
+    abstract?: string
+    source: 'openalex' | 'arxiv' | 'pubmed'
+    bibtex: string
+  }
+  discussion?: {
+    community: string
+    points?: number
+    commentCount?: number
+    source: 'hackernews' | 'stackexchange' | 'reddit' | 'brave'
+  }
+  relatedCoverage?: Array<{ title: string; url: string; source: string; publishedAt?: string; thumbnailUrl?: string }>
+  sources?: string[]
+  canonicalUrl?: string
+  score?: number
+  imageColor?: 'color' | 'grayscale'
 }
 
 export interface Knowledge {
@@ -86,17 +120,43 @@ export interface Knowledge {
   summary: string
   url: string
   facts: Array<{ label: string; value: string }>
+  subtitle?: string
+  description?: string
+  thumbnailUrl?: string
+  officialUrl?: string
+  relatedEntities?: Array<{ title: string; url: string }>
+  sources?: Array<{ name: string; url?: string }>
 }
 
-export interface SearchResponse {
-  provider: Provider | 'openverse'
+export interface DevPackageCard {
+  name: string
+  registry: 'npm' | 'pypi' | 'crates' | 'github'
+  version?: string
+  description?: string
+  license?: string
+  downloads?: number
+  stars?: number
+  homepage?: string
+  repoUrl?: string
+  installCommand?: string
+  updatedAt?: string
+}
+
+export interface SearchResponse<T extends SearchResponseProvider = Provider | 'openverse'> {
+  provider: T
   results: SearchResult[]
   related?: string[]
   answer?: { title: string; snippet: string; url?: string }
   knowledge?: Knowledge
   podcastShows?: SearchResult[]
   hasMore?: boolean
+  providers?: string[]
+  blended?: boolean
   cached?: boolean
+  alteredQuery?: string
+  spellCorrection?: string
+  devCard?: DevPackageCard
+  discussions?: Array<SearchResult & { discussion: NonNullable<SearchResult['discussion']> }>
   /** Set when an engine failed or was refused for budget and the engine that answered found nothing. */
   degraded?: { failed?: Provider[]; budget?: true }
 }
@@ -125,7 +185,17 @@ export interface SearchConfig {
   weather?: boolean
   currency?: boolean
   places?: { provider: PlaceProvider; priceMicros: number }
-  quickAnswer?: { modelName: string }
+  suggest?: boolean
+  clock?: boolean
+  dictionary?: boolean
+  summarize?: boolean
+  collections?: boolean
+  academic?: boolean
+  discussions?: boolean
+  blended?: boolean
+  brave?: boolean
+  exa?: boolean
+  quickAnswer?: { modelName: string; fastModelName?: string; mode?: 'grounded' | 'agent' }
   reusableImages?: true
 }
 
@@ -147,6 +217,85 @@ export type WeatherResponse = { sources: WeatherSource[] } & (
   | { status: 'not-found' }
   | { status: 'unavailable'; place?: WeatherPlace }
 )
+
+export interface SearchSuggestion {
+  text: string
+  kind?: 'query' | 'entity'
+  description?: string
+}
+
+export interface QuickAnswerSource {
+  title: string
+  url: string
+  snippet: string
+  publishedAt?: string
+}
+
+export type QuickAnswerMode = 'fast' | 'thorough'
+export type QuickAnswerHistory = Array<{ role: 'user' | 'assistant'; content: string }>
+
+interface GroundedContext {
+  query: string
+  sources: QuickAnswerSource[]
+  history?: QuickAnswerHistory
+}
+
+export interface GroundedQuickAnswerInput extends GroundedContext {
+  mode?: QuickAnswerMode
+}
+
+export interface MaterializeQuickAnswerInput extends GroundedContext {
+  answer: string
+}
+
+interface QuickAnswerMeta {
+  modelName: string
+  mode: QuickAnswerMode
+  sources: QuickAnswerSource[]
+}
+
+export interface GroundedQuickAnswerCallbacks {
+  onText: (text: string) => void
+  onMeta?: (meta: QuickAnswerMeta) => void
+  onCitations?: (citedIndices: number[]) => void
+  onDone?: () => void
+}
+
+export interface PageSummaryInput {
+  url: string
+  query?: string
+  title?: string
+}
+
+export type ClockResponse = { sources: WeatherSource[] } & (
+  | { status: 'found'; place: WeatherPlace; timeZone: string; utcOffset: string; utc: string; localTime: string; localDate: string }
+  | { status: 'ambiguous'; places: Array<WeatherPlace & { query: string }> }
+  | { status: 'not-found' }
+)
+
+export type DictionaryResponse = { word: string } & (
+  | { status: 'found'; entries: Array<{
+    word: string
+    phonetic?: string
+    phonetics: Array<{ text?: string; audio?: string }>
+    origin?: string
+    etymology?: string
+    meanings: Array<{
+      partOfSpeech: string
+      definitions: Array<{ definition: string; example?: string; synonyms: string[]; antonyms: string[] }>
+      synonyms: string[]
+      antonyms: string[]
+    }>
+  }> }
+  | { status: 'not-found' | 'unavailable' }
+)
+
+export type CollectionItem = Omit<SearchSavedItem, 'savedAt'>
+export interface CollectionPatch {
+  name?: string
+  addItem?: CollectionItem
+  removeUrl?: string
+}
 
 export interface SearchUser {
   id: string
@@ -310,7 +459,87 @@ async function streamQuickAnswer(responseId: string, onText: (delta: string) => 
   }
 }
 
+type SearchStreamEvent = { type: 'text'; text: string }
+  | ({ type: 'meta' } & QuickAnswerMeta)
+  | { type: 'citations'; citedIndices: number[] }
+  | { type: 'done' }
+  | { type: 'error'; message: string; billing?: true; code?: string; retryable?: true }
+
+async function streamSearch(
+  path: string, input: GroundedQuickAnswerInput | PageSummaryInput,
+  { onText, onMeta, onCitations, onDone }: GroundedQuickAnswerCallbacks, signal?: AbortSignal,
+) {
+  const response = await searchFetch(path, {
+    method: 'POST', headers: { accept: 'text/event-stream', 'Content-Type': 'application/json' },
+    body: JSON.stringify(input), signal,
+  })
+  if (!response.ok) throw await searchError(response)
+  if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+    throw new SearchApiError('Pulpo returned an unexpected answer stream.', response.status)
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let pending = ''
+  try {
+    for (;;) {
+      signal?.throwIfAborted()
+      const { value, done } = await reader.read()
+      signal?.throwIfAborted()
+      if (done) break
+      pending += decoder.decode(value, { stream: true })
+      const frames = pending.split(/\r?\n\r?\n/)
+      pending = frames.pop() ?? ''
+      for (const frame of frames) {
+        const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5)).join('\n')
+        if (!data.trim()) continue
+        let event: SearchStreamEvent
+        try {
+          event = JSON.parse(data)
+        } catch {
+          throw new SearchApiError('The answer stream is invalid.', 0)
+        }
+        if (event?.type === 'text' && typeof event.text === 'string') onText(event.text)
+        if (event?.type === 'meta') onMeta?.({ modelName: event.modelName, mode: event.mode, sources: event.sources })
+        if (event?.type === 'citations') onCitations?.(event.citedIndices)
+        if (event?.type === 'error') throw new SearchApiError(event.message, event.billing ? 402 : 0, event.code)
+        if (event?.type === 'done') {
+          onDone?.()
+          return
+        }
+      }
+      if (pending.length > 65_536) throw new SearchApiError('The answer stream is invalid.', 0)
+    }
+    throw new SearchApiError('The answer stream ended early. Try again.', 0)
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
+function search(input: StandardSearchInput, signal?: AbortSignal): Promise<SearchResponse<Provider>>
+function search(input: SearchInput, signal?: AbortSignal): Promise<SearchResponse<Provider | DirectSearchProvider>>
+function search(input: SearchInput, signal?: AbortSignal) {
+  return post<SearchResponse<Provider | DirectSearchProvider>>('/query', input, signal)
+}
+
 export const api = {
+  suggest: (q: string, region?: string, signal?: AbortSignal) => request<{ query: string; suggestions: SearchSuggestion[] }>(
+    '/suggest?' + new URLSearchParams({ q, ...(region ? { region } : {}) }), { signal },
+  ),
+  streamGroundedQuickAnswer: (input: GroundedQuickAnswerInput, callbacks: GroundedQuickAnswerCallbacks, signal?: AbortSignal) =>
+    streamSearch('/quick-answer/stream', input, callbacks, signal),
+  materializeQuickAnswer: (input: MaterializeQuickAnswerInput) => post<{ chatId: string }>('/quick-answer/materialize', input),
+  streamPageSummary: (input: PageSummaryInput, onText: (text: string) => void, signal?: AbortSignal) =>
+    streamSearch('/summarize', input, { onText }, signal),
+  clock: (location: string, signal?: AbortSignal) => request<ClockResponse>('/clock?' + new URLSearchParams({ location }), { signal }),
+  define: (word: string, signal?: AbortSignal) => request<DictionaryResponse>('/define?' + new URLSearchParams({ word }), { signal }),
+  collections: (signal?: AbortSignal) => request<{ collections: SearchCollection[] }>('/collections', { signal }),
+  createCollection: (name: string) => post<{ collection: SearchCollection }>('/collections', { name }),
+  updateCollection: (id: string, patch: CollectionPatch) => request<{ collection: SearchCollection }>('/collections/' + encodeURIComponent(id), {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch),
+  }),
+  deleteCollection: (id: string) => request<void>('/collections/' + encodeURIComponent(id), { method: 'DELETE' }),
   weather: (location: string, signal?: AbortSignal) => request<WeatherResponse>('/weather?' + new URLSearchParams({ location }), { signal }),
   weatherAlerts: (location: string, signal?: AbortSignal) => request<WeatherAlerts>('/weather/alerts?' + new URLSearchParams({ location }), { signal }),
   currency: (query: CurrencyQuery, signal?: AbortSignal) => post<CurrencyResponse>('/currency', query, signal),
@@ -351,6 +580,6 @@ export const api = {
     clearSearchBootstrap()
   },
   config: (signal?: AbortSignal) => request<SearchConfig>('/config', { signal }),
-  search: (input: SearchInput, signal?: AbortSignal) => post<SearchResponse>('/query', input, signal),
+  search,
 }
 import type { CustomTheme } from '@pulpo/contracts'

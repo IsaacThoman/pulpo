@@ -1,3 +1,5 @@
+import { parseDevToolQuery, parseDiceQuery, parseTimerQuery, type DevTool, type DiceSpec, type TimerSpec } from './dev-tools'
+
 interface AnswerText {
   expression: string
   result: string
@@ -20,13 +22,17 @@ interface CoinFlipAnswer extends AnswerText {
   coins: number
 }
 
-export type InstantAnswer = UnitConversionAnswer | CoinFlipAnswer | (AnswerText & {
+export type InstantAnswer = UnitConversionAnswer | CoinFlipAnswer
+  | (AnswerText & { label: 'Developer tool'; devTool: DevTool })
+  | (AnswerText & { label: 'Timer'; timer: TimerSpec })
+  | (AnswerText & { label: 'Dice'; dice: DiceSpec })
+  | (AnswerText & {
   label: 'Calculator' | 'Local time' | 'Time difference' | 'Time conversion' | 'Calendar' | 'Number conversion'
 })
 
 const decimal = String.raw`(?:\d+(?:\.\d+)?|\.\d+)`
 const signedDecimal = `[+-]?${decimal}`
-const unitName = String.raw`[a-z°./]+(?:\s+[a-z°./]+){0,2}`
+const unitName = String.raw`[a-z°./²2]+(?:\s+[a-z°./²2]+){0,2}`
 const unitPattern = new RegExp(String.raw`^(?:(?:convert|what is)\s+)?(${signedDecimal})\s*(${unitName})\s+(?:to|in)\s+(${unitName})\??$`, 'i')
 const unitAmountPattern = new RegExp('^' + signedDecimal + '$')
 const instantAnswerMaxLength = 100
@@ -289,6 +295,35 @@ unit('speed', 1000 / 3600, 'km/h', ['km/h', 'kmh', 'kph'])
 unit('speed', 1609.344 / 3600, 'mph', ['mph', 'mi/h'])
 unit('speed', 1852 / 3600, 'kn', ['kn', 'kt', 'kts', 'knot', 'knots'])
 
+unit('data', 1, 'B', ['b', 'byte', 'bytes'])
+unit('data', 1e3, 'KB', ['kb', 'kilobyte', 'kilobytes'])
+unit('data', 1e6, 'MB', ['mb', 'megabyte', 'megabytes'])
+unit('data', 1e9, 'GB', ['gb', 'gigabyte', 'gigabytes'])
+unit('data', 1e12, 'TB', ['tb', 'terabyte', 'terabytes'])
+unit('data', 1e15, 'PB', ['pb', 'petabyte', 'petabytes'])
+unit('data', 1024, 'KiB', ['kib', 'kibibyte', 'kibibytes'])
+unit('data', 1024 ** 2, 'MiB', ['mib', 'mebibyte', 'mebibytes'])
+unit('data', 1024 ** 3, 'GiB', ['gib', 'gibibyte', 'gibibytes'])
+unit('data', 1024 ** 4, 'TiB', ['tib', 'tebibyte', 'tebibytes'])
+unit('area', 1, 'm²', ['m2', 'm²', 'sq m', 'square meter', 'square meters'])
+unit('area', 1e6, 'km²', ['km2', 'km²', 'sq km', 'square kilometer', 'square kilometers'])
+unit('area', .3048 ** 2, 'ft²', ['ft2', 'ft²', 'sq ft', 'square foot', 'square feet'])
+unit('area', 1609.344 ** 2, 'mi²', ['mi2', 'mi²', 'sq mi', 'square mile', 'square miles'])
+unit('area', 4046.8564224, 'acres', ['acre', 'acres'])
+unit('area', 10_000, 'ha', ['ha', 'hectare', 'hectares'])
+unit('energy', 1, 'J', ['j', 'joule', 'joules'])
+unit('energy', 1000, 'kJ', ['kj', 'kilojoule', 'kilojoules'])
+unit('energy', 4.184, 'cal', ['cal', 'calorie', 'calories'])
+unit('energy', 4184, 'kcal', ['kcal', 'kilocalorie', 'kilocalories'])
+unit('energy', 3600, 'Wh', ['wh', 'watt hour', 'watt hours'])
+unit('energy', 3.6e6, 'kWh', ['kwh', 'kilowatt hour', 'kilowatt hours'])
+unit('energy', 1055.05585262, 'BTU', ['btu'])
+unit('pressure', 1, 'Pa', ['pa', 'pascal', 'pascals'])
+unit('pressure', 1000, 'kPa', ['kpa', 'kilopascal', 'kilopascals'])
+unit('pressure', 100_000, 'bar', ['bar', 'bars'])
+unit('pressure', 6894.757293168, 'psi', ['psi'])
+unit('pressure', 101_325, 'atm', ['atm', 'atmosphere', 'atmospheres'])
+
 const canonicalUnits = [...new Set(units.values())]
 
 export function compatibleUnits(unitId: string) {
@@ -491,6 +526,13 @@ function coinFlipAnswer(expression: string): InstantAnswer | undefined {
   if (coins >= 1 && coins <= maxCoins) return { label: 'Coin flip', expression, result: '', coins }
 }
 
+function devToolAnswer(expression: string): InstantAnswer | undefined {
+  const devTool = parseDevToolQuery(expression)
+  if (!devTool) return
+  const result = devTool.kind === 'http' ? devTool.code + ' ' + devTool.name : ''
+  return { label: 'Developer tool', expression, result, devTool }
+}
+
 export function instantAnswer(query: string, now = new Date()): InstantAnswer | undefined {
   const expression = query.trim()
   if (!expression || expression.length > instantAnswerMaxLength) return
@@ -500,5 +542,9 @@ export function instantAnswer(query: string, now = new Date()): InstantAnswer | 
   if (conversion) {
     return evaluateUnitConversion({ amount: conversion[1], from: conversion[2].replace(/\s+/g, ' '), to: conversion[3].replace(/\s+/g, ' ') })
   }
-  return calculationAnswer(expression)
+  const timer = parseTimerQuery(expression)
+  if (timer) return { label: 'Timer', expression, result: '', timer }
+  const dice = parseDiceQuery(expression)
+  if (dice) return { label: 'Dice', expression, result: '', dice }
+  return calculationAnswer(expression) ?? devToolAnswer(expression)
 }

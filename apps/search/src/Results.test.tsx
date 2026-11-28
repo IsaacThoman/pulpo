@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SearchResponse } from './api'
+import { api, type SearchResponse } from './api'
 import { homeLocation } from './navigation'
 import { loadPreferences } from './preferences'
 import { Results } from './Results'
@@ -189,10 +189,13 @@ describe('search result presentation', () => {
     expect(firstVisibleResultUrl(data, preferences)?.href).toBe(firstVisible)
   })
 
-  it('keeps provider-supplied related searches out of the results layout', () => {
+  it('lets users run a related search directly from the results', () => {
+    const onQuery = vi.fn()
     render(<Results data={data} location={{ ...homeLocation, query: 'octopus' }}
-      preferences={loadPreferences()} setDomain={vi.fn()} onQuery={vi.fn()} />)
-    expect(screen.queryByText('octopus habitat')).toBeNull()
+      preferences={loadPreferences()} setDomain={vi.fn()} onQuery={onQuery} />)
+    const related = screen.getByRole('region', { name: 'Related searches' })
+    fireEvent.click(within(related).getByRole('button', { name: 'octopus habitat' }))
+    expect(onQuery).toHaveBeenCalledExactlyOnceWith('octopus habitat')
   })
 
   it('keeps adjacent links from a site together without changing their navigation order', () => {
@@ -204,7 +207,7 @@ describe('search result presentation', () => {
     const preferences = loadPreferences()
     const { container, rerender } = render(<Results data={duplicates} location={{ ...homeLocation, query: 'octopus' }}
       preferences={preferences} setDomain={vi.fn()} onQuery={vi.fn()} />)
-    expect(screen.getByRole('list', { name: 'More from github.com' }).textContent).toBe('Octopus examples')
+    expect(within(screen.getByRole('list', { name: 'More from github.com' })).getByRole('link').textContent).toBe('Octopus examples')
     expect(container.querySelectorAll('.result-link')[1]?.textContent).toBe('Octopus examples')
     expect(firstVisibleResultUrl(duplicates, preferences)?.href).toBe(duplicates.results[0].url)
     rerender(<Results data={duplicates} location={{ ...homeLocation, query: 'octopus site:github.com' }}
@@ -352,5 +355,121 @@ describe('search result presentation', () => {
     rerender(<Results data={featured} location={location}
       preferences={{ ...preferences, domains: { 'en.wikipedia.org': 'hide' } }} setDomain={vi.fn()} onQuery={vi.fn()} />)
     expect(screen.queryByRole('complementary', { name: 'About Octopus' })).toBeNull()
+  })
+})
+
+describe('rich results', () => {
+  const location = { ...homeLocation, query: 'octopus' }
+  const pulpoOrigin = 'https://pulpo.baby'
+
+  function options(host: string) {
+    const trigger = screen.getByLabelText('Options for ' + host)
+    fireEvent.click(trigger)
+    return within(trigger.closest('details')!)
+  }
+
+  it('applies domain tiers in order and normalizes legacy blocks', () => {
+    const results = ['lower', 'ordinary', 'boost', 'pin', 'hide'].map(tier => ({
+      url: `https://${tier}.example.com/`, title: tier, snippet: '',
+    }))
+    const setDomain = vi.fn()
+    render(<Results data={{ provider: 'brave', results }} location={location} onQuery={vi.fn()}
+      preferences={{ ...loadPreferences(), domains: {
+        'lower.example.com': 'lower', 'boost.example.com': 'boost', 'pin.example.com': 'pin', 'hide.example.com': 'hide',
+      } }} setDomain={setDomain} legacyDomainLabels={false} />)
+    expect(screen.getAllByRole('link').map(link => link.textContent)).toEqual(['pin', 'boost', 'ordinary', 'lower'])
+    expect(screen.getByLabelText('Boosted site')).toBeDefined()
+    expect(screen.getByLabelText('Lowered site')).toBeDefined()
+    fireEvent.click(options('ordinary.example.com').getByRole('button', { name: 'Block site' }))
+    expect(setDomain).toHaveBeenCalledExactlyOnceWith('ordinary.example.com', 'block')
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 hidden result' }))
+    fireEvent.click(options('hide.example.com').getByRole('button', { name: 'Unblock site' }))
+    expect(setDomain).toHaveBeenLastCalledWith('hide.example.com', undefined)
+  })
+
+  it('selects several sources for one Pulpo prompt and saves a result to a collection', () => {
+    const onSaveToCollection = vi.fn()
+    render(<Results data={data} location={location} onQuery={vi.fn()}
+      preferences={loadPreferences()} setDomain={vi.fn()} pulpoOrigin={pulpoOrigin}
+      collections={[{ id: 'research', name: 'Research', items: [] }]} onSaveToCollection={onSaveToCollection} />)
+    fireEvent.click(options('github.com').getByRole('button', { name: 'Add to Pulpo prompt' }))
+    fireEvent.click(options('en.wikipedia.org').getByRole('button', { name: 'Add to Pulpo prompt' }))
+    const href = new URL((screen.getByRole('link', { name: 'Ask Pulpo with 2 selected sources' }) as HTMLAnchorElement).href)
+    expect(href.origin).toBe(pulpoOrigin)
+    const hash = new URLSearchParams(href.hash.slice(1))
+    expect(hash.get('q')).toBe('octopus')
+    expect(hash.getAll('source')).toEqual(data.results.slice(0, 2).map(result => result.url))
+    const menu = options('github.com')
+    fireEvent.click(menu.getByRole('button', { name: 'Save to collection' }))
+    fireEvent.click(menu.getByRole('button', { name: 'Research' }))
+    expect(onSaveToCollection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: data.results[0].url }), 'research')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(screen.queryByRole('link', { name: /selected sources/ })).toBeNull()
+  })
+
+  it('streams a summary below the result, stops its request, and dismisses it', async () => {
+    let signal: AbortSignal | undefined
+    const stream = vi.spyOn(api, 'streamPageSummary').mockImplementationOnce(async (_input, onText, abort) => {
+      signal = abort
+      onText('- Octopuses use tools')
+      await new Promise<void>(resolve => abort?.addEventListener('abort', () => resolve(), { once: true }))
+    })
+    try {
+      render(<Results data={data} location={location} onQuery={vi.fn()} preferences={loadPreferences()} setDomain={vi.fn()} />)
+      fireEvent.click(options('github.com').getByRole('button', { name: 'Summarize' }))
+      const summary = await screen.findByRole('region', { name: 'Summary of Octopus guide' })
+      expect(await within(summary).findByRole('listitem')).toHaveProperty('textContent', 'Octopuses use tools')
+      expect(stream).toHaveBeenCalledExactlyOnceWith({ url: data.results[0].url, query: 'octopus', title: data.results[0].title },
+        expect.any(Function), expect.any(AbortSignal))
+      await act(async () => { fireEvent.click(within(summary).getByRole('button', { name: 'Stop' })) })
+      expect(signal?.aborted).toBe(true)
+      fireEvent.click(within(summary).getByRole('button', { name: 'Dismiss' }))
+      expect(screen.queryByRole('region', { name: 'Summary of Octopus guide' })).toBeNull()
+    } finally {
+      stream.mockRestore()
+    }
+  })
+
+  it('renders native spelling, coverage and corroboration from any provider', () => {
+    const onQuery = vi.fn()
+    const onVerbatimQuery = vi.fn()
+    render(<Results data={{ provider: 'brave', alteredQuery: 'octopus', spellCorrection: 'octopus',
+      results: [{ ...data.results[0], sources: ['brave', 'exa'], relatedCoverage: [
+        { title: 'More about octopuses', source: 'example.net', url: 'https://example.net/news' },
+        { title: 'Unsafe coverage', source: 'Unsafe', url: 'javascript:alert(1)' },
+      ] }],
+    }} location={{ ...location, query: 'octpus', category: 'news' }} onQuery={onQuery}
+      onVerbatimQuery={onVerbatimQuery} preferences={loadPreferences()} setDomain={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'octopus' }))
+    expect(onQuery).toHaveBeenCalledExactlyOnceWith('octopus')
+    fireEvent.click(screen.getByRole('button', { name: 'Search instead for octpus' }))
+    expect(onVerbatimQuery).toHaveBeenCalledExactlyOnceWith('octpus')
+    expect(screen.getByText('Corroborated by 2 engines').getAttribute('title')).toBe('Brave, Exa')
+    fireEvent.click(screen.getByText('More coverage (1 outlet)'))
+    expect(screen.getByRole('link', { name: 'More about octopuses' })).toBeDefined()
+    expect(screen.queryByText('Unsafe coverage')).toBeNull()
+  })
+
+  it('shows academic and discussion metadata and forwards knowledge entity queries', () => {
+    const onQuery = vi.fn()
+    render(<Results data={{ provider: 'exa', knowledge: {
+      title: 'Octopus', url: 'https://en.wikipedia.org/wiki/Octopus', facts: [], summary: 'A marine mollusc',
+      thumbnailUrl: 'https://upload.wikimedia.org/octopus.jpg', relatedEntities: [{ title: 'Mollusca', url: 'https://en.wikipedia.org/wiki/Mollusca' }],
+    }, results: [
+      { ...data.results[0], academic: { authors: ['Ada Researcher'], venue: 'Marine science', year: 2024,
+        abstract: 'A study of tool use.', pdfUrl: 'https://example.net/paper.pdf', citationCount: 2, source: 'arxiv', bibtex: '@article{octopus}' } },
+      { ...data.results[1], discussion: { source: 'hackernews', community: 'Hacker News', points: 34, commentCount: 2 },
+        publishedAt: '2026-01-03' },
+    ] }} location={{ ...location, category: 'academic' }} onQuery={onQuery} preferences={loadPreferences()} setDomain={vi.fn()} />)
+    expect(screen.getByRole('complementary', { name: 'About Octopus' }).querySelector('img')?.getAttribute('src'))
+      .toBe('https://upload.wikimedia.org/octopus.jpg')
+    fireEvent.click(screen.getByRole('button', { name: 'Mollusca' }))
+    expect(onQuery).toHaveBeenCalledExactlyOnceWith('Mollusca')
+    expect(screen.getByRole('link', { name: 'Open PDF' }).getAttribute('href')).toBe('https://example.net/paper.pdf')
+    expect(screen.getByText('2 citations')).toBeDefined()
+    fireEvent.click(screen.getByText('Abstract'))
+    expect(screen.getByText('A study of tool use.')).toBeDefined()
+    expect(screen.getByText('Hacker News').parentElement?.textContent).toBe('Hacker News · 34 points · 2 comments')
+    expect(document.querySelector('time[datetime="2026-01-03"]')).toBeDefined()
   })
 })
