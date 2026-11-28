@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-28T18:52:42.649Z",
+  "generatedAt": "2026-11-28T18:53:56.094Z",
   "mode": "engine-compare",
   "datasetSize": 260,
   "buckets": {
@@ -48,13 +48,13 @@
     },
     "instantAnswerAccuracy": {
       "baseline": 0.6333,
-      "candidate": 0.9667,
-      "delta": 0.3334
+      "candidate": 1,
+      "delta": 0.3667
     },
     "localIntentAccuracy": {
       "baseline": 0.5333,
-      "candidate": 0.9667,
-      "delta": 0.4334
+      "candidate": 1,
+      "delta": 0.4667
     },
     "zeroResultRate": {
       "baseline": null,
@@ -70,29 +70,17 @@
   "classifiers": {
     "instant": {
       "baselinePassed": 19,
-      "passed": 29,
+      "passed": 30,
       "total": 30,
-      "failures": [
-        {
-          "queryId": "inst-26",
-          "query": "#214d9b to rgb",
-          "passed": false
-        }
-      ],
-      "maxPairedPValue": 0.00634765625
+      "failures": [],
+      "maxPairedPValue": 0.0009765625
     },
     "local": {
       "baselinePassed": 16,
-      "passed": 29,
+      "passed": 30,
       "total": 30,
-      "failures": [
-        {
-          "queryId": "loc-28",
-          "query": "coworking space in berlin",
-          "passed": false
-        }
-      ],
-      "maxPairedPValue": 0.0009765625
+      "failures": [],
+      "maxPairedPValue": 0.0001220703125
     }
   },
   "coverage": {

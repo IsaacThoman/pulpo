@@ -269,7 +269,7 @@ export function parseDevToolQuery(query: string) {
     if (millis !== undefined && Number.isFinite(millis)) return { kind: 'epoch' as const, millis }
     return
   }
-  const colorValue = input.replace(/^color\s+/i, '')
+  const colorValue = input.replace(/^color\s+/i, '').replace(/\s+(?:to|in)\s+(?:hex|rgb|hsl|oklch)$/i, '')
   const color = convertColor(colorValue)
   if (color) return { kind: 'color' as const, value: colorValue, ...color }
 
