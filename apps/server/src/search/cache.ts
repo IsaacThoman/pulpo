@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { addAbortListener } from 'node:events'
 import { AppError } from '../lib/errors.js'
-import type { SearchCategory } from '../agent/search-results.js'
+import type { SearchCategory } from '@pulpo/contracts/search'
+import type { SearchFreshness } from './engine/types.js'
 
 export interface SearchCacheRedis {
   readonly status: string
@@ -21,6 +22,8 @@ export const searchCachePolicies: Record<SearchCategory | 'places', CachePolicy>
   images: mediaPolicy,
   videos: mediaPolicy,
   podcasts: mediaPolicy,
+  academic: mediaPolicy,
+  discussions: mediaPolicy,
   places: mediaPolicy,
 }
 
@@ -35,6 +38,11 @@ type QueryKey = {
   dateRange?: { from: string; to: string }
   providers: readonly string[]
   scope?: string
+  lens?: { filetype?: 'pdf'; freshness?: SearchFreshness }
+  lang?: string
+  verbatim?: boolean
+  mode?: string
+  engine?: string
   includeDomains: readonly string[]
   excludeDomains: readonly string[]
   expandedImages?: boolean
@@ -47,12 +55,15 @@ const normalize = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCa
 const domains = (values: readonly string[]) => [...new Set(values.map(normalize))].sort()
 
 export function searchCacheKey(input: QueryKey | PlacesKey): string {
-  const query = normalize(input.query)
-  const parts = input.kind === 'places'
+  const preserveExpression = input.kind === 'query' && input.engine === 'orchestrated'
+    && (input.verbatim || /"|\b(?:AND|OR|NOT)\b/.test(input.query))
+  const query = preserveExpression ? input.query : normalize(input.query)
+  const parts: unknown[] = input.kind === 'places'
     ? [input.kind, query, normalize(input.location ?? ''), input.openNow ?? false, input.provider]
     : [input.kind, query, input.category, input.page, input.region?.toUpperCase(), input.safeSearch, input.date,
       input.dateRange?.from, input.dateRange?.to, input.providers, input.scope,
       domains(input.includeDomains), domains(input.excludeDomains), input.expandedImages ?? false, input.limit]
+  if (input.kind === 'query' && input.engine) parts.push(input.engine, input.lens, input.lang, input.verbatim, input.mode)
   return 'search:serp:v1:' + createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 }
 
@@ -79,10 +90,12 @@ interface Payload {
   answer?: unknown
   knowledge?: unknown
   podcastShows?: unknown[]
+  devCard?: unknown
+  discussions?: unknown[]
 }
 
 function nonEmpty(data: Payload) {
-  return Boolean(data.results.length || data.answer || data.knowledge || data.podcastShows?.length)
+  return Boolean(data.results.length || data.answer || data.knowledge || data.podcastShows?.length || data.devCard || data.discussions?.length)
 }
 
 interface Loaded<T> {

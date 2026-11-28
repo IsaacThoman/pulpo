@@ -1,10 +1,11 @@
+import { normalizeSearchDomainRule, type SearchDomainRule } from '@pulpo/contracts/search'
 import { canonicalHost, titleTokens } from './canonical.js'
 import { domainSignals } from './domain-signals.js'
 import type { RankedResult } from './fusion.js'
 import { matchesDomain, normalizeDomain, type QueryPlan } from './planner.js'
 
-export type DomainRule = 'pin' | 'boost' | 'lower' | 'block'
-export type DomainRules = Readonly<Record<string, DomainRule | 'hide'>>
+export type DomainRule = Exclude<SearchDomainRule, 'hide'>
+export type DomainRules = Readonly<Record<string, SearchDomainRule>>
 
 const rulePattern = /^(pin|boost|lower|block|hide):\s*(.+)$/i
 const blacklistPattern = /^(?:\*|https?):\/\/(?:\*\.)?([^/]+)\/\*$/i
@@ -20,7 +21,7 @@ export function parseDomainRuleList(input: string): Record<string, DomainRule> {
     const domain = normalizeDomain(blacklistPattern.exec(value)?.[1] ?? value)
     if (!domain || (!rules.has(domain) && rules.size >= 1000)) continue
     const rule = (prefixed?.[1]?.toLowerCase() ?? 'block') as DomainRule | 'hide'
-    rules.set(domain, rule === 'hide' ? 'block' : rule)
+    rules.set(domain, normalizeSearchDomainRule(rule))
   }
   return Object.fromEntries(rules)
 }
@@ -30,7 +31,7 @@ export function exportDomainRuleList(rules: DomainRules, format: 'kagi' | 'ublac
   return Object.entries(rules).sort(([a], [b]) => a.localeCompare(b)).flatMap(([value, rule]) => {
     const domain = normalizeDomain(value)
     if (!domain) return []
-    const tier = rule === 'hide' ? 'block' : rule
+    const tier = normalizeSearchDomainRule(rule)
     if (format === 'ublacklist') return tier === 'block' ? ['*://*.' + domain + '/*'] : []
     return [tier + ':' + domain]
   }).join('\n')
@@ -41,6 +42,7 @@ export interface RerankOptions {
   rules?: DomainRules
   smallWebBoost?: boolean
   boostDomains?: readonly string[]
+  domainRule?: ReturnType<typeof createDomainRuleLookup>
 }
 
 function quality(result: RankedResult, url: URL, options: RerankOptions): number {
@@ -68,21 +70,46 @@ function quality(result: RankedResult, url: URL, options: RerankOptions): number
   return factor
 }
 
-/** Apply quality and user preference scores, removing blocked hosts before slicing the result pool.
- * A block on any matching parent domain takes precedence. Other rules use the most specific host.
- */
+/** Match the most specific host rule, giving a block on any parent precedence. */
+export function createDomainRuleLookup(rules: DomainRules) {
+  const normalized = new Map<string, DomainRule>()
+  for (const [value, rule] of Object.entries(rules)) {
+    const domain = normalizeDomain(value)
+    if (!domain || normalized.get(domain) === 'block') continue
+    normalized.set(domain, normalizeSearchDomainRule(rule))
+  }
+  function matchHost(host: string) {
+    let suffix = host
+    let match: { rule: DomainRule; specificity: number } | undefined
+    while (suffix) {
+      const rule = normalized.get(suffix)
+      if (rule === 'block') return { rule, specificity: suffix.length }
+      if (rule && !match) match = { rule, specificity: suffix.length }
+      const dot = suffix.indexOf('.')
+      if (dot < 0) break
+      suffix = suffix.slice(dot + 1)
+    }
+    return match
+  }
+  return (host: string): DomainRule | undefined => {
+    const original = host.toLowerCase().replace(/\.$/, '')
+    const match = matchHost(original)
+    const canonical = canonicalHost(original)
+    if (match?.rule === 'block' || original === canonical) return match?.rule
+    const alternate = matchHost(canonical)
+    return alternate && (alternate.rule === 'block' || alternate.specificity > (match?.specificity ?? 0))
+      ? alternate.rule : match?.rule
+  }
+}
+
+/** Apply quality and user preference scores, removing blocked hosts before slicing the result pool. */
 export function rerankSearchResults(results: readonly RankedResult[], options: RerankOptions): RankedResult[] {
-  const rules = Object.entries(options.rules ?? {}).flatMap(([input, rule]) => {
-    const domain = normalizeDomain(input)
-    return domain ? [{ domain, rule }] : []
-  }).sort((a, b) => b.domain.length - a.domain.length)
+  const domainRule = options.domainRule ?? createDomainRuleLookup(options.rules ?? {})
   return results.flatMap(result => {
     const url = URL.parse(result.url)
     if (!url) return []
-    const host = canonicalHost(url.hostname)
-    const matched = rules.filter(({ domain }) => matchesDomain(url.hostname.replace(/\.$/, ''), domain) || matchesDomain(host, domain))
-    if (matched.some(({ rule }) => rule === 'block' || rule === 'hide')) return []
-    const rule = matched[0]?.rule
+    const rule = domainRule(url.hostname)
+    if (rule === 'block') return []
     const factor = rule === 'boost' ? 1.35 : rule === 'lower' ? 0.45 : 1
     return [{ result: { ...result, score: result.score * quality(result, url, options) * factor }, pinned: rule === 'pin' }]
   }).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.result.score - a.result.score).map(row => row.result)

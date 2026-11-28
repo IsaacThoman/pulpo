@@ -1,5 +1,6 @@
 import {
-  defaultSearchAccountPreferences, normalizeSearchBangTrigger, searchProviderCategories, searchRegions,
+  defaultSearchAccountPreferences, normalizeSearchBangTrigger, searchDomainRules, searchModes, searchProviders,
+  searchProviderCategories, searchRegions,
   type SearchAccountPreferences, type SearchDomainRule, type SearchProviderChoice,
 } from '@pulpo/contracts/search'
 import type { Category, Provider, SearchConfig } from './api'
@@ -22,7 +23,7 @@ const defaults: Preferences = {
 }
 
 function isProvider(value: unknown): value is Provider {
-  return value === 'kagi' || value === 'firecrawl'
+  return searchProviders.some(provider => provider === value)
 }
 
 function isCustomBang(value: unknown): value is CustomBang {
@@ -52,15 +53,18 @@ function readCategoryProviders(value: unknown): SearchAccountPreferences['catego
 
 export function accountPreferences({
   defaultProvider, fallbackProvider, categoryProviders, limit, newTab, keyboardShortcuts,
-  localPlaces, defaultRegion, safeSearch, domains, bangs,
+  localPlaces, defaultRegion, safeSearch, domains, bangs, lenses, defaultMode, defaultLanguage, syncRecentQueries, recentQueries,
 }: Preferences): SearchAccountPreferences {
-  return { defaultProvider, fallbackProvider, categoryProviders, limit, newTab, keyboardShortcuts, localPlaces, defaultRegion, safeSearch, domains, bangs }
+  return {
+    defaultProvider, fallbackProvider, categoryProviders, limit, newTab, keyboardShortcuts, localPlaces, defaultRegion,
+    safeSearch, domains, bangs, lenses, defaultMode, defaultLanguage, syncRecentQueries, recentQueries,
+  }
 }
 
 export function readAccountPreferences(saved: Record<string, unknown>): SearchAccountPreferences {
   const domains = saved.domains && typeof saved.domains === 'object' && !Array.isArray(saved.domains)
     ? Object.entries(saved.domains).filter((entry): entry is [string, DomainRule] => entry[0].length > 0 && entry[0].length <= 253
-      && (entry[1] === 'pin' || entry[1] === 'hide')).slice(0, 100) : []
+      && searchDomainRules.some(rule => rule === entry[1])).slice(0, 1_000) : []
   const bangs = Array.isArray(saved.bangs) ? saved.bangs.filter(isCustomBang).slice(0, 30).map(bang => ({
     trigger: normalizeSearchBangTrigger(bang.trigger), name: bang.name.trim(), url: bang.url.trim(),
   })) : []
@@ -76,6 +80,13 @@ export function readAccountPreferences(saved: Record<string, unknown>): SearchAc
     safeSearch: saved.safeSearch !== false,
     domains: Object.fromEntries(domains),
     bangs,
+    lenses: Array.isArray(saved.lenses) ? saved.lenses.slice(0, 25) : [],
+    defaultMode: searchModes.find(mode => mode === saved.defaultMode) ?? 'auto',
+    defaultLanguage: typeof saved.defaultLanguage === 'string' && /^[a-z]{2}$/.test(saved.defaultLanguage) ? saved.defaultLanguage : '',
+    syncRecentQueries: saved.syncRecentQueries === true,
+    recentQueries: saved.syncRecentQueries === true && Array.isArray(saved.recentQueries)
+      ? saved.recentQueries.filter((query): query is string => typeof query === 'string' && query.length > 0 && query.length <= 500).slice(0, 50)
+      : [],
   }
 }
 

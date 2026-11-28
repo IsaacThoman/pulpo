@@ -194,8 +194,8 @@ function ResultItem({ entry, additional, versions, preview, imageTile, media, vi
                 const nextFocus = other ?? column
                 nextFocus?.focus()
               }
-              setDomain(host, rule === 'hide' ? undefined : 'hide')
-            }}>{rule === 'hide' ? 'Unhide site' : 'Hide site'}</button>
+              setDomain(host, (rule === 'hide' || rule === 'block') ? undefined : 'hide')
+            }}>{(rule === 'hide' || rule === 'block') ? 'Unhide site' : 'Hide site'}</button>
           </div>
         </details>
       </div>
@@ -301,7 +301,7 @@ export function Results({ data, location, preferences, pageColor, setDomain, onQ
   const results = resultEntries(data, preferences)
   const podcastShows = location.category === 'podcasts' && data.podcastShows
     ? visibleEntries(resultEntries({ ...data, results: data.podcastShows }, preferences), false) : []
-  const hiddenCount = results.filter(item => item.rule === 'hide').length
+  const hiddenCount = results.filter(item => (item.rule === 'hide' || item.rule === 'block')).length
   const visible = withinBatches(results, batchOf, entries => visibleEntries(entries, showHidden))
   const now = Date.now()
   const newsEntries = news ? visible.map(entry => ({ entry, time: newsSourceTime(entry.result.publishedAt, now) })) : []
@@ -337,7 +337,8 @@ export function Results({ data, location, preferences, pageColor, setDomain, onQ
   const imagesToReveal = Math.min(imageBatchSize, ordered.length - shown.length)
   const answerUrl = safeHttpUrl(data.answer?.url)
   const knowledgeUrl = safeHttpUrl(data.knowledge?.url)
-  const knowledge = knowledgeUrl && domainRule(knowledgeUrl.hostname.replace(/\.$/, ''), preferences.domains) !== 'hide'
+  const knowledgeRule = knowledgeUrl && domainRule(knowledgeUrl.hostname.replace(/\.$/, ''), preferences.domains)
+  const knowledge = knowledgeUrl && knowledgeRule !== 'hide' && knowledgeRule !== 'block'
     ? data.knowledge : undefined
   const knowledgeArticle = knowledge && data.provider === 'kagi'
     ? data.results.find(result => safeHttpUrl(result.url)?.href === knowledgeUrl?.href) : undefined

@@ -54,7 +54,7 @@ const freshness = z.union([
   z.enum(['day', 'week', 'month', 'year']),
   z.object({ from: day.optional(), to: day.optional() }).refine(date => Boolean((date.from || date.to) && (!date.from || !date.to || date.from <= date.to))),
 ])
-const lensSchema = z.strictObject({
+export const customLensSchema = z.strictObject({
   id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).refine(id => !Object.hasOwn(builtInLenses, id), 'Choose an unused lens ID'),
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().max(300).optional(),
@@ -68,12 +68,12 @@ const lensSchema = z.strictObject({
 
 /** Validate and normalize custom lenses received from storage or an untrusted share link. */
 export function validateCustomLens(input: unknown) {
-  return lensSchema.safeParse(input)
+  return customLensSchema.safeParse(input)
 }
 
 /** Encode a validated custom lens as JSON or a URL query parameter value. */
 export function serializeCustomLens(lens: CustomLens, format: 'url' | 'json' = 'url'): string {
-  const json = JSON.stringify(lensSchema.parse(lens))
+  const json = JSON.stringify(customLensSchema.parse(lens))
   return format === 'json' ? json : Buffer.from(json).toString('base64url')
 }
 
@@ -118,13 +118,14 @@ export function freshnessBounds(value: SearchFreshness, now = Date.now()): DateB
 }
 
 /** Combine lens constraints with typed query filters without widening either scope. */
-export function compileLens(plan: QueryPlan, selection: LensSelection = 'all', now = Date.now()): CompiledLens {
-  const selected = typeof selection === 'string' ? builtInLenses[selection] : lensSchema.parse(selection)
+export function compileLens(plan: QueryPlan, selection: LensSelection = 'all', now = Date.now(), requestedDate?: SearchFreshness): CompiledLens {
+  const selected = typeof selection === 'string' ? builtInLenses[selection] : customLensSchema.parse(selection)
   const excluded = [...new Set([...plan.excludeDomains, ...selected.excludeDomains])]
   const included = intersectDomains(plan.includeDomains, selected.includeDomains)
     .filter(domain => !excluded.some(block => matchesDomain(domain, block)))
   const date = selected.date
-  const freshness = plan.dateRange && date ? dateIntersection(plan.dateRange, freshnessBounds(date, now)) : plan.dateRange ?? date
+  const freshness = [plan.dateRange, date, requestedDate].reduce<SearchFreshness | undefined>((current, next) =>
+    current && next ? dateIntersection(freshnessBounds(current, now), freshnessBounds(next, now)) : current ?? next, undefined)
   const filetype = selection === 'pdfs' ? 'pdf' : undefined
   const suffix = [...selected.keywords.map(value => JSON.stringify(value)), ...(filetype ? ['filetype:pdf'] : [])]
   return {

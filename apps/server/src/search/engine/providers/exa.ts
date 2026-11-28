@@ -7,13 +7,14 @@ interface ExaResult {
 }
 
 /** Create an Exa adapter. Page windows are obtained by increasing the requested prefix. */
-export function createExaAdapter(options: AdapterOptions & { apiKey: string; type?: 'auto' | 'neural'; clock?: () => number }): SearchAdapter {
+export function createExaAdapter(options: AdapterOptions & { apiKey: string; type?: 'auto' | 'neural'; maxResults?: number; clock?: () => number }): SearchAdapter {
+  const maximum = options.maxResults ?? 100
   return {
     id: 'exa', supportsVerbatim: false, categories: ['web', 'news'],
     async search(input, signal) {
       const fetcher = options.fetch ?? globalThis.fetch
       const start = (input.page - 1) * input.limit
-      const count = Math.min(start + input.limit, 100)
+      const count = Math.min(start + input.limit, maximum)
       if (start >= count) return { results: [], hasMore: false }
       const date = input.freshness && freshnessBounds(input.freshness, (options.clock ?? Date.now)())
       const response = await fetcher('https://api.exa.ai/search', {
@@ -37,7 +38,7 @@ export function createExaAdapter(options: AdapterOptions & { apiKey: string; typ
         url: row.url, title: row.title, snippet: row.highlights?.join(' ') || row.text,
         publishedAt: row.publishedDate, thumbnailUrl: row.image, creatorName: row.author,
       }, input.text)).filter(row => row !== null)
-      return { results, hasMore: count < 100 && raw.length >= count }
+      return { results, hasMore: count < maximum && raw.length >= count }
     },
   }
 }

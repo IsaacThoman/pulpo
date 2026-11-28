@@ -127,6 +127,7 @@ export function Settings({ config, preferences, update, syncStatus, retrySync, r
   const [section, setSection] = useState<(typeof settingsSections)[number]['id']>('providers')
   const preferencesScroll = useRef<HTMLDivElement>(null)
   const activePrimary = config ? providerOrder(preferences, config)[0] : undefined
+  const ruleLabels = { pin: 'Pinned', hide: 'Hidden', block: 'Hidden', boost: 'Boosted', lower: 'Lowered' }
   const domainEntries = Object.entries(preferences.domains).sort(([a], [b]) => a.localeCompare(b))
   const available = config?.providers.map(provider => provider.id) ?? []
   const primaryLabel = config?.defaultOrder[0]
@@ -250,7 +251,7 @@ export function Settings({ config, preferences, update, syncStatus, retrySync, r
             <ul className="settings-list">
               {domainEntries.map(([domain, rule]) => (
                 <li key={domain}>
-                  <span className="settings-site">{domain} <small>{rule === 'pin' ? 'Pinned' : 'Hidden'}</small></span>
+                  <span className="settings-site">{domain} <small>{ruleLabels[rule]}</small></span>
                   <button className="text-button" aria-label={`Remove preference for ${domain}`} onClick={() => {
                     const domains = { ...preferences.domains }
                     delete domains[domain]

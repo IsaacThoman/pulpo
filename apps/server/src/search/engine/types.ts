@@ -118,6 +118,7 @@ export interface ProviderInput {
   excludeDomains: string[]
   freshness?: SearchFreshness
   verbatim: boolean
+  timeoutMs?: number
 }
 
 export interface SearchAdapter {

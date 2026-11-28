@@ -39,6 +39,9 @@ const configSchema = z.object({
     }
     return url.origin
   })),
+  SEARCH_BRAVE_API_KEY: optionalEnvironmentValue(z.string().trim().regex(/^[!-~]{1,512}$/)),
+  SEARCH_EXA_API_KEY: optionalEnvironmentValue(z.string().trim().regex(/^[!-~]{1,512}$/)),
+  SEARCH_QUICK_ANSWER_MODEL: optionalEnvironmentValue(z.string().trim().min(1)),
   SEARCH_BRAVE_PLACES_API_KEY: optionalEnvironmentValue(z.string().trim().regex(/^[!-~]{1,512}$/)),
   SEARCH_FIRECRAWL_PLACES_PRICE_MICROS: optionalEnvironmentValue(z.coerce.number().int().positive()),
   SEARCH_FIRECRAWL_NEWS_PRICE_MICROS: optionalEnvironmentValue(z.coerce.number().int().positive()),

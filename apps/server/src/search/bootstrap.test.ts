@@ -44,11 +44,12 @@ describe('Search bootstrap', () => {
       expect(readConfig).toHaveBeenCalledWith('user-1')
       expect(mocks.read).toHaveBeenCalledOnce()
     })
-    config({ defaultOrder: ['kagi'] })
-    preferences([{ values: { theme: 'dark', [SEARCH_ACCOUNT_PREFERENCES_KEY]: { limit: 20 } } }])
+    config({ defaultOrder: ['kagi', 'brave'], suggest: true, blended: true })
+    preferences([{ values: { theme: 'dark', [SEARCH_ACCOUNT_PREFERENCES_KEY]: { limit: 20, domains: { 'example.com': 'hide' }, recentQueries: ['private'] } } }])
     expect((await request).json()).toMatchObject({
       user: { id: 'user-1', name: 'Casey', email: 'casey@example.com', avatarUrl: '/api/search/avatar/user-1?v=17' },
-      config: { defaultOrder: ['kagi'] }, preferences: { limit: 20 }, appearance: { theme: 'dark', colorTheme: 'pulpo' },
+      config: { defaultOrder: ['kagi', 'brave'], suggest: true, blended: true },
+      preferences: { limit: 20, domains: { 'example.com': 'block' }, lenses: [], recentQueries: [] }, appearance: { theme: 'dark', colorTheme: 'pulpo' },
       pulpoUrl: 'https://pulpo.example.com',
     })
   })

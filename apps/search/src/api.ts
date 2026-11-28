@@ -1,9 +1,9 @@
-import type { SearchAccountPreferences, SearchAccountSummary, SearchDateRange } from '@pulpo/contracts/search'
+import type { SearchAccountPreferences, SearchAccountSummary, SearchDateRange, SearchProvider } from '@pulpo/contracts/search'
 import type { CurrencyQuery, CurrencyResponse } from './currency'
 import type { PlaceProvider, PlaceQuery, PlaceResponse } from './places'
 import type { ReusableImageFilters } from './reusable-images'
 
-export type Provider = 'kagi' | 'firecrawl'
+export type Provider = SearchProvider
 export type Category = 'web' | 'news' | 'images' | 'videos' | 'podcasts'
 export type SearchDate = 'day' | 'week' | 'month' | 'year'
 export type SearchScope = 'developer' | 'discussions' | 'academic'
@@ -11,6 +11,8 @@ export type SearchScope = 'developer' | 'discussions' | 'academic'
 export const providerNames: Record<Provider | 'openverse', string> = {
   kagi: 'Kagi',
   firecrawl: 'Firecrawl',
+  brave: 'Brave',
+  exa: 'Exa',
   openverse: 'Openverse',
 }
 
@@ -94,7 +96,7 @@ export interface SearchResponse {
   knowledge?: Knowledge
   podcastShows?: SearchResult[]
   hasMore?: boolean
-  cached?: true
+  cached?: boolean
   /** Set when an engine failed or was refused for budget and the engine that answered found nothing. */
   degraded?: { failed?: Provider[]; budget?: true }
 }

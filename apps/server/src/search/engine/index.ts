@@ -40,6 +40,7 @@ export interface OrchestratedSearchRequest {
   safeSearch?: boolean
   verbatim?: boolean
   signal?: AbortSignal
+  freshness?: ProviderInput['freshness']
 }
 
 export interface OrchestratedSearchResponse extends FusedResults {
@@ -57,6 +58,11 @@ export interface SearchOrchestratorOptions {
   timeoutMs?: number
   hedgeDelayMs?: number
   fusion?: Omit<FusionOptions, 'category'>
+  executeProviders?: (
+    providers: SearchAdapter[], input: ProviderInput, signal: AbortSignal, filter: (result: EngineResults) => EngineResults,
+  ) => Promise<ProviderResultList[]>
+  /** Return the fused pool for a caller that ranks and slices it after caching. */
+  deferRanking?: boolean
   clock?: () => number
   enrichers?: {
     academic?: ReturnType<typeof createAcademicSearch> | false
@@ -129,7 +135,7 @@ export function createSearchOrchestrator(options: SearchOrchestratorOptions) {
       ? request.query : { ...request.query, verbatim: request.verbatim }
     const plan = planQuery(query, { verbatim: request.verbatim })
     const now = (options.clock ?? Date.now)()
-    const lens = compileLens(plan, request.lens, now)
+    const lens = compileLens(plan, request.lens, now, request.freshness)
     const category = request.category ?? 'web'
     const limit = boundedInt(request.limit, 20, 200)
     const page = boundedInt(request.page, 1, 1_000)
@@ -184,7 +190,9 @@ export function createSearchOrchestrator(options: SearchOrchestratorOptions) {
         discussions: payload.discussions?.filter(keep), podcastShows: payload.podcastShows?.filter(keep),
         answer: payload.answer?.url ? keep({ ...payload.answer, url: payload.answer.url }) ? payload.answer : undefined
           : scoped ? undefined : payload.answer,
-        knowledge: payload.knowledge && allowed(payload.knowledge.url) ? payload.knowledge : undefined,
+        knowledge: payload.knowledge && allowed(payload.knowledge.url) && (!scoped || eligible({
+          ...payload.knowledge, snippet: payload.knowledge.summary,
+        })) ? payload.knowledge : undefined,
       }
     }
     const selected = [...new Set(request.providers ?? adapters.keys())].flatMap(id => {
@@ -192,7 +200,7 @@ export function createSearchOrchestrator(options: SearchOrchestratorOptions) {
       return adapter && (!plan.verbatim || adapter.supportsVerbatim !== false)
         && (!adapter.categories || adapter.categories.includes(category)) ? [adapter] : []
     })
-    const main = dispatch(selected, request.mode ?? 'blended', options.hedgeDelayMs ?? 160, signal, (adapter, signal) =>
+    const main = options.executeProviders ? options.executeProviders(selected, input, signal, filter) : dispatch(selected, request.mode ?? 'blended', options.hedgeDelayMs ?? 160, signal, (adapter, signal) =>
       run(adapter.id, async () => {
         const first = filter(await adapter.search(input, signal))
         return { ...first, provider: adapter.id, index: adapter.index, weight: adapter.weight }
@@ -210,16 +218,19 @@ export function createSearchOrchestrator(options: SearchOrchestratorOptions) {
 
     const lists = [...primary, ...(papers ? [{ ...filter(papers), provider: 'academic' }] : []), ...(threads ?? []).map(list => ({ ...list, ...filter(list) }))]
     const fused = fuseSearchResults(lists, { ...options.fusion, category })
-    const ranked = rerankSearchResults(fused.results, { plan, rules: domainRules, smallWebBoost: lens.smallWebBoost, boostDomains: lens.boostDomains })
-    const clustered = category === 'news' ? clusterNewsResults(ranked) : ranked
-    let results = clustered.slice(0, limit)
+    const ranked = options.deferRanking ? fused.results : rerankSearchResults(fused.results, { plan, rules: domainRules, smallWebBoost: lens.smallWebBoost, boostDomains: lens.boostDomains })
+    const clustered = category === 'news' && !options.deferRanking ? clusterNewsResults(ranked) : ranked
+    let results = options.deferRanking ? clustered : clustered.slice(0, limit)
     if (category === 'news' && enrich && enrich.news !== false && !signal.aborted) {
       results = await enrichMissingNewsThumbnails(results, { ...enrich.news, cache: options.cache, signal })
     }
-    const knowledgePanel = entityPanel && allowed(entityPanel.url) && !lens.excludeDomains.some(domain =>
-      matchesDomain(URL.parse(entityPanel.url)?.hostname ?? '', domain)) ? entityPanel : fused.knowledge
+    const richerPanel = entityPanel && (!fused.knowledge ||
+      Number(Boolean(entityPanel.thumbnailUrl)) + Number(Boolean(entityPanel.officialUrl)) + entityPanel.facts.length >
+      Number(Boolean(fused.knowledge.thumbnailUrl)) + Number(Boolean(fused.knowledge.officialUrl)) + fused.knowledge.facts.length)
+    const knowledgePanel = richerPanel && entityPanel && allowed(entityPanel.url)
+      && eligible({ ...entityPanel, snippet: entityPanel.summary }) ? entityPanel : fused.knowledge
     return {
-      ...fused, plan, results, hasMore: Boolean(fused.hasMore || clustered.length > limit),
+      ...fused, plan, results, hasMore: Boolean(fused.hasMore || (!options.deferRanking && clustered.length > limit)),
       alteredQuery: plan.verbatim ? undefined : fused.alteredQuery, spellCorrection: plan.verbatim ? undefined : fused.spellCorrection,
       knowledge: knowledgePanel, devCard: packageCard && (!packageCard.repoUrl || allowed(packageCard.repoUrl)) ? packageCard : undefined,
       providers: lists.map(list => list.provider), failedProviders: [...failed].sort(),

@@ -19,7 +19,7 @@ export function resultEntries(data: SearchResponse, preferences: Preferences): R
 }
 
 export function visibleEntries(entries: ResultWithUrl[], showHidden: boolean) {
-  return entries.filter(entry => showHidden || entry.rule !== 'hide')
+  return entries.filter(entry => showHidden || (entry.rule !== 'hide' && entry.rule !== 'block'))
     .sort((a, b) => Number(b.rule === 'pin') - Number(a.rule === 'pin'))
 }
 

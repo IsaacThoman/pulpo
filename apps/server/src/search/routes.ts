@@ -1,11 +1,14 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
-import { webToolProviderSchema, type SearchRequestOutcome, type WebToolProvider } from '@pulpo/contracts'
-import { defaultSearchAccountPreferences, searchDateRange, type SearchDegraded } from '@pulpo/contracts/search'
+import type { SearchRequestOutcome, WebToolProvider } from '@pulpo/contracts'
+import {
+  builtInSearchLenses, defaultSearchAccountPreferences, searchCategories, searchDateRange, searchModes,
+  searchProviders, type SearchCategory, type SearchDegraded, type SearchProvider,
+} from '@pulpo/contracts/search'
 import { releaseMeteredBudget, reserveMeteredBudget, settleMeteredBudget } from '../accounting/service.js'
 import { FIRECRAWL_DEFAULT_API_BASE } from '../agent/firecrawl.js'
 import { KAGI_IMAGE_RESULT_LIMIT, KAGI_MAX_SEARCH_PAGE, KAGI_RESULT_LIMIT } from '../agent/kagi.js'
-import { basicSearchCategories, searchCategories, type ProviderSearchInput, type SearchCategory, type SearchResults } from '../agent/search-results.js'
+import { basicSearchCategories, searchCategories as legacyCategories, type ProviderSearchInput } from '../agent/search-results.js'
 import { availableWebSearchProviders, billedPrice, createWebProviderClients } from '../agent/web-tools.js'
 import { requireUser } from '../auth/service.js'
 import { getConfig } from '../config.js'
@@ -17,29 +20,42 @@ import type { StoredWebToolsSettings } from '../settings/application-settings.js
 import { registerSearchAccountRoute } from './account.js'
 import { readSearchPreferenceValues, registerSearchBootstrapRoute } from './bootstrap.js'
 import { createSearchCache, searchCacheKey, searchCachePolicies, untilAborted } from './cache.js'
+import { lookupCityTime, registerSearchClockRoute } from './clock.js'
+import { registerSearchCollectionsRoutes } from './collections.js'
+import { defineWordSchema, lookupDefinition } from './dictionary.js'
+import {
+  clusterNewsResults, compileLens, createBraveAdapter, createDomainRuleLookup, createExaAdapter, createSearchOrchestrator,
+  enrichMissingNewsThumbnails, freshnessBounds, planQuery, rerankSearchResults,
+  type EngineResults, type OrchestratedSearchResponse, type ProviderInput, type ProviderResultList, type SearchAdapter,
+} from './engine/index.js'
 import { registerSearchCurrencyRoute } from './currency.js'
 import { fetchSearchFavicon } from './favicon.js'
 import { placesCapability, placeSearchInput, searchFirecrawlPlaces, searchPlaces, type PlaceSearchResponse } from './places.js'
-import { quickAnswerInput, quickAnswerParams } from './quick-answer-policy.js'
-import { cancelQuickAnswer, quickAnswerCapability, startQuickAnswer, streamQuickAnswer } from './quick-answer.js'
+import { groundedQuickAnswerInput, materializeQuickAnswerInput, quickAnswerInput, quickAnswerParams } from './quick-answer-policy.js'
+import { cancelQuickAnswer, materializeQuickAnswer, quickAnswerCapability, startQuickAnswer, streamGroundedQuickAnswer, streamQuickAnswer } from './quick-answer.js'
 import { ReusableImagesProviderError, ReusableImagesRateLimitError, reusableImagesInput, searchReusableImages } from './reusable-images.js'
 import { createProviderHealth, type ProviderHealth } from './provider-health.js'
 import { filterSearchHosts, searchHostFilters, searchScopes } from './scope.js'
 import { readSearchSettings } from './settings.js'
+import { fetchSearchSuggestions, searchCache, suggestQuerySchema } from './suggest.js'
+import { streamPageSummary, summarizePageInput } from './summarize.js'
 import { isTimeoutError, recordSearchRequest, SearchTimer } from './timing.js'
 import { registerSearchWeatherRoute } from './weather/routes.js'
 
-const providerCapabilities: Record<WebToolProvider, { categories: readonly SearchCategory[]; maxPage: number; expandedImages?: true }> = {
-  kagi: { categories: searchCategories, maxPage: KAGI_MAX_SEARCH_PAGE, expandedImages: true },
+const providerCapabilities: Record<SearchProvider, { categories: readonly SearchCategory[]; maxPage: number; expandedImages?: true }> = {
+  kagi: { categories: legacyCategories, maxPage: KAGI_MAX_SEARCH_PAGE, expandedImages: true },
   firecrawl: { categories: basicSearchCategories, maxPage: 1 },
+  brave: { categories: ['web', 'news', 'images', 'videos'], maxPage: 10 },
+  exa: { categories: ['web', 'news'], maxPage: 10 },
 }
+const regionNames = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'none' })
 const dates = ['day', 'week', 'month', 'year'] as const
 const customDateRanges: readonly SearchCategory[] = ['web', 'news']
 const dateRangeSchema = z.strictObject({ from: z.string().length(10), to: z.string().length(10) })
   .refine(range => Boolean(searchDateRange(range.from, range.to)), 'Choose valid dates with the start on or before the end.')
 const searchInputSchema = z.object({
   query: z.string().trim().min(1).max(500),
-  providers: z.array(webToolProviderSchema).min(1).max(2)
+  providers: z.array(z.enum(searchProviders)).min(1).max(searchProviders.length)
     .refine((providers) => new Set(providers).size === providers.length, 'Choose different primary and fallback providers')
     .optional(),
   limit: z.number().int().min(1).max(KAGI_RESULT_LIMIT).optional(),
@@ -47,7 +63,12 @@ const searchInputSchema = z.object({
   page: z.number().int().min(1).max(KAGI_MAX_SEARCH_PAGE).default(1),
   category: z.enum(searchCategories).default('web'),
   scope: z.enum(searchScopes).optional(),
-  region: z.string().regex(/^[a-z]{2}$/i, 'Choose a two-letter country code').toUpperCase().optional(),
+  mode: z.enum(searchModes).optional(),
+  lens: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).optional(),
+  lang: z.string().regex(/^[a-z]{2}$/i).toLowerCase().optional(),
+  verbatim: z.boolean().optional(),
+  region: z.string().regex(/^[a-z]{2}$/i, 'Choose a two-letter country code').toUpperCase()
+    .refine(code => /^[A-Z]{2}$/.test(code) && code !== 'ZZ' && regionNames.of(code) !== undefined, 'Choose a recognized country code').optional(),
   safeSearch: z.boolean().optional(),
   date: z.enum(dates).optional(),
   dateRange: dateRangeSchema.optional(),
@@ -61,8 +82,8 @@ const searchInputSchema = z.object({
   path: ['expandedImages'], message: 'An expanded gallery requires an image search.',
 })
 
-function hasResults(result: SearchResults) {
-  return Boolean(result.results.length || result.answer || result.knowledge || result.podcastShows?.length)
+function hasResults(result: EngineResults & { devCard?: unknown }) {
+  return Boolean(result.results.length || result.answer || result.knowledge || result.podcastShows?.length || result.discussions?.length || result.devCard)
 }
 
 const isFilter = (value: unknown): value is string => typeof value === 'string'
@@ -70,7 +91,7 @@ const isFilter = (value: unknown): value is string => typeof value === 'string'
 /** Which options shaped a search, recorded in place of the query text. */
 function queryFilters(input: z.infer<typeof searchInputSchema>, sites: boolean): string[] {
   return [
-    input.scope && 'scope', sites && 'sites', input.region && 'region', input.date && 'date', input.dateRange && 'date_range',
+    input.scope && 'scope', input.lens && 'lens', input.lang && 'language', input.mode && 'mode', input.verbatim && 'verbatim', sites && 'sites', input.region && 'region', input.date && 'date', input.dateRange && 'date_range',
     input.safeSearch === false && 'safe_search_off', input.providers && 'providers', input.expandedImages && 'expanded_images',
   ].filter(isFilter)
 }
@@ -81,14 +102,31 @@ function queryFilters(input: z.infer<typeof searchInputSchema>, sites: boolean):
  * one still has time; the last provider gets longer, since nothing else can answer.
  * Publisher metadata scrapes each article, so it gets more in both cases.
  */
-function providerDeadlineMs(provider: WebToolProvider, last: boolean, publisherMetadata: boolean): number {
+function providerDeadlineMs(provider: SearchProvider, last: boolean, publisherMetadata: boolean): number {
   if (publisherMetadata) return last ? 15_000 : 10_000
-  return last ? 12_000 : { kagi: 4_500, firecrawl: 7_000 }[provider]
+  return last ? 12_000 : { kagi: 4_500, firecrawl: 7_000, brave: 3_500, exa: 4_500 }[provider]
 }
 
-function defaultNewsOrder(providers: WebToolProvider[]): WebToolProvider[] {
-  // Firecrawl supplies article descriptions and thumbnails with its news results.
-  return providers.includes('firecrawl') ? ['firecrawl', ...providers.filter(provider => provider !== 'firecrawl')] : providers
+function availableSearchProviders(settings: StoredWebToolsSettings): SearchProvider[] {
+  if (!settings.searchEnabled) return []
+  const { SEARCH_BRAVE_API_KEY, SEARCH_EXA_API_KEY } = getConfig()
+  return [
+    ...availableWebSearchProviders(settings),
+    ...(SEARCH_BRAVE_API_KEY ? ['brave' as const] : []),
+    ...(SEARCH_EXA_API_KEY ? ['exa' as const] : []),
+  ]
+}
+
+function defaultNewsOrder(providers: SearchProvider[]): SearchProvider[] {
+  const preferred: SearchProvider = providers.includes('brave') ? 'brave' : 'firecrawl'
+  return providers.includes(preferred) ? [preferred, ...providers.filter(provider => provider !== preferred)] : providers
+}
+
+function providerPrice(provider: SearchProvider, settings: StoredWebToolsSettings) {
+  // Brave bills per upstream page. Exa Auto includes the first 10 hits in its base price.
+  if (provider === 'brave') return 5_000
+  if (provider === 'exa') return 7_000
+  return billedPrice(provider, 'search', settings)
 }
 
 function firecrawlNewsPrice(settings: StoredWebToolsSettings) {
@@ -123,43 +161,59 @@ function searchUser(request: FastifyRequest, reply: FastifyReply) {
 
 async function readSearchConfig(userId: string) {
   const [settings, quickAnswer] = await Promise.all([readSearchSettings(), quickAnswerCapability(userId)])
-  const defaultOrder = availableWebSearchProviders(settings)
+  const defaultOrder = availableSearchProviders(settings)
   const places = await configuredPlaces(settings)
   const newsPriceMicros = defaultOrder.includes('firecrawl') ? firecrawlNewsPrice(settings) : undefined
   return {
     defaultOrder,
     newsDefaultOrder: defaultNewsOrder(defaultOrder),
     currency: true,
+    suggest: true,
+    clock: true,
+    dictionary: true,
+    summarize: true,
+    collections: true,
+    academic: true,
+    discussions: true,
+    blended: defaultOrder.filter(id => providerCapabilities[id].categories.includes('web')).length > 1,
+    brave: defaultOrder.includes('brave'),
+    exa: defaultOrder.includes('exa'),
     weather: true,
     ...(places ? { places: { provider: places.provider, priceMicros: places.priceMicros } } : {}),
     ...(quickAnswer ? { quickAnswer } : {}),
     ...(getConfig().SEARCH_OPENVERSE_ENABLED ? { reusableImages: true } : {}),
     providers: defaultOrder.map((id) => ({
-      id, ...providerCapabilities[id], dates, customDateRanges, region: true, priceMicros: billedPrice(id, 'search', settings),
+      id, ...providerCapabilities[id], dates, customDateRanges, region: true, priceMicros: providerPrice(id, settings),
       ...(id === 'firecrawl' && newsPriceMicros ? { newsPriceMicros } : {}),
     })),
   }
 }
 
-type SerpResponse = SearchResults & { provider: WebToolProvider; degraded?: SearchDegraded }
+type SerpResponse = EngineResults & Pick<Partial<OrchestratedSearchResponse>, 'devCard'> & {
+  provider: string
+  providers?: string[]
+  blended?: boolean
+  degraded?: SearchDegraded
+}
 type RequestOutcome = { outcome: SearchRequestOutcome; provider?: string; resultCount?: number }
+type QueryInput = z.infer<typeof searchInputSchema>
+const isDirectVertical = (category: SearchCategory) => category === 'academic' || category === 'discussions'
 
 function selectProviders(
-  input: z.infer<typeof searchInputSchema>, available: WebToolProvider[],
-  preferences: ReturnType<typeof savedSearchPreferences>,
+  input: QueryInput, available: SearchProvider[], preferences: ReturnType<typeof savedSearchPreferences>,
 ) {
   const requested = input.providers?.filter(provider => available.includes(provider))
   if (requested?.length) return requested
+  if (isDirectVertical(input.category)) return []
   const choice = input.category === 'web' ? undefined : preferences?.categoryProviders[input.category]
   const { defaultProvider, fallbackProvider } = choice ?? preferences ?? defaultSearchAccountPreferences
-  const automaticNews = input.category === 'news' && !choice && !defaultProvider && !fallbackProvider
-  const order = automaticNews ? defaultNewsOrder(available) : available
+  const order = input.category === 'news' && !choice && !defaultProvider && !fallbackProvider ? defaultNewsOrder(available) : available
   const primary = available.find(provider => provider === defaultProvider) ?? order[0]
   if (!primary) return []
   if (fallbackProvider === 'none') return [primary]
   const fallback = available.find(provider => provider === fallbackProvider && provider !== primary)
-    ?? order.find(provider => provider !== primary)
-  return fallback ? [primary, fallback] : [primary]
+  const others = order.filter(provider => provider !== primary && provider !== fallback)
+  return [primary, ...(fallback ? [fallback] : []), ...others]
 }
 
 function disconnectSignal(reply: FastifyReply) {
@@ -177,47 +231,106 @@ async function releaseSearchBudget(request: FastifyRequest, timer: SearchTimer, 
 }
 
 type SerpAttempt =
-  | { status: 'results'; data: SerpResponse; costMicros: number; reservationId?: string }
-  | { status: 'empty'; data: SerpResponse }
-  | { status: 'failed'; provider: WebToolProvider }
+  | { status: 'results'; data: ProviderResultList; costMicros: number; reservationId?: string }
+  | { status: 'empty'; data: ProviderResultList }
+  | { status: 'failed'; provider: SearchProvider }
   | { status: 'budget'; error: AppError }
 
-const hedgeMs: Record<WebToolProvider, number> = { kagi: 850, firecrawl: 1500 }
+const exaResultLimit = 25
+const hedgeMs: Record<SearchProvider, number> = { kagi: 850, firecrawl: 1500, brave: 650, exa: 850 }
 
-async function executeSerp({
-  request, timer, settings, input, providers, providerInput, filters, providerHealth, userId, signal, refresh,
+function upstreamCategory(category: SearchCategory) {
+  return category === 'academic' || category === 'discussions' ? 'web' : category
+}
+
+function providerAdapters(settings: StoredWebToolsSettings, providers: SearchProvider[]): SearchAdapter[] {
+  const { SEARCH_BRAVE_API_KEY, SEARCH_EXA_API_KEY, ENCRYPTION_KEY } = getConfig()
+  const clients = createWebProviderClients(settings, ENCRYPTION_KEY)
+  return providers.map(id => {
+    const adapter: SearchAdapter = id === 'brave' ? createBraveAdapter({ apiKey: SEARCH_BRAVE_API_KEY! })
+      : id === 'exa' ? createExaAdapter({ apiKey: SEARCH_EXA_API_KEY!, maxResults: exaResultLimit })
+      : {
+          id,
+          async search(upstream: ProviderInput, signal?: AbortSignal) {
+            const category = upstreamCategory(upstream.category)
+            const publisherPrice = id === 'firecrawl' && category === 'news' && firecrawlNewsPrice(settings)
+            const freshness = upstream.freshness
+            const dateRange = freshness && typeof freshness !== 'string' ? freshnessBounds(freshness) : undefined
+            const input: ProviderSearchInput = {
+              query: searchHostFilters(upstream.query, undefined).query, category, limit: upstream.limit, page: upstream.page,
+              region: upstream.region, safeSearch: upstream.safeSearch, timeoutMs: upstream.timeoutMs,
+              includeDomains: upstream.includeDomains, excludeDomains: upstream.excludeDomains,
+              timeRelative: typeof freshness === 'string' ? freshness : undefined,
+              dateRange: dateRange ? { from: dateRange.from ?? '0001-01-01', to: dateRange.to ?? new Date().toISOString().slice(0, 10) } : undefined,
+              ...(publisherPrice ? { includePublisherMetadata: true } : {}),
+            }
+            return clients[id as WebToolProvider]!.searchResults(input, signal)
+          },
+        }
+    return {
+      ...adapter,
+      async search(input, signal) {
+        const category = upstreamCategory(input.category)
+        const data = await adapter.search({ ...input, category }, signal)
+        if (input.category !== 'discussions' || !data.discussions?.length) return data
+        return { ...data, results: [...data.discussions, ...data.results] }
+      },
+    }
+  })
+}
+
+function searchCost(provider: SearchProvider, input: ProviderInput, settings: StoredWebToolsSettings) {
+  const price = providerPrice(provider, settings)
+  if (provider === 'firecrawl' && input.category === 'news') return firecrawlNewsPrice(settings) ?? price
+  if (provider === 'brave') {
+    const size = input.category === 'web' ? 20 : input.category === 'images' ? 200 : 50
+    const perPage = Math.min(input.limit, size)
+    const start = (input.page - 1) * input.limit
+    const page = Math.floor(start / perPage)
+    return price * (input.category === 'images' ? Number(start < size)
+      : Math.max(0, Math.min(Math.ceil((start % perPage + input.limit) / perPage), 10 - page)))
+  }
+  if (provider === 'exa') {
+    const count = Math.min(input.page * input.limit, exaResultLimit)
+    return (input.page - 1) * input.limit >= count ? 0 : price + Math.max(0, count - 10) * 1_000
+  }
+  return price
+}
+
+async function executeProviders({
+  request, timer, settings, input, adapters, providerHealth, userId, signal, refresh, mode, filter, expandedImages,
 }: {
   request: FastifyRequest
   timer: SearchTimer
   settings: StoredWebToolsSettings
-  input: z.infer<typeof searchInputSchema>
-  providers: WebToolProvider[]
-  providerInput: ProviderSearchInput
-  filters: ReturnType<typeof searchHostFilters>
+  input: ProviderInput
+  adapters: SearchAdapter[]
   providerHealth: ProviderHealth
   userId: string
   signal: AbortSignal
   refresh: boolean
+  mode: 'auto' | 'single' | 'blended'
+  filter: (result: EngineResults) => EngineResults
+  expandedImages?: true
 }) {
-  const clients = createWebProviderClients(settings, getConfig().ENCRYPTION_KEY)
-  const newsPriceMicros = input.category === 'news' ? firecrawlNewsPrice(settings) : undefined
-  const skipped: WebToolProvider[] = []
-  const candidates = providers.filter((provider, index) => {
-    if (index === providers.length - 1 || !providerHealth.unhealthy(provider, input.category)) return true
-    timer.attempt(provider)('skipped_unhealthy')
-    skipped.push(provider)
+  const skipped: SearchProvider[] = []
+  const candidates = adapters.filter((adapter, index) => {
+    if (index === adapters.length - 1 || !providerHealth.unhealthy(adapter.id, input.category)) return true
+    timer.attempt(adapter.id)('skipped_unhealthy')
+    skipped.push(adapter.id as SearchProvider)
     return false
   })
-  const [primary, secondary] = candidates as [WebToolProvider, WebToolProvider?]
   const attempts: Array<{ controller: AbortController; result: Promise<SerpAttempt> }> = []
 
-  function start(provider: WebToolProvider, last: boolean) {
+  function start(adapter: SearchAdapter, last: boolean) {
+    const provider = adapter.id as SearchProvider
     const controller = new AbortController()
     const attemptSignal = AbortSignal.any([signal, controller.signal])
     const result = (async (): Promise<SerpAttempt> => {
       attemptSignal.throwIfAborted()
-      const publisherPrice = provider === 'firecrawl' ? newsPriceMicros : undefined
-      const costMicros = publisherPrice ?? billedPrice(provider, 'search', settings)
+      const publisherPrice = provider === 'firecrawl' && input.category === 'news' && firecrawlNewsPrice(settings)
+      const limit = provider === 'kagi' && expandedImages ? KAGI_IMAGE_RESULT_LIMIT : input.limit
+      const costMicros = searchCost(provider, { ...input, limit }, settings)
       let reservationId: string | undefined
       let keepReservation = false
       try {
@@ -236,18 +349,15 @@ async function executeSerp({
         const providerSignal = AbortSignal.any([attemptSignal, AbortSignal.timeout(timeoutMs)])
         const finish = timer.attempt(provider)
         const startedAt = performance.now()
-        let result: SearchResults
+        let result: EngineResults
         try {
-          const limit = provider === 'kagi' && input.expandedImages ? KAGI_IMAGE_RESULT_LIMIT : providerInput.limit
-          const upstream: ProviderSearchInput = { ...providerInput, limit, timeoutMs, ...(publisherPrice ? { includePublisherMetadata: true } : {}) }
-          result = filterSearchHosts(await untilAborted(providerSignal, () => clients[provider]!.searchResults(upstream, providerSignal)), filters)
+          result = filter(await untilAborted(providerSignal, () => adapter.search({ ...input, limit, timeoutMs }, providerSignal)))
           providerSignal.throwIfAborted()
         } catch (error) {
           if (attemptSignal.aborted) {
             finish('cancelled')
             throw attemptSignal.reason
           }
-          // Firecrawl can time out internally just before our deadline.
           const timedOut = isTimeoutError(error, providerSignal) || (provider === 'firecrawl' && performance.now() - startedAt >= timeoutMs - 1_000)
           finish(timedOut ? 'timeout' : 'error')
           providerHealth.failed(provider, input.category)
@@ -255,7 +365,7 @@ async function executeSerp({
           return { status: 'failed', provider }
         }
         providerHealth.succeeded(provider, input.category)
-        const data = { provider, ...result }
+        const data = { ...result, provider, index: adapter.index, weight: adapter.weight }
         if (!hasResults(data)) {
           finish('empty', 0)
           return { status: 'empty', data }
@@ -272,76 +382,71 @@ async function executeSerp({
     return attempt
   }
 
-  let settled: string | undefined
+  const settled = new Set<string>()
   let hedgeTimer: NodeJS.Timeout | undefined
-  let winner: SerpAttempt | undefined
   const completed: SerpAttempt[] = []
-  const nextResult = (result: SerpAttempt) => {
-    completed.push(result)
-    if (result.status === 'results') winner = result
-  }
-
+  const won = () => completed.some(result => result.status === 'results')
   try {
-    const first = start(primary, !secondary)
-    if (secondary && !providerHealth.unhealthy(secondary, input.category)) {
-      const hedge = new Promise<'hedge'>(resolve => { hedgeTimer = setTimeout(resolve, hedgeMs[primary], 'hedge') })
-      const firstOrHedge = await untilAborted(signal, () => Promise.race([first.result, hedge]))
-      clearTimeout(hedgeTimer)
-      if (firstOrHedge === 'hedge') {
-        timer.hedged = true
-        const second = start(secondary, true)
-        const earliest = await untilAborted(signal, () => Promise.race([
-          first.result.then(result => ({ result, remaining: second })),
-          second.result.then(result => ({ result, remaining: first })),
-        ]))
-        nextResult(earliest.result)
-        if (!winner) nextResult(await untilAborted(signal, () => earliest.remaining.result))
-        // The primary's hold can temporarily prevent a speculative reservation.
-        if (!winner) {
-          const speculative = await second.result
-          if (speculative.status === 'budget') {
-            completed.splice(completed.indexOf(speculative), 1)
-            nextResult(await untilAborted(signal, () => start(secondary, true).result))
+    const [primary, secondary, ...rest] = candidates
+    if (mode === 'blended') {
+      completed.push(...await Promise.all(candidates.map(adapter => start(adapter, candidates.length === 1).result)))
+    } else if (primary) {
+      const first = start(primary, !secondary)
+      if (secondary && !providerHealth.unhealthy(secondary.id, input.category)) {
+        const hedge = new Promise<'hedge'>(resolve => { hedgeTimer = setTimeout(resolve, hedgeMs[primary.id as SearchProvider], 'hedge') })
+        const firstOrHedge = await untilAborted(signal, () => Promise.race([first.result, hedge]))
+        clearTimeout(hedgeTimer)
+        if (firstOrHedge === 'hedge') {
+          timer.hedged = true
+          const second = start(secondary, !rest.length)
+          const earliest = await untilAborted(signal, () => Promise.race([
+            first.result.then(result => ({ result, remaining: second })),
+            second.result.then(result => ({ result, remaining: first })),
+          ]))
+          completed.push(earliest.result)
+          if (!won()) completed.push(await untilAborted(signal, () => earliest.remaining.result))
+          // Retry after the primary has released the hold that could have blocked the hedge.
+          if (!won()) {
+            const speculative = await second.result
+            if (speculative.status === 'budget') {
+              completed.splice(completed.indexOf(speculative), 1, await start(secondary, !rest.length).result)
+            }
           }
+        } else {
+          completed.push(firstOrHedge)
+          if (!won()) completed.push(await start(secondary, !rest.length).result)
         }
       } else {
-        nextResult(firstOrHedge)
-        if (!winner) nextResult(await untilAborted(signal, () => start(secondary, true).result))
+        completed.push(await first.result)
+        if (!won() && secondary) completed.push(await start(secondary, !rest.length).result)
       }
-    } else {
-      nextResult(await untilAborted(signal, () => first.result))
-      if (!winner && secondary) nextResult(await untilAborted(signal, () => start(secondary, true).result))
+      for (const [index, adapter] of rest.entries()) {
+        if (won()) break
+        completed.push(await start(adapter, index === rest.length - 1).result)
+      }
     }
 
     signal.throwIfAborted()
+    if (mode !== 'blended') for (const attempt of attempts) attempt.controller.abort()
     const failed = [...skipped, ...completed.flatMap(result => result.status === 'failed' ? [result.provider] : [])]
-    const budget = completed.find(result => result.status === 'budget')
-    if (winner?.status === 'results') {
-      for (const attempt of attempts) attempt.controller.abort()
-      if (winner.reservationId) {
-        const { reservationId, costMicros, data } = winner
-        await timer.time('settleMs', () => settleMeteredBudget({
-          reservationId, costMicros, type: 'web_search',
-          metadata: { provider: data.provider, category: input.category, resultCount: data.results.length },
-        }))
-        settled = reservationId
-      }
-      return { data: winner.data, cacheable: !failed.length && !budget }
+    const budget = completed.find(result => result.status === 'budget')?.error
+    const winners = completed.filter(result => result.status === 'results')
+    for (const { reservationId, costMicros, data } of winners) {
+      if (!reservationId) continue
+      await timer.time('settleMs', () => settleMeteredBudget({
+        reservationId, costMicros, type: 'web_search',
+        metadata: { provider: data.provider, category: input.category, resultCount: data.results.length },
+      }))
+      settled.add(reservationId)
     }
-    const empty = completed.find(result => result.status === 'empty' && result.data.provider === primary)
-      ?? completed.find(result => result.status === 'empty')
-    if (empty?.status === 'empty') {
-      const degraded: SearchDegraded = { ...(failed.length ? { failed } : {}), ...(budget ? { budget: true as const } : {}) }
-      return { data: failed.length || budget ? { ...empty.data, degraded } : empty.data, cacheable: false }
-    }
-    if (budget) throw budget.error
-    throw new AppError(502, 'search_failed', 'Search is temporarily unavailable. Try again.', 'server_error')
+    const empty = completed.flatMap(result => result.status === 'empty' ? [result.data] : [])
+    return { lists: winners.map(result => result.data), empty: empty.find(result => result.provider === candidates[0]?.id) ?? empty[0], failed, budget }
   } finally {
     clearTimeout(hedgeTimer)
     for (const attempt of attempts) attempt.controller.abort()
     await Promise.all(attempts.map(async ({ result }) => {
       const completed = await result.catch(() => undefined)
-      if (completed?.status === 'results' && completed.reservationId && completed.reservationId !== settled) {
+      if (completed?.status === 'results' && completed.reservationId && !settled.has(completed.reservationId)) {
         await releaseSearchBudget(request, timer, completed.data.provider, completed.reservationId)
       }
     }))
@@ -357,6 +462,41 @@ export function registerSearchRoutes(app: FastifyInstance) {
   registerSearchAccountRoute(app, searchUser)
   registerSearchCurrencyRoute(app, searchUser)
   registerSearchWeatherRoute(app, searchUser)
+  registerSearchClockRoute(app, searchUser)
+  registerSearchCollectionsRoutes(app, searchUser)
+
+  const rateLimit = (max: number) => ({ rateLimit: {
+    max, timeWindow: '1 minute', hook: 'preHandler' as const,
+    keyGenerator: (request: FastifyRequest) => request.user?.id ?? request.ip,
+  } })
+  app.get('/api/search/time', { config: rateLimit(30) }, (request, reply) => {
+    searchUser(request, reply)
+    const { location } = z.strictObject({ location: z.string() }).parse(request.query)
+    return lookupCityTime(location)
+  })
+  app.get('/api/search/suggest', { config: rateLimit(120) }, async (request, reply) => {
+    searchUser(request, reply)
+    const input = suggestQuerySchema.parse(request.query)
+    if (input.format === 'opensearch') reply.type('application/x-suggestions+json; charset=utf-8')
+    return fetchSearchSuggestions(input, { braveApiKey: getConfig().SEARCH_BRAVE_API_KEY ?? '' })
+  })
+  app.get('/api/search/define', { config: rateLimit(30) }, async (request, reply) => {
+    searchUser(request, reply)
+    return lookupDefinition(defineWordSchema.parse(request.query).word)
+  })
+  app.post('/api/search/quick-answer/stream', { bodyLimit: 64 * 1024, config: rateLimit(12) }, (request, reply) => {
+    const user = searchUser(request, reply)
+    return streamGroundedQuickAnswer(reply, user.id, groundedQuickAnswerInput.parse(request.body))
+  })
+  app.post('/api/search/quick-answer/materialize', { bodyLimit: 64 * 1024, config: rateLimit(12) }, (request, reply) => {
+    const user = searchUser(request, reply)
+    return materializeQuickAnswer(user.id, materializeQuickAnswerInput.parse(request.body))
+  })
+  app.post('/api/search/summarize', { bodyLimit: 4096, config: rateLimit(12) }, (request, reply) => {
+    const user = searchUser(request, reply)
+    return streamPageSummary(reply, user.id, summarizePageInput.parse(request.body))
+  })
+
 
   app.get<{ Params: { host: string } }>('/api/search/favicon/:host', {
     config: { rateLimit: { max: 160, timeWindow: '1 minute' } },
@@ -369,7 +509,8 @@ export function registerSearchRoutes(app: FastifyInstance) {
   })
 
   app.get('/api/search/opensearch.xml', (_request, reply) => {
-    const searchUrl = new URL('/search', searchOrigin()).href
+    const origin = searchOrigin()
+    const searchUrl = new URL('/search', origin).href
     return reply.type('application/opensearchdescription+xml; charset=utf-8')
       .header('cache-control', 'public, max-age=3600')
       .send(`<?xml version="1.0" encoding="UTF-8"?>
@@ -378,6 +519,7 @@ export function registerSearchRoutes(app: FastifyInstance) {
   <Description>Search the web with Pulpo.</Description>
   <InputEncoding>UTF-8</InputEncoding>
   <Url type="text/html" template="${searchUrl}?q={searchTerms}"/>
+  <Url type="application/x-suggestions+json" template="${origin}/api/search/suggest?format=opensearch&amp;q={searchTerms}"/>
 </OpenSearchDescription>`)
   })
 
@@ -557,48 +699,142 @@ export function registerSearchRoutes(app: FastifyInstance) {
     const { signal, dispose } = disconnectSignal(reply)
     try {
       const [settings, preferences] = await timer.time('settingsMs', () => Promise.all([
-        readSearchSettings(), input.providers ? null : readSearchPreferenceValues(user.id).then(savedSearchPreferences),
+        readSearchSettings(), readSearchPreferenceValues(user.id).then(savedSearchPreferences),
       ]))
-      const selected = selectProviders(input, availableWebSearchProviders(settings), preferences)
-      if (!selected.length) {
+      const variant = request.headers['x-search-eval-variant']
+      const baseline = variant === 'baseline' && !isDirectVertical(input.category)
+      const mode = baseline ? 'auto' : variant === 'blended' ? 'blended' : input.mode ?? preferences?.defaultMode ?? 'auto'
+      const available = baseline ? availableWebSearchProviders(settings) : availableSearchProviders(settings)
+      const selected = selectProviders(input, available, preferences)
+      const vertical = isDirectVertical(input.category)
+      if (!selected.length && !vertical) {
         outcome.outcome = 'unavailable'
         throw new AppError(503, 'search_provider_unavailable', 'No selected search provider is available', 'server_error')
       }
-      const providers = selected.filter(provider => {
+      const supported = selected.filter(provider => {
         const capabilities = providerCapabilities[provider]
-        return capabilities.categories.includes(input.category) && input.page <= capabilities.maxPage
+        return capabilities.categories.includes(upstreamCategory(input.category)) && input.page <= capabilities.maxPage
+          && (!input.verbatim || provider !== 'exa')
       })
-      if (!providers.length) {
+      const providers = mode === 'single' ? supported.slice(0, 1) : supported
+      if (!providers.length && !vertical) {
         outcome.outcome = 'unsupported'
         throw new AppError(400, 'search_not_supported', 'No selected provider supports this search type or page')
       }
-      if (filters.matchesNothing) {
+
+      const lensId = input.lens ?? input.scope ?? 'all'
+      const lens = builtInSearchLenses.find(id => id === lensId) ?? preferences?.lenses.find(lens => lens.id === lensId)
+      if (!lens) throw new AppError(400, 'unknown_search_lens', 'The requested search lens does not exist.')
+      const plan = planQuery(input.query, { verbatim: input.verbatim })
+      const now = Date.now()
+      const freshness = input.date ?? input.dateRange
+      const compiled = compileLens(plan, lens, now, freshness)
+      const fallbackProvider = providers[0] ?? input.category
+      if (baseline ? filters.matchesNothing : compiled.matchesNothing) {
         outcome.outcome = 'filtered'
-        return { provider: providers[0], results: [] }
+        return baseline ? { provider: fallbackProvider, results: [] }
+          : { provider: fallbackProvider, providers: [], blended: false, cached: false, results: [] }
       }
 
-      const region = input.region ?? (preferences?.defaultRegion || undefined)?.toUpperCase()
+      const region = (input.region ?? compiled.region ?? preferences?.defaultRegion ?? '').toUpperCase() || undefined
+      const lang = input.lang ?? (preferences?.defaultLanguage || undefined)
       const safeSearch = input.safeSearch ?? preferences?.safeSearch ?? true
       const limit = input.limit ?? preferences?.limit ?? KAGI_RESULT_LIMIT
-      const providerInput: ProviderSearchInput = {
-        query: filters.query, limit, page: input.page, category: input.category, region, timeRelative: input.date, safeSearch,
-        ...(input.dateRange ? { dateRange: input.dateRange } : {}),
-        ...(filters.includeDomains.length ? { includeDomains: filters.includeDomains } : {}),
-        ...(filters.excludeDomains.length ? { excludeDomains: filters.excludeDomains } : {}),
-      }
+      // Smaller Web pages share a larger upstream window. Each logical page reads a distinct slice.
+      const poolLimit = !baseline && input.category === 'web' && (limit === 10 || limit === 20)
+        ? (providers.includes('firecrawl') || providers.includes('exa') ? 20 : KAGI_RESULT_LIMIT) : limit
+      const pagesPerWindow = Math.max(1, Math.floor(poolLimit / limit))
+      const page = Math.ceil(input.page / pagesPerWindow)
+      const offset = ((input.page - 1) % pagesPerWindow) * limit
       const key = searchCacheKey({
-        ...input, kind: 'query', query: filters.query, region, safeSearch, limit, providers,
+        ...input, kind: 'query', query: baseline ? filters.query : compiled.query, region, safeSearch, page, limit: poolLimit, providers,
         expandedImages: input.expandedImages && providers.includes('kagi'),
-        includeDomains: filters.includeDomains, excludeDomains: filters.excludeDomains,
+        engine: baseline ? 'baseline' : 'orchestrated', mode, lang,
+        scope: baseline ? input.scope : undefined,
+        lens: baseline ? undefined : { filetype: compiled.filetype, freshness: compiled.freshness },
+        includeDomains: baseline ? filters.includeDomains : compiled.includeDomains,
+        excludeDomains: baseline ? filters.excludeDomains : compiled.excludeDomains,
       })
       const cacheStarted = performance.now()
-      const { data, cached } = await serpCache.get(key, searchCachePolicies[input.category], user.id, signal, (flightSignal, refresh) => executeSerp({
-        request, timer: refresh ? new SearchTimer() : timer, settings, input, providers, providerInput,
-        filters, providerHealth, userId: user.id, signal: flightSignal, refresh,
-      }))
-      Object.assign(outcome, { outcome: hasResults(data) ? 'success' : 'empty', provider: data.provider, resultCount: data.results.length })
+      const { data, cached } = await serpCache.get(key, searchCachePolicies[input.category], user.id, signal, async (flightSignal, refresh) => {
+        const adapters = providerAdapters(settings, providers)
+        const flightTimer = refresh ? new SearchTimer() : timer
+        const execute = (adapters: SearchAdapter[], upstream: ProviderInput, signal: AbortSignal, filter: (result: EngineResults) => EngineResults) =>
+          executeProviders({
+            request, timer: flightTimer, settings, input: upstream, adapters, providerHealth, userId: user.id, signal, refresh, mode, filter,
+            expandedImages: input.expandedImages,
+          })
+        let execution: Awaited<ReturnType<typeof executeProviders>> | undefined
+        let response: SerpResponse
+        if (baseline) {
+          execution = await execute(adapters, {
+            query: filters.query, text: filters.query, category: input.category, limit: poolLimit, page, region, safeSearch,
+            includeDomains: filters.includeDomains, excludeDomains: filters.excludeDomains, freshness, verbatim: false,
+          }, flightSignal, result => filterSearchHosts(result, filters))
+          response = execution.lists[0] ?? execution.empty ?? { provider: fallbackProvider, results: [] }
+        } else {
+          const search = createSearchOrchestrator({
+            providers: adapters, cache: searchCache, timeoutMs: 45_000, deferRanking: true,
+            clock: () => now, enrichers: { news: false },
+            async executeProviders(adapters, input, signal, filter) {
+              execution = await execute(adapters, input, signal, result => {
+                const scoped = filter(result)
+                return filters.explicit ? { ...scoped, related: undefined } : scoped
+              })
+              return execution.lists
+            },
+          })
+          const { plan: _plan, failedProviders: _failedProviders, ...result } = await search({
+            query: plan, lens, category: input.category, limit: poolLimit, page, region, lang, safeSearch, freshness, signal: flightSignal,
+          })
+          const results = input.category === 'news' && result.providers.includes('brave')
+            ? await enrichMissingNewsThumbnails(result.results, { cache: searchCache, signal: flightSignal })
+            : result.results
+          response = {
+            ...result, results,
+            provider: result.providers[0] ?? execution?.empty?.provider ?? fallbackProvider,
+            blended: result.providers.length > 1,
+          }
+        }
+        if (!hasResults(response)) {
+          if (execution?.budget && !execution.empty) throw execution.budget
+          if (execution?.failed.length && !execution.empty && !vertical) {
+            throw new AppError(502, 'search_failed', 'Search is temporarily unavailable. Try again.', 'server_error')
+          }
+        }
+        const degraded: SearchDegraded = {
+          ...(execution?.failed.length ? { failed: execution.failed } : {}),
+          ...(execution?.budget ? { budget: true } : {}),
+        }
+        const partial = Boolean(degraded.failed || degraded.budget)
+        if (degraded.budget || (partial && !hasResults(response))) response = { ...response, degraded }
+        return { data: response, cacheable: !partial && hasResults(response) }
+      })
+      const domainRule = createDomainRuleLookup(preferences?.domains ?? {})
+      const allowed = (value: string) => {
+        const host = URL.parse(value)?.hostname
+        return Boolean(host && domainRule(host) !== 'block')
+      }
+      const ranked = baseline ? data.results.filter(result => allowed(result.url))
+        : rerankSearchResults(data.results as OrchestratedSearchResponse['results'], {
+          plan, domainRule, smallWebBoost: compiled.smallWebBoost, boostDomains: compiled.boostDomains,
+        })
+      const pool = !baseline && input.category === 'news' ? clusterNewsResults(ranked) : ranked
+      const resultLimit = input.expandedImages && (data.provider === 'kagi' || data.providers?.includes('kagi'))
+        ? KAGI_IMAGE_RESULT_LIMIT : limit
+      const result = {
+        ...data,
+        results: pool.slice(offset, offset + resultLimit),
+        ...(!baseline ? { cached, hasMore: pool.length > offset + resultLimit || Boolean(data.hasMore) } : cached ? { cached: true } : {}),
+        answer: data.answer?.url && !allowed(data.answer.url) ? undefined : data.answer,
+        knowledge: data.knowledge && !allowed(data.knowledge.url) ? undefined : data.knowledge,
+        devCard: data.devCard?.repoUrl && !allowed(data.devCard.repoUrl) ? undefined : data.devCard,
+        podcastShows: data.podcastShows?.filter(item => allowed(item.url)),
+        discussions: data.discussions?.filter(item => allowed(item.url)),
+      }
+      Object.assign(outcome, { outcome: hasResults(result) ? 'success' : 'empty', provider: result.provider, resultCount: result.results.length })
       if (cached) timer.cacheHit(performance.now() - cacheStarted)
-      return cached ? { ...data, cached: true } : data
+      return result
     } catch (error) {
       if (signal.aborted) {
         outcome.outcome = 'cancelled'

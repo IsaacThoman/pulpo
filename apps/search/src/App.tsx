@@ -562,7 +562,7 @@ export function App({ callback }: { callback: Callback }) {
   function setDomain(host: string, rule: DomainRule | undefined) {
     const domains = { ...preferences.domains }
     if (rule) {
-      if (!Object.hasOwn(domains, host) && Object.keys(domains).length >= 100) delete domains[Object.keys(domains)[0]]
+      if (!Object.hasOwn(domains, host) && Object.keys(domains).length >= 1_000) delete domains[Object.keys(domains)[0]]
       domains[host] = rule
     }
     else delete domains[host]
