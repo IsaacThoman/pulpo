@@ -21,7 +21,7 @@ export interface KnowledgeCardData {
   sources?: KnowledgeSource[]
 }
 
-const thumbnailOrigins = new Set(['https://p.kagi.com', 'https://upload.wikimedia.org'])
+const thumbnailOrigins = new Set(['https://p.kagi.com', 'https://upload.wikimedia.org', 'https://thumb.wikimedia.org'])
 
 function allowedThumbnail(value: string | undefined) {
   const url = safeHttpUrl(value)
@@ -38,7 +38,7 @@ export function KnowledgeCard({ knowledge, url, newTab, thumbnail, onQuery }: {
   const [expanded, setExpanded] = useState(false)
   const article = safeHttpUrl(url?.href ?? knowledge.url)
   const official = safeHttpUrl(knowledge.officialUrl)
-  const summary = knowledge.description || knowledge.summary
+  const summary = knowledge.summary || (knowledge.description && knowledge.description !== knowledge.subtitle ? knowledge.description : undefined)
   const allFacts = knowledge.facts ?? []
   const hasMoreOnDesktop = (summary?.length ?? 0) > 140 || allFacts.length > 3
   const canExpand = hasMoreOnDesktop || allFacts.length > 0

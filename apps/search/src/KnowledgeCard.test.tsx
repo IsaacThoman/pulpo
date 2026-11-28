@@ -38,12 +38,27 @@ describe('knowledge panel', () => {
     expect(screen.getByRole('heading', { name: 'Cassini' })).toBeDefined()
     expect(container.querySelector('img')?.src).toBe(wikimedia)
     expect(screen.getByText('Space mission')).toBeDefined()
+    expect(screen.getByText('A mission to Saturn.')).toBeDefined()
     expect(screen.getByRole('link', { name: 'Official website' }).getAttribute('href')).toContain('science.nasa.gov')
     const related = within(screen.getByRole('list', { name: 'Related entities' }))
     fireEvent.click(related.getByRole('button', { name: 'Saturn' }))
     fireEvent.click(related.getByRole('button', { name: 'Titan' }))
     expect(onQuery.mock.calls).toEqual([['Saturn planet'], ['Titan']])
     expect(screen.getByLabelText('Sources').textContent).toBe('Wikipedia · Wikidata')
+  })
+
+  it('prefers full summary over a description identical to subtitle and allows thumb.wikimedia.org', () => {
+    const thumb = 'https://thumb.wikimedia.org/wikipedia/commons/thumb/einstein.jpg'
+    const { container } = render(<KnowledgeCard knowledge={{
+      title: 'Albert Einstein',
+      subtitle: 'Theoretical physicist',
+      description: 'Theoretical physicist',
+      summary: 'Albert Einstein developed the theory of relativity.',
+      thumbnailUrl: thumb,
+    }} newTab={false} />)
+    expect(screen.getAllByText('Theoretical physicist')).toHaveLength(1)
+    expect(screen.getByText('Albert Einstein developed the theory of relativity.')).toBeDefined()
+    expect(container.querySelector('img')?.src).toBe(thumb)
   })
 
   it.each([

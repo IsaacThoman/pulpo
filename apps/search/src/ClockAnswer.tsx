@@ -42,9 +42,10 @@ function LocalClock({ answer }: { answer: Extract<ClockResponse, { status: 'foun
   </>
 }
 
-export function ClockAnswer({ answer, onSelectLocation }: {
+export function ClockAnswer({ answer, onSelectLocation, onWeb }: {
   answer: ClockResponse
   onSelectLocation: (location: string) => void
+  onWeb?: () => void
 }) {
   if (answer.status === 'not-found') return null
   return (
@@ -58,13 +59,14 @@ export function ClockAnswer({ answer, onSelectLocation }: {
         </ul>
       </>}
       <div className="weather-footer hint">
-        {answer.sources.map(source => {
+        <span>{answer.sources.map(source => {
           const url = safeHttpUrl(source.url)
           const license = safeHttpUrl(source.license)
           return url && <span key={url.href}><a href={url.href}>{source.name}</a>
             {license && <> (<a href={license.href}>license</a>)</>}
           </span>
-        })}
+        })}</span>
+        {onWeb && <button type="button" className="text-button weather-web" onClick={onWeb}>Search the web</button>}
       </div>
     </section>
   )

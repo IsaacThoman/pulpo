@@ -983,9 +983,9 @@ export function App({ callback }: { callback: Callback }) {
                 <button className="text-button" onClick={() => go({ ...view, web: true })}>Search the web</button>
               </section>
             ) : showClock ? (
-              <ClockAnswer answer={clock} onSelectLocation={place => onSearch('time in ' + place)} />
+              <ClockAnswer answer={clock} onSelectLocation={place => onSearch('time in ' + place)} onWeb={searchWeb} />
             ) : showDictionary && dictionaryEntries ? (
-              <DictionaryAnswer key={view.query} entry={dictionaryEntries[0]} onQuery={word => onSearch('define ' + word)} />
+              <DictionaryAnswer key={view.query} entry={dictionaryEntries[0]} onQuery={word => onSearch('define ' + word)} onWeb={searchWeb} />
             ) : showForecast ? (
               <WeatherAnswer response={forecast} alerts={alerts} onLocation={place => onSearch('weather in ' + place)}
                 webExpanded={forecast.status === 'forecast' ? webAlongsideAnswer : undefined}

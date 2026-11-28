@@ -546,7 +546,7 @@ describe('Pulpo Search', () => {
     expect(resultLinks()).toEqual(['https://help.example.net/', 'https://example.com/'])
     const hideOptions = screen.getByLabelText('Options for example.com')
     fireEvent.click(hideOptions)
-    fireEvent.click(within(hideOptions.closest('details')!).getByRole('button', { name: 'Hide site' }))
+    fireEvent.click(within(hideOptions.closest('details')!).getByRole('button', { name: 'Block site' }))
     expect(screen.queryByRole('link', { name: 'tides field guide' })).toBeNull()
     expect(resultLinks()).toEqual(['https://help.example.net/'])
     fireEvent.click(screen.getByRole('button', { name: 'Show 1 hidden result' }))

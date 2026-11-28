@@ -436,7 +436,7 @@ function withinBatches<T extends { result: SearchResult }, U>(entries: T[], batc
 export function Results({
   data, location, preferences, pageColor, setDomain, onQuery, onClearScope, imageRefinements, imageToolbar, mediaToolbar,
   batchOf, more, gallery, stats, onShown, summarizeEnabled, pulpoOrigin = defaultPulpoOrigin, collections, onSaveToCollection,
-  onVerbatimQuery, highlightedUrl, spellingFallback = false, legacyDomainLabels = true,
+  onVerbatimQuery, highlightedUrl, spellingFallback = false, legacyDomainLabels = false,
 }: ResultsProps) {
   const [expandedQuery, setExpandedQuery] = useState<string | null>(null)
   const [preview, setPreview] = useState<{ entries: ResultWithUrl[]; startIndex: number; opener: HTMLButtonElement }>()

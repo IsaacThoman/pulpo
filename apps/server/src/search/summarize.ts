@@ -3,6 +3,8 @@ import { lookup } from 'node:dns/promises'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
+import type { Transform } from 'node:stream'
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import type { FastifyReply } from 'fastify'
 import { z } from 'zod'
 import { AppError } from '../lib/errors.js'
@@ -52,10 +54,78 @@ async function openPage(url: URL, signal: AbortSignal) {
       agent: false, family: pinned.family, signal,
       // Use the verified address on the socket while preserving Host and TLS verification.
       lookup: (_host, _options, callback) => callback(null, pinned.address, pinned.family),
-      headers: { accept: 'text/html, application/xhtml+xml, text/plain', 'accept-encoding': 'identity' },
+      headers: {
+        accept: 'text/html, application/xhtml+xml, text/plain',
+        'accept-encoding': 'gzip, deflate, br',
+        'user-agent': 'PulpoSearch/1.0 (+https://search.pulpo.baby)',
+      },
     }, resolve)
     req.once('error', reject)
     req.end()
+  })
+}
+
+function decoderFor(encoding: string | undefined): Transform | null | undefined {
+  const normalized = encoding?.trim().toLowerCase()
+  if (!normalized || normalized === 'identity') return null
+  if (normalized === 'gzip' || normalized === 'x-gzip') return createGunzip()
+  if (normalized === 'deflate') return createInflate()
+  if (normalized === 'br') return createBrotliDecompress()
+  return undefined
+}
+
+async function readBoundedBody(response: IncomingMessage, encoding: string | undefined): Promise<string | undefined> {
+  const decoder = decoderFor(encoding)
+  if (decoder === undefined) return
+  if (!decoder) {
+    const chunks: Buffer[] = []
+    let received = 0
+    for await (const chunk of response as AsyncIterable<Buffer>) {
+      const selected = chunk.subarray(0, downloadLimit - received)
+      chunks.push(selected)
+      received += selected.length
+      if (received >= downloadLimit) break
+    }
+    return Buffer.concat(chunks, received).toString('utf8')
+  }
+  return new Promise<string | undefined>((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let rawReceived = 0
+    let decodedReceived = 0
+    let settled = false
+    const finish = (value: string | undefined) => {
+      if (settled) return
+      settled = true
+      decoder.destroy()
+      response.destroy()
+      resolve(value)
+    }
+    const fail = (error: unknown) => {
+      if (settled) return
+      settled = true
+      decoder.destroy()
+      response.destroy()
+      reject(error)
+    }
+    decoder.on('data', (chunk: Buffer) => {
+      const selected = chunk.subarray(0, downloadLimit - decodedReceived)
+      chunks.push(selected)
+      decodedReceived += selected.length
+      if (decodedReceived >= downloadLimit) finish(Buffer.concat(chunks, decodedReceived).toString('utf8'))
+    })
+    decoder.on('end', () => finish(Buffer.concat(chunks, decodedReceived).toString('utf8')))
+    decoder.on('error', () => finish(decodedReceived > 0 ? Buffer.concat(chunks, decodedReceived).toString('utf8') : undefined))
+    response.on('data', (chunk: Buffer) => {
+      rawReceived += chunk.length
+      if (rawReceived > downloadLimit) {
+        decoder.end()
+        response.destroy()
+        return
+      }
+      decoder.write(chunk)
+    })
+    response.on('end', () => decoder.end())
+    response.on('error', fail)
   })
 }
 
@@ -74,17 +144,10 @@ export async function fetchPublicPage(value: string, callerSignal: AbortSignal) 
       }
       const contentType = response.headers['content-type'] ?? ''
       const encoding = response.headers['content-encoding']
-      if (response.statusCode !== 200 || (encoding && encoding !== 'identity')
+      if (response.statusCode !== 200
         || !/^(?:text\/(?:html|plain)|application\/xhtml\+xml)(?:\s*;|$)/i.test(contentType)) return
-      const chunks: Buffer[] = []
-      let received = 0
-      for await (const chunk of response as AsyncIterable<Buffer>) {
-        const selected = chunk.subarray(0, downloadLimit - received)
-        chunks.push(selected)
-        received += selected.length
-        if (received >= downloadLimit) break
-      }
-      const body = Buffer.concat(chunks, received).toString('utf8')
+      const body = await readBoundedBody(response, encoding)
+      if (!body) return
       if (/^text\/plain/i.test(contentType)) return Buffer.from(body).subarray(0, textLimit).toString('utf8').replace(/\uFFFD$/, '').trim()
       return pageText(body)
     } finally {

@@ -32,6 +32,8 @@ function linkedId(value: unknown): string | undefined {
   if (value && typeof value === 'object' && 'id' in value && typeof value.id === 'string' && entityId.test(value.id)) return value.id
 }
 
+const wikimediaThumbnailHosts = new Set(['upload.wikimedia.org', 'thumb.wikimedia.org'])
+
 /** Resolve an English Wikipedia summary and augment it with Wikidata claims and linked entities. */
 export function createWikimediaResolver(options: AdapterOptions & { cache?: SearchCache; userAgent?: string } = {}) {
   const fetcher = options.fetch ?? globalThis.fetch
@@ -39,7 +41,7 @@ export function createWikimediaResolver(options: AdapterOptions & { cache?: Sear
   return async (query: string, signal?: AbortSignal): Promise<EngineKnowledge | undefined> => {
     const title = query.trim().replace(/\s+/g, ' ').normalize('NFC')
     if (!/[\p{L}\p{N}]/u.test(title) || title.length > 180) return
-    const key = 'search:wikimedia:v1:' + title
+    const key = 'search:wikimedia:v2:' + title
     const deadline = requestSignal(signal, options.timeoutMs ?? 1_500)
     const work = cached(options.cache, key, 86_400, async () => {
       deadline.throwIfAborted()
@@ -56,7 +58,7 @@ export function createWikimediaResolver(options: AdapterOptions & { cache?: Sear
       const description = resultText(summary.description, 250) || undefined
       const result: EngineKnowledge = {
         title: name, url, summary: extract, facts: [], description, subtitle: description,
-        thumbnailUrl: thumbnail && new URL(thumbnail).hostname === 'upload.wikimedia.org' ? thumbnail : undefined,
+        thumbnailUrl: thumbnail && wikimediaThumbnailHosts.has(new URL(thumbnail).hostname) ? thumbnail : undefined,
       }
       const id = summary.wikibase_item
       if (!id || !entityId.test(id)) return result

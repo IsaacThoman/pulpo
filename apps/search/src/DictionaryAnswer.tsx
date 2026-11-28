@@ -40,7 +40,11 @@ function WordLinks({ label, words, onQuery }: { label: string; words: string[]; 
   )
 }
 
-export function DictionaryAnswer({ entry, onQuery }: { entry: DictionaryEntry; onQuery?: (query: string) => void }) {
+export function DictionaryAnswer({ entry, onQuery, onWeb }: {
+  entry: DictionaryEntry
+  onQuery?: (query: string) => void
+  onWeb?: () => void
+}) {
   const audio = useRef<HTMLAudioElement>(null)
   const [audioFailed, setAudioFailed] = useState(false)
   const pronunciation = safeHttpUrl(entry.audioUrl)
@@ -80,6 +84,9 @@ export function DictionaryAnswer({ entry, onQuery }: { entry: DictionaryEntry; o
         <summary>Word origin</summary>
         <p>{origin}</p>
       </details>}
+      {onWeb && <div className="weather-footer">
+        <button type="button" className="text-button weather-web" onClick={onWeb}>Search the web</button>
+      </div>}
     </section>
   )
 }

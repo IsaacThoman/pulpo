@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
+import { gzipSync } from 'node:zlib'
 import Fastify from 'fastify'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fetchPublicPage, pageText, streamPageSummary } from './summarize.js'
@@ -61,6 +62,18 @@ describe('page summaries', () => {
     options.lookup('www.example.org', {}, pinned)
     expect(pinned).toHaveBeenCalledWith(null, '93.184.216.34', 4)
     expect(mocks.request).toHaveBeenCalledOnce()
+  })
+
+  it('sends a descriptive user-agent and decompresses bounded gzip responses', async () => {
+    const gz = gzipSync(Buffer.from('<main><p>Compressed article text</p></main>'))
+    respondWith(Object.assign(Readable.from([gz]), {
+      statusCode: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8', 'content-encoding': 'gzip' },
+    }))
+    await expect(fetchPublicPage('https://www.example.org/wiki', new AbortController().signal)).resolves.toBe('Compressed article text')
+    const [, options] = mocks.request.mock.calls[0]!
+    expect(options.headers['user-agent']).toContain('PulpoSearch')
+    expect(options.headers['accept-encoding']).toContain('gzip')
   })
 
   it('revalidates DNS for each public-looking redirect', async () => {

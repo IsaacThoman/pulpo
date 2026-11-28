@@ -29,7 +29,15 @@ describe('Wikimedia resolver', () => {
     expect(await resolve('Ada Lovelace')).toEqual(result)
     expect(fetch).toHaveBeenCalledTimes(3)
     expect(new URL(String(fetch.mock.calls[1]?.[0])).searchParams.get('action')).toBe('wbgetentities')
-    expect(cache.set).toHaveBeenCalledWith('search:wikimedia:v1:Ada Lovelace', expect.any(String), 'EX', 86_400)
+    expect(cache.set).toHaveBeenCalledWith('search:wikimedia:v2:Ada Lovelace', expect.any(String), 'EX', 86_400)
+  })
+
+  it('accepts thumb.wikimedia.org thumbnails', async () => {
+    const thumb = 'https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a1/Ada.jpg/330px-Ada.jpg'
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async () => Response.json({ ...ada, wikibase_item: undefined, thumbnail: { source: thumb } }))
+    const resolve = createWikimediaResolver({ fetch })
+    await expect(resolve('Ada Lovelace')).resolves.toMatchObject({ thumbnailUrl: thumb })
   })
 
   it('retains the summary when structured data fails and ignores disambiguation', async () => {
