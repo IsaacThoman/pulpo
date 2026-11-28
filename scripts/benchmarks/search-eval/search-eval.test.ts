@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { BUCKET_COUNTS, GOLDEN_QUERIES } from './dataset.ts'
+import { compareEngine } from './engine-compare.ts'
 import { BENCHMARK_SERP_FIXTURES, CITATION_EVAL_CASES } from './fixtures.ts'
 import { BasetenDecisionJudge, HeuristicJudge, OpenAICompatibleJudge } from './judges.ts'
 import {
@@ -14,6 +15,7 @@ import {
   summarizeLatencies,
 } from './metrics.ts'
 import { compareJudges, deriveLiveQueryCostMicros, evaluateInstantAnswerQuery, evaluateLocalIntentQuery, fetchLiveSnapshots, runScorecard } from './run.ts'
+import type { GoldenQuery, SearchEvalVariant } from './types.ts'
 
 describe('search-eval golden dataset', () => {
   it('contains at least 250 unique queries spanning all 8 buckets', () => {
@@ -32,17 +34,59 @@ describe('search-eval golden dataset', () => {
     }
   })
 
-  it('tracks real instant-answer and local-intent baselines against apps/search', () => {
-    const instantResults = GOLDEN_QUERIES.filter(q => q.bucket === 'instant').map(evaluateInstantAnswerQuery)
-    const passed = instantResults.filter(r => r.passed).length
-    assert.ok(passed >= 10, `Expected existing widgets to pass >=10 instant queries, got ${passed}`)
+  it('validates computed values and remote intent payloads with the app classifiers', () => {
+    const testAnswer = (query: string, expected: Partial<GoldenQuery>) => evaluateInstantAnswerQuery({
+      id: 'probe', bucket: 'instant', intentNote: '', query, ...expected,
+    })
 
-    // Value patterns match ans.result directly so anchored results like sin(pi / 2) => "1" pass.
-    const sinQuery = GOLDEN_QUERIES.find(q => q.id === 'inst-04')!
-    assert.equal(evaluateInstantAnswerQuery(sinQuery).passed, true)
+    assert.equal(testAnswer('sin(pi / 2)', { expectedInstantType: 'calculator', expectedInstantPattern: '^1$' }).passed, true)
+    assert.equal(testAnswer('time in reykjavik', { expectedInstantType: 'time', expectedInstantExpressionPattern: '^Reykjavik$' }).actualLabel, 'World clock')
+    assert.equal(testAnswer('define Ephemeral?', { expectedInstantType: 'dictionary', expectedInstantExpressionPattern: '^ephemeral$' }).passed, true)
+    assert.equal(testAnswer('define recursion in programming', { expectedInstantType: 'dictionary' }).passed, false)
+    assert.equal(testAnswer('$50 to eur', { expectedInstantType: 'currency', region: 'ca' }).actualText, '50 CAD -> EUR')
+    assert.equal(testAnswer('¥75 to eur', { expectedInstantType: 'currency', region: 'cn' }).actualText, '75 CNY -> EUR')
+    assert.equal(testAnswer('0.5 eth to usd', { expectedInstantType: 'currency' }).actualText, '0.5 ETH -> USD')
+    assert.match(testAnswer('5 psi to kpa', { expectedInstantType: 'unit_conversion' }).actualText!, /34\.47/)
+    assert.match(testAnswer('timer 5 min', { expectedInstantType: 'timer' }).actualText!, /"seconds":300/)
+    assert.match(testAnswer('roll 2d20+3', { expectedInstantType: 'dice' }).actualText!, /"count":2,"sides":20,"modifier":3/)
+    assert.equal(evaluateLocalIntentQuery({
+      id: 'probe', bucket: 'local', intentNote: '', query: 'coffee near me', expectLocalIntent: false,
+    }), false)
+    assert.equal(evaluateLocalIntentQuery({
+      id: 'probe', bucket: 'local', intentNote: '', query: 'calories in pizza near me', expectLocalIntent: false,
+    }), true)
+  })
+})
 
-    const localMatched = GOLDEN_QUERIES.filter(q => q.bucket === 'local').filter(evaluateLocalIntentQuery).length
-    assert.ok(localMatched >= 10, `Expected existing regex to match >=10 local queries, got ${localMatched}`)
+describe('search-eval overhaul comparison', () => {
+  it('measures paired ranking and classifier lift across the golden dataset', async () => {
+    const { coverage, phase0Comparison, classifiers } = await compareEngine()
+    assert.equal(coverage.queryCount, GOLDEN_QUERIES.length)
+    for (const [bucket, queryCount] of Object.entries(BUCKET_COUNTS)) {
+      assert.equal(coverage.byBucket[bucket]?.queryCount, queryCount)
+    }
+    assert.ok(coverage.metrics.ndcgAt10.delta! > 0.1)
+    assert.ok(coverage.metrics.mrr.delta! > 0.05)
+    assert.ok(coverage.metrics.antiSlopPrecision.delta! > 0.05)
+    assert.ok(coverage.rerankerAblation.ndcgAt10.delta! > 0.02)
+    assert.ok(coverage.rerankerAblation.antiSlopPrecision.delta! > 0.02)
+    for (const group of [coverage.metrics, coverage.rerankerAblation]) {
+      for (const metric of ['ndcgAt10', 'mrr', 'antiSlopPrecision'] as const) {
+        assert.ok(group[metric].pValue < 0.01, `${metric} requires a paired effect on the fixture suite`)
+      }
+    }
+    assert.ok(coverage.metrics.zeroResultRate.baseline! > 0)
+    assert.equal(coverage.metrics.zeroResultRate.candidate, 0)
+    assert.ok(coverage.metrics.canonicalDedupRate.baseline! > 0)
+    assert.equal(coverage.metrics.canonicalDedupRate.candidate, 0)
+    assert.ok(phase0Comparison.ndcgAt10.delta! > 0)
+    assert.ok(phase0Comparison.mrr.delta! > 0)
+    assert.equal(phase0Comparison.zeroResultRate.baseline, null)
+    for (const classifier of [classifiers.instant, classifiers.local]) {
+      assert.equal(classifier.total, 30)
+      assert.ok(classifier.passed >= 29 && classifier.passed > classifier.baselinePassed)
+      assert.ok(classifier.maxPairedPValue < 0.01)
+    }
   })
 })
 
@@ -67,6 +111,7 @@ describe('search-eval IR metrics', () => {
   it('computes NDCG@10, MRR, latency percentiles, Spearman rho, and weighted kappa', () => {
     assert.equal(ndcgAtK([3, 2, 1, 0], 10), 1)
     assert.ok(ndcgAtK([0, 1, 2, 3], 10) < 0.7)
+    assert.ok(ndcgAtK([2], 10, [3, 2]) < 0.5)
     assert.equal(ndcgAtK([0, 0, 0], 10), 0)
     assert.equal(reciprocalRank([0, 1, 2, 3], 2), 1 / 3)
     assert.equal(reciprocalRank([0, 1, 0], 2), 0)
@@ -145,6 +190,38 @@ describe('search-eval judges & scorecard', () => {
     assert.equal(deriveLiveQueryCostMicros({ provider: 'kagi', category: 'web', resultCount: 0, pricingByProvider: pricing }), 0)
     assert.equal(deriveLiveQueryCostMicros({ provider: 'kagi', category: 'web', resultCount: 10, cache: 'hit', pricingByProvider: pricing }), 0)
     assert.equal(deriveLiveQueryCostMicros({ provider: 'unknown', category: 'web', resultCount: 10, pricingByProvider: pricing }), null)
+  })
+
+  it('sends each live variant only to the query endpoint and prices blended responses', async t => {
+    const requests: Request[] = []
+    t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
+      const request = new Request(input, init)
+      if (request.url.endsWith('/api/search/config')) {
+        assert.equal(request.headers.get('x-search-eval-variant'), null)
+        return Response.json({ providers: [{ id: 'kagi', priceMicros: 12_000 }, { id: 'brave', priceMicros: 3_000 }] })
+      }
+      requests.push(request)
+      return Response.json({
+        provider: 'kagi',
+        providers: ['kagi', 'brave'],
+        cached: request.headers.get('x-search-eval-variant') === 'orchestrated',
+        results: [{ url: 'https://github.com', title: 'GitHub', snippet: 'GitHub' }],
+      })
+    })
+    const variants: (SearchEvalVariant | undefined)[] = ['baseline', 'orchestrated', 'blended', undefined]
+    for (const variant of variants) {
+      const [snapshot] = await fetchLiveSnapshots({
+        targetUrl: 'https://search.pulpo.baby', limit: 1, providers: ['kagi', 'brave'], variant,
+      })
+      const request = requests.at(-1)!
+      assert.equal(request.url, 'https://search.pulpo.baby/api/search/query')
+      assert.equal(request.method, 'POST')
+      assert.equal(request.headers.get('x-search-eval-variant'), variant ?? null)
+      const body = await request.json() as { mode?: string; providers?: string[] }
+      assert.deepEqual(body.providers, ['kagi', 'brave'])
+      assert.equal(body.mode, variant === 'blended' ? 'blended' : undefined)
+      assert.equal(snapshot?.costMicros, variant === 'orchestrated' ? 0 : 15_000)
+    }
   })
 
   it('accumulates token cost across invalid-JSON retries and preserves live snapshots on fetch errors', async () => {

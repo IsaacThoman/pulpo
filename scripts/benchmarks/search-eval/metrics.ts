@@ -87,12 +87,12 @@ export function canonicalDuplicateRate(results: readonly EvalSerpResult[]): numb
  * Graded Normalized Discounted Cumulative Gain @ K.
  * Uses exponential gain: (2^g - 1) / log2(rank + 1) where rank is 1-indexed.
  */
-export function ndcgAtK(grades: readonly number[], k = 10): number {
+export function ndcgAtK(grades: readonly number[], k = 10, idealPool?: readonly number[]): number {
   const slice = grades.slice(0, k)
   if (!slice.length) return 0
   const dcg = (items: readonly number[]) =>
     items.reduce((sum, grade, index) => sum + ((2 ** Math.max(0, grade)) - 1) / Math.log2(index + 2), 0)
-  const ideal = [...slice].sort((a, b) => b - a)
+  const ideal = (idealPool ?? slice).toSorted((a, b) => b - a).slice(0, k)
   const idealScore = dcg(ideal)
   if (idealScore === 0) return 0
   return dcg(slice) / idealScore

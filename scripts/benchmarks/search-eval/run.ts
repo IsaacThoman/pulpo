@@ -1,8 +1,8 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { parseCurrencyQuery } from '../../../apps/search/src/currency.ts'
-import { instantAnswer } from '../../../apps/search/src/instant-answer.ts'
-import { placeIntent } from '../../../apps/search/src/places.ts'
+import { pathToFileURL } from 'node:url'
+import { evaluateInstantAnswerQuery, evaluateLocalIntentQuery } from './classifiers.ts'
+import { compareEngine } from './engine-compare.ts'
 import { BUCKET_COUNTS, GOLDEN_QUERIES } from './dataset.ts'
 import { BENCHMARK_SERP_FIXTURES, CITATION_EVAL_CASES } from './fixtures.ts'
 import { BasetenDecisionJudge, HeuristicJudge, OpenAICompatibleJudge } from './judges.ts'
@@ -19,57 +19,14 @@ import {
 import type {
   EvalScorecard,
   EvalSerpSnapshot,
-  GoldenQuery,
   JudgeComparisonReport,
   SearchJudge,
+  SearchEvalVariant,
 } from './types.ts'
 
 const QUERY_BY_ID = new Map(GOLDEN_QUERIES.map(item => [item.id, item]))
 
-export function evaluateInstantAnswerQuery(query: GoldenQuery): { passed: boolean; actualLabel?: string; actualText?: string } {
-  if (!query.expectedInstantType) return { passed: true }
-  if (query.expectedInstantType === 'currency') {
-    const parsed = parseCurrencyQuery(query.query)
-    return {
-      passed: Boolean(parsed),
-      actualLabel: parsed ? 'Currency' : undefined,
-      actualText: parsed ? `${parsed.amount} ${parsed.from} -> ${parsed.to}` : undefined,
-    }
-  }
-  const ans = instantAnswer(query.query)
-  if (!ans) return { passed: false }
-  const labelMap: Record<string, GoldenQuery['expectedInstantType']> = {
-    'Calculator': 'calculator',
-    'Unit conversion': 'unit_conversion',
-    'Local time': 'time',
-    'Time difference': 'time',
-    'Time conversion': 'time',
-    'Coin flip': 'coin_flip',
-    'Number conversion': 'developer',
-  }
-  const actualType = labelMap[ans.label]
-  if (actualType !== query.expectedInstantType) {
-    return { passed: false, actualLabel: ans.label, actualText: ans.result }
-  }
-  if (query.expectedInstantPattern) {
-    const regex = new RegExp(query.expectedInstantPattern, 'i')
-    if (!regex.test(ans.result)) {
-      return { passed: false, actualLabel: ans.label, actualText: ans.result }
-    }
-  }
-  if (query.expectedInstantExpressionPattern) {
-    const regex = new RegExp(query.expectedInstantExpressionPattern, 'i')
-    if (!regex.test(ans.expression)) {
-      return { passed: false, actualLabel: ans.label, actualText: ans.result }
-    }
-  }
-  return { passed: true, actualLabel: ans.label, actualText: ans.result }
-}
-
-export function evaluateLocalIntentQuery(query: GoldenQuery): boolean {
-  if (!query.expectLocalIntent) return true
-  return Boolean(placeIntent(query.query))
-}
+export { evaluateInstantAnswerQuery, evaluateLocalIntentQuery } from './classifiers.ts'
 
 async function runWithConcurrency<T, R>(items: readonly T[], concurrency: number, worker: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length)
@@ -303,7 +260,7 @@ export async function compareJudges(options: {
   const candGrades = candidateResults.map(r => r.relevance)
   const exact = baseGrades.filter((g, i) => g === candGrades[i]).length
   const withinOne = baseGrades.filter((g, i) => Math.abs(g - candGrades[i]!) <= 1).length
-  const mae = baseGrades.reduce((acc, g, i) => acc + Math.abs(g - candGrades[i]!), 0) / Math.max(1, baseGrades.length)
+  const mae = baseGrades.reduce<number>((acc, g, i) => acc + Math.abs(g - candGrades[i]!), 0) / Math.max(1, baseGrades.length)
   const slopAgree = baselineResults.filter((r, i) => r.isSlop === candidateResults[i]!.isSlop).length
 
   const citAgree = baselineCitations.filter((c, i) => c.supported === candidateCitations[i]!.supported).length
@@ -329,8 +286,8 @@ export async function compareJudges(options: {
       weightedKappa: Number(quadraticWeightedKappa(baseGrades, candGrades, 3).toFixed(4)),
       mae: Number(mae.toFixed(4)),
       slopAgreement: Number((slopAgree / Math.max(1, baseGrades.length)).toFixed(4)),
-      baselineMeanGrade: Number((baseGrades.reduce((a, b) => a + b, 0) / Math.max(1, baseGrades.length)).toFixed(3)),
-      candidateMeanGrade: Number((candGrades.reduce((a, b) => a + b, 0) / Math.max(1, candGrades.length)).toFixed(3)),
+      baselineMeanGrade: Number((baseGrades.reduce<number>((a, b) => a + b, 0) / Math.max(1, baseGrades.length)).toFixed(3)),
+      candidateMeanGrade: Number((candGrades.reduce<number>((a, b) => a + b, 0) / Math.max(1, candGrades.length)).toFixed(3)),
     },
     citations: {
       agreement: Number((citAgree / Math.max(1, CITATION_EVAL_CASES.length)).toFixed(4)),
@@ -365,20 +322,25 @@ interface LiveProviderPrice {
 
 export function deriveLiveQueryCostMicros(input: {
   provider?: string
+  providers?: readonly string[]
   category: string
   resultCount: number
   cache?: 'hit' | 'stale' | 'miss'
   pricingByProvider: ReadonlyMap<string, LiveProviderPrice>
 }): number | null {
-  // Cache hits and empty results do not settle metered search billing in apps/server/src/search/routes.ts.
-  if (input.cache === 'hit' || input.resultCount === 0) return 0
-  if (!input.provider) return null
-  const pricing = input.pricingByProvider.get(input.provider)
-  if (!pricing) return null
-  if (input.category === 'news' && pricing.newsPriceMicros !== undefined) {
-    return pricing.newsPriceMicros
+  if (input.cache === 'hit' || input.cache === 'stale') return 0
+  // The orchestrated route lists the providers that returned billable payloads.
+  // Legacy responses only identify the primary provider.
+  if (!input.providers && input.resultCount === 0) return 0
+  const providers = input.providers ?? (input.provider ? [input.provider] : undefined)
+  if (!providers) return null
+  let cost = 0
+  for (const provider of new Set(providers)) {
+    const pricing = input.pricingByProvider.get(provider)
+    if (!pricing) return null
+    cost += (input.category === 'news' ? pricing.newsPriceMicros : undefined) ?? pricing.priceMicros
   }
-  return pricing.priceMicros
+  return cost
 }
 
 export async function fetchLiveSnapshots(options: {
@@ -387,6 +349,7 @@ export async function fetchLiveSnapshots(options: {
   origin?: string
   limit: number
   providers?: string[]
+  variant?: SearchEvalVariant
 }): Promise<EvalSerpSnapshot[]> {
   const baseUrl = options.targetUrl.replace(/\/+$/, '')
   const endpoint = `${baseUrl}/api/search/query`
@@ -428,11 +391,16 @@ export async function fetchLiveSnapshots(options: {
       try {
         response = await fetch(endpoint, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', ...baseHeaders },
+          headers: {
+            'content-type': 'application/json',
+            ...baseHeaders,
+            ...(options.variant ? { 'X-Search-Eval-Variant': options.variant } : {}),
+          },
           body: JSON.stringify({
             query: item.query,
             category,
             limit: 10,
+            ...(options.variant === 'blended' ? { mode: 'blended' } : {}),
             ...(options.providers?.length ? { providers: options.providers } : {}),
           }),
           signal: AbortSignal.timeout(20_000),
@@ -476,6 +444,8 @@ export async function fetchLiveSnapshots(options: {
     }
     let data: {
       provider?: string
+      providers?: string[]
+      cached?: boolean
       cache?: 'hit' | 'stale' | 'miss'
       results?: Array<{ url: string; title: string; snippet: string; publishedAt?: string }>
     }
@@ -499,20 +469,23 @@ export async function fetchLiveSnapshots(options: {
       snippet: r.snippet,
       publishedAt: r.publishedAt,
     }))
+    const cache = data.cache ?? (data.cached === undefined ? undefined : data.cached ? 'hit' : 'miss')
     snapshots.push({
       queryId: item.id,
       query: item.query,
       bucket: item.bucket,
       provider: data.provider ?? 'unknown',
+      providers: data.providers,
       latencyMs,
       costMicros: deriveLiveQueryCostMicros({
         provider: data.provider,
+        providers: data.providers,
         category,
         resultCount: results.length,
-        cache: data.cache,
+        cache,
         pricingByProvider,
       }),
-      cache: data.cache,
+      cache,
       results,
     })
   }
@@ -545,8 +518,18 @@ function buildJudge(kind: string): SearchJudge | undefined {
 }
 
 async function main() {
-  const mode = (parseArg('--mode') ?? 'fixtures') as 'fixtures' | 'live' | 'compare-judges'
+  const mode = parseArg('--mode') ?? 'fixtures'
   const outPath = parseArg('--out')
+
+  const variant = parseArg('--variant')
+  if (process.argv.includes('--variant') && (!variant || mode !== 'live' || !isSearchEvalVariant(variant))) {
+    throw new Error('--variant requires --mode live and one of baseline, orchestrated, or blended.')
+  }
+
+  if (mode === 'engine-compare') {
+    await printReport(await compareEngine(), outPath)
+    return
+  }
 
   if (mode === 'compare-judges') {
     const baselineKind = parseArg('--baseline') ?? 'haiku'
@@ -556,14 +539,13 @@ async function main() {
     if (!baseline || !candidate) throw new Error('compare-judges requires both --baseline and --candidate judges')
     const { report, details } = await compareJudges({ baseline, candidate })
     const output = { datasetSize: GOLDEN_QUERIES.length, buckets: BUCKET_COUNTS, report, details }
-    console.log(JSON.stringify(output, null, 2))
-    if (outPath) {
-      await mkdir(resolve(outPath, '..'), { recursive: true })
-      await writeFile(outPath, JSON.stringify(output, null, 2) + '\n')
-    }
+    await printReport(output, outPath)
     return
   }
 
+  if (mode !== 'fixtures' && mode !== 'live') {
+    throw new Error('Expected --mode fixtures, live, compare-judges, or engine-compare.')
+  }
   const judgeKind = parseArg('--judge') ?? 'heuristic'
   const judge = buildJudge(judgeKind)
   let snapshots: readonly EvalSerpSnapshot[] = BENCHMARK_SERP_FIXTURES
@@ -578,11 +560,24 @@ async function main() {
       origin: process.env.SEARCH_EVAL_ORIGIN,
       limit,
       providers,
+      variant: isSearchEvalVariant(variant) ? variant : undefined,
     })
   }
 
   const scorecard = await runScorecard({ mode, snapshots, judge })
-  const payload = { datasetSize: GOLDEN_QUERIES.length, buckets: BUCKET_COUNTS, scorecard }
+  const live = mode === 'live' ? {
+    variant: variant ?? null,
+    errorCount: snapshots.filter(snapshot => snapshot.provider === 'error').length,
+    multiProviderQueryCount: snapshots.filter(snapshot => (snapshot.providers?.length ?? 0) > 1).length,
+  } : undefined
+  await printReport({ datasetSize: GOLDEN_QUERIES.length, buckets: BUCKET_COUNTS, live, scorecard }, outPath)
+}
+
+function isSearchEvalVariant(value: string | undefined): value is SearchEvalVariant {
+  return value === 'baseline' || value === 'orchestrated' || value === 'blended'
+}
+
+async function printReport(payload: object, outPath: string | undefined) {
   console.log(JSON.stringify(payload, null, 2))
   if (outPath) {
     await mkdir(resolve(outPath, '..'), { recursive: true })
@@ -590,7 +585,7 @@ async function main() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => {
     console.error(error)
     process.exitCode = 1

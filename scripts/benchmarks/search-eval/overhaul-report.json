@@ -1,0 +1,598 @@
+{
+  "generatedAt": "2026-11-28T18:52:42.649Z",
+  "mode": "engine-compare",
+  "datasetSize": 260,
+  "buckets": {
+    "navigational": 35,
+    "factual": 35,
+    "technical": 40,
+    "academic": 30,
+    "news": 30,
+    "local": 30,
+    "instant": 30,
+    "adversarial_slop": 30
+  },
+  "phase0Commit": "acac21d87",
+  "historicalFixtures": {
+    "queryCount": 8,
+    "mrrScope": "adversarial_slop",
+    "adversarialNdcgAt10": {
+      "baseline": 0.7957,
+      "candidate": 0.9256,
+      "delta": 0.1299
+    },
+    "replayedBaseline": {
+      "ndcgAt10": 0.9316,
+      "mrr": 0.6667,
+      "adversarialNdcgAt10": 0.8177,
+      "antiSlopPrecision": 0.6129,
+      "zeroResultRate": 0,
+      "canonicalDedupRate": 0.0313
+    }
+  },
+  "phase0Comparison": {
+    "ndcgAt10": {
+      "baseline": 0.9234,
+      "candidate": 0.9672,
+      "delta": 0.0438
+    },
+    "mrr": {
+      "baseline": 0.6667,
+      "candidate": 1,
+      "delta": 0.3333
+    },
+    "antiSlopPrecision": {
+      "baseline": 0.6129,
+      "candidate": 0.6842,
+      "delta": 0.0713
+    },
+    "instantAnswerAccuracy": {
+      "baseline": 0.6333,
+      "candidate": 0.9667,
+      "delta": 0.3334
+    },
+    "localIntentAccuracy": {
+      "baseline": 0.5333,
+      "candidate": 0.9667,
+      "delta": 0.4334
+    },
+    "zeroResultRate": {
+      "baseline": null,
+      "candidate": 0,
+      "delta": null
+    },
+    "canonicalDedupRate": {
+      "baseline": 0.0313,
+      "candidate": 0,
+      "delta": -0.0313
+    }
+  },
+  "classifiers": {
+    "instant": {
+      "baselinePassed": 19,
+      "passed": 29,
+      "total": 30,
+      "failures": [
+        {
+          "queryId": "inst-26",
+          "query": "#214d9b to rgb",
+          "passed": false
+        }
+      ],
+      "maxPairedPValue": 0.00634765625
+    },
+    "local": {
+      "baselinePassed": 16,
+      "passed": 29,
+      "total": 30,
+      "failures": [
+        {
+          "queryId": "loc-28",
+          "query": "coworking space in berlin",
+          "passed": false
+        }
+      ],
+      "maxPairedPValue": 0.0009765625
+    }
+  },
+  "coverage": {
+    "queryCount": 260,
+    "source": "authored scenarios with deterministic provider rank variation",
+    "metrics": {
+      "ndcgAt10": {
+        "baseline": 0.5723,
+        "candidate": 0.8634,
+        "delta": 0.2911,
+        "increased": 188,
+        "decreased": 72,
+        "unchanged": 0,
+        "pValue": 4.018449462506941e-13
+      },
+      "mrr": {
+        "baseline": 0.6265,
+        "candidate": 0.7962,
+        "delta": 0.1696,
+        "increased": 127,
+        "decreased": 73,
+        "unchanged": 60,
+        "pValue": 0.00016418525031640268
+      },
+      "antiSlopPrecision": {
+        "baseline": 0.6852,
+        "candidate": 0.8357,
+        "delta": 0.1505,
+        "increased": 130,
+        "decreased": 52,
+        "unchanged": 78,
+        "pValue": 6.79056585753441e-9
+      },
+      "zeroResultRate": {
+        "baseline": 0.1,
+        "candidate": 0,
+        "delta": -0.1,
+        "increased": 0,
+        "decreased": 26,
+        "unchanged": 234,
+        "pValue": 2.9802322387695312e-8
+      },
+      "canonicalDedupRate": {
+        "baseline": 0.031,
+        "candidate": 0,
+        "delta": -0.031,
+        "increased": 0,
+        "decreased": 52,
+        "unchanged": 208,
+        "pValue": 4.440892098500626e-16
+      }
+    },
+    "rerankerAblation": {
+      "ndcgAt10": {
+        "baseline": 0.8082,
+        "candidate": 0.8634,
+        "delta": 0.0552,
+        "increased": 231,
+        "decreased": 8,
+        "unchanged": 21,
+        "pValue": 5.4988601877248915e-58
+      },
+      "mrr": {
+        "baseline": 0.7388,
+        "candidate": 0.7962,
+        "delta": 0.0574,
+        "increased": 35,
+        "decreased": 0,
+        "unchanged": 225,
+        "pValue": 5.820766091346741e-11
+      },
+      "antiSlopPrecision": {
+        "baseline": 0.7984,
+        "candidate": 0.8357,
+        "delta": 0.0373,
+        "increased": 97,
+        "decreased": 0,
+        "unchanged": 163,
+        "pValue": 1.262177448353619e-29
+      },
+      "zeroResultRate": {
+        "baseline": 0,
+        "candidate": 0,
+        "delta": 0,
+        "increased": 0,
+        "decreased": 0,
+        "unchanged": 260,
+        "pValue": 1
+      },
+      "canonicalDedupRate": {
+        "baseline": 0,
+        "candidate": 0,
+        "delta": 0,
+        "increased": 0,
+        "decreased": 0,
+        "unchanged": 260,
+        "pValue": 1
+      }
+    },
+    "byBucket": {
+      "navigational": {
+        "queryCount": 35,
+        "metrics": {
+          "ndcgAt10": {
+            "baseline": 0.5864,
+            "candidate": 0.8721,
+            "delta": 0.2856,
+            "increased": 25,
+            "decreased": 10,
+            "unchanged": 0,
+            "pValue": 0.016673847800120715
+          },
+          "mrr": {
+            "baseline": 0.6629,
+            "candidate": 0.8071,
+            "delta": 0.1443,
+            "increased": 15,
+            "decreased": 10,
+            "unchanged": 10,
+            "pValue": 0.42435622215270996
+          },
+          "antiSlopPrecision": {
+            "baseline": 0.6773,
+            "candidate": 0.8365,
+            "delta": 0.1593,
+            "increased": 18,
+            "decreased": 7,
+            "unchanged": 10,
+            "pValue": 0.043285250663757324
+          },
+          "zeroResultRate": {
+            "baseline": 0.1143,
+            "candidate": 0,
+            "delta": -0.1143,
+            "increased": 0,
+            "decreased": 4,
+            "unchanged": 31,
+            "pValue": 0.125
+          },
+          "canonicalDedupRate": {
+            "baseline": 0.0354,
+            "candidate": 0,
+            "delta": -0.0354,
+            "increased": 0,
+            "decreased": 8,
+            "unchanged": 27,
+            "pValue": 0.0078125
+          }
+        }
+      },
+      "factual": {
+        "queryCount": 35,
+        "metrics": {
+          "ndcgAt10": {
+            "baseline": 0.574,
+            "candidate": 0.8656,
+            "delta": 0.2916,
+            "increased": 25,
+            "decreased": 10,
+            "unchanged": 0,
+            "pValue": 0.016673847800120715
+          },
+          "mrr": {
+            "baseline": 0.6219,
+            "candidate": 0.8,
+            "delta": 0.1781,
+            "increased": 17,
+            "decreased": 10,
+            "unchanged": 8,
+            "pValue": 0.24778856337070465
+          },
+          "antiSlopPrecision": {
+            "baseline": 0.6932,
+            "candidate": 0.8349,
+            "delta": 0.1417,
+            "increased": 17,
+            "decreased": 7,
+            "unchanged": 11,
+            "pValue": 0.06391465663909912
+          },
+          "zeroResultRate": {
+            "baseline": 0.0857,
+            "candidate": 0,
+            "delta": -0.0857,
+            "increased": 0,
+            "decreased": 3,
+            "unchanged": 32,
+            "pValue": 0.25
+          },
+          "canonicalDedupRate": {
+            "baseline": 0.0265,
+            "candidate": 0,
+            "delta": -0.0265,
+            "increased": 0,
+            "decreased": 6,
+            "unchanged": 29,
+            "pValue": 0.03125
+          }
+        }
+      },
+      "technical": {
+        "queryCount": 40,
+        "metrics": {
+          "ndcgAt10": {
+            "baseline": 0.5741,
+            "candidate": 0.862,
+            "delta": 0.2879,
+            "increased": 28,
+            "decreased": 12,
+            "unchanged": 0,
+            "pValue": 0.01658900337497471
+          },
+          "mrr": {
+            "baseline": 0.6479,
+            "candidate": 0.8125,
+            "delta": 0.1646,
+            "increased": 19,
+            "decreased": 12,
+            "unchanged": 9,
+            "pValue": 0.28104151505976915
+          },
+          "antiSlopPrecision": {
+            "baseline": 0.6852,
+            "candidate": 0.8357,
+            "delta": 0.1505,
+            "increased": 20,
+            "decreased": 8,
+            "unchanged": 12,
+            "pValue": 0.03569813817739487
+          },
+          "zeroResultRate": {
+            "baseline": 0.1,
+            "candidate": 0,
+            "delta": -0.1,
+            "increased": 0,
+            "decreased": 4,
+            "unchanged": 36,
+            "pValue": 0.125
+          },
+          "canonicalDedupRate": {
+            "baseline": 0.031,
+            "candidate": 0,
+            "delta": -0.031,
+            "increased": 0,
+            "decreased": 8,
+            "unchanged": 32,
+            "pValue": 0.0078125
+          }
+        }
+      },
+      "academic": {
+        "queryCount": 30,
+        "metrics": {
+          "ndcgAt10": {
+            "baseline": 0.5738,
+            "candidate": 0.879,
+            "delta": 0.3052,
+            "increased": 23,
+            "decreased": 7,
+            "unchanged": 0,
+            "pValue": 0.005222879350185395
+          },
+          "mrr": {
+            "baseline": 0.6139,
+            "candidate": 0.825,
+            "delta": 0.2111,
+            "increased": 15,
+            "decreased": 8,
+            "unchanged": 7,
+            "pValue": 0.21003961563110352
+          },
+          "antiSlopPrecision": {
+            "baseline": 0.6852,
+            "candidate": 0.8357,
+            "delta": 0.1505,
+            "increased": 15,
+            "decreased": 6,
+            "unchanged": 9,
+            "pValue": 0.0783538818359375
+          },
+          "zeroResultRate": {
+            "baseline": 0.1,
+            "candidate": 0,
+            "delta": -0.1,
+            "increased": 0,
+            "decreased": 3,
+            "unchanged": 27,
+            "pValue": 0.25
+          },
+          "canonicalDedupRate": {
+            "baseline": 0.031,
+            "candidate": 0,
+            "delta": -0.031,
+            "increased": 0,
+            "decreased": 6,
+            "unchanged": 24,
+            "pValue": 0.03125
+          }
+        }
+      },
+      "news": {
+        "queryCount": 30,
+        "metrics": {
+          "ndcgAt10": {
+            "baseline": 0.5538,
+            "candidate": 0.8572,
+            "delta": 0.3035,
+            "increased": 23,
+            "decreased": 7,
+            "unchanged": 0,
+            "pValue": 0.005222879350185395
+          },
+          "mrr": {
+            "baseline": 0.5861,
+            "candidate": 0.7917,
+            "delta": 0.2056,
+            "increased": 16,
+            "decreased": 7,
+            "unchanged": 7,
+            "pValue": 0.0931396484375
+          },
+          "antiSlopPrecision": {
+            "baseline": 0.6852,
+            "candidate": 0.8357,
+            "delta": 0.1505,
+            "increased": 15,
+            "decreased": 6,
+            "unchanged": 9,
+            "pValue": 0.0783538818359375
+          },
+          "zeroResultRate": {
+            "baseline": 0.1,
+            "candidate": 0,
+            "delta": -0.1,
+            "increased": 0,
+            "decreased": 3,
+            "unchanged": 27,
+            "pValue": 0.25
+          },
+          "canonicalDedupRate": {
+            "baseline": 0.031,
+            "candidate": 0,
+            "delta": -0.031,
+            "increased": 0,
+            "decreased": 6,
+            "unchanged": 24,
+            "pValue": 0.03125
+          }
+        }
+      },
+      "local": {
+        "queryCount": 30,
+        "metrics": {
+          "ndcgAt10": {
+            "baseline": 0.5679,
+            "candidate": 0.8597,
+            "delta": 0.2918,
+            "increased": 21,
+            "decreased": 9,
+            "unchanged": 0,
+            "pValue": 0.042773945257067694
+          },
+          "mrr": {
+            "baseline": 0.6111,
+            "candidate": 0.775,
+            "delta": 0.1639,
+            "increased": 16,
+            "decreased": 9,
+            "unchanged": 5,
+            "pValue": 0.2295229434967041
+          },
+          "antiSlopPrecision": {
+            "baseline": 0.6852,
+            "candidate": 0.8357,
+            "delta": 0.1505,
+            "increased": 15,
+            "decreased": 6,
+            "unchanged": 9,
+            "pValue": 0.0783538818359375
+          },
+          "zeroResultRate": {
+            "baseline": 0.1,
+            "candidate": 0,
+            "delta": -0.1,
+            "increased": 0,
+            "decreased": 3,
+            "unchanged": 27,
+            "pValue": 0.25
+          },
+          "canonicalDedupRate": {
+            "baseline": 0.031,
+            "candidate": 0,
+            "delta": -0.031,
+            "increased": 0,
+            "decreased": 6,
+            "unchanged": 24,
+            "pValue": 0.03125
+          }
+        }
+      },
+      "instant": {
+        "queryCount": 30,
+        "metrics": {
+          "ndcgAt10": {
+            "baseline": 0.5719,
+            "candidate": 0.8506,
+            "delta": 0.2787,
+            "increased": 22,
+            "decreased": 8,
+            "unchanged": 0,
+            "pValue": 0.016124801710247997
+          },
+          "mrr": {
+            "baseline": 0.6356,
+            "candidate": 0.7583,
+            "delta": 0.1228,
+            "increased": 13,
+            "decreased": 8,
+            "unchanged": 9,
+            "pValue": 0.38331031799316406
+          },
+          "antiSlopPrecision": {
+            "baseline": 0.6852,
+            "candidate": 0.8357,
+            "delta": 0.1505,
+            "increased": 15,
+            "decreased": 6,
+            "unchanged": 9,
+            "pValue": 0.0783538818359375
+          },
+          "zeroResultRate": {
+            "baseline": 0.1,
+            "candidate": 0,
+            "delta": -0.1,
+            "increased": 0,
+            "decreased": 3,
+            "unchanged": 27,
+            "pValue": 0.25
+          },
+          "canonicalDedupRate": {
+            "baseline": 0.031,
+            "candidate": 0,
+            "delta": -0.031,
+            "increased": 0,
+            "decreased": 6,
+            "unchanged": 24,
+            "pValue": 0.03125
+          }
+        }
+      },
+      "adversarial_slop": {
+        "queryCount": 30,
+        "metrics": {
+          "ndcgAt10": {
+            "baseline": 0.5733,
+            "candidate": 0.8601,
+            "delta": 0.2868,
+            "increased": 21,
+            "decreased": 9,
+            "unchanged": 0,
+            "pValue": 0.042773945257067694
+          },
+          "mrr": {
+            "baseline": 0.6206,
+            "candidate": 0.7917,
+            "delta": 0.1711,
+            "increased": 16,
+            "decreased": 9,
+            "unchanged": 5,
+            "pValue": 0.2295229434967041
+          },
+          "antiSlopPrecision": {
+            "baseline": 0.6852,
+            "candidate": 0.8357,
+            "delta": 0.1505,
+            "increased": 15,
+            "decreased": 6,
+            "unchanged": 9,
+            "pValue": 0.0783538818359375
+          },
+          "zeroResultRate": {
+            "baseline": 0.1,
+            "candidate": 0,
+            "delta": -0.1,
+            "increased": 0,
+            "decreased": 3,
+            "unchanged": 27,
+            "pValue": 0.25
+          },
+          "canonicalDedupRate": {
+            "baseline": 0.031,
+            "candidate": 0,
+            "delta": -0.031,
+            "increased": 0,
+            "decreased": 6,
+            "unchanged": 24,
+            "pValue": 0.03125
+          }
+        }
+      }
+    }
+  }
+}

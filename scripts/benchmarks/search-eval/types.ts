@@ -16,6 +16,8 @@ export type ExpectedInstantType =
   | 'coin_flip'
   | 'developer'
   | 'dictionary'
+  | 'timer'
+  | 'dice'
 
 export interface GoldenQuery {
   id: string
@@ -34,6 +36,8 @@ export interface GoldenQuery {
   expectedInstantPattern?: string
   /** Optional regex string expected to match the instant answer label/expression (e.g. resolved city for world clock). */
   expectedInstantExpressionPattern?: string
+  /** Default currency region for symbol disambiguation. */
+  region?: string
   /** For local queries: whether the local places intent detector should fire. */
   expectLocalIntent?: boolean
   /** For news queries: whether recent results (< 30d) are expected. */
@@ -56,7 +60,8 @@ export interface EvalSerpSnapshot {
   bucket: EvalBucket
   provider: string
   latencyMs: number
-  /** Actual billed cost in micro-dollars, or null when provider pricing was unavailable. */
+  providers?: string[]
+  /** Estimated cost in micro-dollars, or null when provider pricing was unavailable. */
   costMicros: number | null
   cache?: 'hit' | 'stale' | 'miss'
   results: EvalSerpResult[]
@@ -185,3 +190,5 @@ export interface JudgeComparisonReport {
     candidateCostPer1000Usd: number
   }
 }
+
+export type SearchEvalVariant = 'baseline' | 'orchestrated' | 'blended'
