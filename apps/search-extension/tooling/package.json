@@ -1,0 +1,16 @@
+{
+  "name": "@pulpo/search-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "npm run typecheck && node ../build.mjs",
+    "test": "cd .. && vitest run",
+    "typecheck": "tsc --noEmit -p ../tsconfig.json"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1",
+    "typescript": "~6.0.2",
+    "vitest": "^4.1.11"
+  }
+}

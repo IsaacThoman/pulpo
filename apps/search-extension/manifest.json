@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Pulpo Search",
+  "description": "Search with Pulpo and open bang shortcuts directly from your browser.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "123",
+  "icons": { "48": "icon.png" },
+  "action": { "default_popup": "popup.html" },
+  "options_ui": { "page": "popup.html", "open_in_tab": true },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["storage", "declarativeNetRequestWithHostAccess"],
+  "host_permissions": ["https://search.pulpo.baby/*"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*", "http://[::1]/*"],
+  "web_accessible_resources": [{
+    "resources": ["redirect.html"],
+    "matches": ["*://*/*"]
+  }],
+  "omnibox": { "keyword": "p" },
+  "chrome_settings_overrides": {
+    "search_provider": {
+      "name": "Pulpo Search",
+      "keyword": "pulpo",
+      "search_url": "https://search.pulpo.baby/search?q={searchTerms}",
+      "suggest_url": "https://search.pulpo.baby/api/search/suggest?format=opensearch&q={searchTerms}",
+      "favicon_url": "https://search.pulpo.baby/favicon.ico",
+      "encoding": "UTF-8",
+      "is_default": true
+    }
+  }
+}
