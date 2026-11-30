@@ -3305,12 +3305,8 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
       return;
     }
     if (action === 'print') {
-      const title = message.chatId ? usePrototypeStore.getState().chats.find((chat) => chat.id === message.chatId)?.title : undefined;
-      const sentAt = message.createdAt ? new Date(message.createdAt) : null;
-      const subtitle = sentAt && !Number.isNaN(sentAt.getTime())
-        ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(sentAt)
-        : undefined;
-      void printMarkdown({ markdown: readable, title, subtitle }).catch((error) => Alert.alert('Couldn’t print', error instanceof Error ? error.message : undefined));
+      // Just the message itself: no chat title, date, or other page furniture.
+      void printMarkdown(readable).catch((error) => Alert.alert('Couldn’t print', error instanceof Error ? error.message : undefined));
       return;
     }
     if (action === 'share-chat') {

@@ -2,15 +2,6 @@ import katex from 'katex'
 import { Marked, type RendererObject, type TokenizerAndRendererExtension, type Tokens } from 'marked'
 import { linkMarkdownImages, normalizeMathDelimiters, unwrapBoxedMinipages } from '@pulpo/client-core'
 
-export interface PrintDocument {
-  /** The Markdown to print. */
-  markdown: string
-  /** Shown above the content and used as the document title, such as the chat's title. */
-  title?: string
-  /** A quieter line under the title, such as who wrote the message and when. */
-  subtitle?: string
-}
-
 export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!)
 }
@@ -90,9 +81,6 @@ const PRINT_STYLES = `
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; padding: 0 1pt; color: #111; background: #fff; font: 11pt/1.5 -apple-system, "Helvetica Neue", Roboto, Arial, sans-serif; overflow-wrap: break-word; }
-header { margin-bottom: 14pt; padding-bottom: 8pt; border-bottom: 1px solid #d0d0d0; }
-header .title { margin: 0; font-size: 15pt; font-weight: 600; line-height: 1.3; }
-header .subtitle { margin: 3pt 0 0; color: #666; font-size: 9pt; }
 h1, h2, h3, h4, h5, h6 { margin: 1.2em 0 0.45em; line-height: 1.25; font-weight: 600; break-after: avoid; page-break-after: avoid; }
 h1 { font-size: 18pt; } h2 { font-size: 15pt; } h3 { font-size: 13pt; } h4, h5, h6 { font-size: 11pt; } h6 { color: #555; }
 main > :first-child { margin-top: 0; }
@@ -119,23 +107,20 @@ math { font-size: 1.1em; }
 `
 
 /** A self-contained, light-themed HTML page that prints `markdown` the way it reads in the chat. */
-export function printableMarkdownHtml({ markdown, title, subtitle }: PrintDocument): string {
+export function printableMarkdownHtml(markdown: string): string {
   const source = normalizeMathDelimiters(linkMarkdownImages(unwrapBoxedMinipages(markdown)), { displayMathStyle: 'multiline' })
   const body = markdownParser.parse(source) as string
-  const heading = title || subtitle
-    ? `<header>${title ? `<h1 class="title">${escapeHtml(title)}</h1>` : ''}${subtitle ? `<p class="subtitle">${escapeHtml(subtitle)}</p>` : ''}</header>`
-    : ''
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<title>${escapeHtml(title || 'Pulpo')}</title>
+<title>Pulpo</title>
 <style>${PRINT_STYLES}</style>
 </head>
 <body>
-${heading}<main>
+<main>
 ${body}</main>
 </body>
 </html>

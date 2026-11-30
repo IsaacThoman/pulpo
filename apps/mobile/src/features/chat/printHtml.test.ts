@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { printableMarkdownHtml } from './printHtml'
 
 const body = (markdown: string) => {
-  const html = printableMarkdownHtml({ markdown })
+  const html = printableMarkdownHtml(markdown)
   return html.slice(html.indexOf('<main>') + '<main>'.length, html.indexOf('</main>')).trim()
 }
 
@@ -17,10 +17,10 @@ describe('printableMarkdownHtml', () => {
     expect(html).toContain('<pre><code class="language-ts">const a = 1 &lt; 2\n</code></pre>')
   })
 
-  it('puts the title and subtitle in a header and escapes them', () => {
-    const html = printableMarkdownHtml({ markdown: 'Hi', title: 'Tom & <Jerry>', subtitle: 'Nov 30, 2026' })
-    expect(html).toContain('<title>Tom &amp; &lt;Jerry&gt;</title>')
-    expect(html).toContain('<h1 class="title">Tom &amp; &lt;Jerry&gt;</h1><p class="subtitle">Nov 30, 2026</p>')
+  it('prints only the message, with no header above it', () => {
+    const html = printableMarkdownHtml('Hi')
+    expect(html).not.toContain('<header')
+    expect(html).toMatch(/<body>\s*<main>\s*<p>Hi<\/p>\s*<\/main>/)
   })
 
   it('prints raw HTML as text instead of markup', () => {
@@ -31,7 +31,7 @@ describe('printableMarkdownHtml', () => {
   })
 
   it('never loads remote content: images become links and the page forbids fetches', () => {
-    const html = printableMarkdownHtml({ markdown: '![chart](https://example.com/c.png?d=secret)' })
+    const html = printableMarkdownHtml('![chart](https://example.com/c.png?d=secret)')
     expect(html).not.toContain('<img')
     expect(html).toContain("default-src 'none'")
   })
