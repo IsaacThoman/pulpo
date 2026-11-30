@@ -37,6 +37,7 @@ import { AgentModeMenuView } from '../native/AgentModeMenuView';
 import { largeContentViewer } from '../native/largeContentViewer';
 import { StatusBarGradientView } from '../native/StatusBarGradientView';
 import { openAttachmentFile } from '../native/openFile';
+import { printMarkdown } from '../native/printMarkdown';
 import { shareLocalFile } from '../native/shareFile';
 import { enqueueMessage, mutateQueuedMessage, shouldQueueMessage } from '../features/chat/messageQueue';
 import type { MobileQueuedMessage } from '../types';
@@ -3259,7 +3260,7 @@ function NativeReportMessageButton({ onPress }: { onPress: () => void }) {
   );
 }
 
-type MessageAction = 'copy' | 'share' | 'share-options' | 'share-chat' | 'reply' | 'edit' | 'regenerate' | 'delete' | 'report';
+type MessageAction = 'copy' | 'share' | 'share-options' | 'share-chat' | 'print' | 'reply' | 'edit' | 'regenerate' | 'delete' | 'report';
 
 function useMessageActionRunner({ message, onEdit, onRegenerate }: {
   message: Message;
@@ -3289,13 +3290,27 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
       return;
     }
     if (action === 'share-options') {
+      const choices: { label: string; action: MessageAction }[] = [
+        ...(message.chatId ? [{ label: 'Share chat link', action: 'share-chat' as const }] : []),
+        { label: 'Share as text', action: 'share' },
+        { label: 'Print', action: 'print' },
+      ];
       ActionSheetIOS.showActionSheetWithOptions(
-        { options: ['Share chat link', 'Share as text', 'Cancel'], cancelButtonIndex: 2 },
+        { options: [...choices.map((choice) => choice.label), 'Cancel'], cancelButtonIndex: choices.length },
         (index) => {
-          if (index === 0) runAction('share-chat');
-          if (index === 1) runAction('share');
+          const choice = choices[index];
+          if (choice) runAction(choice.action);
         },
       );
+      return;
+    }
+    if (action === 'print') {
+      const title = message.chatId ? usePrototypeStore.getState().chats.find((chat) => chat.id === message.chatId)?.title : undefined;
+      const sentAt = message.createdAt ? new Date(message.createdAt) : null;
+      const subtitle = sentAt && !Number.isNaN(sentAt.getTime())
+        ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(sentAt)
+        : undefined;
+      void printMarkdown({ markdown: readable, title, subtitle }).catch((error) => Alert.alert('Couldn’t print', error instanceof Error ? error.message : undefined));
       return;
     }
     if (action === 'share-chat') {
@@ -3408,7 +3423,8 @@ function useMessageAccessibilityActions(message: Message, onEdit: (message: Mess
   if (!enabled) return {};
   const actions: { name: string; label: string; run: () => void }[] = [
     { name: 'copy', label: 'Copy', run: () => runAction('copy') },
-    { name: 'share', label: 'Share', run: () => runAction(message.chatId && Platform.OS === 'ios' ? 'share-options' : 'share') },
+    { name: 'share', label: 'Share', run: () => runAction(Platform.OS === 'ios' ? 'share-options' : 'share') },
+    ...(Platform.OS === 'ios' ? [] : [{ name: 'print', label: 'Print', run: () => runAction('print') }]),
     { name: 'reply', label: 'Reply', run: () => runAction('reply') },
     { name: 'edit', label: message.role === 'user' ? 'Edit message' : 'Edit response', run: () => runAction('edit') },
     ...(message.role === 'assistant' ? [{ name: 'regenerate', label: 'Regenerate response', run: () => runAction('regenerate') }] : []),
@@ -3450,6 +3466,7 @@ function MessageContextMenu({
         { label: 'Select text', icon: 'doc.text', onPress: () => selectText(readable) },
         { label: 'Share as text', icon: 'square.and.arrow.up', onPress: () => runAction('share') },
         ...(message.chatId ? [{ label: 'Share chat link', icon: 'square.and.arrow.up', onPress: () => runAction('share-chat') }] : []),
+        { label: 'Print', icon: 'printer', onPress: () => runAction('print') },
         { label: 'Reply', icon: 'arrowshape.turn.up.left', onPress: () => runAction('reply') },
         { label: message.role === 'user' ? 'Edit message' : 'Edit response', icon: 'pencil', onPress: () => runAction('edit') },
         ...(message.role === 'assistant' ? [{ label: 'Regenerate response', icon: 'arrow.clockwise', onPress: () => runAction('regenerate') }] : []),
@@ -3473,7 +3490,7 @@ function MessageContextMenu({
         <>
           <SwiftUIControlGroup>
             <SwiftUIButton label="Copy" systemImage="doc.on.doc" onPress={() => runAction('copy')} />
-            <SwiftUIButton label="Share" systemImage="square.and.arrow.up" onPress={() => runAction(message.chatId ? 'share-options' : 'share')} />
+            <SwiftUIButton label="Share" systemImage="square.and.arrow.up" onPress={() => runAction('share-options')} />
             <SwiftUIButton label="Reply" systemImage="arrowshape.turn.up.left" onPress={() => runAction('reply')} />
           </SwiftUIControlGroup>
           <SwiftUIDivider />
