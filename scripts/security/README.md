@@ -12,6 +12,23 @@ sole high or critical advisory and the GitHub Advisory API confirms the
 withdrawal. Remove `audit.mjs` and restore the direct
 `npm audit --audit-level=high` command once npm stops reporting this advisory.
 
+## Temporary node-gyp pin for tar 8
+
+Published node-gyp still uses tar 7. The tar 8 extraction API takes the
+download stream as an input option, so overriding tar alone breaks Node and
+Electron header downloads. The scoped `@electron/rebuild` override pins the
+source archive from [node-gyp PR #3396](https://github.com/nodejs/node-gyp/pull/3396).
+That proposed patch adapts the download path to the tar 8 API and requires
+tar 8.0.2 or later. Remove the pin once Electron Rebuild resolves a published
+node-gyp release with the tar 8 migration.
+
+## Engine.IO client WebSocket dependency
+
+Engine.IO Client 6.6.8 still declares `ws ~8.21.0`. The scoped root override
+selects `ws ^8.23.0` to address
+[GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr).
+Remove it once the client can resolve a patched ws release on its own.
+
 ## Zod collection validation and Expo compatibility
 
 Direct consumers now require Zod 4.6.7 or later to address
