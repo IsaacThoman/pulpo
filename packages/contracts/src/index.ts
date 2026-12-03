@@ -335,10 +335,21 @@ export const creditSummarySchema = z.object({
   availablePoolBalanceMicros: z.number().int().nullable(),
   /** Billable usage is paused while a payment reversal is reviewed. */
   onHold: z.boolean(),
+  /** Servers older than the billing handoff send only `enabled`, `thresholdCents` and `amountCents`. */
   autoTopUp: z.object({
     enabled: z.boolean(),
+    state: z.enum(['off', 'active', 'limit_reached', 'payment_failed', 'payment_method_removed']).optional(),
     thresholdCents: z.number().int().nullable(),
     amountCents: z.number().int().nullable(),
+    monthlyLimitCents: z.number().int().nullable().optional(),
+    monthSpentCents: z.number().int().nonnegative().optional(),
+    monthResetsAt: isoDateSchema.optional(),
+    lastAttempt: z.object({
+      status: z.string(),
+      creditCents: z.number().int(),
+      failureMessage: z.string().nullable(),
+      createdAt: isoDateSchema,
+    }).nullable().optional(),
   }),
   payments: z.array(z.object({
     id: z.string(),
@@ -354,6 +365,23 @@ export const creditSummarySchema = z.object({
   })),
 })
 export type CreditSummary = z.infer<typeof creditSummarySchema>
+
+/** Where the web app finishes an iOS billing handoff; the one-time code travels in the URL fragment. */
+export const BILLING_HANDOFF_PATH = '/billing/handoff'
+export const billingHandoffDestinationSchema = z.enum(['billing', 'topup'])
+export type BillingHandoffDestination = z.infer<typeof billingHandoffDestinationSchema>
+/** POST /api/mobile/billing/handoff: a bearer session asks for a short-lived web billing link. */
+export const billingHandoffInputSchema = z.object({ destination: billingHandoffDestinationSchema.default('billing') })
+export type BillingHandoffInput = z.input<typeof billingHandoffInputSchema>
+export const billingHandoffResponseSchema = z.object({ url: z.string().url(), expiresAt: isoDateSchema })
+export type BillingHandoffResponse = z.infer<typeof billingHandoffResponseSchema>
+/** POST /api/auth/billing-handoff: the browser redeems the code once for a session cookie. */
+export const billingHandoffRedeemInputSchema = z.object({ code: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/) })
+export type BillingHandoffRedeemInput = z.infer<typeof billingHandoffRedeemInputSchema>
+export const billingHandoffRedeemResponseSchema = z.object({
+  redirectTo: z.enum(['/billing?from=ios', '/billing?topup=1&from=ios']),
+})
+export type BillingHandoffRedeemResponse = z.infer<typeof billingHandoffRedeemResponseSchema>
 
 /** GET /api/billing/signup-promo: free credits a new account can claim once, or null. */
 export const signupPromoResponseSchema = z.object({

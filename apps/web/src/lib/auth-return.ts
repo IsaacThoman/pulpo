@@ -1,5 +1,6 @@
 import { readSearchHandoff, SEARCH_HANDOFF_PATH, searchHandoffPath } from '@pulpo/contracts/search'
 import { searchConnectReturn } from './search-connect'
+import { billingReturn } from './billing-handoff'
 
 const chatReturnPath = /^\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i
 
@@ -14,7 +15,7 @@ export function authReturn(path: string | undefined): string | undefined {
   const chatId = chatReturnPath.exec(path)?.[1]
   if (chatId) return `/c/${chatId}`
   const hashIndex = path.indexOf('#')
-  return searchConnectReturn(path) ?? (hashIndex === -1
+  return searchConnectReturn(path) ?? billingReturn(path) ?? (hashIndex === -1
     ? undefined
     : searchHandoffReturn(path.slice(0, hashIndex), path.slice(hashIndex)))
 }

@@ -243,6 +243,21 @@ export const searchAuthCodes = pgTable('search_auth_codes', {
   index('search_auth_codes_session_idx').on(table.sourceSessionId),
 ])
 
+/** One-time codes that sign Safari in to the iOS app's account for the web billing page. */
+export const billingHandoffCodes = pgTable('billing_handoff_codes', {
+  tokenHash: text('token_hash').primaryKey(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  sourceSessionId: uuid('source_session_id').notNull().references(() => sessions.id, { onDelete: 'cascade' }),
+  /** 'billing' | 'topup' */
+  destination: text('destination').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index('billing_handoff_codes_expiry_idx').on(table.expiresAt),
+  index('billing_handoff_codes_session_idx').on(table.sourceSessionId),
+  index('billing_handoff_codes_user_idx').on(table.userId),
+])
+
 export const passkeyCeremonies = pgTable('passkey_ceremonies', {
   tokenHash: text('token_hash').primaryKey(),
   challenge: text('challenge').notNull(),
