@@ -1,12 +1,12 @@
 import { useState } from 'react'
-import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { UsageLimits } from '@pulpo/contracts'
 import { useAppTheme, type AppTheme } from '../../mockup5/src/theme'
 import { UsageLimitCard } from '../usage-limits/UsageLimitsSettings'
 import { usageLimitRows } from '../usage-limits/format'
 import { CreditsCard, PaymentHistoryCard } from '../credits/CreditsSettings'
-import { useCreditsAvailable } from '../credits/useCredits'
+import { useCreditsAvailable, useCreditSummary, useRefreshCredits, useSignupPromoOffer } from '../credits/useCredits'
 import { PRIVACY_POLICY_URL, TERMS_OF_USE_URL, type AppStoreProductIds } from './availability'
 import { periodLabel, planBenefits, planButtonColors, planFillColor, planTintColor, planTitleColor, priceLabel, SUBSCRIPTION_TERMS, subscriptionStatusLabel } from './format'
 import { useAppStoreActions, useAppStoreProducts, type PaidPlan, type StoreKit } from './useAppStoreActions'
@@ -18,7 +18,9 @@ const SHORT_NAMES: Record<PaidPlan, string> = { eight: 'Eight', fat: 'Fat' }
  * The Usage screen for an account that can subscribe in the App Store (iOS, hosted Pulpo): a card for
  * each plan with the App Store's price, the web's selling points, and a button that buys it. App Store
  * subscribers also see their usage limits, and their plan's card shows its renewal and opens Manage
- * Subscription. On the US App Store storefront, credits come first and payment history comes last.
+ * Subscription. On the US App Store storefront the screen adds credits and, last, payment history:
+ * credits come first when there is a balance, a hold, or free credits to claim, and otherwise follow the
+ * plans (also while they load, so the plans don't move down).
  */
 export function AppStorePlans({ kit, offer, limits, onChanged }: {
   kit: StoreKit
@@ -33,6 +35,17 @@ export function AppStorePlans({ kit, offer, limits, onChanged }: {
   const { busy, buy, restore, manage } = useAppStoreActions({ kit, offer, current: subscription?.plan ?? null, onChanged })
   const [choosing, setChoosing] = useState<PaidPlan | null>(null)
   const credits = useCreditsAvailable()
+  // The cards below read the same queries, so these add no requests.
+  const creditSummary = useCreditSummary(credits)
+  const promo = useSignupPromoOffer(credits)
+  const refreshCredits = useRefreshCredits()
+  const [refreshing, setRefreshing] = useState(false)
+  const refresh = async () => {
+    setRefreshing(true)
+    try { await Promise.all([onChanged(), credits ? refreshCredits() : null]) } catch { /* Each section shows its own error. */ } finally { setRefreshing(false) }
+  }
+  const balance = creditSummary.data
+  const creditsFirst = credits && Boolean((balance && (balance.availableBalanceMicros > 0 || balance.onHold)) || promo.data?.available)
   const choose = async (plan: PaidPlan) => {
     setChoosing(plan)
     try { await buy(plan) } finally { setChoosing(null) }
@@ -90,6 +103,7 @@ export function AppStorePlans({ kit, offer, limits, onChanged }: {
     // Automatic content adjustment covers only the top and bottom; iPhone Duo's vertical bar takes a side.
     contentContainerStyle={[styles.scroll, { paddingLeft: 20 + insets.left, paddingRight: 20 + insets.right }]}
     contentInsetAdjustmentBehavior="automatic"
+    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} />}
   >
     {rows.length ? <View style={styles.group}>
       <Text accessibilityRole="header" style={[styles.heading, styles.groupHeading, { color: theme.secondary }]}>Usage limits</Text>
@@ -97,7 +111,7 @@ export function AppStorePlans({ kit, offer, limits, onChanged }: {
         {rows.map((row, index) => <UsageLimitCard key={row.key} row={row} last={index === rows.length - 1} />)}
       </View>
     </View> : null}
-    {credits ? <CreditsCard surface={surface} /> : null}
+    {creditsFirst ? <CreditsCard surface={surface} subscribed={Boolean(subscription)} /> : null}
     {subscription || credits ? <Text accessibilityRole="header" style={[styles.heading, { color: theme.secondary }]}>Plans</Text> : null}
     {products.isPending ? <ActivityIndicator style={styles.loading} /> : null}
     {products.isError ? <Pressable accessibilityRole="button" onPress={() => void products.refetch()} style={styles.retry}>
@@ -120,6 +134,7 @@ export function AppStorePlans({ kit, offer, limits, onChanged }: {
       </View>
     </View>
     {/* After the plans' renewal terms, which belong beside the subscribe buttons. */}
+    {credits && !creditsFirst ? <CreditsCard surface={surface} subscribed={Boolean(subscription)} /> : null}
     {credits ? <PaymentHistoryCard surface={surface} /> : null}
   </ScrollView>
 }

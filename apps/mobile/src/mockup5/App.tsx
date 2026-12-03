@@ -6,6 +6,7 @@ import { INITIAL_TRANSCRIPT_ROWS, hasLargeInitialMessage, transcriptListMessages
 import { hasChatSelectionObserver, recordChatSelection, hasTranscriptPositionObserver, recordTranscriptPosition } from '../features/chat/selectionTiming';
 import { isOutOfUsageMessage, isUsageLimitMessage, isUsageLimitRejection, responseErrorMessage, usageLimitNoticeText } from '../features/usage-limits/errors';
 import { SignupPromoChatAction } from '../features/credits/SignupPromoChatAction';
+import { SignupPromoBanner } from '../features/credits/SignupPromoBanner';
 import { useCreditsAvailable } from '../features/credits/useCredits';
 import { prepareChatSelection } from '../data/prepareChat';
 import { createDrawerTransition } from '../features/chat/drawerTransition';
@@ -4219,7 +4220,8 @@ function AssistantFrame({ children, model, sideRail, time, spokenTime = time, he
 
 /**
  * A failed response's error with Try again, plus View Usage when a plan's usage limit stopped it, and
- * Claim when the signup promo would let it continue (only where the app shows credits).
+ * Claim when the signup promo would let it continue (only where the app shows credits), which retries
+ * the response once the credits are in.
  */
 function ResponseErrorNotice({ message, onRetry }: { message: Message; onRetry: (message: Message) => void }) {
   const { styles, COLORS } = useChatStyles();
@@ -4235,7 +4237,7 @@ function ResponseErrorNotice({ message, onRetry }: { message: Message; onRetry: 
         {limited ? <Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} onPress={() => { Keyboard.dismiss(); navigation.navigate('SettingsDetail', { section: 'usage' }); }}>
           <Text style={styles.tryAgainText}>View Usage</Text>
         </Pressable> : null}
-        {credits && isOutOfUsageMessage(message.error) ? <SignupPromoChatAction textStyle={styles.tryAgainText} hitSlop={TEXT_BUTTON_HIT_SLOP} /> : null}
+        {credits && isOutOfUsageMessage(message.error) ? <SignupPromoChatAction textStyle={styles.tryAgainText} hitSlop={TEXT_BUTTON_HIT_SLOP} onClaimed={() => onRetry(message)} /> : null}
         <Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} onPress={() => onRetry(message)}><Text style={styles.tryAgainText}>Try again</Text></Pressable>
       </View>
     </View>
@@ -7014,6 +7016,8 @@ function ChatView({
                       }}
                     />
                 </ComposerQueueSection>
+              {/* New chats only; it renders nothing where the app doesn't show credits. */}
+              {empty && !temporary ? <SignupPromoBanner /> : null}
               <ModelWarningBanner
                 model={prototypeModel}
                 onSelectModel={(id) => {

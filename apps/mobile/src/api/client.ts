@@ -1,6 +1,6 @@
 import { protectTranscriptRequest } from '../data/transcriptResidency'
 import { nativeUsageErrorMessage } from '../features/usage-limits/errors'
-import { CLIENT_FEATURES_HEADER, CLIENT_FEATURES_HEADER_VALUE, CLIENT_PLATFORM_HEADER, creditSummarySchema, signupPromoResponseSchema, usageLimitsSchema } from '@pulpo/contracts'
+import { billingHandoffResponseSchema, CLIENT_FEATURES_HEADER, CLIENT_FEATURES_HEADER_VALUE, CLIENT_PLATFORM_HEADER, creditSummarySchema, type BillingHandoffDestination, signupPromoResponseSchema, usageLimitsSchema } from '@pulpo/contracts'
 import type { NativeDevice, DeviceSessionList, MobileConfig, NativeAuthResponse, PasskeyAuthenticationResponse, PasskeyCeremony, PasskeyList, PasskeyRegistrationResponse, PasskeySummary, TwoFactorEnrollment, TwoFactorRecoveryCodes, TwoFactorStatus, UsageVisibility, User } from '@pulpo/contracts'
 import type { MobileModel, ServerChat, ServerDeletedChat, ServerFolder } from '../types'
 
@@ -195,6 +195,8 @@ export const mobileApi = {
   creditSummary: () => apiRequest<unknown>('/api/billing/summary').then((value) => creditSummarySchema.parse(value)),
   signupPromo: () => apiRequest<unknown>('/api/billing/signup-promo').then((value) => signupPromoResponseSchema.parse(value).offer),
   claimSignupPromo: () => apiRequest<{ amountMicros: number; balanceMicros: number }>('/api/billing/signup-promo/claim', { method: 'POST', body: {} }),
+  /** A short-lived link that signs Safari in to this account on Billing; servers without it answer 404. */
+  billingHandoff: (destination: BillingHandoffDestination) => apiRequest<unknown>('/api/mobile/billing/handoff', { method: 'POST', body: { destination }, timeoutMs: 8_000 }).then((value) => billingHandoffResponseSchema.parse(value)),
   /** The UUID StoreKit attaches to purchases so Apple's records name this account. */
   appStoreAccountToken: () => apiRequest<{ token: string }>('/api/billing/app-store/account-token').then((value) => value.token),
   /** Reports a StoreKit transaction; the server verifies it with Apple before changing the plan. */

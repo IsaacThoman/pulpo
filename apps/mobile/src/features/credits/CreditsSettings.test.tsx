@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { CreditSummary, SignupPromoOffer } from '@pulpo/contracts'
 const mocks = vi.hoisted(() => ({
   openURL: vi.fn(),
-  api: { creditSummary: vi.fn(), signupPromo: vi.fn(), claimSignupPromo: vi.fn() },
+  api: { creditSummary: vi.fn(), signupPromo: vi.fn(), claimSignupPromo: vi.fn(), billingHandoff: vi.fn() },
 }))
 const { passthrough } = vi.hoisted(() => ({ passthrough: ({ children }: { children?: unknown }) => children }))
 vi.mock('react-native', () => {
@@ -34,7 +34,7 @@ vi.mock('../../api/client', () => ({ mobileApi: mocks.api, ApiError: class exten
 vi.mock('../app-store/storeKit', () => ({ storeKit: null }))
 vi.mock('../../store/session', () => ({ useSessionStore: (selector: (state: unknown) => unknown) => selector({ instanceUrl: 'https://pulpo.baby', user: { id: 'user' } }) }))
 vi.mock('../../mockup5/src/theme', () => ({
-  useAppTheme: () => ({ isDark: false, red: 'red', green: 'green', blue: 'blue', text: 'black', secondary: 'gray', separator: 'gray' }),
+  useAppTheme: () => ({ isDark: false, red: 'red', green: 'green', orange: 'orange', blue: 'blue', text: 'black', secondary: 'gray', separator: 'gray' }),
 }))
 import { CreditsCard, NativeCreditsSections, PaymentHistoryCard } from './CreditsSettings'
 
@@ -58,28 +58,65 @@ const mount = (node: ReactNode) => render(<QueryClientProvider client={new Query
 beforeEach(() => {
   mocks.api.creditSummary.mockResolvedValue(summary)
   mocks.api.signupPromo.mockResolvedValue(null)
+  // Servers from before the billing handoff.
+  mocks.api.billingHandoff.mockRejectedValue(Object.assign(new Error('Not found'), { status: 404 }))
+  mocks.openURL.mockResolvedValue(true)
 })
 afterEach(() => { cleanup(); vi.resetAllMocks() })
 
 describe.each([
   ['the Usage form', () => <NativeCreditsSections />],
-  ['the plans screen', () => <><CreditsCard surface="white" /><PaymentHistoryCard surface="white" /></>],
+  ['the plans screen', () => <><CreditsCard surface="white" subscribed /><PaymentHistoryCard surface="white" /></>],
 ])('credits in %s', (_name, view) => {
-  it('shows the balance, what is reserved, and recent payments', async () => {
+  it('shows the available balance like the web, what is reserved, and recent payments', async () => {
     mount(view())
-    expect(await screen.findByText('$4.25')).toBeTruthy()
+    expect(await screen.findByText('$4.13')).toBeTruthy()
+    expect(screen.queryByText('$4.25')).toBeNull()
     expect(screen.getByText('$0.12')).toBeTruthy()
     expect(screen.getByText('$25.00 credit top-up')).toBeTruthy()
     expect(screen.getByText('Pulpo Eight subscription · App Store')).toBeTruthy()
     expect(screen.getByText('$26.88')).toBeTruthy()
   })
 
-  it('adds credits on the web, in the browser', async () => {
+  it('adds credits on the web through a sign-in handoff, in Safari', async () => {
+    mocks.api.billingHandoff.mockImplementation(async (destination: string) => ({ url: `https://pulpo.baby/billing/handoff#code=${destination}-code`, expiresAt: '2026-12-02T12:05:00.000Z' }))
     mount(view())
     fireEvent.click(await screen.findByText('Add Credits'))
-    expect(mocks.openURL).toHaveBeenCalledWith('https://pulpo.baby/billing?topup=1')
-    fireEvent.click(screen.getByText('Billing on the Web'))
-    expect(mocks.openURL).toHaveBeenCalledWith('https://pulpo.baby/billing')
+    await waitFor(() => expect(mocks.openURL).toHaveBeenCalledWith('https://pulpo.baby/billing/handoff#code=topup-code'))
+    expect(mocks.api.billingHandoff).toHaveBeenCalledWith('topup')
+    fireEvent.click(await screen.findByText('Manage Billing on Web'))
+    await waitFor(() => expect(mocks.openURL).toHaveBeenCalledWith('https://pulpo.baby/billing/handoff#code=billing-code'))
+    expect(mocks.api.billingHandoff).toHaveBeenCalledWith('billing')
+  })
+
+  it('falls back to Billing on the web when the server has no handoff', async () => {
+    mount(view())
+    fireEvent.click(await screen.findByText('Add Credits'))
+    await waitFor(() => expect(mocks.openURL).toHaveBeenCalledWith('https://pulpo.baby/billing?topup=1'))
+    fireEvent.click(await screen.findByText('Manage Billing on Web'))
+    await waitFor(() => expect(mocks.openURL).toHaveBeenCalledWith('https://pulpo.baby/billing'))
+  })
+
+  it('shows the Pool’s available balance, its holds, and what it means', async () => {
+    mocks.api.creditSummary.mockResolvedValue({ ...summary, poolBalanceMicros: 9_000_000, poolBalancePendingMicros: 500_000, availablePoolBalanceMicros: 8_500_000 })
+    mount(view())
+    expect(await screen.findByText('$8.50')).toBeTruthy()
+    expect(screen.queryByText('$9.00')).toBeNull()
+    expect(screen.getByText('Pool reserved')).toBeTruthy()
+    expect(screen.getByText('$0.50')).toBeTruthy()
+    expect(screen.getByText('Pool balance is the combined account balances available to your Pool.')).toBeTruthy()
+  })
+
+  it('explains when auto top-up turned off after a failed charge or a removed card', async () => {
+    mocks.api.creditSummary.mockResolvedValue({ ...summary, autoTopUp: { enabled: false, state: 'payment_failed', thresholdCents: 500, amountCents: 2500, lastAttempt: { status: 'failed', creditCents: 2500, failureMessage: 'Your card was declined.', createdAt: '2026-12-01T10:00:00.000Z' } } })
+    mount(view())
+    expect(await screen.findByText('Card failed')).toBeTruthy()
+    expect(screen.getByText('Auto top-up turned off: Your card was declined. Update your card on the web to turn it back on.')).toBeTruthy()
+    cleanup()
+    mocks.api.creditSummary.mockResolvedValue({ ...summary, autoTopUp: { enabled: false, state: 'payment_method_removed', thresholdCents: 500, amountCents: 2500 } })
+    mount(view())
+    expect(await screen.findByText('Card removed')).toBeTruthy()
+    expect(screen.getByText(/saved card was removed/)).toBeTruthy()
   })
 
   it('claims the signup promo and confirms it', async () => {
@@ -98,5 +135,15 @@ describe.each([
     mount(view())
     expect(await screen.findByText(/Free credits are all claimed for now/)).toBeTruthy()
     expect(screen.queryByText('Claim $1.00')).toBeNull()
+  })
+})
+
+describe('the credits card’s framing', () => {
+  it('offers credits beside plans to Pulpo Baby, and beyond a plan’s limits to subscribers', async () => {
+    mount(<CreditsCard surface="white" subscribed={false} />)
+    expect(await screen.findByText('Pay as you go with credits, subscribe to a monthly plan, or use both. Add Credits opens pulpo.baby in your browser, where auto top-up is also managed.')).toBeTruthy()
+    cleanup()
+    mount(<CreditsCard surface="white" subscribed />)
+    expect(await screen.findByText('Credits pay as you go for usage beyond your plan’s limits. Add Credits opens pulpo.baby in your browser, where auto top-up is also managed.')).toBeTruthy()
   })
 })

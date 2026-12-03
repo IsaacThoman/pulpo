@@ -41,10 +41,56 @@ export function paymentDetail(payment: Payment, locale?: string): string {
   return `${date} · ${paymentStatusLabel(payment.status)}`
 }
 
-/** The auto top-up a card on the web keeps running, or Off. Set up and changed on the web. */
-export function autoTopUpLabel(autoTopUp: CreditSummary['autoTopUp']): string {
-  if (!autoTopUp.enabled || autoTopUp.amountCents === null || autoTopUp.thresholdCents === null) return 'Off'
-  return `${formatUsdCents(autoTopUp.amountCents)} below ${formatUsdCents(autoTopUp.thresholdCents)}`
+type AutoTopUp = CreditSummary['autoTopUp']
+type AutoTopUpState = NonNullable<AutoTopUp['state']>
+
+/** Servers older than the billing handoff send only `enabled`. */
+function autoTopUpState(autoTopUp: AutoTopUp): AutoTopUpState {
+  return autoTopUp.state ?? (autoTopUp.enabled ? 'active' : 'off')
+}
+
+/** The calendar day of a UTC instant (the monthly limit resets at UTC midnight), e.g. `Dec 1`. */
+function utcDayLabel(iso: string, locale?: string): string {
+  const date = new Date(iso)
+  return new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()).toLocaleDateString(locale, { month: 'short', day: 'numeric' })
+}
+
+/** The auto top-up a card on the web keeps running, paused, or Off. Set up and changed on the web. */
+export function autoTopUpLabel(autoTopUp: AutoTopUp, locale?: string): string {
+  switch (autoTopUpState(autoTopUp)) {
+    case 'active':
+      if (autoTopUp.amountCents === null || autoTopUp.thresholdCents === null) return autoTopUp.state ? 'On' : 'Off'
+      return `${formatUsdCents(autoTopUp.amountCents)} below ${formatUsdCents(autoTopUp.thresholdCents)}`
+    case 'limit_reached':
+      return autoTopUp.monthResetsAt ? `Paused until ${utcDayLabel(autoTopUp.monthResetsAt, locale)}` : 'Paused (limit reached)'
+    case 'payment_failed':
+      return 'Card failed'
+    case 'payment_method_removed':
+      return 'Card removed'
+    default:
+      return 'Off'
+  }
+}
+
+/** Auto top-up spending against its monthly limit, like the web's `$20.00 of $100.00 used this month`. */
+export function autoTopUpMonthLabel(autoTopUp: AutoTopUp): string | null {
+  const state = autoTopUpState(autoTopUp)
+  if ((state !== 'active' && state !== 'limit_reached') || autoTopUp.monthlyLimitCents == null) return null
+  return `${formatUsdCents(autoTopUp.monthSpentCents ?? 0)} of ${formatUsdCents(autoTopUp.monthlyLimitCents)}`
+}
+
+/** Why auto top-up turned itself off, as the web says it; fixed on the web. Null otherwise. */
+export function autoTopUpNotice(autoTopUp: AutoTopUp): { text: string; tone: 'error' | 'attention' } | null {
+  switch (autoTopUpState(autoTopUp)) {
+    case 'payment_failed': {
+      const reason = autoTopUp.lastAttempt?.failureMessage?.trim() || 'your card couldn’t be charged.'
+      return { text: `Auto top-up turned off: ${/[.!?]$/.test(reason) ? reason : `${reason}.`} Update your card on the web to turn it back on.`, tone: 'error' }
+    }
+    case 'payment_method_removed':
+      return { text: 'Auto top-up turned off because your saved card was removed. Add a card on the web to turn it back on.', tone: 'attention' }
+    default:
+      return null
+  }
 }
 
 /** When a used-up promo budget refills: a time today, otherwise a date and time. */
