@@ -1,4 +1,4 @@
-import type { QuizAnswers } from '@pulpo/client-core/quiz'
+import type { QuizAnswer, QuizAnswers } from '@pulpo/client-core/quiz'
 import { create } from 'zustand'
 
 /**
@@ -20,8 +20,8 @@ export const EMPTY_QUIZ_PROGRESS: QuizProgress = { answers: {}, question: 0, fin
 interface QuizProgressStore {
   progress: Record<string, QuizProgress>
   update: (key: string, change: Partial<QuizProgress>) => void
-  /** Chooses an option; an answered question keeps its first answer. */
-  answer: (key: string, question: number, option: number) => void
+  /** Chooses an option, or a select-all question's options; an answered question keeps its first answer. */
+  answer: (key: string, question: number, option: QuizAnswer) => void
   retake: (key: string) => void
 }
 

@@ -1,7 +1,8 @@
 /**
  * Interactive quizzes and flashcards. A model writes one as JSON in a ```quiz fenced block, and the
  * same JSON saved with a `.quiz` extension is a quiz file. Parsing is lenient: unusable questions or
- * cards are dropped, and only a block with nothing usable left is rejected.
+ * cards are dropped, and only a block with nothing usable left is rejected. A question whose answer
+ * is a list of options is a "select all that apply" question.
  */
 
 export const QUIZ_LANGUAGE = 'quiz'
@@ -17,8 +18,11 @@ const MAX_TITLE_LENGTH = 200
 export interface QuizQuestion {
   prompt: string
   options: string[]
-  /** Index of the correct option. */
-  answer: number
+  /**
+   * Index of the correct option, or, for a "select all that apply" question, the sorted indexes of
+   * every correct option. A list is always select-all, even when only one option in it is correct.
+   */
+  answer: number | number[]
   hint?: string
   explanation?: string
   /** False keeps the options in the order written; see `arrangeOptions`. */
@@ -37,8 +41,27 @@ export interface Quiz {
   cards: QuizCard[]
 }
 
-/** The option chosen for each question, by question index. */
-export type QuizAnswers = Record<number, number>
+/** The option chosen for each question, or the options chosen for a select-all question, by question index. */
+export type QuizAnswer = number | number[]
+export type QuizAnswers = Record<number, QuizAnswer>
+
+/** Whether the question asks for every correct option rather than one. */
+export function isSelectAllQuestion(question: QuizQuestion): question is QuizQuestion & { answer: number[] } {
+  return Array.isArray(question.answer)
+}
+
+/** The indexes of the question's correct options. */
+export function correctOptions(question: QuizQuestion): number[] {
+  return Array.isArray(question.answer) ? question.answer : [question.answer]
+}
+
+/** Whether a chosen answer is right: for a select-all question, every correct option and nothing else. */
+export function isCorrectAnswer(question: QuizQuestion, chosen: QuizAnswer | undefined): boolean {
+  if (chosen === undefined) return false
+  const expected = correctOptions(question)
+  const given = new Set(Array.isArray(chosen) ? chosen : [chosen])
+  return given.size === expected.length && expected.every((index) => given.has(index))
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
@@ -76,6 +99,13 @@ function answerIndex(value: unknown, options: string[]): number | null {
   return null
 }
 
+/** The sorted, distinct indexes a select-all answer names, or null if any of them is unusable. */
+function answerIndexes(value: unknown[], options: string[]): number[] | null {
+  const indexes = value.map((item) => answerIndex(item, options))
+  if (!indexes.length || indexes.some((index) => index === null)) return null
+  return [...new Set(indexes as number[])].sort((a, b) => a - b)
+}
+
 function parseQuestion(value: unknown): QuizQuestion | null {
   const item = record(value)
   if (!item) return null
@@ -84,7 +114,8 @@ function parseQuestion(value: unknown): QuizQuestion | null {
   if (!prompt || !rawOptions) return null
   const options = rawOptions.map((option) => text(option)).filter((option): option is string => Boolean(option))
   if (options.length < 2 || options.length > MAX_OPTIONS || options.length !== rawOptions.length) return null
-  const answer = answerIndex(item.answer ?? item.correct ?? item.answerIndex, options)
+  const rawAnswer = item.answer ?? item.answers ?? item.correct ?? item.answerIndex
+  const answer = Array.isArray(rawAnswer) ? answerIndexes(rawAnswer, options) : answerIndex(rawAnswer, options)
   if (answer === null) return null
   const hint = firstText(item, ['hint'])
   const explanation = firstText(item, ['explanation', 'rationale'])
@@ -162,9 +193,16 @@ function optionOrder(prompt: string, options: string[]): number[] {
  * yes/no pairs, options that name others by letter ("A and C"), and options like "None of the
  * above", which stay where they are. Plain numbers are sorted instead.
  */
-export function arrangeOptions(prompt: string, options: string[], answer: number): { options: string[]; answer: number } {
+export function arrangeOptions<Answer extends number | number[]>(prompt: string, options: string[], answer: Answer): { options: string[]; answer: Answer } {
   const order = optionOrder(prompt, options)
-  return { options: order.map((index) => options[index]!), answer: order.indexOf(answer) }
+  const arranged = Array.isArray(answer) ? answer.map((index) => order.indexOf(index)).sort((a, b) => a - b) : order.indexOf(answer)
+  return { options: order.map((index) => options[index]!), answer: arranged as Answer }
+}
+
+/** The text of the given options, one per line as a list when there are several. */
+function optionsText(question: QuizQuestion, indexes: number[]): string {
+  const texts = indexes.map((index) => question.options[index]!)
+  return texts.length === 1 ? texts[0]! : texts.map((text) => `- ${text}`).join('\n')
 }
 
 function parseCard(value: unknown): QuizCard | null {
@@ -203,7 +241,7 @@ export function quizFlashcards(quiz: Quiz): QuizCard[] {
   if (quiz.cards.length) return quiz.cards
   return quiz.questions.map((question) => ({
     front: question.prompt,
-    back: [question.options[question.answer], question.explanation].filter(Boolean).join('\n\n'),
+    back: [optionsText(question, correctOptions(question)), question.explanation].filter(Boolean).join('\n\n'),
   }))
 }
 
@@ -228,7 +266,7 @@ export function quizScore(quiz: Quiz, answers: QuizAnswers): { correct: number; 
     const chosen = answers[index]
     if (chosen === undefined) return
     answered += 1
-    if (chosen === question.answer) correct += 1
+    if (isCorrectAnswer(question, chosen)) correct += 1
   })
   return { correct, answered, total: quiz.questions.length }
 }
@@ -239,10 +277,13 @@ export function quizResultsMessage(quiz: Quiz, answers: QuizAnswers): string {
   const heading = quiz.title ? `My results for "${quiz.title}": ${correct}/${total} correct.` : `My quiz results: ${correct}/${total} correct.`
   const missed = quiz.questions.flatMap((question, index) => {
     const chosen = answers[index]
-    if (chosen === question.answer) return []
-    const lines = [`${index + 1}. ${question.prompt}`]
-    lines.push(chosen === undefined ? '   I skipped this one.' : `   My answer: ${question.options[chosen]}`)
-    lines.push(`   Correct answer: ${question.options[question.answer]}`)
+    if (isCorrectAnswer(question, chosen)) return []
+    const selectAll = isSelectAllQuestion(question)
+    const list = (indexes: number[]) => indexes.length ? indexes.map((option) => question.options[option]).join('; ') : 'none'
+    const lines = [`${index + 1}. ${question.prompt}${selectAll ? ' (select all that apply)' : ''}`]
+    if (chosen === undefined) lines.push('   I skipped this one.')
+    else lines.push(`   My ${selectAll ? 'answers' : 'answer'}: ${list(Array.isArray(chosen) ? chosen : [chosen])}`)
+    lines.push(`   Correct ${correctOptions(question).length > 1 ? 'answers' : 'answer'}: ${list(correctOptions(question))}`)
     return [lines.join('\n')]
   })
   if (!missed.length) return heading

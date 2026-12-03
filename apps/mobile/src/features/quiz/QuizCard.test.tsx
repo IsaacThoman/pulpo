@@ -13,8 +13,8 @@ vi.mock('react-native', () => ({
   ScrollView: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
   Text: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
   ActivityIndicator: () => null,
-  Pressable: ({ children, onPress, disabled, accessibilityLabel }: { children?: ReactNode; onPress: () => void; disabled?: boolean; accessibilityLabel?: string }) =>
-    createElement('button', { onClick: onPress, disabled, 'aria-label': accessibilityLabel }, children),
+  Pressable: ({ children, onPress, disabled, accessibilityLabel, accessibilityRole, accessibilityState }: { children?: ReactNode; onPress: () => void; disabled?: boolean; accessibilityLabel?: string; accessibilityRole?: string; accessibilityState?: { checked?: boolean } }) =>
+    createElement('button', { onClick: onPress, disabled, 'aria-label': accessibilityLabel, 'data-role': accessibilityRole, 'aria-checked': accessibilityState?.checked }, children),
 }))
 vi.mock('react-native-reanimated', async () => {
   const { createElement: h, useRef } = await import('react')
@@ -49,7 +49,7 @@ vi.mock('../files/availability', () => ({ useFilesEnabled: () => false }))
 vi.mock('../files/useFilesNamespace', () => ({ useFilesNamespace: () => '' }))
 vi.mock('../files/display', () => ({ filesErrorMessage: () => 'Failed' }))
 vi.mock('./export', () => ({ shareQuiz: vi.fn(), saveQuizToFiles: vi.fn() }))
-vi.mock('expo-haptics', () => ({ notificationAsync: vi.fn(), NotificationFeedbackType: { Success: 'success', Error: 'error' } }))
+vi.mock('expo-haptics', () => ({ notificationAsync: vi.fn(), selectionAsync: vi.fn(), NotificationFeedbackType: { Success: 'success', Error: 'error' } }))
 vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => ({}) }))
 
 const { QuizCard } = await import('./QuizCard')
@@ -81,8 +81,8 @@ afterEach(async () => {
   container.remove()
 })
 
-async function render(composer: ((text: string) => void) | null = sendToComposer) {
-  await act(async () => root.render(createElement(QuizComposerContext.Provider, { value: composer }, createElement(QuizCard, { quiz, progressKey: 'source' }))))
+async function render(composer: ((text: string) => void) | null = sendToComposer, shown: Quiz = quiz) {
+  await act(async () => root.render(createElement(QuizComposerContext.Provider, { value: composer }, createElement(QuizCard, { quiz: shown, progressKey: 'source' }))))
 }
 const button = (label: string) => Array.from(container.querySelectorAll('button')).find((item) => item.getAttribute('aria-label') === label || item.textContent === label)
 async function press(label: string) {
@@ -128,6 +128,33 @@ describe('mobile quiz card', () => {
     await press('Retake')
     expect(container.textContent).toContain('Question 1 of 2')
     expect(useQuizProgress.getState().progress.source!.answers).toEqual({})
+  })
+
+  it('checks a select-all question once its options are ticked', async () => {
+    const primes: Quiz = {
+      questions: [
+        { prompt: 'Which are prime?', options: ['Two', 'Four', 'Five'], answer: [0, 2] },
+        quiz.questions[0]!,
+      ],
+      cards: [],
+    }
+    await render(sendToComposer, primes)
+    expect(container.textContent).toContain('Select all that apply')
+    expect(button('Two')!.getAttribute('data-role')).toBe('checkbox')
+    await press('Two')
+    await press('Four')
+    await press('Four')
+    // Ticking marks nothing until the answer is checked.
+    expect(button('Two')!.getAttribute('aria-checked')).toBe('true')
+    expect(container.textContent).not.toContain('Correct')
+    await press('Check')
+    expect(container.textContent).toContain('Not quite')
+    expect(button('Two, correct answer')!.disabled).toBe(true)
+    expect(button('Five, correct answer, not selected')).toBeDefined()
+    expect(useQuizProgress.getState().progress.source!.answers).toEqual({ 0: [0] })
+    await press('Next')
+    expect(button('Paris')!.getAttribute('data-role')).toBe('radio')
+    expect(button('Check')).toBeUndefined()
   })
 
   it('offers no Send results outside a chat', async () => {

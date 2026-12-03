@@ -1,5 +1,5 @@
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { quizFileName, quizFlashcards, quizResultsMessage, quizScore, type Quiz } from '@pulpo/client-core/quiz'
+import { correctOptions, isCorrectAnswer, isSelectAllQuestion, quizFileName, quizFlashcards, quizResultsMessage, quizScore, type Quiz, type QuizAnswer, type QuizQuestion } from '@pulpo/client-core/quiz'
 import { Check, ChevronLeft, ChevronRight, Download, FolderDown, FolderInput, MessageSquareText, RotateCcw, X } from 'lucide-react'
 import { Markdown } from '@/components/chat/Markdown'
 import { Button } from '@/components/ui/button'
@@ -57,24 +57,32 @@ function SaveQuizMenu({ quiz }: { quiz: Quiz }) {
   )
 }
 
-function OptionButton({ text, state, disabled, onSelect }: {
+/**
+ * One option: a radio button, or a checkbox in a select-all question. `selected` marks a checkbox
+ * ticked before checking, and `missed` a correct option left unticked.
+ */
+function OptionButton({ text, state, checked, multiple, disabled, onSelect }: {
   text: string
-  state: 'idle' | 'correct' | 'wrong' | 'dimmed'
+  state: 'idle' | 'selected' | 'correct' | 'missed' | 'wrong' | 'dimmed'
+  checked: boolean
+  multiple: boolean
   disabled: boolean
   onSelect: () => void
 }) {
   return (
     <button
       type="button"
-      role="radio"
-      aria-checked={state === 'correct' || state === 'wrong'}
+      role={multiple ? 'checkbox' : 'radio'}
+      aria-checked={checked}
       disabled={disabled}
       onClick={onSelect}
       data-state={state}
       className={cn(
         'flex w-full min-w-0 items-center gap-3 rounded-lg border px-4 py-3 text-left text-sm transition-colors',
         state === 'idle' && 'cursor-pointer bg-background hover:bg-accent',
+        state === 'selected' && 'cursor-pointer border-primary/50 bg-accent/60 hover:bg-accent',
         state === 'correct' && 'border-emerald-500/50 bg-emerald-500/10',
+        state === 'missed' && 'border-dashed border-emerald-500/60',
         state === 'wrong' && 'border-destructive/50 bg-destructive/10',
         state === 'dimmed' && 'opacity-60',
       )}
@@ -82,12 +90,15 @@ function OptionButton({ text, state, disabled, onSelect }: {
       <span
         aria-hidden="true"
         className={cn(
-          'flex size-5 shrink-0 items-center justify-center rounded-full border-2 border-muted-foreground/40',
+          'flex size-5 shrink-0 items-center justify-center border-2 border-muted-foreground/40',
+          multiple ? 'rounded-md' : 'rounded-full',
+          state === 'selected' && 'border-primary bg-primary text-primary-foreground',
           state === 'correct' && 'border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500',
+          state === 'missed' && 'border-emerald-600 text-emerald-600 dark:border-emerald-500 dark:text-emerald-500',
           state === 'wrong' && 'border-destructive bg-destructive text-white',
         )}
       >
-        {state === 'correct' && <Check className="size-3" strokeWidth={3} />}
+        {(state === 'correct' || state === 'missed' || state === 'selected') && <Check className="size-3" strokeWidth={3} />}
         {state === 'wrong' && <X className="size-3" strokeWidth={3} />}
       </span>
       <QuizText text={text} className="flex-1" />
@@ -115,8 +126,8 @@ function QuestionDots({ quiz, progress, onSelect }: { quiz: Quiz; progress: Quiz
             className={cn(
               'flex size-8 cursor-pointer items-center justify-center rounded-full text-sm tabular-nums transition-colors',
               chosen === undefined && 'bg-muted text-muted-foreground hover:text-foreground',
-              chosen !== undefined && chosen === question.answer && 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
-              chosen !== undefined && chosen !== question.answer && 'bg-destructive/10 text-destructive',
+              chosen !== undefined && isCorrectAnswer(question, chosen) && 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+              chosen !== undefined && !isCorrectAnswer(question, chosen) && 'bg-destructive/10 text-destructive',
               current && 'ring-2 ring-primary/60',
             )}
           >
@@ -160,7 +171,6 @@ function QuizQuestions({ quiz, progress, update }: {
   progress: QuizProgress
   update: ReturnType<typeof useQuizProgress>[1]
 }) {
-  const [hintOpen, setHintOpen] = useState(false)
   if (progress.finished) {
     return (
       <QuizResults
@@ -172,29 +182,64 @@ function QuizQuestions({ quiz, progress, update }: {
     )
   }
   const index = Math.min(progress.question, quiz.questions.length - 1)
+  // Keyed by question so its hint and unchecked selection start fresh on each one.
+  return <QuizQuestionView key={index} quiz={quiz} index={index} progress={progress} update={update} />
+}
+
+/** How an option looks: before answering, whether it is ticked; after, whether it was right. */
+function optionState(question: QuizQuestion, option: number, chosen: QuizAnswer | undefined, selection: number[]) {
+  if (chosen === undefined) return selection.includes(option) ? 'selected' : 'idle'
+  const picked = Array.isArray(chosen) ? chosen.includes(option) : chosen === option
+  if (correctOptions(question).includes(option)) return picked || !Array.isArray(chosen) ? 'correct' : 'missed'
+  return picked ? 'wrong' : 'dimmed'
+}
+
+function QuizQuestionView({ quiz, index, progress, update }: {
+  quiz: Quiz
+  index: number
+  progress: QuizProgress
+  update: ReturnType<typeof useQuizProgress>[1]
+}) {
+  const [hintOpen, setHintOpen] = useState(false)
+  // Options ticked in a select-all question, until the answer is checked.
+  const [selection, setSelection] = useState<number[]>([])
   const question = quiz.questions[index]!
+  const multiple = isSelectAllQuestion(question)
   const chosen = progress.answers[index]
   const answered = chosen !== undefined
+  const correct = isCorrectAnswer(question, chosen)
   const last = index === quiz.questions.length - 1
-  const go = (next: number) => { setHintOpen(false); update({ question: next }) }
+  const checking = multiple && !answered && selection.length > 0
+  const answer = (value: QuizAnswer) => update((current) => current.answers[index] === undefined ? { answers: { ...current.answers, [index]: value } } : {})
+  const select = (option: number) => {
+    if (!multiple) answer(option)
+    else setSelection((current) => current.includes(option) ? current.filter((item) => item !== option) : [...current, option].sort((a, b) => a - b))
+  }
+  const go = (next: number) => update({ question: next })
   return (
     <div className="flex flex-col gap-4">
       <QuizText text={question.prompt} className="text-lg font-medium leading-snug [&_p]:leading-snug" />
-      <div role="radiogroup" aria-label={uit`Question ${index + 1}`} className="flex flex-col gap-2">
-        {question.options.map((option, optionIndex) => (
-          <OptionButton
-            key={optionIndex}
-            text={option}
-            disabled={answered}
-            state={!answered ? 'idle' : optionIndex === question.answer ? 'correct' : optionIndex === chosen ? 'wrong' : 'dimmed'}
-            onSelect={() => update((current) => ({ answers: { ...current.answers, [index]: optionIndex } }))}
-          />
-        ))}
+      {multiple && <p className="-mt-2 text-sm text-muted-foreground">{ui("Select all that apply.")}</p>}
+      <div role={multiple ? 'group' : 'radiogroup'} aria-label={uit`Question ${index + 1}`} className="flex flex-col gap-2">
+        {question.options.map((option, optionIndex) => {
+          const state = optionState(question, optionIndex, chosen, selection)
+          return (
+            <OptionButton
+              key={optionIndex}
+              text={option}
+              multiple={multiple}
+              checked={answered ? (Array.isArray(chosen) ? chosen.includes(optionIndex) : chosen === optionIndex) : selection.includes(optionIndex)}
+              disabled={answered}
+              state={state}
+              onSelect={() => select(optionIndex)}
+            />
+          )
+        })}
       </div>
       {answered && (
         <div className="rounded-lg bg-muted/50 px-4 py-3 text-sm" role="status">
-          <p className={cn('font-medium', chosen === question.answer ? 'text-emerald-700 dark:text-emerald-300' : 'text-destructive')}>
-            {chosen === question.answer ? ui("Correct") : ui("Not quite")}
+          <p className={cn('font-medium', correct ? 'text-emerald-700 dark:text-emerald-300' : 'text-destructive')}>
+            {correct ? ui("Correct") : ui("Not quite")}
           </p>
           {question.explanation && <QuizText text={question.explanation} className="mt-1 text-muted-foreground" />}
         </div>
@@ -215,10 +260,10 @@ function QuizQuestions({ quiz, progress, update }: {
         <Button
           type="button"
           size="sm"
-          variant={answered ? 'default' : 'secondary'}
-          onClick={() => last ? update({ finished: true }) : go(index + 1)}
+          variant={answered || checking ? 'default' : 'secondary'}
+          onClick={() => checking ? answer(selection) : last ? update({ finished: true }) : go(index + 1)}
         >
-          {last ? ui("See results") : answered ? ui("Next") : ui("Skip")}
+          {checking ? ui("Check answer") : last ? ui("See results") : answered ? ui("Next") : ui("Skip")}
         </Button>
       </div>
     </div>
