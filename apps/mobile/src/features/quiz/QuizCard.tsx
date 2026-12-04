@@ -1,4 +1,4 @@
-import { quizFlashcards, quizResultsMessage, quizScore, type Quiz, type QuizCard as Flashcard, type QuizQuestion } from '@pulpo/client-core/quiz'
+import { correctOptions, isCorrectAnswer, isSelectAllQuestion, quizFlashcards, quizResultsMessage, quizScore, type Quiz, type QuizAnswer, type QuizCard as Flashcard, type QuizQuestion } from '@pulpo/client-core/quiz'
 import { useQueryClient } from '@tanstack/react-query'
 import * as Haptics from 'expo-haptics'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
@@ -47,7 +47,8 @@ export function QuizCard({ quiz, progressKey, exportable = true }: { quiz: Quiz;
       {mode === 'quiz'
         ? progress.finished
           ? <QuizResults quiz={quiz} progress={progress} progressKey={progressKey} />
-          : <QuizQuestionView quiz={quiz} progress={progress} progressKey={progressKey} />
+          // Keyed by question so an unchecked selection doesn't carry over to the next one.
+          : <QuizQuestionView key={progress.question} quiz={quiz} progress={progress} progressKey={progressKey} />
         : <Flashcards cards={cards} index={progress.card} onChange={(card) => update(progressKey, { card })} />}
     </View>
   )
@@ -70,21 +71,40 @@ function QuizQuestionView({ quiz, progress, progressKey }: { quiz: Quiz; progres
   const answer = useQuizProgress((state) => state.answer)
   const index = Math.min(progress.question, quiz.questions.length - 1)
   const question = quiz.questions[index]!
+  const multiple = isSelectAllQuestion(question)
+  // Options ticked in a select-all question, until the answer is checked.
+  const [selection, setSelection] = useState<number[]>([])
   const chosen = progress.answers[index]
   const answered = chosen !== undefined
   const last = index === quiz.questions.length - 1
+  const checking = multiple && !answered && selection.length > 0
+  const lockIn = (value: QuizAnswer) => {
+    if (answered) return
+    answer(progressKey, index, value)
+    Haptics.notificationAsync(isCorrectAnswer(question, value) ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error)
+  }
   const choose = (option: number) => {
     if (answered) return
-    answer(progressKey, index, option)
-    Haptics.notificationAsync(option === question.answer ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error)
+    if (!multiple) return lockIn(option)
+    Haptics.selectionAsync()
+    setSelection((current) => current.includes(option) ? current.filter((item) => item !== option) : [...current, option].sort((a, b) => a - b))
   }
+  const isChosen = (option: number) => answered ? (Array.isArray(chosen) ? chosen.includes(option) : chosen === option) : selection.includes(option)
   return (
     <View style={styles.body}>
-      <Text style={[styles.counter, { color: theme.secondary }]}>{`Question ${index + 1} of ${quiz.questions.length}`}</Text>
+      <Text style={[styles.counter, { color: theme.secondary }]}>{`Question ${index + 1} of ${quiz.questions.length}${multiple ? ' · Select all that apply' : ''}`}</Text>
       <SafeMarkdown large selectable={Platform.OS !== 'android'}>{question.prompt}</SafeMarkdown>
-      <View accessibilityRole="radiogroup" style={styles.options}>
+      <View accessibilityRole={multiple ? undefined : 'radiogroup'} style={styles.options}>
         {question.options.map((option, optionIndex) => (
-          <OptionRow key={optionIndex} answered={answered} chosen={chosen === optionIndex} correct={question.answer === optionIndex} onPress={() => choose(optionIndex)} text={option} />
+          <OptionRow
+            key={optionIndex}
+            answered={answered}
+            chosen={isChosen(optionIndex)}
+            correct={correctOptions(question).includes(optionIndex)}
+            multiple={multiple}
+            onPress={() => choose(optionIndex)}
+            text={option}
+          />
         ))}
       </View>
       {answered ? <Feedback question={question} chosen={chosen} /> : question.hint ? <Hint key={index} text={question.hint} /> : null}
@@ -92,38 +112,49 @@ function QuizQuestionView({ quiz, progress, progressKey }: { quiz: Quiz; progres
         <QuestionDots quiz={quiz} answers={progress.answers} current={index} onSelect={(question) => update(progressKey, { question })} />
         <Pressable
           accessibilityRole="button"
-          onPress={() => update(progressKey, last ? { finished: true } : { question: index + 1 })}
-          style={({ pressed }) => [styles.pill, { backgroundColor: answered ? theme.accent : theme.fillStrong }, pressed && styles.pressed]}
+          onPress={() => checking ? lockIn(selection) : update(progressKey, last ? { finished: true } : { question: index + 1 })}
+          style={({ pressed }) => [styles.pill, { backgroundColor: answered || checking ? theme.accent : theme.fillStrong }, pressed && styles.pressed]}
         >
-          <Text style={[styles.pillLabel, { color: answered ? theme.accentText : theme.text }]}>{last ? 'See results' : 'Next'}</Text>
+          <Text style={[styles.pillLabel, { color: answered || checking ? theme.accentText : theme.text }]}>{checking ? 'Check' : last ? 'See results' : 'Next'}</Text>
         </Pressable>
       </View>
     </View>
   )
 }
 
-function OptionRow({ text, answered, chosen, correct, onPress }: { text: string; answered: boolean; chosen: boolean; correct: boolean; onPress: () => void }) {
+/** A radio row, or a checkbox row in a select-all question. */
+function OptionRow({ text, answered, chosen, correct, multiple, onPress }: { text: string; answered: boolean; chosen: boolean; correct: boolean; multiple: boolean; onPress: () => void }) {
   const theme = useAppTheme()
-  // Once answered, the right option is marked, and the chosen one too when it was wrong.
+  // Once answered, the right options are marked, and the chosen ones too when they were wrong.
   const tone = !answered ? null : correct ? theme.green : chosen ? theme.red : null
+  const ticked = !answered && chosen
+  // A right option left unticked in a select-all question.
+  const missed = answered && multiple && correct && !chosen
   return (
     <Pressable
-      accessibilityRole="radio"
+      accessibilityRole={multiple ? 'checkbox' : 'radio'}
       accessibilityState={{ checked: chosen, disabled: answered }}
-      accessibilityLabel={[text, answered && correct ? 'correct answer' : null, chosen && !correct ? 'incorrect' : null].filter(Boolean).join(', ')}
+      accessibilityLabel={[text, answered && correct ? 'correct answer' : null, missed ? 'not selected' : null, answered && chosen && !correct ? 'incorrect' : null].filter(Boolean).join(', ')}
       disabled={answered}
       onPress={onPress}
       style={({ pressed }) => [
         styles.option,
-        { borderColor: tone ?? theme.separator, backgroundColor: tone ? `${tone}1A` : theme.elevated },
+        { borderColor: tone ?? (ticked ? theme.accent : theme.separator), backgroundColor: tone ? `${tone}1A` : theme.elevated },
         answered && !tone && styles.dimmed,
+        missed && styles.missed,
         pressed && styles.pressed,
       ]}
     >
-      {tone ? (
+      {missed ? (
+        <SymbolView name="checkmark.circle" size={22} tintColor={theme.green} />
+      ) : tone ? (
         <SymbolView name={correct ? 'checkmark.circle.fill' : 'xmark.circle.fill'} size={22} tintColor={tone} />
+      ) : ticked ? (
+        <View style={[styles.radio, styles.checkbox, styles.ticked, { borderColor: theme.accent, backgroundColor: theme.accent }]}>
+          <SymbolView name="checkmark" size={13} tintColor={theme.accentText} weight="bold" />
+        </View>
       ) : (
-        <View style={[styles.radio, { borderColor: theme.tertiary }]} />
+        <View style={[styles.radio, multiple && styles.checkbox, { borderColor: theme.tertiary }]} />
       )}
       {/* The row takes the tap, not the text. */}
       <View pointerEvents="none" style={styles.optionText}>
@@ -133,9 +164,9 @@ function OptionRow({ text, answered, chosen, correct, onPress }: { text: string;
   )
 }
 
-function Feedback({ question, chosen }: { question: QuizQuestion; chosen: number }) {
+function Feedback({ question, chosen }: { question: QuizQuestion; chosen: QuizAnswer }) {
   const theme = useAppTheme()
-  const correct = chosen === question.answer
+  const correct = isCorrectAnswer(question, chosen)
   return (
     <View style={[styles.feedback, { backgroundColor: theme.fill }]}>
       <Text style={[styles.feedbackLabel, { color: correct ? theme.green : theme.red }]}>{correct ? 'Correct' : 'Not quite'}</Text>
@@ -172,8 +203,8 @@ function QuestionDots({ quiz, answers, current, onSelect }: { quiz: Quiz; answer
     <ScrollView ref={scroll} horizontal showsHorizontalScrollIndicator={false} style={styles.dotsScroll} contentContainerStyle={styles.dots}>
       {quiz.questions.map((question, index) => {
         const chosen = answers[index]
-        const tone = chosen === undefined ? null : chosen === question.answer ? theme.green : theme.red
-        const state = chosen === undefined ? '' : chosen === question.answer ? ', correct' : ', incorrect'
+        const tone = chosen === undefined ? null : isCorrectAnswer(question, chosen) ? theme.green : theme.red
+        const state = chosen === undefined ? '' : isCorrectAnswer(question, chosen) ? ', correct' : ', incorrect'
         return (
           <Pressable
             accessibilityLabel={`Question ${index + 1}${state}`}
@@ -348,6 +379,9 @@ const styles = StyleSheet.create({
   options: { gap: 8 },
   option: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 10 },
   radio: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.5 },
+  checkbox: { width: 19, height: 19, margin: 1.5, borderRadius: 5 },
+  ticked: { alignItems: 'center', justifyContent: 'center' },
+  missed: { borderStyle: 'dashed', borderWidth: 1, backgroundColor: 'transparent' },
   optionText: { flex: 1, minWidth: 0 },
   feedback: { borderRadius: 12, padding: 12, gap: 4 },
   feedbackLabel: { fontSize: 14, fontWeight: '600' },

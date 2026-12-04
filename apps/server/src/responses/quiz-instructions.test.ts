@@ -14,6 +14,12 @@ describe('quiz instructions', () => {
     expect(QUIZ_INSTRUCTIONS).toContain('"shuffle": false')
   })
 
+  it('describe select-all questions the apps can render', () => {
+    expect(QUIZ_INSTRUCTIONS).toContain('"answer" the list of their indexes, such as [0, 2]')
+    const selectAll = parseQuiz(JSON.stringify({ questions: [{ prompt: 'Primes?', options: ['2', '4', '5'], answer: [0, 2] }] }))
+    expect(selectAll?.questions[0]?.answer).toHaveLength(2)
+  })
+
   it('only offer quizzes the user asks for', () => {
     expect(QUIZ_INSTRUCTIONS).toContain('only when the user asks')
     expect(QUIZ_INSTRUCTIONS).not.toMatch(/would help them learn/)

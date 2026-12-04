@@ -65,6 +65,44 @@ describe('quiz blocks', () => {
     unregister()
   })
 
+  it('checks a select-all question once its options are ticked', async () => {
+    const insert = vi.fn()
+    const unregister = registerComposerInsert(insert)
+    const primes = { prompt: 'Which are prime?', options: ['2', '4', '5', '9'], answer: [0, 2], shuffle: false, explanation: '4 and 9 are squares.' }
+    renderMarkdown(block(JSON.stringify({ questions: [primes, quiz.questions[1]] })))
+
+    expect(await screen.findByText('Select all that apply.')).toBeTruthy()
+    expect(screen.getAllByRole('checkbox')).toHaveLength(4)
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('checkbox', { name: '2' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '4' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '4' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '9' }))
+    expect(screen.getByRole('checkbox', { name: '2' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('checkbox', { name: '4' }).getAttribute('aria-checked')).toBe('false')
+    // Nothing is marked until the answer is checked.
+    expect(screen.queryByText('Not quite')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check answer' }))
+
+    expect(screen.getByText('Not quite')).toBeTruthy()
+    expect(screen.getByText('4 and 9 are squares.')).toBeTruthy()
+    expect(screen.getByRole('checkbox', { name: '2' }).getAttribute('data-state')).toBe('correct')
+    expect(screen.getByRole('checkbox', { name: '5' }).getAttribute('data-state')).toBe('missed')
+    expect(screen.getByRole('checkbox', { name: '9' }).getAttribute('data-state')).toBe('wrong')
+    expect(screen.getByRole('checkbox', { name: '4' }).getAttribute('data-state')).toBe('dimmed')
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    // The next question starts with nothing ticked.
+    expect(screen.getAllByRole('radio')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Question 1' }))
+    expect(screen.getByText('Not quite')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Question 2' }))
+    fireEvent.click(screen.getByRole('button', { name: 'See results' }))
+    fireEvent.click(screen.getByRole('button', { name: /Send results/ }))
+    expect(insert.mock.calls[0]![0]).toContain('My answers: 2; 9')
+    unregister()
+  })
+
   it('hides sending results when no composer is mounted', async () => {
     renderMarkdown(block(JSON.stringify({ questions: [quiz.questions[1]] })))
     fireEvent.click(await screen.findByText('Yes'))
