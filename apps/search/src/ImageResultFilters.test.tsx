@@ -49,7 +49,7 @@ describe('image result refinement', () => {
     expect(screen.getByRole('link', { name: 'Large wide' })).toBeDefined()
     expect(screen.queryByRole('link', { name: 'Unknown size' })).toBeNull()
     expect(controls.getByText('1 of 4 images shown · 1 without reported dimensions')).toBeDefined()
-    fireEvent.change(aspect, { target: { value: 'tall' } })
+    fireEvent.change(aspect, { target: { value: 'portrait' } })
     expect(screen.getByRole('heading', { name: 'No images match these filters' })).toBeDefined()
 
     fireEvent.click(controls.getByRole('button', { name: 'Clear image filters' }))
@@ -104,4 +104,25 @@ describe('image result refinement', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Preview image: Octopus 25' }))
     expect(onQuery).not.toHaveBeenCalled()
   })
+})
+
+it('matches color labels, aspect ratios, minimum resolutions and the original file extension', () => {
+  const portrait = { ...image('Black-and-white portrait', 1600, 2400), imageUrl: 'https://cdn.example.com/a.JPEG?v=1' }
+  const panorama = { ...image('Evening panorama', 3840, 2160), imageUrl: 'https://cdn.example.com/image.webp', imageColor: 'color' as const }
+  expect(matches(portrait, { color: 'grayscale', aspect: 'portrait', resolution: 'fullhd', fileType: 'jpg' })).toBe(true)
+  expect(matches(portrait, { color: 'color' })).toBe(false)
+  expect(matches(portrait, { resolution: '4k' })).toBe(false)
+  expect(matches(panorama, { color: 'color', aspect: 'wide', resolution: '4k', fileType: 'webp' })).toBe(true)
+  expect(matches(image('Unknown metadata'), { color: 'color' })).toBe(false)
+
+  render(<Results data={{ provider: 'brave', results: [portrait, panorama] }} location={location}
+    preferences={loadPreferences()} setDomain={vi.fn()} onQuery={vi.fn()} />)
+  fireEvent.change(screen.getByLabelText('Color'), { target: { value: 'grayscale' } })
+  expect(screen.getByRole('link', { name: portrait.title })).toBeDefined()
+  expect(screen.queryByRole('link', { name: panorama.title })).toBeNull()
+  fireEvent.change(screen.getByLabelText('File type'), { target: { value: 'webp' } })
+  expect(screen.getByRole('heading', { name: 'No images match these filters' })).toBeDefined()
+  fireEvent.change(screen.getByLabelText('Color'), { target: { value: 'any' } })
+  fireEvent.change(screen.getByLabelText('Minimum resolution'), { target: { value: '4k' } })
+  expect(screen.getByRole('link', { name: panorama.title })).toBeDefined()
 })

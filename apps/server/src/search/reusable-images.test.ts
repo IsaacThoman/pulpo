@@ -233,3 +233,36 @@ describe('Openverse reusable images', () => {
     expect(fetcher).toHaveBeenCalledTimes(3)
   })
 })
+
+describe('Openverse client credentials', () => {
+  it('shares the token across images and refreshes it before expiry', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000)
+    const credentials = { clientId: 'image-app', clientSecret: 'test-client-secret' }
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async url => String(url).includes('/auth_tokens/')
+      ? Response.json({ access_token: clock() < 19_000 ? 'first-token' : 'next-token', expires_in: 10 })
+      : Response.json(imagePage([])))
+    vi.stubGlobal('fetch', fetcher)
+    await Promise.all([
+      searchReusableImages({ query: 'authenticated sketches' }, undefined, credentials),
+      searchReusableImages({ query: 'authenticated prints' }, undefined, credentials),
+    ])
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    const [url, init] = fetcher.mock.calls[0]!
+    expect(url).toBe('https://api.openverse.org/v1/auth_tokens/token/')
+    expect(init).toMatchObject({ method: 'POST', redirect: 'error' })
+    expect(Object.fromEntries(init?.body as URLSearchParams)).toEqual({
+      grant_type: 'client_credentials', client_id: credentials.clientId, client_secret: credentials.clientSecret,
+    })
+    expect(fetcher.mock.calls.slice(1).map(([, request]) => request?.headers)).toEqual([
+      { accept: 'application/json', authorization: 'Bearer first-token' },
+      { accept: 'application/json', authorization: 'Bearer first-token' },
+    ])
+    clock.mockReturnValue(19_001)
+    await searchReusableImages({ query: 'refresh authenticated token' }, undefined, credentials)
+    expect(fetcher.mock.calls[3]![0]).toBe(url)
+    clock.mockReturnValue(20_001)
+    await searchReusableImages({ query: 'authenticated photographs' }, undefined, credentials)
+    expect(fetcher.mock.lastCall?.[1]?.headers).toMatchObject({ authorization: 'Bearer next-token' })
+    expect(fetcher.mock.calls.filter(([url]) => String(url).includes('/auth_tokens/'))).toHaveLength(2)
+  })
+})

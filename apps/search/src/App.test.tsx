@@ -4,7 +4,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from './App'
 import { pulpoOrigin } from './auth'
-import { api, SearchApiError, type SearchConfig, type SearchUser } from './api'
+import { parseSearchLocation, searchPath } from './navigation'
+import { api, readSearchBootstrap, saveSearchBootstrap, SearchApiError, type SearchConfig, type SearchUser } from './api'
 
 const user: SearchUser = { id: 'test-user', name: 'Casey', email: 'casey@example.com' }
 const quickAnswerChatId = '00000000-0000-4000-8000-000000000042'
@@ -17,6 +18,7 @@ const config: SearchConfig = {
 }
 
 describe('Pulpo Search', () => {
+  const bootstrap = vi.spyOn(api, 'bootstrap')
   const session = vi.spyOn(api, 'session')
   const getConfig = vi.spyOn(api, 'config')
   const search = vi.spyOn(api, 'search')
@@ -37,6 +39,12 @@ describe('Pulpo Search', () => {
 
   beforeEach(() => {
     session.mockResolvedValue({ user })
+    bootstrap.mockImplementation(async () => {
+      const sessionResult = await session()
+      if (!sessionResult.user) return { ...sessionResult, user: null }
+      const [searchConfig, prefs, palette] = await Promise.all([getConfig(), readPreferences(sessionResult.user.id), appearance()])
+      return { ...sessionResult, user: sessionResult.user, config: searchConfig, preferences: prefs.preferences, appearance: palette }
+    })
     getConfig.mockResolvedValue(config)
     search.mockImplementation(async ({ query }) => ({
       provider: 'kagi',
@@ -71,6 +79,7 @@ describe('Pulpo Search', () => {
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => preferences.get(key) ?? null,
       setItem: (key: string, value: string) => preferences.set(key, value),
+      removeItem: (key: string) => preferences.delete(key),
     })
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
     if (!HTMLDialogElement.prototype.showModal) {
@@ -92,6 +101,253 @@ describe('Pulpo Search', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Search' }))
   }
 
+  it('round-trips verticals, lenses and search overrides in shareable URLs', () => {
+    const path = '/search?q=papers&type=academic&lang=fr&verbatim=1&mode=single&provider=brave'
+    const parse = (text: string) => parseSearchLocation(new URL(text, window.location.origin))
+    expect(parse(path)).toMatchObject({ category: 'academic', lang: 'fr', verbatim: true, mode: 'single', provider: 'brave' })
+    expect(searchPath(parse(path))).toBe(path)
+    expect(searchPath(parse('/search?q=papers&scope=developer'))).toBe('/search?q=papers&scope=developer')
+    expect(searchPath(parse('/search?q=papers&scope=lab-notes'))).toBe('/search?q=papers&lens=lab-notes')
+    expect(searchPath(parse('/search?q=papers&lens=all&lang=xx&mode=invalid'))).toBe('/search?q=papers')
+  })
+
+  it('grounds automatic answers in the visible SERP and highlights the cited result during follow-ups', async () => {
+    getConfig.mockResolvedValue({ ...config, quickAnswer: { mode: 'grounded', modelName: 'Thorough model', fastModelName: 'Fast model' } })
+    const ground = vi.spyOn(api, 'streamGroundedQuickAnswer').mockImplementation(async ({ history }, callbacks) => {
+      callbacks.onText(history?.length ? 'A follow-up using the same field guide [1].' : 'Tide pools are exposed at low tide [1].')
+      callbacks.onCitations?.([1])
+    })
+    try {
+      render(<App callback={null} />)
+      await screen.findByLabelText('Pulpo account')
+      submit('When do tide pools form?')
+      const result = await screen.findByRole('link', { name: 'When do tide pools form? field guide' })
+      const citations = await screen.findByRole('list', { name: 'Cited sources' })
+      fireEvent.click(within(citations).getByRole('button', { name: /Source 1/ }))
+      expect(document.activeElement).toBe(result)
+      expect(result.closest('[data-result-url]')?.hasAttribute('data-source-highlighted')).toBe(true)
+      expect(screen.getByText('Fast model')).toBeDefined()
+      expect(quickAnswer).not.toHaveBeenCalled()
+      expect(ground.mock.calls[0]?.[0].sources.map(item => item.url)).toEqual(['https://example.com/', 'https://help.example.net/'])
+
+      const followUp = screen.getByRole('textbox', { name: 'Ask a follow-up' })
+      followUp.focus()
+      fireEvent.keyDown(followUp, { key: '/' })
+      expect(document.activeElement).toBe(followUp)
+      fireEvent.change(followUp, { target: { value: 'What lives in them?' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+      await screen.findByRole('heading', { name: 'What lives in them?' })
+      expect(ground.mock.calls[1]?.[0]).toMatchObject({
+        query: 'What lives in them?',
+        history: [{ role: 'user', content: 'When do tide pools form?' }, { role: 'assistant', content: 'Tide pools are exposed at low tide [1].' }],
+      })
+    } finally {
+      ground.mockRestore()
+    }
+  })
+
+  it('searches Academic and Discussions directly and applies a custom Web lens', async () => {
+    getConfig.mockResolvedValue({ ...config, academic: true, discussions: true })
+    readPreferences.mockResolvedValue({ preferences: { ...defaultSearchAccountPreferences, lenses: [
+      { id: 'field-notes', name: 'Field notes', includeDomains: ['example.com'], excludeDomains: [], keywords: [] },
+    ] } })
+    render(<App callback={null} />)
+    await screen.findByLabelText('Pulpo account')
+    submit('tidal science')
+    await screen.findByRole('link', { name: 'tidal science field guide' })
+    const lens = screen.getByRole('combobox', { name: 'Search focus' })
+    expect(within(lens).getAllByRole('option')).toHaveLength(10)
+    fireEvent.change(lens, { target: { value: 'field-notes' } })
+    await waitFor(() => expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ lens: 'field-notes' }), expect.any(AbortSignal)))
+    expect(window.location.search).toContain('lens=field-notes')
+
+    for (const [name, category] of [['Academic', 'academic'], ['Discussions', 'discussions']] as const) {
+      fireEvent.click(screen.getByRole('button', { name }))
+      await screen.findByRole('link', { name: 'tidal science field guide' })
+      expect(search.mock.lastCall?.[0]).toMatchObject({ query: 'tidal science', category })
+      expect(search.mock.lastCall?.[0]).not.toHaveProperty('providers')
+      expect(window.location.search).toContain('type=' + category)
+      expect(window.location.search).not.toContain('lens=')
+    }
+  })
+
+  it.each([
+    ['http 404', '404 Not Found', 'Search the web'],
+    ['timer 2 minutes', 'Timer', 'Start'],
+    ['roll 2d6', 'Roll 2d6', 'Roll again'],
+  ])('renders an interactive instant answer for %s', async (query, heading, action) => {
+    render(<App callback={null} />)
+    submit(query)
+    await screen.findByRole('heading', { name: heading })
+    expect(screen.getByRole('button', { name: action })).toBeDefined()
+    expect(search).not.toHaveBeenCalled()
+  })
+
+  it('loads remote clock and dictionary answers without spending a Web search', async () => {
+    getConfig.mockResolvedValue({ ...config, clock: true, dictionary: true })
+    const fetchWidget = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ status: 'found',
+        place: { name: 'Tórshavn', country: 'Faroe Islands', timeZone: 'Atlantic/Faroe' },
+        timeZone: 'Atlantic/Faroe', utcOffset: '+00:00', utc: '2026-01-02T18:14:59Z',
+        localTime: '11:59:59 PM', localDate: 'Friday, January 2, 2026', sources: [],
+      }))
+      .mockResolvedValueOnce(Response.json({ status: 'found', word: 'kelp', entries: [
+        { word: 'kelp', phonetics: [], meanings: [{ partOfSpeech: 'noun', definitions: [{ definition: 'A large brown seaweed.' }] }] },
+      ] }))
+    vi.stubGlobal('fetch', fetchWidget)
+    render(<App callback={null} />)
+    await screen.findByLabelText('Pulpo account')
+    submit('time in Tórshavn')
+    await screen.findByRole('heading', { name: 'Tórshavn, Faroe Islands' })
+    submit('define kelp')
+    const definition = await screen.findByRole('region', { name: 'Dictionary entry for kelp' })
+    expect(within(definition).getByText('A large brown seaweed.')).toBeDefined()
+    expect(fetchWidget.mock.calls.map(([url]) => url)).toEqual(['/api/search/clock?location=T%C3%B3rshavn', '/api/search/define?word=kelp'])
+    expect(search).not.toHaveBeenCalled()
+  })
+
+  it('renders a package card even when the provider has no regular results', async () => {
+    search.mockResolvedValueOnce({ provider: 'kagi', results: [], devCard: {
+      registry: 'npm', name: 'vite', version: '8.0.0', description: 'Build tooling',
+    } })
+    window.history.replaceState(null, '', '/search?q=npm+vite')
+    render(<App callback={null} />)
+    const card = await screen.findByRole('region', { name: 'npm package or repository' })
+    expect(within(card).getByText('npm i vite')).toBeDefined()
+    expect(screen.queryByRole('heading', { name: 'No results found' })).toBeNull()
+  })
+
+  it('uses the signed-in region for live autocomplete and submits an entity suggestion', async () => {
+    getConfig.mockResolvedValue({ ...config, suggest: true })
+    readPreferences.mockResolvedValue({ preferences: { ...defaultSearchAccountPreferences, defaultRegion: 'ca' } })
+    const suggest = vi.spyOn(api, 'suggest').mockResolvedValue({ query: 'octo', suggestions: [
+      { text: 'Octopus', kind: 'entity', description: 'Marine mollusk' },
+    ] })
+    try {
+      render(<App callback={null} />)
+      await screen.findByLabelText('Pulpo account')
+      const input = screen.getByRole('combobox', { name: 'Search the web' })
+      fireEvent.focus(input)
+      fireEvent.change(input, { target: { value: 'octo' } })
+      const suggestion = await screen.findByRole('option', { name: /Octopus Marine mollusk/ })
+      expect(suggest).toHaveBeenCalledExactlyOnceWith('octo', 'ca', expect.any(AbortSignal))
+      fireEvent.click(suggestion)
+      await screen.findByRole('link', { name: 'Octopus field guide' })
+    } finally {
+      suggest.mockRestore()
+    }
+  })
+
+  it('saves a result into a signed-in collection and shows it in the header panel', async () => {
+    getConfig.mockResolvedValue({ ...config, collections: true })
+    const collection = { id: 'reading', name: 'Reading list', items: [] }
+    const fetchCollections = vi.fn<typeof fetch>().mockImplementation(async (_url, request) => {
+      if (request?.method !== 'PATCH') return Response.json({ collections: [collection] })
+      const { addItem } = JSON.parse(String(request.body))
+      return Response.json({ collection: { ...collection, items: [{ ...addItem, savedAt: '2026-01-01T00:00:00Z' }] } })
+    })
+    vi.stubGlobal('fetch', fetchCollections)
+    window.history.replaceState(null, '', '/search?q=tides')
+    render(<App callback={null} />)
+    const menu = (await screen.findByLabelText('Options for example.com')).closest('details')!
+    fireEvent.click(within(menu).getByLabelText('Options for example.com'))
+    fireEvent.click(await within(menu).findByRole('button', { name: 'Save to collection' }))
+    fireEvent.click(within(menu).getByRole('button', { name: 'Reading list' }))
+    await waitFor(() => expect(fetchCollections).toHaveBeenCalledWith('/api/search/collections/reading', expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ addItem: { url: 'https://example.com/', title: 'tides field guide', snippet: 'An overview' } }),
+    })))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collections' }))
+    const dialog = screen.getByRole('dialog', { name: 'Collections' })
+    fireEvent.click(within(dialog).getByText('Reading list'))
+    expect(await within(dialog).findByRole('link', { name: 'tides field guide' })).toBeDefined()
+  })
+
+  it('applies settings for search mode, language, domain rules and custom lenses', async () => {
+    getConfig.mockResolvedValue({ ...config, blended: true, providers: [
+      ...config.providers, { id: 'brave', categories: ['web'], region: true, dates: ['day'], priceMicros: 1 },
+      { id: 'exa', categories: ['web'], region: true, dates: [], priceMicros: 1 },
+    ] })
+    render(<App callback={null} />)
+    await screen.findByLabelText('Pulpo account')
+    fireEvent.click(screen.getByRole('button', { name: 'Search settings' }))
+    const settings = screen.getByRole('dialog', { name: 'Search settings' })
+    fireEvent.change(within(settings).getByLabelText('Search mode'), { target: { value: 'blended' } })
+    const provider = within(settings).getByLabelText('Default')
+    expect(within(provider).getByRole('option', { name: 'Brave' })).toBeDefined()
+    expect(within(provider).getByRole('option', { name: 'Exa' })).toBeDefined()
+    fireEvent.click(within(settings).getByRole('button', { name: 'Results' }))
+    fireEvent.change(within(settings).getByLabelText('Default language'), { target: { value: 'fr' } })
+    fireEvent.click(within(settings).getByRole('button', { name: 'Sites' }))
+    fireEvent.change(within(settings).getByLabelText('Domain'), { target: { value: 'example.com' } })
+    fireEvent.change(within(settings).getByLabelText('New rule tier'), { target: { value: 'lower' } })
+    fireEvent.click(within(settings).getByRole('button', { name: 'Add rule' }))
+    expect((within(settings).getByLabelText('Rule for example.com') as HTMLSelectElement).value).toBe('lower')
+
+    fireEvent.click(within(settings).getByRole('button', { name: 'Manage custom lenses' }))
+    const lenses = screen.getByRole('dialog', { name: 'Lenses' })
+    fireEvent.click(within(lenses).getByRole('button', { name: 'Create lens' }))
+    fireEvent.change(within(lenses).getByLabelText('Name'), { target: { value: 'Reference' } })
+    fireEvent.click(within(lenses).getByRole('button', { name: 'Save lens' }))
+    expect(within(lenses).getByText('Reference')).toBeDefined()
+    fireEvent.click(within(lenses).getByRole('button', { name: 'Close' }))
+
+    submit('syntax')
+    await screen.findByRole('link', { name: 'syntax field guide' })
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ lang: 'fr', mode: 'blended' }), expect.any(AbortSignal))
+    expect(screen.getByLabelText('Lowered site')).toBeDefined()
+    expect(within(screen.getByLabelText('Search focus')).getByRole('option', { name: 'Reference' })).toBeDefined()
+    expect(writePreferences.mock.calls.map(([, patch]) => patch)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ defaultMode: 'blended' }),
+      expect.objectContaining({ defaultLanguage: 'fr' }),
+      expect.objectContaining({ domains: { 'example.com': 'lower' } }),
+      expect.objectContaining({ lenses: [expect.objectContaining({ name: 'Reference' })] }),
+    ]))
+  })
+
+  it('applies language, verbatim and a named engine together from result filters', async () => {
+    getConfig.mockResolvedValue({ ...config, blended: true, providers: [
+      ...config.providers, { id: 'brave', categories: ['web'], region: true, dates: ['day'], priceMicros: 1 },
+    ] })
+    render(<App callback={null} />)
+    await screen.findByLabelText('Pulpo account')
+    submit('tidal science')
+    await screen.findByRole('link', { name: 'tidal science field guide' })
+    fireEvent.click(screen.getByLabelText('Filters'))
+    fireEvent.change(screen.getByLabelText('Search mode'), { target: { value: 'brave' } })
+    fireEvent.change(screen.getByLabelText('Language'), { target: { value: 'es' } })
+    fireEvent.click(screen.getByRole('switch', { name: 'Verbatim' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+      query: 'tidal science', mode: 'single', providers: ['brave'], lang: 'es', verbatim: true,
+    }), expect.any(AbortSignal)))
+    expect(window.location.search).toBe('?q=tidal+science&lang=es&verbatim=1&mode=single&provider=brave')
+  })
+
+  it('loads account recent searches and syncs new searches and clearing through preferences', async () => {
+    let saved = { ...defaultSearchAccountPreferences, syncRecentQueries: true, recentQueries: ['kelp forests'] }
+    readPreferences.mockImplementation(async () => ({ preferences: saved }))
+    writePreferences.mockImplementation(async (_id, patch) => {
+      if (patch.recentQueries?.length && patch.syncRecentQueries !== true) {
+        throw new SearchApiError('Opt in to syncing recent searches before sending history.', 400)
+      }
+      saved = { ...saved, ...patch }
+      return { preferences: saved }
+    })
+    render(<App callback={null} />)
+    await screen.findByLabelText('Pulpo account')
+    fireEvent.focus(screen.getByRole('combobox', { name: 'Search the web' }))
+    expect(screen.getByRole('option', { name: 'kelp forests' })).toBeDefined()
+    submit('tide pools')
+    await screen.findByRole('link', { name: 'tide pools field guide' })
+    await waitFor(() => expect(writePreferences).toHaveBeenLastCalledWith(user.id, { syncRecentQueries: true, recentQueries: ['tide pools', 'kelp forests'] },
+      undefined, expect.any(AbortSignal)))
+    fireEvent.click(screen.getByRole('button', { name: 'Search settings' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Browser' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Clear recent searches' }))
+    await waitFor(() => expect(writePreferences).toHaveBeenLastCalledWith(user.id, { recentQueries: [] }, undefined, expect.any(AbortSignal)))
+  })
+
   it('searches when submitted, shows safe links, and restores the cached results on back navigation', async () => {
     render(<App callback={null} />)
     await screen.findByLabelText('Pulpo account')
@@ -111,18 +367,48 @@ describe('Pulpo Search', () => {
     expect(search).toHaveBeenCalledTimes(2)
   })
 
-  it('carries a signed-out query without running it and restores it after the handoff', async () => {
+  it('carries a signed-out query through the sign-in handoff', async () => {
     session.mockResolvedValue({ user: null })
     window.history.replaceState(null, '', '/search?q=tide+pools')
     const { unmount } = render(<App callback={null} />)
     await screen.findByRole('heading', { name: 'Sign in to search' })
-    expect(search).not.toHaveBeenCalled()
+    expect(search).toHaveBeenCalledExactlyOnceWith({ query: 'tide pools', category: 'web' }, expect.any(AbortSignal))
     unmount()
 
+    session.mockResolvedValue({ user })
     exchange.mockResolvedValue({ user })
     render(<App callback={{ code: 'code', codeVerifier: 'verifier' }} />)
     await screen.findByRole('link', { name: 'tide pools field guide' })
     expect(exchange).toHaveBeenCalledWith('code', 'verifier')
+  })
+
+  it('starts a cold query alongside bootstrap and keeps the first response when settings arrive', async () => {
+    let resolve!: (value: Awaited<ReturnType<typeof api.bootstrap>>) => void
+    bootstrap.mockReturnValue(new Promise(done => { resolve = done }))
+    window.history.replaceState(null, '', '/search?q=tide+pools')
+    render(<App callback={null} />)
+    expect(bootstrap).toHaveBeenCalledOnce()
+    expect(search).toHaveBeenCalledExactlyOnceWith({ query: 'tide pools', category: 'web' }, expect.any(AbortSignal))
+    await act(async () => resolve({
+      user, config, pulpoUrl: 'https://pulpo.example.com', appearance: { theme: 'system', colorTheme: 'pulpo' },
+      preferences: { ...defaultSearchAccountPreferences, defaultRegion: 'ca' },
+    }))
+    await screen.findByRole('link', { name: 'tide pools field guide' })
+    expect(search).toHaveBeenCalledOnce()
+    expect(getConfig).not.toHaveBeenCalled()
+    expect(readPreferences).not.toHaveBeenCalled()
+    expect(readSearchBootstrap()?.user).toEqual(user)
+  })
+
+  it('clears a stored bootstrap when the active search session expires', async () => {
+    saveSearchBootstrap({ user, config, preferences: defaultSearchAccountPreferences })
+    bootstrap.mockReturnValue(new Promise(() => {}))
+    search.mockRejectedValueOnce(new SearchApiError('Sign in to Search.', 401))
+    window.history.replaceState(null, '', '/search?q=tides')
+    render(<App callback={null} />)
+    await screen.findByRole('heading', { name: 'Sign in to search' })
+    expect(readSearchBootstrap()).toBeUndefined()
+    expect(bootstrap.mock.calls[0]?.[0]?.aborted).toBe(true)
   })
 
   it('uses account filter defaults for the first search and supports query overrides', async () => {
@@ -147,9 +433,8 @@ describe('Pulpo Search', () => {
   })
 
   it('starts the first search from the account\'s confirmed preferences while the sync is slow', async () => {
-    window.localStorage.setItem('pulpo-search-account-settings-v1:' + user.id, JSON.stringify({
-      confirmed: { ...defaultSearchAccountPreferences, defaultRegion: 'ca' }, pending: {},
-    }))
+    saveSearchBootstrap({ user, config,
+      preferences: { ...defaultSearchAccountPreferences, defaultRegion: 'ca' } })
     let resolve!: (value: Awaited<ReturnType<typeof api.preferences>>) => void
     readPreferences.mockReturnValue(new Promise(done => { resolve = done }))
     window.history.replaceState(null, '', '/search?q=tides')
@@ -162,9 +447,8 @@ describe('Pulpo Search', () => {
   })
 
   it('runs the first search again when the synced preferences change it', async () => {
-    window.localStorage.setItem('pulpo-search-account-settings-v1:' + user.id, JSON.stringify({
-      confirmed: { ...defaultSearchAccountPreferences, defaultRegion: 'ca' }, pending: {},
-    }))
+    saveSearchBootstrap({ user, config,
+      preferences: { ...defaultSearchAccountPreferences, defaultRegion: 'ca' } })
     let resolve!: (value: Awaited<ReturnType<typeof api.preferences>>) => void
     readPreferences.mockReturnValue(new Promise(done => { resolve = done }))
     window.history.replaceState(null, '', '/search?q=tides')
@@ -262,7 +546,7 @@ describe('Pulpo Search', () => {
     expect(resultLinks()).toEqual(['https://help.example.net/', 'https://example.com/'])
     const hideOptions = screen.getByLabelText('Options for example.com')
     fireEvent.click(hideOptions)
-    fireEvent.click(within(hideOptions.closest('details')!).getByRole('button', { name: 'Hide site' }))
+    fireEvent.click(within(hideOptions.closest('details')!).getByRole('button', { name: 'Block site' }))
     expect(screen.queryByRole('link', { name: 'tides field guide' })).toBeNull()
     expect(resultLinks()).toEqual(['https://help.example.net/'])
     fireEvent.click(screen.getByRole('button', { name: 'Show 1 hidden result' }))
@@ -518,7 +802,7 @@ describe('Pulpo Search', () => {
     render(<App callback={null} />)
     await screen.findByRole('link', { name: 'Starship field guide' })
     expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      category: 'news', providers: ['firecrawl', 'kagi'],
+      category: 'news', query: 'Starship',
     }), expect.any(AbortSignal))
   })
 
@@ -530,7 +814,7 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=Artemis+latest+news&type=news')
     render(<App callback={null} />)
     await screen.findByRole('link', { name: 'Artemis latest news field guide' })
-    expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ date: 'week', providers: ['firecrawl'] }), expect.any(AbortSignal))
+    expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ category: 'news', date: 'week' }), expect.any(AbortSignal))
     expect(screen.getByLabelText('Filters, Past week')).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
     await waitFor(() => expect(search).toHaveBeenCalledTimes(2))
@@ -721,7 +1005,7 @@ describe('Pulpo Search', () => {
       expect(search).not.toHaveBeenCalled()
       // Alerts don't wait for the forecast, since their endpoint finds the place itself.
       expect(weatherAlerts).toHaveBeenCalledWith('Seattle', expect.any(AbortSignal))
-      await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(350) })
       expect(screen.getByRole('link', { name: 'Seattle weather field guide' })).toBeDefined()
       expect(screen.queryByText('Checking forecast…')).toBeNull()
       expect(search).toHaveBeenCalledTimes(1)
@@ -850,7 +1134,7 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=tides')
     render(<App callback={null} />)
     await screen.findByRole('link', { name: 'Result 1.0' })
-    const loadMore = screen.getByRole<HTMLButtonElement>('button', { name: 'Load more' })
+    const loadMore = await screen.findByRole<HTMLButtonElement>('button', { name: 'Load more' })
     loadMore.focus()
     fireEvent.click(loadMore)
     // The busy button stays focusable so keyboard focus isn't dropped while the batch loads.
@@ -867,6 +1151,31 @@ describe('Pulpo Search', () => {
     expect(window.location.search).not.toContain('page=')
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
     expect(screen.getByText('No more results.')).toBeDefined()
+    expect(search).toHaveBeenCalledTimes(2)
+  })
+
+  it('waits to show Load more until bootstrap and account preferences are ready for a cold query', async () => {
+    const pagedConfig = {
+      ...config, providers: config.providers.map(provider => ({ ...provider, maxPage: provider.id === 'kagi' ? 10 : 1 })),
+    }
+    let resolveBootstrap!: (value: Awaited<ReturnType<typeof api.bootstrap>>) => void
+    bootstrap.mockReturnValue(new Promise(resolve => { resolveBootstrap = resolve }))
+    search.mockImplementation(async ({ page }) => ({
+      provider: 'kagi', hasMore: !page,
+      results: [{ url: `https://example.com/page-${page ?? 1}`, title: `Result ${page ?? 1}`, snippet: '' }],
+    }))
+    window.history.replaceState(null, '', '/search?q=tides')
+    render(<App callback={null} />)
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+
+    resolveBootstrap({
+      user, config: pagedConfig, preferences: null, appearance: { theme: 'system', colorTheme: 'pulpo' },
+    })
+    const loadMore = await screen.findByRole<HTMLButtonElement>('button', { name: 'Load more' })
+    fireEvent.click(loadMore)
+    expect(loadMore.textContent).toBe('Loading…')
+    await screen.findByRole('link', { name: 'Result 2' })
     expect(search).toHaveBeenCalledTimes(2)
   })
 
@@ -892,7 +1201,7 @@ describe('Pulpo Search', () => {
     await screen.findByRole('link', { name: 'Shared result' })
     expect(document.querySelector('.result-stats')?.textContent).toMatch(/^1 result from Firecrawl in \d+\.\d\d seconds$/)
     expect(screen.queryByText(/continues these results/)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Load more from Kagi' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more from Kagi' }))
     await screen.findByRole('link', { name: 'Kagi three' })
     expect(search).toHaveBeenLastCalledWith(expect.not.objectContaining({ page: expect.anything() }), expect.any(AbortSignal))
     expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ providers: ['kagi'] }), expect.any(AbortSignal))
@@ -920,7 +1229,7 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=tides')
     render(<App callback={null} />)
     await screen.findByRole('link', { name: 'First page' })
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     await screen.findByText('Those results were already shown.')
     expect(search).toHaveBeenCalledTimes(2)
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
@@ -949,7 +1258,7 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=tides')
     const first = render(<App callback={null} />)
     await screen.findByRole('link', { name: 'Result 1.0' })
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     await screen.findByRole('link', { name: 'Result 2.2' })
     Object.defineProperty(window, 'scrollY', { configurable: true, value: 640 })
     window.dispatchEvent(new Event('pagehide'))
@@ -1023,7 +1332,7 @@ describe('Pulpo Search', () => {
 
   it('searches as usual when this tab cannot save results', async () => {
     const navigation = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'back_forward' } as PerformanceNavigationTiming])
-    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+    const setItem = vi.spyOn(Object.getPrototypeOf(window.sessionStorage), 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
     window.history.replaceState(null, '', '/search?q=tides')
     const first = render(<App callback={null} />)
     await screen.findByRole('link', { name: 'tides field guide' })
@@ -1046,7 +1355,7 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=tides')
     render(<App callback={null} />)
     await screen.findByRole('link', { name: 'tides 1.0' })
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     await screen.findByRole('link', { name: 'tides 2.0' })
     fireEvent.click(screen.getByRole('link', { name: 'Pulpo Search home' }))
     submit('tides')
@@ -1105,7 +1414,7 @@ describe('Pulpo Search', () => {
     await screen.findByRole('button', { name: 'Preview image: Repeated' })
     fireEvent.click(screen.getByText('Refine images'))
     fireEvent.change(screen.getByLabelText('Size'), { target: { value: 'large' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     await screen.findByRole('button', { name: 'Preview image: New large image' })
     expect(screen.getAllByRole('button', { name: 'Preview image: Repeated' })).toHaveLength(1)
     expect(screen.queryByRole('button', { name: 'Preview image: New small image' })).toBeNull()
@@ -1129,7 +1438,7 @@ describe('Pulpo Search', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     expect(screen.getByRole('button', { name: 'Preview image: Photo 1.25' })).toBeDefined()
     expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expandedImages: true }), expect.any(AbortSignal))
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     await screen.findByRole('button', { name: 'Preview image: Photo 2.0' })
     expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ expandedImages: true, page: 2, providers: ['kagi'] }), expect.any(AbortSignal))
     expect(screen.getByRole('button', { name: 'Preview image: Photo 2.25' })).toBeDefined()

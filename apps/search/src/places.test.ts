@@ -48,3 +48,61 @@ describe('local places intent', () => {
     expect(placeIntent(query)).toBeUndefined()
   })
 })
+
+describe('expanded local intent', () => {
+  it.each([
+    'bakeries', 'cocktail bars', 'breweries', 'steakhouses', 'Mediterranean food', 'dessert cafés', 'food trucks', 'brunch',
+    'dentists', 'urgent care centers', 'pediatricians', 'physical therapy', 'vets', 'drugstores',
+    'dry cleaners', 'laundromats', 'locksmiths', 'auto repair shops', 'car washes', 'self storage units', 'UPS Store', 'ATMs', 'notaries public',
+    'yoga studios', 'climbing gyms', 'swimming pools', 'golf courses', 'bowling alleys', 'movie theatres', 'natural history museum', 'bookshops',
+    'farmers’ markets', 'florists', 'thrift stores', 'electronics stores', 'Trader Joe’s', 'warehouse clubs',
+    'campgrounds', 'EV chargers', 'electric vehicle charging stations', 'parking garages', 'metro stations',
+  ])('detects %s with a geographic area', term => {
+    expect(placeIntent(term + ' in Québec City')).toEqual({ query: term + ' in Québec City', location: 'Québec City', openNow: false })
+  })
+
+  it.each([
+    ['dentist 94107', '94107'],
+    ['coffee shop 10001-1234', '10001-1234'],
+    ['pharmacy SW1A 1AA', 'SW1A 1AA'],
+    ['laundromat M5V 2T6', 'M5V 2T6'],
+  ])('recognizes postal codes in %s', (query, location) => {
+    expect(placeIntent(query)).toEqual({ query, location, openNow: false })
+  })
+
+  it.each([
+    ['dentist near me', 'dentist', false],
+    ['dentist nearby', 'dentist', false],
+    ['nearest dentist', 'dentist', false],
+    ['closest dentist to me', 'dentist', false],
+    ['dentist near my location', 'dentist', false],
+    ['24-hour dentist', '24-hour dentist', false],
+    ['dentist open now', 'dentist', true],
+    ['Little Owl hours', 'Little Owl hours', false],
+    ['costco opening hours', 'costco hours', false],
+  ])('asks for an area for %s', (query, term, openNow) => {
+    expect(placeIntent(query)).toMatchObject({ needsLocation: { term, connector: 'near' }, openNow })
+  })
+
+  it('keeps hours in the provider query and separates them from the area', () => {
+    expect(placeIntent('Little Owl hours near Soho')).toEqual({ query: 'Little Owl hours near Soho', openNow: false })
+    expect(placeIntent('Costco in Seattle business hours')).toEqual({
+      query: 'Costco in Seattle business hours', location: 'Seattle', openNow: false,
+    })
+    expect(placeIntent('24 hour pharmacies in Phoenix')).toEqual({
+      query: '24 hour pharmacies in Phoenix', location: 'Phoenix', openNow: false,
+    })
+    expect(placeIntent('pharmacies open now in Phoenix')).toEqual({
+      query: 'pharmacies in Phoenix', location: 'Phoenix', openNow: true,
+    })
+  })
+
+  it.each([
+    'dentist salary in NYC', 'calories in pizza near me', 'coffee in a cup', 'parks in Minecraft',
+    'definition of physical therapy', 'Costco stock price in USD', 'sushi YouTube near me',
+    'bars lyrics in songs', 'review of movie theaters in Chicago', 'nail salon jobs in Chicago',
+    '24 hours', 'average sleep hours', 'what are normal working hours', 'dog training near me',
+  ])('leaves %s to web search', query => {
+    expect(placeIntent(query)).toBeUndefined()
+  })
+})

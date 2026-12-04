@@ -87,7 +87,7 @@ describe('ECB Search currency conversion', () => {
     expect(parseEcbRates(feed().replace('JPY', 'USD'))).toBeUndefined()
     expect(parseEcbRates(feed().replace('ecb.int', 'example.com'))).toBeUndefined()
     const lookup = createCurrencyLookup(async () => new Response(feed()), () => saturday)
-    await expect(lookup({ amount: '1', from: 'EUR', to: 'BTC' })).resolves.toMatchObject({ status: 'unsupported', currency: 'BTC', source })
+    await expect(lookup({ amount: '1', from: 'EUR', to: 'ZZZ' })).resolves.toMatchObject({ status: 'unsupported', currency: 'ZZZ', source })
     const large = createCurrencyLookup(async () => new Response(feed() + ' '.repeat(16_384)), () => saturday)
     await expect(large({ amount: '1', from: 'EUR', to: 'USD' })).resolves.toMatchObject({ status: 'unavailable', source })
   })
@@ -113,6 +113,119 @@ describe('ECB Search currency conversion', () => {
       expect(response.statusCode).toBe(200)
       expect(response.headers['cache-control']).toBe('no-store')
       expect(response.json()).toMatchObject({ status: 'converted', from: 'USD', to: 'EUR', converted: '83.33', referenceDate: friday })
+    } finally {
+      await app.close()
+    }
+  })
+})
+
+const fxEndpoint = 'https://open.er-api.com/v6/latest/USD'
+const cryptoEndpoint = 'https://api.coinbase.com/v2/exchange-rates?currency=USD'
+
+function openFxFeed(rates: string, timestamp = saturday / 1000) {
+  return new Response('{"result":"success","base_code":"USD","time_last_update_unix":' + timestamp + ',"rates":' + rates + '}')
+}
+
+function coinbaseFeed(rates: Record<string, string> = { BTC: '0.00002', DOGE: '5', ETH: '0.0006', LTC: '0.022', SOL: '0.014', USDC: '1', USDT: '0.9995' }) {
+  return new Response(JSON.stringify({ data: { currency: 'USD', rates } }))
+}
+
+describe('Open FX and crypto adapters', () => {
+  it('uses Open FX for a non-ECB currency, preserves the JSON decimal and keeps separate six-hour and ECB caches', async () => {
+    let now = saturday
+    const fetcher = vi.fn<typeof fetch>(async url => url === fxEndpoint
+      ? openFxFeed('{"AED":1.0049999999999999999,"KWD":3.125e-1,"EUR":0.8}')
+      : new Response(feed()))
+    const lookup = createCurrencyLookup(fetcher, () => now)
+    const query = { amount: '1', from: 'USD', to: 'AED' }
+    const [first, second, cross] = await Promise.all([lookup(query), lookup(query), lookup({ amount: '8', from: 'EUR', to: 'KWD' })])
+    expect(first).toMatchObject({
+      status: 'converted', converted: '1', referenceDate: '2026-11-21', source: { name: 'ExchangeRate-API' },
+    })
+    expect(second).toEqual(first)
+    expect(cross).toMatchObject({ status: 'converted', converted: '3.125', rate: '0.390625' })
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(fxEndpoint, expect.objectContaining({ redirect: 'error' }))
+    await expect(lookup({ amount: '1', from: 'EUR', to: 'USD' })).resolves.toMatchObject({ converted: '1.2', source })
+    now += 6 * 60 * 60_000 - 1
+    await lookup(query)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    now++
+    await lookup(query)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it('rejects invalid and future FX snapshots and reports missing currencies in valid feeds', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(openFxFeed('{"KWD":0.3}', saturday / 1000 + 60))
+      .mockResolvedValueOnce(openFxFeed('{"KWD":0.3,"AED":0,"PEN":"not-a-rate"}'))
+    let now = saturday
+    const lookup = createCurrencyLookup(fetcher, () => now)
+    const query = { amount: '1', from: 'KWD', to: 'AED' }
+    await expect(lookup(query)).resolves.toMatchObject({ status: 'unavailable', source: { name: 'ExchangeRate-API' } })
+    now += 2 * 60_000
+    await expect(lookup(query)).resolves.toMatchObject({ status: 'unsupported', currency: 'AED' })
+    await expect(lookup({ ...query, to: 'PEN' })).resolves.toMatchObject({ status: 'unsupported', currency: 'PEN' })
+  })
+
+  it('quotes all supported crypto assets from Coinbase with exact precision and a shared fetch', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => coinbaseFeed())
+    const lookup = createCurrencyLookup(fetcher, () => saturday)
+    const quotes = await Promise.all(['BTC', 'DOGE', 'ETH', 'LTC', 'SOL', 'USDC', 'USDT'].map(to => lookup({ amount: '1', from: 'USD', to })))
+    expect(quotes.map(quote => quote.status === 'converted' && quote.converted)).toEqual(['0.00002', '5', '0.0006', '0.022', '0.014', '1', '0.9995'])
+    expect(quotes[0]).toMatchObject({ referenceDate: '2026-11-21', source: { name: 'Coinbase' } })
+    await expect(lookup({ amount: '0.00000001', from: 'BTC', to: 'USDC' })).resolves.toMatchObject({ converted: '0.0005', rate: '50000' })
+    await expect(lookup({ amount: '1', from: 'BTC', to: 'DOGE' })).resolves.toMatchObject({ converted: '250000' })
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(cryptoEndpoint, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+  })
+
+  it('uses the applicable fiat source for crypto crosses and attributes both references', async () => {
+    const fetcher = vi.fn<typeof fetch>(async url => {
+      if (url === cryptoEndpoint) return coinbaseFeed()
+      if (url === fxEndpoint) return openFxFeed('{"KWD":0.3}')
+      return new Response(feed())
+    })
+    const lookup = createCurrencyLookup(fetcher, () => saturday)
+    await expect(lookup({ amount: '1', from: 'EUR', to: 'BTC' })).resolves.toMatchObject({
+      converted: '0.000024', referenceDate: friday, source: { name: 'Coinbase', secondary: { name: source.name, url: source.url } },
+    })
+    await expect(lookup({ amount: '1', from: 'BTC', to: 'KWD' })).resolves.toMatchObject({
+      converted: '15000', source: { name: 'Coinbase', secondary: { name: 'ExchangeRate-API' } },
+    })
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it('refreshes crypto every five minutes without serving an expired quote on failure', async () => {
+    let now = saturday
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(coinbaseFeed())
+      .mockResolvedValueOnce(coinbaseFeed({ BTC: '0.000025' }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    const lookup = createCurrencyLookup(fetcher, () => now)
+    const query = { amount: '1', from: 'USD', to: 'BTC' }
+    await expect(lookup(query)).resolves.toMatchObject({ converted: '0.00002' })
+    now += 5 * 60_000 - 1
+    await expect(lookup(query)).resolves.toMatchObject({ converted: '0.00002' })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    now++
+    await expect(lookup(query)).resolves.toMatchObject({ converted: '0.000025' })
+    now += 5 * 60_000 + 1
+    await expect(lookup(query)).resolves.toMatchObject({ status: 'unavailable', source: { name: 'Coinbase' } })
+    await expect(lookup(query)).resolves.toMatchObject({ status: 'unavailable' })
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it('accepts four-letter stablecoin codes and additional crypto precision only where applicable on the route', async () => {
+    const app = Fastify()
+    app.setErrorHandler((error, _request, reply) => { reply.code(error instanceof ZodError ? 400 : 500).send() })
+    registerSearchCurrencyRoute(app, vi.fn(), createCurrencyLookup(async () => coinbaseFeed(), () => saturday))
+    const url = '/api/search/currency'
+    const post = (payload: { amount: string; from: string; to: string }) => app.inject({ method: 'POST', url, payload })
+    try {
+      expect((await post({ amount: '0.00000001', from: 'btc', to: 'usdc' })).json()).toMatchObject({
+        status: 'converted', from: 'BTC', to: 'USDC', converted: '0.0005',
+      })
+      expect((await post({ amount: '0.00000001', from: 'USD', to: 'EUR' })).statusCode).toBe(400)
+      expect((await post({ amount: '1', from: 'USDX', to: 'USD' })).statusCode).toBe(400)
     } finally {
       await app.close()
     }

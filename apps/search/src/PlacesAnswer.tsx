@@ -1,10 +1,10 @@
 import { ChevronDown, Map as MapIcon, Route, Star } from 'lucide-react'
-import { lazy, Suspense, useId, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useState } from 'react'
 import braveLight from './assets/brave-logo-light.png'
 import braveDark from './assets/brave-logo-dark.png'
 import { safeHttpUrl } from './navigation'
 import type { PlaceResponse, PlaceResult } from './places'
-import type { PlaceMapPin } from './PlacesMap'
+import type { PlaceMapCenter, PlaceMapPin } from './PlacesMap'
 
 const PlacesMap = lazy(() => import('./PlacesMap').catch(() => ({
   default: () => <p className="places-note" role="status">Couldn’t load the map. Use the listings below.</p>,
@@ -22,20 +22,64 @@ function googleMapsUrl(place: PlaceResult, action: 'directions' | 'listing') {
 
 const formatRating = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
 const initialPlaceCount = 6
+const desktopMapQuery = '(min-width: 900px)'
+const defaultMapStyle = 'https://tiles.openfreemap.org/styles/positron'
+const directionsKey = 'pulpo-search-directions-app'
+const directionsApps = [
+  ['google', 'Google Maps'],
+  ['apple', 'Apple Maps'],
+  ['osm', 'OpenStreetMap'],
+] as const
+type DirectionsApp = typeof directionsApps[number][0]
 
-export function PlacesAnswer({ response, openNow, webExpanded, onWeb }: {
+function readDirectionsApp(): DirectionsApp {
+  try {
+    const saved = localStorage.getItem(directionsKey)
+    return directionsApps.find(([id]) => id === saved)?.[0] ?? 'google'
+  } catch {
+    return 'google'
+  }
+}
+
+function directionsUrl(place: PlaceResult, app: DirectionsApp) {
+  if (app === 'google') return googleMapsUrl(place, 'directions')
+  const destination = [place.name, place.address].filter(Boolean).join(', ')
+  const coordinates = place.coordinates
+  const point = coordinates && Math.abs(coordinates[0]) <= 90 && Math.abs(coordinates[1]) <= 180
+    ? coordinates.join(',') : destination
+  const url = new URL(app === 'apple' ? 'https://maps.apple.com/directions' : 'https://www.openstreetmap.org/directions')
+  url.searchParams.set(app === 'apple' ? 'destination' : 'to', point)
+  return url.href
+}
+
+function mapCoordinates(place: PlaceResult) {
+  const coordinates = place.coordinates
+  return coordinates && Math.abs(coordinates[0]) <= 85.051129 && Math.abs(coordinates[1]) <= 180 ? coordinates : undefined
+}
+
+export function PlacesAnswer({ response, openNow, webExpanded, onWeb, onSearchArea }: {
   response: PlaceResponse
   openNow: boolean
   webExpanded: boolean
   onWeb: () => void
+  onSearchArea?: (center: PlaceMapCenter) => void
 }) {
   const [onlyOpen, setOnlyOpen] = useState(false)
   const [ratingOrder, setRatingOrder] = useState(false)
   const [showAll, setShowAll] = useState(false)
-  const [showMap, setShowMap] = useState(false)
+  const [desktop, setDesktop] = useState(() => globalThis.matchMedia?.(desktopMapQuery).matches ?? false)
+  const [mapOverride, setMapOverride] = useState<boolean>()
+  const [directionsApp, setDirectionsApp] = useState(readDirectionsApp)
+  const showMap = mapOverride ?? desktop
   const mapId = useId()
-  const configuredStyle = import.meta.env.VITE_SEARCH_PLACES_MAP_STYLE_URL?.trim() ?? ''
+  const configuredStyle = import.meta.env.VITE_SEARCH_PLACES_MAP_STYLE_URL?.trim() ?? defaultMapStyle
   const mapStyleUrl = /^https:\/\/tiles\.openfreemap\.org\/styles\/(?:positron|bright|liberty|dark|fiord)$/.test(configuredStyle) ? configuredStyle : undefined
+  useEffect(() => {
+    const viewport = window.matchMedia?.(desktopMapQuery)
+    const onChange = (event: MediaQueryListEvent) => setDesktop(event.matches)
+    viewport?.addEventListener?.('change', onChange)
+    return () => viewport?.removeEventListener?.('change', onChange)
+  }, [])
   const places = useMemo(() => {
     const visible = onlyOpen ? response.results.filter(place => place.openNow) : response.results
     return ratingOrder ? [...visible].sort((left, right) => {
@@ -48,8 +92,8 @@ export function PlacesAnswer({ response, openNow, webExpanded, onWeb }: {
     const pins: PlaceMapPin[] = []
     const visiblePlaces = places.slice(0, showAll ? places.length : initialPlaceCount).map((place, index) => {
       const id = `${mapId}-listing-${response.results.indexOf(place)}`
-      const coordinates = place.coordinates
-      if (coordinates && Math.abs(coordinates[0]) <= 85.051129 && Math.abs(coordinates[1]) <= 180) {
+      const coordinates = mapCoordinates(place)
+      if (coordinates) {
         const rank = index + 1
         pins.push({ id, rank, name: place.name, address: place.address, coordinates: [coordinates[1], coordinates[0]] })
         return { id, rank, place }
@@ -60,9 +104,10 @@ export function PlacesAnswer({ response, openNow, webExpanded, onWeb }: {
   }, [mapId, places, response.results, showAll])
   const canFilterHours = !openNow && response.results.some(place => place.openNow !== undefined)
   const canSortRatings = response.results.filter(place => place.rating).length > 1
-  const canShowMap = mapStyleUrl && (pins.length > 0 || showMap)
+  const canShowMap = !!mapStyleUrl && (pins.length > 0 || (showMap && response.results.some(place => !!mapCoordinates(place))))
+  const mapOpen = canShowMap && showMap
   return (
-    <section className="places-answer" aria-label="Local places" data-map-open={showMap || undefined}>
+    <section className="places-answer" aria-label="Local places" data-map-open={mapOpen || undefined}>
       <div className="places-header">
         <h2>Places{openNow && ' open now'}</h2>
         <div className="places-header-actions">
@@ -73,7 +118,7 @@ export function PlacesAnswer({ response, openNow, webExpanded, onWeb }: {
         </div>
       </div>
       {response.correction && <p className="places-note">Showing places for {response.correction}</p>}
-      {(canFilterHours || canSortRatings || canShowMap) && <div className="place-refinements">
+      {(canFilterHours || canSortRatings || canShowMap || response.results.length > 0) && <div className="place-refinements">
         {canFilterHours && (
           <button className="secondary-button place-open-filter" aria-pressed={onlyOpen} onClick={() => setOnlyOpen(!onlyOpen)}>Open now</button>
         )}
@@ -82,17 +127,26 @@ export function PlacesAnswer({ response, openNow, webExpanded, onWeb }: {
           <option value="relevance">Relevance</option>
           <option value="ratings">Highest rated</option>
         </select><ChevronDown size={14} aria-hidden="true" /></span>}
+        {response.results.length > 0 && <span className="filter-select"><select aria-label="Directions app" value={directionsApp}
+          onChange={event => {
+            const app = directionsApps.find(([id]) => id === event.target.value)?.[0]
+            if (!app) return
+            setDirectionsApp(app)
+            try { localStorage.setItem(directionsKey, app) } catch { /* The current selection still works. */ }
+          }}>
+          {directionsApps.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select><ChevronDown size={14} aria-hidden="true" /></span>}
         {canShowMap && <button className="text-button place-map-toggle" aria-controls={mapId} aria-expanded={showMap}
           title={showMap ? undefined : 'Load map tiles from OpenFreeMap'} onClick={event => {
             event.currentTarget.focus()
-            setShowMap(!showMap)
+            setMapOverride(!showMap)
           }}><MapIcon size={15} aria-hidden="true" />{showMap ? 'Hide map' : 'Show map'}</button>}
       </div>}
       <div className="places-map-and-list">
-        {mapStyleUrl && <div id={mapId} className="place-map-panel" hidden={!showMap}>
-          {showMap && (pins.length ? (
+        {mapStyleUrl && canShowMap && <div id={mapId} className="place-map-panel" hidden={!mapOpen}>
+          {mapOpen && (pins.length ? (
             <Suspense fallback={<p className="places-note" role="status">Loading map…</p>}>
-              <PlacesMap pins={pins} styleUrl={mapStyleUrl} />
+              <PlacesMap pins={pins} styleUrl={mapStyleUrl} onSearchArea={onSearchArea} />
             </Suspense>
           ) : <p className="places-note">No mapped places in these results.</p>)}
         </div>}
@@ -105,8 +159,8 @@ export function PlacesAnswer({ response, openNow, webExpanded, onWeb }: {
               const hours = place.todayHours?.join(', ')
               return (
                 <li className="place-card" key={place.name + '\n' + place.address}>
-                  <h3 id={id} tabIndex={showMap ? -1 : undefined}>
-                    {showMap && rank !== undefined && <span className="place-map-number" aria-hidden="true">{rank}</span>}
+                  <h3 id={id} tabIndex={mapOpen ? -1 : undefined}>
+                    {mapOpen && rank !== undefined && <span className="place-map-number" aria-hidden="true">{rank}</span>}
                     {place.name}
                   </h3>
                   {(place.category || place.priceLevel) && <p className="place-category">{[place.category, place.priceLevel].filter(Boolean).join(' · ')}</p>}
@@ -132,7 +186,7 @@ export function PlacesAnswer({ response, openNow, webExpanded, onWeb }: {
                     </details>
                   )}
                   <div className="place-actions">
-                    <a className="secondary-button result-link" href={googleMapsUrl(place, 'directions')} target="_blank" rel="noreferrer">
+                    <a className="secondary-button result-link" href={directionsUrl(place, directionsApp)} target="_blank" rel="noreferrer">
                       <Route size={14} aria-hidden="true" /> Directions
                     </a>
                     {website && <a className="secondary-button" href={website.href} rel="noreferrer">Website</a>}

@@ -33,10 +33,146 @@ export const searchRegions = [
   ['jp', 'Japan'],
   ['nl', 'Netherlands'],
   ['es', 'Spain'],
+  ['ar', 'Argentina'],
+  ['at', 'Austria'],
+  ['bd', 'Bangladesh'],
+  ['be', 'Belgium'],
+  ['bg', 'Bulgaria'],
+  ['bo', 'Bolivia'],
+  ['ch', 'Switzerland'],
+  ['cl', 'Chile'],
+  ['cn', 'China'],
+  ['co', 'Colombia'],
+  ['cr', 'Costa Rica'],
+  ['cz', 'Czechia'],
+  ['dk', 'Denmark'],
+  ['do', 'Dominican Republic'],
+  ['ec', 'Ecuador'],
+  ['ee', 'Estonia'],
+  ['eg', 'Egypt'],
+  ['fi', 'Finland'],
+  ['gr', 'Greece'],
+  ['hk', 'Hong Kong'],
+  ['hr', 'Croatia'],
+  ['hu', 'Hungary'],
+  ['id', 'Indonesia'],
+  ['ie', 'Ireland'],
+  ['il', 'Israel'],
+  ['is', 'Iceland'],
+  ['ke', 'Kenya'],
+  ['kr', 'South Korea'],
+  ['lt', 'Lithuania'],
+  ['lv', 'Latvia'],
+  ['ma', 'Morocco'],
+  ['mx', 'Mexico'],
+  ['my', 'Malaysia'],
+  ['ng', 'Nigeria'],
+  ['no', 'Norway'],
+  ['nz', 'New Zealand'],
+  ['pa', 'Panama'],
+  ['pe', 'Peru'],
+  ['ph', 'Philippines'],
+  ['pk', 'Pakistan'],
+  ['pl', 'Poland'],
+  ['pt', 'Portugal'],
+  ['ro', 'Romania'],
+  ['rs', 'Serbia'],
+  ['ru', 'Russia'],
+  ['sa', 'Saudi Arabia'],
+  ['se', 'Sweden'],
+  ['sg', 'Singapore'],
+  ['si', 'Slovenia'],
+  ['sk', 'Slovakia'],
+  ['th', 'Thailand'],
+  ['tr', 'Türkiye'],
+  ['tw', 'Taiwan'],
+  ['ua', 'Ukraine'],
+  ['ae', 'United Arab Emirates'],
+  ['uy', 'Uruguay'],
+  ['vn', 'Vietnam'],
+  ['za', 'South Africa'],
 ] as const
 
 export type SearchRegion = (typeof searchRegions)[number][0]
-export type SearchDomainRule = 'pin' | 'hide'
+export const searchLanguages = [
+  ['', 'Any language'],
+  ['en', 'English'],
+  ['es', 'Spanish'],
+  ['fr', 'French'],
+  ['de', 'German'],
+  ['pt', 'Portuguese'],
+  ['it', 'Italian'],
+  ['nl', 'Dutch'],
+  ['ja', 'Japanese'],
+  ['ko', 'Korean'],
+  ['zh', 'Chinese'],
+  ['ar', 'Arabic'],
+  ['hi', 'Hindi'],
+  ['ru', 'Russian'],
+  ['pl', 'Polish'],
+  ['sv', 'Swedish'],
+  ['no', 'Norwegian'],
+  ['da', 'Danish'],
+  ['fi', 'Finnish'],
+  ['tr', 'Turkish'],
+  ['uk', 'Ukrainian'],
+  ['cs', 'Czech'],
+  ['el', 'Greek'],
+  ['he', 'Hebrew'],
+  ['id', 'Indonesian'],
+  ['vi', 'Vietnamese'],
+  ['th', 'Thai'],
+  ['bn', 'Bengali'],
+  ['fa', 'Persian'],
+  ['hu', 'Hungarian'],
+  ['ro', 'Romanian'],
+  ['sk', 'Slovak'],
+  ['ms', 'Malay'],
+  ['hr', 'Croatian'],
+  ['sr', 'Serbian'],
+  ['sw', 'Swahili'],
+  ['ta', 'Tamil'],
+  ['ur', 'Urdu'],
+  ['ca', 'Catalan'],
+  ['bg', 'Bulgarian'],
+] as const
+export type SearchLanguage = (typeof searchLanguages)[number][0]
+
+export const searchDomainRules = ['pin', 'boost', 'lower', 'block', 'hide'] as const
+export type SearchDomainRule = (typeof searchDomainRules)[number]
+
+export function normalizeSearchDomainRule(rule: SearchDomainRule): Exclude<SearchDomainRule, 'hide'> {
+  return rule === 'hide' ? 'block' : rule
+}
+
+export const builtInSearchLenses = ['all', 'developer', 'discussions', 'academic', 'smallweb', 'reviews', 'news', 'pdfs'] as const
+export const searchModes = ['auto', 'blended', 'single'] as const
+export type SearchMode = (typeof searchModes)[number]
+
+export interface SearchCustomLens {
+  id: string
+  name: string
+  description?: string
+  includeDomains: string[]
+  excludeDomains: string[]
+  keywords: string[]
+  date?: 'day' | 'week' | 'month' | 'year'
+  region?: string
+  smallWebBoost?: boolean
+}
+
+export interface SearchSavedItem {
+  url: string
+  title: string
+  snippet?: string
+  savedAt: string
+}
+
+export interface SearchCollection {
+  id: string
+  name: string
+  items: SearchSavedItem[]
+}
 
 export interface SearchCustomBang {
   trigger: string
@@ -44,7 +180,8 @@ export interface SearchCustomBang {
   url: string
 }
 
-export type SearchProvider = 'kagi' | 'firecrawl'
+export const searchProviders = ['kagi', 'firecrawl', 'brave', 'exa'] as const
+export type SearchProvider = (typeof searchProviders)[number]
 
 /**
  * Sent with an empty Search response when other providers could not answer:
@@ -58,6 +195,8 @@ export interface SearchDegraded {
 /** Search types that can use their own engines instead of following the Web choice. */
 export const searchProviderCategories = ['news', 'images', 'videos', 'podcasts'] as const
 export type SearchProviderCategory = (typeof searchProviderCategories)[number]
+export const searchCategories = ['web', ...searchProviderCategories, 'academic', 'discussions'] as const
+export type SearchCategory = (typeof searchCategories)[number]
 
 export interface SearchProviderChoice {
   defaultProvider: SearchProvider
@@ -77,6 +216,11 @@ export interface SearchAccountPreferences {
   safeSearch: boolean
   domains: Record<string, SearchDomainRule>
   bangs: SearchCustomBang[]
+  lenses: SearchCustomLens[]
+  defaultMode?: SearchMode
+  defaultLanguage?: string
+  syncRecentQueries?: boolean
+  recentQueries?: string[]
 }
 
 export const defaultSearchAccountPreferences: SearchAccountPreferences = {
@@ -91,6 +235,11 @@ export const defaultSearchAccountPreferences: SearchAccountPreferences = {
   safeSearch: true,
   domains: {},
   bangs: [],
+  lenses: [],
+  defaultMode: 'auto',
+  defaultLanguage: '',
+  syncRecentQueries: false,
+  recentQueries: [],
 }
 
 export const SEARCH_ACCOUNT_PREFERENCES_KEY = 'searchPreferences'

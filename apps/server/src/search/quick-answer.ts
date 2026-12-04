@@ -1,23 +1,30 @@
 import { createHash } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
-import { and, asc, eq, isNull, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, isNull, ne, sql, type SQL } from 'drizzle-orm'
 import type { FastifyReply } from 'fastify'
 import type { z } from 'zod'
+import { calculateCostMicros, calculateReservationMicros, estimateInputTokens } from '../accounting/pricing.js'
+import { getActivePricing, releaseMeteredBudget, reserveMeteredBudget, settleMeteredBudget } from '../accounting/service.js'
 import { DAILY_SPEND_LIMIT_CODE } from '../billing/usage-tiers.js'
 import { userModelEligibility } from '../catalog/user-models.js'
 import { accessibleChatCondition, temporaryChatExpiresAt } from '../chats/temporary.js'
+import { CODEX_PROVIDER_ID } from '../codex/constants.js'
 import { getConfig } from '../config.js'
 import { db } from '../database/client.js'
-import { applicationSettings, chats, labs, models, providerConnections, responses, userPreferences } from '../database/schema.js'
+import { applicationSettings, chats, labs, modelPricingVersions, models, providerConnections, responses, userPreferences, users } from '../database/schema.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
-import { requestCancellation } from '../responses/events.js'
+import { publishStateChange, requestCancellation } from '../responses/events.js'
+import { modelCallUsage, providerReportedCostMicros } from '../responses/model-calls.js'
 import { createResponse, resolveResponseGeneration } from '../responses/service.js'
 import { parseAgentSettings, parseAuthSettings } from '../settings/application-settings.js'
 import { preferencesWithModelDefaults } from '../settings/model-preferences.js'
 import { withNewAccountModelDefaults } from '../settings/new-account-defaults.js'
-import { searchQuickAnswerScope, type quickAnswerInput } from './quick-answer-policy.js'
+import { createUpstreamTextClient } from '../upstream/client.js'
+import { groundedQuickAnswerInput, groundedQuickAnswerInstructions, materializeQuickAnswerInput, searchQuickAnswerScope, type quickAnswerInput } from './quick-answer-policy.js'
+
+export { groundedQuickAnswerInput, materializeQuickAnswerInput } from './quick-answer-policy.js'
 
 const pollIntervalMs = 750
 const heartbeatMs = 12_000
@@ -28,20 +35,25 @@ const inFlight = new Map<string, { fingerprint: string; result: Promise<QuickAns
 type QuickAnswerInput = z.infer<typeof quickAnswerInput>
 type QuickAnswerStart = { responseId: string; chatId: string; modelName: string }
 
-async function resolveQuickAnswerModel(userId: string) {
-  const config = getConfig()
-  const unavailable = () => new AppError(409, 'quick_answer_agent_unavailable', 'Enable Pulpo Agent to use Quick Answer.')
-  if (!config.WORKSPACE_CONTROLLER_URL || !config.WORKSPACE_CONTROLLER_TOKEN) throw unavailable()
+async function readQuickAnswerPreferences(userId: string) {
   const [[preferences], settings] = await Promise.all([
     db.select({ values: userPreferences.values }).from(userPreferences).where(eq(userPreferences.userId, userId)).limit(1),
     db.select({ key: applicationSettings.key, value: applicationSettings.value }).from(applicationSettings)
       .where(sql`${applicationSettings.key} in ('agent', 'auth')`),
   ])
   const byKey = new Map(settings.map(row => [row.key, row.value]))
-  if (!parseAgentSettings(byKey.get('agent')).enabled) throw unavailable()
-  const { values, followedModelDefaults } = withNewAccountModelDefaults(
+  const defaults = withNewAccountModelDefaults(
     preferencesWithModelDefaults(preferences?.values as Record<string, unknown> | undefined), parseAuthSettings(byKey.get('auth')),
   )
+  return { ...defaults, agentEnabled: parseAgentSettings(byKey.get('agent')).enabled }
+}
+
+async function resolveQuickAnswerModel(userId: string) {
+  const config = getConfig()
+  const unavailable = () => new AppError(409, 'quick_answer_agent_unavailable', 'Enable Pulpo Agent to use Quick Answer.')
+  if (!config.WORKSPACE_CONTROLLER_URL || !config.WORKSPACE_CONTROLLER_TOKEN) throw unavailable()
+  const { values, followedModelDefaults, agentEnabled } = await readQuickAnswerPreferences(userId)
+  if (!agentEnabled) throw unavailable()
   const requestedModel = typeof values.defaultModelId === 'string' ? values.defaultModelId : undefined
   const { condition } = await userModelEligibility(userId)
   const lookup = (id?: string) => db.select({ id: models.id, name: models.name, agentEnabled: models.agentEnabled }).from(models)
@@ -61,8 +73,14 @@ async function resolveQuickAnswerModel(userId: string) {
 
 export async function quickAnswerCapability(userId: string) {
   try {
+    const { defaultModel, fastModel } = await resolveSynthesisModels(userId)
+    return { modelName: defaultModel.model.name, fastModelName: fastModel.model.name, mode: 'grounded' as const }
+  } catch (error) {
+    if (!(error instanceof AppError)) throw error
+  }
+  try {
     const model = await resolveQuickAnswerModel(userId)
-    return { modelName: model.name }
+    return { modelName: model.name, mode: 'agent' as const }
   } catch (error) {
     if (error instanceof AppError) return
     throw error
@@ -238,4 +256,229 @@ export async function streamQuickAnswer(reply: FastifyReply, userId: string, res
   return reply.header('content-type', 'text/event-stream; charset=utf-8')
     .header('cache-control', 'no-store, no-transform').header('x-accel-buffering', 'no')
     .send(Readable.from(events(), { objectMode: false }))
+}
+
+type GroundedInput = z.infer<typeof groundedQuickAnswerInput>
+type MaterializeInput = z.infer<typeof materializeQuickAnswerInput>
+type Source = GroundedInput['sources'][number]
+
+async function resolveSynthesisModels(userId: string) {
+  const [{ values }, { condition }] = await Promise.all([readQuickAnswerPreferences(userId), userModelEligibility(userId)])
+  const catalog = await db.select({ model: models, provider: providerConnections }).from(models)
+    .leftJoin(labs, eq(models.labId, labs.id)).innerJoin(providerConnections, eq(models.providerConnectionId, providerConnections.id))
+    .where(and(condition, eq(providerConnections.enabled, true), ne(models.providerConnectionId, CODEX_PROVIDER_ID), sql`exists (
+      select 1 from ${modelPricingVersions} where ${modelPricingVersions.modelId} = ${models.id}
+      and ${modelPricingVersions.effectiveFrom} <= now()
+      and (${modelPricingVersions.effectiveTo} is null or ${modelPricingVersions.effectiveTo} >= now())
+    )`))
+    .orderBy(sql`${labs.sortOrder} asc nulls last`, asc(models.sortOrder), asc(models.createdAt))
+  const byId = new Map(catalog.map(row => [row.model.id, row]))
+  const preferred = typeof values.defaultModelId === 'string' ? byId.get(values.defaultModelId) : undefined
+  const override = process.env.SEARCH_QUICK_ANSWER_MODEL?.trim()
+  const configured = override ? catalog.find(({ model }) => [model.id, model.upstreamModelId].includes(override)) : undefined
+  const fast = catalog.filter(({ model }) => /(?:^|[\s/_-])(?:flash|haiku|mini|nano)(?:$|[\s/_-])/i.test(model.upstreamModelId + ' ' + model.name))
+  const resolve = async (candidates: typeof catalog) => {
+    for (const { model } of new Set(candidates)) {
+      try {
+        const { effectiveModelId } = await resolveResponseGeneration(model.id, {})
+        const effective = byId.get(effectiveModelId)
+        if (effective) return { ...effective, requestedId: model.id }
+      } catch (error) {
+        if (!(error instanceof AppError)) throw error
+      }
+    }
+    throw new AppError(409, 'quick_answer_model_unavailable', 'No synthesis model is available for Quick Answer.')
+  }
+  const defaultModel = await resolve(preferred ? [preferred, ...catalog] : catalog)
+  const fastCandidates = [...(configured ? [configured] : []), ...fast, byId.get(defaultModel.requestedId)!]
+  const fastModel = fastCandidates[0]!.model.id === defaultModel.requestedId ? defaultModel : await resolve(fastCandidates)
+  return { defaultModel, fastModel }
+}
+
+type SynthesisModel = Awaited<ReturnType<typeof resolveSynthesisModels>>['defaultModel']
+type SearchFrame = QuickAnswerFrame
+  | { type: 'meta'; modelName: string; mode: 'fast' | 'thorough'; sources: Source[] }
+  | { type: 'citations'; citedIndices: number[] }
+
+export function sendSearchEvents(
+  reply: FastifyReply,
+  callerSignal: AbortSignal | undefined,
+  generate: (signal: AbortSignal) => AsyncIterable<SearchFrame>,
+) {
+  const disconnect = new AbortController()
+  const close = () => disconnect.abort()
+  reply.raw.once('close', close)
+  if (reply.raw.destroyed) close()
+  const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(streamLifetimeMs), ...(callerSignal ? [callerSignal] : [])])
+  async function* events() {
+    try {
+      for await (const event of generate(signal)) {
+        if (signal.aborted) break
+        yield `data: ${JSON.stringify(event)}\n\n`
+      }
+      if (signal.aborted && !disconnect.signal.aborted && !callerSignal?.aborted) {
+        yield `data: ${JSON.stringify({ type: 'error', message: 'The answer timed out.', retryable: true })}\n\n`
+      }
+    } catch (error) {
+      if (disconnect.signal.aborted || callerSignal?.aborted) return
+      const payload = error instanceof AppError
+        ? { ...terminalError('failed', error), ...(error.code === 'insufficient_balance' || error.code === DAILY_SPEND_LIMIT_CODE
+            ? {} : { message: error.message, code: error.code, retryable: error.statusCode >= 500, ...(error.code === 'billing_hold' ? { billing: true } : {}) }) }
+        : { type: 'error', message: 'Pulpo couldn’t complete this answer. Try again.', retryable: true }
+      yield `data: ${JSON.stringify(payload)}\n\n`
+    } finally {
+      reply.raw.off('close', close)
+    }
+  }
+  const stream = Readable.from(events(), { objectMode: false })
+  stream.once('close', () => reply.raw.off('close', close))
+  return reply.header('content-type', 'text/event-stream; charset=utf-8')
+    .header('cache-control', 'no-store, no-transform').header('x-accel-buffering', 'no').send(stream)
+}
+
+export async function resolveSearchSynthesisModel(userId: string, mode: 'fast' | 'thorough') {
+  const { defaultModel, fastModel } = await resolveSynthesisModels(userId)
+  return mode === 'fast' ? fastModel : defaultModel
+}
+
+export async function* streamSearchSynthesis(
+  userId: string,
+  selected: SynthesisModel,
+  instructions: string,
+  input: string,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+  const { model, provider } = selected
+  const pricing = await getActivePricing(model.id)
+  signal.throwIfAborted()
+  const maxOutputTokens = Math.min(1200, model.maxOutputTokens)
+  const context = { instructions, input }
+  const costCeiling = calculateReservationMicros(context, maxOutputTokens, pricing)
+  const reservationId = costCeiling > 0 ? await reserveMeteredBudget({ userId, costMicros: costCeiling }) : undefined
+  let received = ''
+  let upstreamUsage: unknown
+  let complete = false
+  try {
+    signal.throwIfAborted()
+    const client = createUpstreamTextClient(provider, { maxRetries: 0 })
+    const events = await client.responses.create({
+      model: model.upstreamModelId, instructions, input, stream: true, max_output_tokens: maxOutputTokens,
+      ...(client.format === 'openai_responses' ? { store: false } : {}),
+    }, { signal })
+    for await (const event of events) {
+      if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') {
+        const chunk = event.delta.slice(0, maximumAnswerLength - received.length)
+        received += chunk
+        if (chunk) yield chunk
+      }
+      if (['response.completed', 'response.incomplete', 'response.failed'].includes(event.type)) {
+        upstreamUsage = (event.response as { usage?: unknown } | undefined)?.usage
+        complete = event.type === 'response.completed'
+      }
+      if (event.type === 'error') throw new Error('Synthesis provider returned an error')
+    }
+  } finally {
+    if (reservationId) {
+      const usage = modelCallUsage(upstreamUsage ?? {
+        input_tokens: estimateInputTokens(context),
+        output_tokens: Math.min(maxOutputTokens, estimateInputTokens(received)),
+      })
+      const providerCost = model.useProviderCost ? providerReportedCostMicros(upstreamUsage) : undefined
+      const actual = providerCost ?? calculateCostMicros(usage, pricing)
+      const costMicros = Math.min(costCeiling, actual)
+      if (costMicros > 0 && (upstreamUsage || received || complete)) {
+        await settleMeteredBudget({ reservationId, costMicros, type: 'search_synthesis', metadata: { modelId: model.id } })
+      } else {
+        await releaseMeteredBudget(reservationId)
+      }
+    }
+  }
+  if (!complete || !received.trim()) throw new AppError(502, 'synthesis_failed', 'The model didn’t return an answer.', 'server_error')
+}
+
+function citationFilter(sourceCount: number) {
+  let pending = ''
+  const cited = new Set<number>()
+  return {
+    cited,
+    push(delta: string, done = false) {
+      let text = pending + delta
+      pending = ''
+      const split = done ? -1 : text.lastIndexOf('[')
+      if (split !== -1 && /^\[\d*$/.test(text.slice(split))) {
+        pending = text.slice(split)
+        text = text.slice(0, split)
+      }
+      return text.replace(/\[(\d+)\]/g, (marker, digits: string) => {
+        const index = Number(digits)
+        if (index < 1 || index > sourceCount || String(index) !== digits) return ''
+        cited.add(index)
+        return marker
+      })
+    },
+  }
+}
+
+export async function streamGroundedQuickAnswer(reply: FastifyReply, userId: string, rawInput: GroundedInput, signal?: AbortSignal) {
+  const { mode = 'fast', query, history, sources } = groundedQuickAnswerInput.parse(rawInput)
+  return sendSearchEvents(reply, signal, async function* (signal) {
+    const selected = await resolveSearchSynthesisModel(userId, mode)
+    const input = JSON.stringify({ query, history, sources: sources.map((source, i) => ({ marker: `[${i + 1}]`, ...source })) })
+    yield { type: 'meta', modelName: selected.model.name, mode, sources }
+    const citations = citationFilter(sources.length)
+    for await (const delta of streamSearchSynthesis(userId, selected, groundedQuickAnswerInstructions, input, signal)) {
+      const text = citations.push(delta)
+      if (text) yield { type: 'text', text }
+    }
+    const tail = citations.push('', true)
+    if (tail) yield { type: 'text', text: tail }
+    yield { type: 'citations', citedIndices: [...citations.cited].sort((a, b) => a - b) }
+    yield { type: 'done' }
+  })
+}
+
+export async function materializeQuickAnswer(userId: string, rawInput: MaterializeInput) {
+  const { query, answer, sources, history = [] } = materializeQuickAnswerInput.parse(rawInput)
+  const { requestedId: modelId, model } = await resolveSearchSynthesisModel(userId, 'thorough')
+  const chatId = newId()
+  const now = Date.now()
+  const citations = citationFilter(sources.length)
+  const sourceList = sources.map(({ url, title }, index) => {
+    const label = title.replace(/[\\[\]]/g, '\\$&').replace(/\s+/g, ' ')
+    const href = new URL(url).href.replace(/[<>]/g, char => encodeURIComponent(char))
+    return `${index + 1}. [${label}](<${href}>)`
+  })
+  const finalAnswer = `${citations.push(answer, true)}\n\n### Sources\n\n${sourceList.join('\n')}`
+  const turns: Array<{ question?: string; answers: string[] }> = []
+  for (const item of history) {
+    if (item.role === 'user' || !turns.length) turns.push({ answers: [], ...(item.role === 'user' ? { question: item.content } : {}) })
+    if (item.role === 'assistant') turns.at(-1)!.answers.push(item.content)
+  }
+  turns.push({ question: query, answers: [finalAnswer] })
+  const rows = turns.map(({ question, answers }, index): typeof responses.$inferInsert => {
+    const createdAt = new Date(now - turns.length + index + 1)
+    return {
+      id: newId(), chatId, userId, modelId: model.id, actualModelId: model.id,
+      userMessageId: newId(), status: 'completed', publiclyStored: false,
+      input: question ? [{ role: 'user', content: [{ type: 'input_text', text: question }] }] : [],
+      output: answers.length ? [{ id: newId(), type: 'message', role: 'assistant', status: 'completed',
+        content: [{ type: 'output_text', text: answers.join('\n\n'), annotations: [] }] }] : [],
+      createdAt, completedAt: createdAt, updatedAt: createdAt,
+    }
+  })
+  const leaf = rows.at(-1)!.id
+  const [state] = await db.transaction(async tx => {
+    await tx.insert(chats).values({
+      id: chatId, userId, modelId, title: query.slice(0, 200).replace(/[\uD800-\uDBFF]$/, ''),
+      temporary: false, fileChangeMode: 'read', activeResponseId: leaf, activeBranchLeafId: leaf,
+    })
+    await tx.insert(responses).values(rows.map((row, index) => ({
+      ...row, parentResponseId: rows[index - 1]?.id ?? null, previousResponseId: rows[index - 1]?.id ?? null,
+    })))
+    return tx.update(users).set({ stateRevision: sql`${users.stateRevision} + 1` })
+      .where(eq(users.id, userId)).returning({ revision: users.stateRevision })
+  })
+  if (state) void publishStateChange({ userId, chatId, revision: state.revision, scopes: ['chats'] }).catch(() => {})
+  return { chatId }
 }

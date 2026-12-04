@@ -4,10 +4,10 @@ import type { SearchAttemptOutcome, SearchRequestAttempt, SearchRequestOutcome, 
 import { db } from '../database/client.js'
 import { searchRequests } from '../database/schema.js'
 
-type Phase = keyof SearchRequestPhases
+type Phase = keyof SearchRequestPhases | 'cacheMs'
 
 const SERVER_TIMING_PHASES: Array<[Phase, string]> = [
-  ['requestMs', 'request'], ['settingsMs', 'settings'], ['reserveMs', 'reserve'], ['releaseMs', 'release'], ['settleMs', 'settle'],
+  ['requestMs', 'request'], ['cacheMs', 'cache'], ['settingsMs', 'settings'], ['reserveMs', 'reserve'], ['releaseMs', 'release'], ['settleMs', 'settle'],
 ]
 
 const round = (ms: number) => Math.max(0, Math.round(ms))
@@ -24,6 +24,7 @@ export function isTimeoutError(error: unknown, signal?: AbortSignal): boolean {
  */
 export class SearchTimer {
   readonly attempts: SearchRequestAttempt[] = []
+  hedged = false
   private readonly started: number
   private readonly totals = new Map<Phase, number>()
 
@@ -62,7 +63,11 @@ export class SearchTimer {
     }
   }
 
-  phases(): SearchRequestPhases {
+  cacheHit(durationMs: number) {
+    this.totals.set('cacheMs', durationMs)
+  }
+
+  phases(): SearchRequestPhases & { cacheMs?: number } {
     return Object.fromEntries([...this.totals].map(([phase, ms]) => [phase, round(ms)]))
   }
 
@@ -70,6 +75,7 @@ export class SearchTimer {
   serverTiming(totalMs: number): string {
     const phases = this.phases()
     const entries = SERVER_TIMING_PHASES.flatMap(([phase, name]) => phases[phase] !== undefined ? [`${name};dur=${phases[phase]}`] : [])
+    if (this.hedged) entries.push('hedged')
     for (const attempt of this.attempts) {
       entries.push(`${attempt.provider.replace(/[^a-z0-9_-]/gi, '')};dur=${attempt.durationMs};desc="${attempt.outcome}"`)
     }

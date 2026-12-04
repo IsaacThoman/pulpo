@@ -49,6 +49,26 @@ describe('recent searches', () => {
     expect(renderHook(() => useRecentQueries('tester', true)).result.current.recentQueries).toEqual([])
   })
 
+  it('mirrors opted-in account history locally and treats a remote clear as authoritative', () => {
+    const update = vi.fn()
+    const { result, rerender } = renderHook(({ enabled, queries }) =>
+      useRecentQueries('tester', enabled, { queries, update }),
+    { initialProps: { enabled: true, queries: ['First device'] } })
+    const key = 'pulpo-search-recents-v1:tester'
+    expect(result.current.recentQueries).toEqual(['First device'])
+    expect(JSON.parse(window.localStorage.getItem(key)!)).toEqual(['First device'])
+    act(() => result.current.rememberQuery('Second device'))
+    expect(update).toHaveBeenLastCalledWith(['Second device', 'First device'])
+    rerender({ enabled: true, queries: [] })
+    expect(window.localStorage.getItem(key)).toBeNull()
+    expect(result.current.recentQueries).toEqual([])
+    rerender({ enabled: false, queries: ['Third device'] })
+    expect(result.current.recentQueries).toEqual(['Third device'])
+    expect(window.localStorage.getItem(key)).toBeNull()
+    act(() => result.current.clearRecentQueries())
+    expect(update).toHaveBeenLastCalledWith([])
+  })
+
   it('shows up to six prefix matches and skips the exact input', () => {
     const queries = ['CSS', 'cSS grid', ...Array.from({ length: 8 }, (_, index) => 'css ' + index), 'headphones']
     expect(matchRecentQueries(queries, ' css ')).toEqual(['cSS grid', 'css 0', 'css 1', 'css 2', 'css 3', 'css 4'])

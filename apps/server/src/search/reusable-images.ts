@@ -2,6 +2,7 @@ import { isSearchFaviconHost } from '@pulpo/contracts/search'
 import { createHash } from 'node:crypto'
 import { addAbortListener } from 'node:events'
 import { z } from 'zod'
+import { untilAborted } from './cache.js'
 import { resultText, resultUrl } from '../agent/search-results.js'
 
 // Openverse search and thumbnail API: https://api.openverse.org/v1/
@@ -203,15 +204,65 @@ async function readOpenverseJson(response: Response): Promise<unknown> {
   }
 }
 
-async function requestPage(url: URL, filters: ReusableImagesInput, page: number, signal: AbortSignal): Promise<ReusableImagesResponse> {
+interface OpenverseCredentials {
+  clientId: string
+  clientSecret: string
+}
+
+const tokenResponse = z.object({ access_token: z.string().regex(/^[A-Za-z0-9._~+/-]+=*$/), expires_in: z.number().finite().positive() })
+let tokenCache: {
+  clientId: string
+  clientSecret: string
+  token?: { value: string; refreshAt: number; expiresAt: number }
+  pending?: Promise<string>
+} | undefined
+
+async function requestToken(credentials: OpenverseCredentials) {
+  const signal = AbortSignal.timeout(4_000)
+  const response = await fetch('https://api.openverse.org/v1/auth_tokens/token/', {
+    method: 'POST', redirect: 'error', signal,
+    headers: { accept: 'application/json' },
+    body: new URLSearchParams({
+      grant_type: 'client_credentials', client_id: credentials.clientId, client_secret: credentials.clientSecret,
+    }),
+  })
+  const parsed = tokenResponse.safeParse(await readOpenverseJson(response))
+  if (!parsed.success) throw new ReusableImagesProviderError('invalid-response')
+  const lifetime = parsed.data.expires_in * 1000
+  const now = Date.now()
+  return { value: parsed.data.access_token, refreshAt: now + lifetime - Math.min(60_000, lifetime * 0.1), expiresAt: now + lifetime }
+}
+
+async function openverseToken(credentials: OpenverseCredentials, signal: AbortSignal) {
+  if (tokenCache?.clientId !== credentials.clientId || tokenCache.clientSecret !== credentials.clientSecret) {
+    tokenCache = { ...credentials }
+  }
+  const entry = tokenCache
+  if (entry.token && entry.token.refreshAt > Date.now()) return entry.token.value
+  const pending = entry.pending ??= requestToken(credentials).then(token => {
+    entry.token = token
+    return token.value
+  }).finally(() => { entry.pending = undefined })
+  // An existing token stays valid while its replacement is requested.
+  if (entry.token && entry.token.expiresAt > Date.now()) {
+    void pending.catch(() => {})
+    return entry.token.value
+  }
+  return untilAborted(signal, () => pending)
+}
+
+async function requestPage(url: URL, filters: ReusableImagesInput, page: number, signal: AbortSignal, credentials?: OpenverseCredentials): Promise<ReusableImagesResponse> {
   const timeout = AbortSignal.timeout(timeoutMs)
   const requestSignal = AbortSignal.any([signal, timeout])
   let payload: unknown
   try {
     requestSignal.throwIfAborted()
+    const token = credentials ? await openverseToken(credentials, requestSignal) : undefined
     const response = await fetch(url, {
-      redirect: 'error', signal: requestSignal, headers: { accept: 'application/json' },
+      redirect: 'error', signal: requestSignal,
+      headers: { accept: 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     })
+    if (response.status === 401 && tokenCache?.token?.value === token && tokenCache) tokenCache.token = undefined
     payload = await readOpenverseJson(response)
     requestSignal.throwIfAborted()
   } catch (error) {
@@ -244,7 +295,7 @@ function cachePage(key: string, result: ReusableImagesResponse) {
   }, cacheTtlMs).unref()
 }
 
-export async function searchReusableImages(input: ReusableImagesInput, signal?: AbortSignal): Promise<ReusableImagesResponse> {
+export async function searchReusableImages(input: ReusableImagesInput, signal?: AbortSignal, credentials?: OpenverseCredentials): Promise<ReusableImagesResponse> {
   signal?.throwIfAborted()
   const filters = reusableImagesInput.parse(input)
   const page = filters.page ?? 1
@@ -269,7 +320,7 @@ export async function searchReusableImages(input: ReusableImagesInput, signal?: 
     const entry: PendingPage = {
       controller,
       waiters: 0,
-      result: requestPage(url, filters, page, controller.signal).then(result => {
+      result: requestPage(url, filters, page, controller.signal, credentials).then(result => {
         if (!controller.signal.aborted && result.results.length > 0) cachePage(key, result)
         return result
       }).finally(() => {

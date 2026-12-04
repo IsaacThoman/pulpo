@@ -1,15 +1,19 @@
-import { searchDateRange, searchRegions, type SearchDateRange } from '@pulpo/contracts/search'
-import type { Category, Provider, SearchDate, SearchScope } from './api'
+import { searchDateRange, searchLanguages, searchProviders, searchRegions, type SearchCategory, type SearchDateRange, type SearchMode } from '@pulpo/contracts/search'
+import type { Provider, SearchDate, SearchScope } from './api'
 import { queryTokens } from './query-tokens'
 import { reusableImageCategories, reusableImageLicenses, type ReusableImageFilters } from './reusable-images'
 
 export const MAX_QUERY_LENGTH = 500
-export const categories = ['web', 'images', 'news', 'videos', 'podcasts'] as const
+export const categories = ['web', 'images', 'news', 'videos', 'podcasts', 'academic', 'discussions'] as const
 export const searchScopes = [
   ['', 'All sites'],
   ['developer', 'Developer'],
   ['discussions', 'Discussions'],
   ['academic', 'Academic'],
+  ['smallweb', 'Small Web'],
+  ['reviews', 'Human Reviews'],
+  ['news', 'Quality News'],
+  ['pdfs', 'PDFs & Books'],
 ] as const
 export const dateOptions = [
   ['', 'Any time'],
@@ -23,7 +27,7 @@ export const regions = searchRegions
 
 export interface SearchLocation {
   query: string
-  category: Category
+  category: SearchCategory
   date: SearchDate | ''
   dateOverride?: true
   dateRange?: SearchDateRange
@@ -32,6 +36,10 @@ export interface SearchLocation {
   regionOverride?: true
   safeSearch?: boolean
   scope?: SearchScope
+  lens?: string
+  lang?: string
+  verbatim?: boolean
+  mode?: SearchMode
   web?: true
   provider?: Provider
   reusableImages?: ReusableImageFilters
@@ -41,6 +49,16 @@ export const homeLocation: SearchLocation = { query: '', category: 'web', date: 
 
 export function recentNewsQuery(query: string) {
   return /\b(?:latest|today|breaking|this week)\b/i.test(query)
+}
+
+export function lensSelection(id: string): Pick<SearchLocation, 'scope' | 'lens'> {
+  // Preserve the original URL and request shape for the three legacy focuses.
+  if (id === 'developer' || id === 'discussions' || id === 'academic') return { scope: id }
+  return id === 'all' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id) ? {} : { lens: id }
+}
+
+export function isDirectVertical(category: SearchCategory): category is 'academic' | 'discussions' {
+  return category === 'academic' || category === 'discussions'
 }
 
 export function parseSearchLocation(url: URL): SearchLocation {
@@ -53,8 +71,10 @@ export function parseSearchLocation(url: URL): SearchLocation {
   const region = regions.find(([value]) => value === url.searchParams.get('region'))?.[0] ?? ''
   const regionOverride = url.searchParams.get('region') === 'any'
   const safeSearch = url.searchParams.get('safe')
-  const scope = searchScopes.find(([value]) => value === url.searchParams.get('scope'))?.[0] || undefined
-  const provider = url.searchParams.get('provider')
+  const lens = lensSelection(url.searchParams.get('lens') ?? url.searchParams.get('scope') ?? '')
+  const provider = searchProviders.find(value => value === url.searchParams.get('provider'))
+  const lang = searchLanguages.find(([value]) => value === url.searchParams.get('lang')?.toLowerCase())?.[0]
+  const mode = url.searchParams.get('mode')
   const reusable = category === 'images' && url.searchParams.get('reuse') === '1'
   const license = reusableImageLicenses.find(value => value === url.searchParams.get('license'))
   const imageCategory = reusableImageCategories.find(value => value === url.searchParams.get('kind'))
@@ -65,9 +85,12 @@ export function parseSearchLocation(url: URL): SearchLocation {
     ...(invalidDateRange ? { invalidDateRange: true as const } : {}),
     ...(regionOverride ? { regionOverride: true as const } : {}),
     ...(safeSearch === 'on' || safeSearch === 'off' ? { safeSearch: safeSearch === 'on' } : {}),
-    ...(category === 'web' && scope ? { scope } : {}),
+    ...(category === 'web' ? lens : {}),
+    ...(lang ? { lang } : {}),
+    ...(url.searchParams.get('verbatim') === '1' ? { verbatim: true } : {}),
+    ...(mode === 'blended' || mode === 'single' ? { mode } : {}),
     ...(url.searchParams.get('web') === '1' ? { web: true as const } : {}),
-    ...(provider === 'kagi' || provider === 'firecrawl' ? { provider } : {}),
+    ...(provider ? { provider } : {}),
     ...(reusable ? { reusableImages: { ...(license ? { license } : {}), ...(imageCategory ? { category: imageCategory } : {}) } } : {}),
   }
 }
@@ -84,7 +107,14 @@ export function searchPath(input: SearchLocation) {
   if (input.region) params.set('region', input.region)
   else if (input.regionOverride) params.set('region', 'any')
   if (input.safeSearch !== undefined) params.set('safe', input.safeSearch ? 'on' : 'off')
-  if (input.scope && input.category === 'web') params.set('scope', input.scope)
+  if (input.category === 'web') {
+    const { scope, lens } = lensSelection(input.lens ?? input.scope ?? '')
+    if (scope) params.set('scope', scope)
+    if (lens) params.set('lens', lens)
+  }
+  if (input.lang) params.set('lang', input.lang)
+  if (input.verbatim) params.set('verbatim', '1')
+  if (input.mode && input.mode !== 'auto') params.set('mode', input.mode)
   if (input.web) params.set('web', '1')
   if (input.provider) params.set('provider', input.provider)
   if (input.category === 'images' && input.reusableImages) {

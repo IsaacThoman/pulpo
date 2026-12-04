@@ -172,3 +172,29 @@ describe('local time and dates', () => {
     expect(instantAnswer(query, winter)).toBeUndefined()
   })
 })
+
+describe('expanded search instant answers', () => {
+  it.each([
+    ['1 MiB to KiB', '1,024 KiB'],
+    ['1 GB to MB', '1,000 MB'],
+    ['1 PB to TB', '1,000 TB'],
+    ['1 sq km to m2', '1,000,000 m²'],
+    ['1 sq ft to ft2', '1 ft²'],
+    ['1 ha to acres', '2.47105381467 acres'],
+    ['1 kWh to kJ', '3,600 kJ'],
+    ['1000 cal to kcal', '1 kcal'],
+    ['1 atm to kPa', '101.325 kPa'],
+  ])('converts %s', (query, result) => expect(instantAnswer(query)).toMatchObject({ label: 'Unit conversion', result }))
+
+  it('returns the HTTP status and widget inputs without starting timers or rolling dice', () => {
+    expect(instantAnswer('http 418')).toMatchObject({ label: 'Developer tool', result: "418 I'm a teapot", devTool: { kind: 'http', code: 418 } })
+    expect(instantAnswer('timer 5m')).toMatchObject({ label: 'Timer', timer: { kind: 'timer', seconds: 300 } })
+    expect(instantAnswer('set timer 1h 30m')).toMatchObject({ label: 'Timer', timer: { seconds: 5400 } })
+    expect(instantAnswer('stopwatch')).toMatchObject({ label: 'Timer', timer: { kind: 'stopwatch' } })
+    expect(instantAnswer('pomodoro')).toMatchObject({ label: 'Timer', timer: { kind: 'pomodoro' } })
+    expect(instantAnswer('roll 3d8+4')).toMatchObject({ label: 'Dice', dice: { count: 3, sides: 8, modifier: 4 } })
+    expect(instantAnswer('roll d20')).toMatchObject({ label: 'Dice', dice: { count: 1, sides: 20 } })
+    expect(instantAnswer('random number 1 to 100')).toMatchObject({ label: 'Dice', dice: { kind: 'random', min: 1, max: 100 } })
+    expect(instantAnswer('rng 1 50')).toMatchObject({ label: 'Dice', dice: { kind: 'random', min: 1, max: 50 } })
+  })
+})

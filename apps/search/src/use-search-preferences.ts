@@ -1,6 +1,6 @@
 import { defaultSearchAccountPreferences, type SearchAccountPreferences } from '@pulpo/contracts/search'
 import { useEffect, useRef, useState } from 'react'
-import { api } from './api'
+import { api, readSearchBootstrap, saveSearchBootstrap } from './api'
 import { accountPreferences, loadPreferences, preferencesStorageKey, readAccountPreferences, savePreferences, type Preferences } from './preferences'
 
 const accountKeyPrefix = 'pulpo-search-account-settings-v1:'
@@ -65,12 +65,16 @@ function legacyPreferences(userId: string): SearchAccountPreferences | undefined
   }
 }
 
-export function useSearchPreferences(userId: string | undefined) {
+export function useSearchPreferences(
+  userId: string | undefined,
+  bootstrap?: { userId: string; preferences: SearchAccountPreferences | null },
+) {
   const [browser, setBrowser] = useState(loadPreferences)
   const [account, setAccount] = useState<AccountState>()
   const accountActions = useRef<{ userId: string; patch: (patch: PreferencePatch) => void; sync: () => void }>(null)
   const current = account?.userId === userId ? account : undefined
-  const preferences = userId ? { ...browser, ...(current?.preferences ?? defaultSearchAccountPreferences) } : browser
+  const seeded = bootstrap?.userId === userId ? bootstrap?.preferences ?? undefined : undefined
+  const preferences = userId ? { ...browser, ...(current?.preferences ?? seeded ?? defaultSearchAccountPreferences) } : browser
 
   useEffect(() => {
     const syncBrowser = (event: StorageEvent) => {
@@ -88,7 +92,9 @@ export function useSearchPreferences(userId: string | undefined) {
     const accountId = userId
     const key = accountKeyPrefix + accountId
     let entry = loadCache(key) ?? { pending: {} }
-    const legacy = entry.confirmed ? undefined : legacyPreferences(accountId)
+    const supplied = bootstrap?.userId === accountId
+    const legacy = entry.confirmed || (supplied && bootstrap.preferences) ? undefined : legacyPreferences(accountId)
+    if (supplied) entry.confirmed = bootstrap.preferences ?? (legacy ? undefined : defaultSearchAccountPreferences)
     let initial: SearchAccountPreferences | undefined
     let status: AccountState['status'] = 'syncing'
     let request: AbortController | undefined
@@ -124,6 +130,8 @@ export function useSearchPreferences(userId: string | undefined) {
           !Object.hasOwn(sent, field) || !sameValue(sent[field as keyof PreferencePatch], value))) as PreferencePatch
         entry = { confirmed: result.preferences ?? defaultSearchAccountPreferences, pending }
         persist()
+        const cachedBootstrap = readSearchBootstrap()
+        if (cachedBootstrap?.user.id === accountId) saveSearchBootstrap({ ...cachedBootstrap, preferences: result.preferences })
         status = 'synced'
       } catch {
         status = 'offline'
@@ -164,7 +172,15 @@ export function useSearchPreferences(userId: string | undefined) {
     window.addEventListener('focus', refresh)
     window.addEventListener('online', refresh)
     window.addEventListener('storage', syncCache)
-    refresh()
+    if (supplied) {
+      persist()
+      initial = readPreferences()
+      status = 'synced'
+      publish()
+      if (legacy || Object.keys(entry.pending).length) refresh()
+    } else {
+      refresh()
+    }
     return () => {
       disposed = true
       request?.abort()
@@ -173,7 +189,7 @@ export function useSearchPreferences(userId: string | undefined) {
       window.removeEventListener('online', refresh)
       window.removeEventListener('storage', syncCache)
     }
-  }, [userId])
+  }, [bootstrap, userId])
 
   function update(next: Preferences) {
     const localChanged = next.theme !== preferences.theme || next.rememberRecentQueries !== preferences.rememberRecentQueries
@@ -185,6 +201,8 @@ export function useSearchPreferences(userId: string | undefined) {
     if (userId && accountActions.current?.userId === userId) {
       const patch = Object.fromEntries(Object.entries(accountPreferences(next)).filter(([field, value]) =>
         !sameValue(preferences[field as keyof SearchAccountPreferences], value))) as PreferencePatch
+      // The server requires explicit opt-in on every patch containing search history.
+      if (patch.recentQueries?.length && next.syncRecentQueries) patch.syncRecentQueries = true
       if (Object.keys(patch).length) accountActions.current.patch(patch)
     }
   }
@@ -192,7 +210,7 @@ export function useSearchPreferences(userId: string | undefined) {
   const syncStatus: SearchPreferencesSyncStatus = userId ? current?.status ?? 'syncing' : 'browser'
   return {
     preferences,
-    initialAccountPreferences: current?.initial,
+    initialAccountPreferences: current?.initial ?? seeded,
     update,
     syncStatus,
     retrySync: () => accountActions.current?.sync(),

@@ -12,6 +12,11 @@ export interface PlaceMapPin {
   coordinates: [longitude: number, latitude: number]
 }
 
+export interface PlaceMapCenter {
+  lat: number
+  lng: number
+}
+
 interface MapMarker {
   marker: Marker
   button: HTMLButtonElement
@@ -23,18 +28,23 @@ setWorkerUrl(workerUrl)
 
 function mapStyle(styleUrl: string) {
   const theme = document.documentElement.dataset.theme
-  const dark = theme === 'dark' || (!theme && window.matchMedia('(prefers-color-scheme: dark)').matches)
+  const dark = theme === 'dark' || (!theme && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
   return dark ? `${tileOrigin}/styles/dark` : styleUrl
 }
 
-export default function PlacesMap({ pins, styleUrl }: { pins: PlaceMapPin[]; styleUrl: string }) {
+export default function PlacesMap({ pins, styleUrl, onSearchArea }: {
+  pins: PlaceMapPin[]
+  styleUrl: string
+  onSearchArea?: (center: PlaceMapCenter) => void
+}) {
   const container = useRef<HTMLDivElement>(null)
   const map = useRef<LibreMap | null>(null)
-  const initialCenter = useRef(pins[0]!.coordinates)
+  const initialCenter = useRef<PlaceMapPin['coordinates']>(pins[0]?.coordinates ?? [0, 0])
   const markers = useRef<MapMarker[]>([])
   const selectedIds = useRef<string[]>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading')
   const [activeIds, setActiveIds] = useState<string[]>([])
+  const [searchCenter, setSearchCenter] = useState<PlaceMapCenter>()
   const active = pins.filter(pin => activeIds.includes(pin.id))
 
   useEffect(() => {
@@ -87,7 +97,8 @@ export default function PlacesMap({ pins, styleUrl }: { pins: PlaceMapPin[]; sty
   useEffect(() => {
     const instance = map.current
     if (!instance) return
-    const center = pins[0]!.coordinates
+    const center = pins[0]?.coordinates
+    if (!center) return
     const bounds = new LngLatBounds(center, center)
     const wrappedPins = pins.map(pin => {
       const [longitude, latitude] = pin.coordinates
@@ -120,9 +131,20 @@ export default function PlacesMap({ pins, styleUrl }: { pins: PlaceMapPin[]; sty
       })
     }
     instance.fitBounds(bounds, { maxZoom: 16, padding: 42, duration: 0 })
+    const initial = instance.getCenter()
+    setSearchCenter(undefined)
+    const updateSearchCenter = () => {
+      const current = instance.getCenter()
+      const longitude = current.lng + ((initial.lng - current.lng + 180) % 360 + 360) % 360 - 180
+      const origin = instance.project([longitude, initial.lat])
+      const position = instance.project(current)
+      setSearchCenter(Math.hypot(origin.x - position.x, origin.y - position.y) >= 40 ? current.wrap() : undefined)
+    }
     updateMarkers()
+    instance.on('moveend', updateSearchCenter)
     instance.on('zoomend', updateMarkers)
     return () => {
+      instance.off('moveend', updateSearchCenter)
       instance.off('zoomend', updateMarkers)
       markers.current.forEach(({ marker }) => marker.remove())
       markers.current = []
@@ -142,6 +164,11 @@ export default function PlacesMap({ pins, styleUrl }: { pins: PlaceMapPin[]; sty
       <div className="places-map-frame">
         <div className="places-map-canvas" ref={container} data-loading={status === 'loading' || undefined} />
         {status === 'loading' && <p className="places-map-loading" role="status">Loading map…</p>}
+        {status === 'ready' && searchCenter && onSearchArea && (
+          <button className="secondary-button places-map-search" type="button" onClick={() => {
+            onSearchArea({ lat: searchCenter.lat, lng: searchCenter.lng })
+          }}>Search this area</button>
+        )}
       </div>
       <div className="sr-only" role="status">{active.map(pin => `${pin.name}, ${pin.address}`).join('. ')}</div>
       {status === 'ready' && active.length > 0 && <ul className="places-map-selections">

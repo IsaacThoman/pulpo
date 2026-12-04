@@ -1,14 +1,15 @@
 import { ChevronDown, Copy, Globe2, ListFilter, Monitor, Settings2, X } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
-import type { SearchProviderCategory } from '@pulpo/contracts/search'
+import { searchLanguages, searchModes, searchProviderCategories, type SearchProviderCategory } from '@pulpo/contracts/search'
 import { formatSearchPrice, providerNames, type Provider, type SearchConfig } from './api'
 import { searchBangs, validateCustomBang, type CustomBang } from './bangs'
-import { categories, regions } from './navigation'
+import { DomainRulesManager } from './DomainRulesManager'
+import { regions } from './navigation'
 import { placeProviderNames } from './places'
 import { providerOrder, type Preferences } from './preferences'
 import type { SearchPreferencesSyncStatus } from './use-search-preferences'
 
-export type Panel = 'settings' | 'bangs' | 'shortcuts' | 'browser'
+export type Panel = 'settings' | 'bangs' | 'shortcuts' | 'browser' | 'collections' | 'lenses'
 
 export function Modal({ title, close, children, settings = false }: { title: string; close: () => void; children: ReactNode; settings?: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -51,6 +52,8 @@ interface SettingsProps {
   retrySync: () => void
   recentQueryCount: number
   clearRecentQueries: () => void
+  onSyncRecentQueries: (enabled: boolean) => void
+  onOpenLenses: () => void
 }
 
 const categoryLabels = { images: 'Images', news: 'News', videos: 'Videos', podcasts: 'Podcasts' } as const
@@ -123,17 +126,15 @@ function SettingsSelect(props: ComponentProps<'select'>) {
   </span>
 }
 
-export function Settings({ config, preferences, update, syncStatus, retrySync, recentQueryCount, clearRecentQueries }: SettingsProps) {
+export function Settings({ config, preferences, update, syncStatus, retrySync, recentQueryCount, clearRecentQueries, onSyncRecentQueries, onOpenLenses }: SettingsProps) {
   const [section, setSection] = useState<(typeof settingsSections)[number]['id']>('providers')
   const preferencesScroll = useRef<HTMLDivElement>(null)
   const activePrimary = config ? providerOrder(preferences, config)[0] : undefined
-  const domainEntries = Object.entries(preferences.domains).sort(([a], [b]) => a.localeCompare(b))
   const available = config?.providers.map(provider => provider.id) ?? []
   const primaryLabel = config?.defaultOrder[0]
   const searchPrice = config?.providers.find(provider => provider.id === activePrimary)?.priceMicros ?? 0
   const publisherNewsPrice = config?.providers.find(provider => provider.id === 'firecrawl')?.newsPriceMicros
-  const ownEngineCategories = categories.filter((category): category is SearchProviderCategory => category !== 'web'
-    && (config?.providers.filter(provider => provider.categories.includes(category)).length ?? 0) > 1)
+  const ownEngineCategories = searchProviderCategories.filter(category => (config?.providers.filter(provider => provider.categories.includes(category)).length ?? 0) > 1)
   return (
     <div className="settings-layout">
       <nav className="settings-navigation" aria-label="Settings sections">
@@ -147,6 +148,17 @@ export function Settings({ config, preferences, update, syncStatus, retrySync, r
       <div className="settings-preferences" ref={preferencesScroll}>
         <fieldset className="settings-group" hidden={section !== 'providers'}>
           <legend>Search providers</legend>
+          <div className="settings-row">
+            <label htmlFor="search-mode-default">Search mode</label>
+            <SettingsSelect id="search-mode-default" value={preferences.defaultMode ?? 'auto'} onChange={event => {
+              const defaultMode = searchModes.find(mode => mode === event.target.value)
+              if (defaultMode) update({ ...preferences, defaultMode })
+            }}>
+              <option value="auto">Auto (Hedged)</option>
+              <option value="blended" disabled={Boolean(config && !config.blended)}>Best (Blended RRF)</option>
+              <option value="single">Single Engine</option>
+            </SettingsSelect>
+          </div>
           {available.length > 0 ? (
             <>
               <fieldset className="settings-subgroup">
@@ -212,6 +224,13 @@ export function Settings({ config, preferences, update, syncStatus, retrySync, r
               {regions.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
             </SettingsSelect>
           </div>
+          <div className="settings-row">
+            <label htmlFor="search-language-default">Default language</label>
+            <SettingsSelect id="search-language-default" value={preferences.defaultLanguage ?? ''} onChange={event =>
+              update({ ...preferences, defaultLanguage: event.target.value })}>
+              {searchLanguages.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </SettingsSelect>
+          </div>
           <label className="settings-row">
             SafeSearch
             <input type="checkbox" role="switch" checked={preferences.safeSearch} onChange={event => update({ ...preferences, safeSearch: event.target.checked })} />
@@ -242,24 +261,17 @@ export function Settings({ config, preferences, update, syncStatus, retrySync, r
             <input type="checkbox" role="switch" checked={preferences.rememberRecentQueries}
               onChange={event => update({ ...preferences, rememberRecentQueries: event.target.checked })} />
           </label>
+          {syncStatus !== 'browser' && <label className="settings-row">
+            Sync recent searches with Pulpo
+            <input type="checkbox" role="switch" checked={Boolean(preferences.syncRecentQueries)}
+              onChange={event => onSyncRecentQueries(event.target.checked)} />
+          </label>}
           <button className="text-button" disabled={!recentQueryCount} onClick={clearRecentQueries}>Clear recent searches</button>
         </fieldset>
         <fieldset className="settings-group" hidden={section !== 'sites'}>
           <legend>Sites</legend>
-          {domainEntries.length ? (
-            <ul className="settings-list">
-              {domainEntries.map(([domain, rule]) => (
-                <li key={domain}>
-                  <span className="settings-site">{domain} <small>{rule === 'pin' ? 'Pinned' : 'Hidden'}</small></span>
-                  <button className="text-button" aria-label={`Remove preference for ${domain}`} onClick={() => {
-                    const domains = { ...preferences.domains }
-                    delete domains[domain]
-                    update({ ...preferences, domains })
-                  }}>Remove</button>
-                </li>
-              ))}
-            </ul>
-          ) : <p className="hint">Pin or hide a site from its result menu.</p>}
+          <button className="secondary-button settings-lenses" type="button" onClick={onOpenLenses}>Manage custom lenses</button>
+          <DomainRulesManager domains={preferences.domains} onChange={domains => update({ ...preferences, domains })} />
         </fieldset>
       </div>
       <p className="hint settings-sync" role="status">{syncStatus === 'browser' ? 'Search preferences are saved in this browser.'
@@ -368,6 +380,7 @@ export function BrowserSetup() {
   const template = new URL('/search', window.location.origin).href + '?q=%s'
   return (
     <div className="settings">
+      <p className="hint">The Pulpo Search Browser Extension resolves bangs locally with zero network latency and uses OpenSearch Suggest for address-bar autocomplete.</p>
       <p className="hint">Add a custom search engine in your browser’s settings. Use Pulpo Search for the name and paste this URL.</p>
       <div className="field-label">
         <label htmlFor="browser-search-url">Search URL</label>

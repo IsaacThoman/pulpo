@@ -1,8 +1,9 @@
-import { isSearchFaviconHost } from '@pulpo/contracts/search'
-import { ChevronDown, CircleHelp, Ellipsis, Globe2, Image, Pin } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { isSearchFaviconHost, normalizeSearchHandoff, searchHandoffPath, type SearchCategory, type SearchCollection } from '@pulpo/contracts/search'
+import { ArrowDown, ArrowUp, ChevronDown, CircleHelp, Ellipsis, Globe2, Image, Pin } from 'lucide-react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { SearchResponse, SearchResult } from './api'
+import { api, providerNames, SearchApiError, type CollectionItem, type SearchResponse, type SearchResponseProvider, type SearchResult } from './api'
+import { pulpoOrigin as defaultPulpoOrigin } from './auth'
 import { faviconBackdrop, sampleFavicon } from './favicon-contrast'
 import { ImageResultFilters } from './ImageResultFilters'
 import { galleryGap, sizeImageTiles, type ImageTileSize } from './image-layout'
@@ -14,14 +15,25 @@ import {
 import { KnowledgeCard } from './KnowledgeCard'
 import { LoadMore, type MoreResultsControl } from './LoadMore'
 import { recentNewsQuery, safeHttpUrl, searchPath, type SearchLocation } from './navigation'
+import { PackageCard } from './PackageCard'
 import { domainRule, type DomainRule, type Preferences } from './preferences'
 import { ResultImage } from './ResultImage'
-import { groupResults, resultEntries, visibleEntries, type ResultWithUrl } from './result-order'
+import { compareDomainTiers, groupResults, resultEntries, visibleEntries, type ResultWithUrl } from './result-order'
 import { formatResultStats, type ResultStats } from './result-stats'
 import { licenseLabel } from './reusable-images'
+import { suggestedSpelling } from './spelling'
 import { imageBatchSize } from './use-more-results'
 import { VideoPreview } from './VideoPreview'
 import { videoDurationBucket, videoDurationOptions, type VideoDuration } from './video-duration'
+
+const SummaryMarkdown = lazy(() => import('./QuickAnswerMarkdown'))
+
+const domainActions = [
+  ['pin', 'Pin site', 'Unpin site'],
+  ['boost', 'Boost site (+)', 'Remove boost'],
+  ['lower', 'Lower site (-)', 'Remove lower rule'],
+  ['block', 'Block site', 'Unblock site'],
+] as const
 
 const wordPattern = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu
 const commonWords = new Set(['and', 'are', 'for', 'how', 'the', 'this', 'was', 'what', 'where', 'which', 'with'])
@@ -115,10 +127,34 @@ function ImageThumbnail({ image, thumbnail, title, source, license, dimensions, 
   </button>
 }
 
-function ResultItem({ entry, additional, versions, preview, imageTile, media, video, newsNow, newTab, setDomain, showHidden, searchSite, terms, pageColor }: {
+function AcademicDetails({ paper, target }: { paper: NonNullable<SearchResult['academic']>; target?: string }) {
+  const [copyStatus, setCopyStatus] = useState('')
+  const pdf = safeHttpUrl(paper.pdfUrl)
+  const credits = [paper.authors.join(', '), paper.venue, paper.year].filter(Boolean).join(' · ')
+  return <div className="academic-result-details">
+    {credits && <p className="result-date">{credits}</p>}
+    <div className="result-sitelinks academic-result-actions">
+      {paper.citationCount !== undefined && <span className="result-date">{paper.citationCount.toLocaleString()} {paper.citationCount === 1 ? 'citation' : 'citations'}</span>}
+      {pdf?.protocol === 'https:' && <a href={pdf.href} target={target} rel="noreferrer">Open PDF</a>}
+      {paper.bibtex && <button className="text-button" type="button" onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(paper.bibtex)
+          setCopyStatus('BibTeX copied.')
+        } catch {
+          setCopyStatus('Couldn’t copy BibTeX.')
+        }
+      }}>Copy BibTeX</button>}
+      <span role="status">{copyStatus}</span>
+    </div>
+    {paper.abstract && <details><summary className="text-button">Abstract</summary><p>{paper.abstract}</p></details>}
+  </div>
+}
+
+interface ResultItemProps {
   entry: ResultWithUrl
-  additional: ResultWithUrl[]
-  versions: { url: URL; label: string }[]
+  additional?: ResultWithUrl[]
+  versions?: { url: URL; label: string; entry: ResultWithUrl }[]
+  compact?: { label: string; ariaLabel?: string }
   preview?: (opener: HTMLButtonElement) => void
   imageTile?: ImageTileSize
   media: boolean
@@ -130,13 +166,90 @@ function ResultItem({ entry, additional, versions, preview, imageTile, media, vi
   searchSite?: (host: string) => void
   terms: Set<string>
   pageColor?: string
-}) {
+  query: string
+  summarize: boolean
+  selectedUrls: readonly string[]
+  toggleSource: (url: string) => void
+  collections?: readonly SearchCollection[]
+  onSaveToCollection?: ResultsProps['onSaveToCollection']
+  highlightedUrl?: string
+  legacyDomainLabels: boolean
+}
+
+function ResultItem(props: ResultItemProps) {
+  const {
+    entry, additional, versions, compact, preview, imageTile, media, video, newsNow, newTab, setDomain, showHidden,
+    searchSite, terms, pageColor, query, summarize, selectedUrls, toggleSource, collections, onSaveToCollection, highlightedUrl, legacyDomainLabels,
+  } = props
   const [versionsOpen, setVersionsOpen] = useState(false)
+  const [pickingCollection, setPickingCollection] = useState(false)
+  const [summary, setSummary] = useState<{ text: string; running?: boolean; error?: string; stopped?: boolean }>()
+  const activeSummary = useRef<AbortController | null>(null)
+  const menuRef = useRef<HTMLDetailsElement>(null)
   const { result, url, host, rule } = entry
+  const selected = selectedUrls.includes(url.href)
+  const canSelect = Boolean(normalizeSearchHandoff(query, [url.href]))
+  const selectionFull = canSelect && !selected
+    && !normalizeSearchHandoff(query, [...selectedUrls, url.href])?.sources.includes(url.href)
+
+  useEffect(() => () => activeSummary.current?.abort(), [query, url.href])
+
+  function closeMenu(focus = true) {
+    if (menuRef.current) menuRef.current.open = false
+    if (focus) menuRef.current?.querySelector('summary')?.focus()
+    setPickingCollection(false)
+  }
+
+  function changeDomain(next: Exclude<DomainRule, 'hide'>) {
+    const blocking = next === 'block' && rule !== 'block'
+    closeMenu(!blocking || showHidden)
+    if (blocking && !showHidden) {
+      const column = menuRef.current?.closest<HTMLElement>('.results-column')
+      const other = [...column?.querySelectorAll<HTMLAnchorElement>('.result-link') ?? []]
+        .find(link => link.hostname.replace(/^www\./, '').replace(/\.$/, '') !== host)
+      const nextFocus = other ?? column
+      nextFocus?.focus()
+    }
+    setDomain(host, rule === next ? undefined : next)
+  }
+
+  function saveToCollection(collectionId?: string) {
+    closeMenu()
+    onSaveToCollection?.({ url: url.href, title: (result.title || host).slice(0, 300), snippet: result.snippet.slice(0, 1200) }, collectionId)
+  }
+
+  async function startSummary() {
+    closeMenu()
+    if (activeSummary.current) return
+    const controller = new AbortController()
+    activeSummary.current = controller
+    setSummary({ text: '', running: true })
+    try {
+      await api.streamPageSummary({ url: url.href, query, title: (result.title || host).slice(0, 300) }, text => {
+        if (!controller.signal.aborted) setSummary(previous => previous && { ...previous, text: (previous.text + text).slice(0, 24_000) })
+      }, controller.signal)
+      if (!controller.signal.aborted) setSummary(previous => previous && { ...previous, running: false })
+    } catch (error) {
+      if (!controller.signal.aborted) setSummary(previous => ({
+        text: previous?.text ?? '', error: error instanceof SearchApiError ? error.message : 'Couldn’t summarize this page.',
+      }))
+    } finally {
+      if (activeSummary.current === controller) activeSummary.current = null
+    }
+  }
+
+  function stopSummary() {
+    activeSummary.current?.abort()
+    activeSummary.current = null
+  }
   const news = newsNow !== undefined
   const date = formatDate(result.publishedAt, newsNow)
   const target = newTab ? '_blank' : undefined
-  const path = preview || news || media ? '' : pathLabel(url)
+  const path = compact || preview || news || media ? '' : pathLabel(url)
+  const coverage = news ? result.relatedCoverage?.flatMap(item => {
+    const href = safeHttpUrl(item.url)?.href
+    return href ? [{ ...item, href }] : []
+  }) : undefined
   const title = result.title || host
   const thumbnail = media || news ? safeHttpUrl(result.thumbnailUrl) ?? safeHttpUrl(result.imageUrl) : undefined
   const mediaDetails = media && !video ? [result.creatorName, result.duration].filter(Boolean).join(' · ') : ''
@@ -155,59 +268,63 @@ function ResultItem({ entry, additional, versions, preview, imageTile, media, vi
     </a>
     {video && <VideoPreview url={url.href} title={title} newTab={newTab} overThumbnail />}
   </div>
-  const heading = <h2><a className="result-link" href={url.href} target={target} rel="noreferrer" title={preview ? title : undefined}>{title}</a></h2>
+  const link = <a className="result-link" href={url.href} target={target} rel="noreferrer" title={preview ? title : undefined}
+    aria-label={compact?.ariaLabel}>{compact?.label ?? title}</a>
+  const menu = <details className="result-menu" ref={menuRef} onKeyDown={event => {
+    if (event.key !== 'Escape' || !event.currentTarget.open) return
+    event.preventDefault()
+    closeMenu()
+  }} onBlur={event => {
+    if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) closeMenu(false)
+  }} onToggle={event => { if (!event.currentTarget.open) setPickingCollection(false) }}>
+    <summary className="icon-button" aria-label={compact ? `Options for ${compact.label}` : `Options for ${host}`}><Ellipsis size={18} /></summary>
+    <div className="result-menu-content">
+      {preview && dimensions && <p className="image-menu-dimensions">{dimensions.width} × {dimensions.height} px</p>}
+      {searchSite && isSearchFaviconHost(host) && <button type="button" onClick={() => searchSite(host)}>Search this site</button>}
+      {domainActions.map(([tier, apply, remove]) => <button type="button" key={tier} onClick={() => changeDomain(tier)}>
+        {rule === tier ? remove : apply}
+      </button>)}
+      {legacyDomainLabels && rule !== 'block' && <button type="button" onClick={() => changeDomain('block')}>Hide site</button>}
+      {summarize && !url.port && <button type="button" onClick={() => void startSummary()} disabled={summary?.running}>Summarize</button>}
+      {canSelect && <button type="button" disabled={selectionFull} aria-pressed={selected} onClick={() => {
+        closeMenu()
+        toggleSource(url.href)
+      }}>{selected ? 'Remove from Pulpo prompt' : 'Add to Pulpo prompt'}</button>}
+      {onSaveToCollection && <button type="button" aria-expanded={collections?.length ? pickingCollection : undefined} onClick={() => {
+        if (collections?.length) setPickingCollection(!pickingCollection)
+        else saveToCollection()
+      }}>Save to collection</button>}
+      {pickingCollection && collections?.map(collection => <button type="button" key={collection.id} onClick={() => saveToCollection(collection.id)}>
+        {collection.name}
+      </button>)}
+    </div>
+  </details>
   const metadata = <div className="result-meta">
-        {!preview && <SiteIcon host={host} pageColor={pageColor} />}
-        <span className="site-path" title={path ? host + ' › ' + path : host}>{host}
-          {path && <span className="result-path"> › {path}</span>}
-        </span>
-        {news && date && <span className="news-result-date"> · {reportedDate}</span>}
-        {rule === 'pin' && <Pin size={13} className="result-pin" aria-label="Pinned site" />}
-        <details className="result-menu" onKeyDown={event => {
-          if (event.key !== 'Escape' || !event.currentTarget.open) return
-          event.preventDefault()
-          event.currentTarget.open = false
-          event.currentTarget.querySelector('summary')?.focus()
-        }} onBlur={event => {
-          if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) {
-            event.currentTarget.open = false
-          }
-        }}>
-          <summary className="icon-button" aria-label={`Options for ${host}`}><Ellipsis size={18} /></summary>
-          <div className="result-menu-content">
-            {preview && dimensions && <p className="image-menu-dimensions">{dimensions.width} × {dimensions.height} px</p>}
-            {searchSite && isSearchFaviconHost(host) && <button onClick={() => searchSite(host)}>Search this site</button>}
-            <button onClick={event => {
-              const menu = event.currentTarget.closest('details')
-              menu?.removeAttribute('open')
-              menu?.querySelector('summary')?.focus()
-              setDomain(host, rule === 'pin' ? undefined : 'pin')
-            }}>{rule === 'pin' ? 'Unpin site' : 'Pin site'}</button>
-            <button onClick={event => {
-              const menu = event.currentTarget.closest('details')
-              menu?.removeAttribute('open')
-              if (showHidden) menu?.querySelector('summary')?.focus()
-              else {
-                const column = event.currentTarget.closest<HTMLElement>('.results-column')
-                const other = [...column?.querySelectorAll<HTMLAnchorElement>('.result-link') ?? []]
-                  .find(link => link.hostname.replace(/^www\./, '').replace(/\.$/, '') !== host)
-                const nextFocus = other ?? column
-                nextFocus?.focus()
-              }
-              setDomain(host, rule === 'hide' ? undefined : 'hide')
-            }}>{rule === 'hide' ? 'Unhide site' : 'Hide site'}</button>
-          </div>
-        </details>
-      </div>
+    {!preview && <SiteIcon host={host} pageColor={pageColor} />}
+    <span className="site-path" title={path ? host + ' › ' + path : host}>{host}
+      {path && <span className="result-path"> › {path}</span>}
+    </span>
+    {news && date && <span className="news-result-date"> · {reportedDate}</span>}
+    {rule === 'pin' && <span className="result-rule" aria-label="Pinned site"><Pin size={12} aria-hidden="true" />Pinned</span>}
+    {rule === 'boost' && <span className="result-rule" aria-label="Boosted site"><ArrowUp size={12} aria-hidden="true" />Boosted</span>}
+    {rule === 'lower' && <span className="result-rule" aria-label="Lowered site"><ArrowDown size={12} aria-hidden="true" />Lowered</span>}
+    {selected && <span className="result-date">Selected for Pulpo</span>}
+    {result.sources && result.sources.length > 1 && <span className="result-corroboration result-date"
+      title={result.sources.map(source => Object.hasOwn(providerNames, source) ? providerNames[source as SearchResponseProvider] : source).join(', ')}>
+      Corroborated by {result.sources.length} engines
+    </span>}
+    {menu}
+  </div>
   const content = <>
-      {preview ? <div className="image-caption">{heading}{metadata}</div> : <>{metadata}{heading}</>}
+      {compact ? <div className="result-meta">{link}{menu}</div>
+        : preview ? <div className="image-caption"><h2>{link}</h2>{metadata}</div> : <>{metadata}<h2>{link}</h2></>}
       {video && (videoDetails || date || videoDuration) && <p className="video-result-details">
         {thumbnail && videoDuration && <span className="sr-only">Duration {videoDuration}. </span>}
         {videoDetails && <span>{videoDetails}</span>}
         {videoDetails && date && ' · '}
         {reportedDate}
       </p>}
-      {!preview && (result.snippet || (!video && !news && (date || mediaDetails))) && (
+      {!preview && !compact && (result.snippet || (!video && !news && (date || mediaDetails))) && (
         <p className="result-snippet">
           {mediaDetails && <span className="result-date">{mediaDetails}</span>}
           {mediaDetails && (date || result.snippet) && ' · '}
@@ -216,27 +333,54 @@ function ResultItem({ entry, additional, versions, preview, imageTile, media, vi
           <Highlight text={result.snippet} terms={terms} />
         </p>
       )}
-      {additional.length > 0 && (
+      {summary && <section className="result-summary answer" aria-label={'Summary of ' + title}>
+        {summary.text && <Suspense fallback={<p>{summary.text}</p>}><SummaryMarkdown text={summary.text} /></Suspense>}
+        {summary.running && !summary.text && <p role="status">Summarizing…</p>}
+        {summary.error && <p role="alert">{summary.error}</p>}
+        {summary.stopped && <p role="status">Summary stopped.</p>}
+        {summary.running && <button type="button" className="text-button" onClick={() => {
+          stopSummary()
+          setSummary({ text: summary.text, stopped: true })
+          menuRef.current?.querySelector('summary')?.focus()
+        }}>Stop</button>}
+        <button type="button" className="text-button" onClick={() => {
+          stopSummary()
+          setSummary(undefined)
+          menuRef.current?.querySelector('summary')?.focus()
+        }}>Dismiss</button>
+      </section>}
+      {result.academic && <AcademicDetails key={url.href} paper={result.academic} target={target} />}
+      {result.discussion && <p className="discussion-result-details result-date">
+        <strong>{result.discussion.community}</strong>
+        {result.discussion.points !== undefined && ` · ${result.discussion.points.toLocaleString()} ${result.discussion.points === 1 ? 'point' : 'points'}`}
+        {result.discussion.commentCount !== undefined && ` · ${result.discussion.commentCount.toLocaleString()} ${result.discussion.commentCount === 1 ? 'comment' : 'comments'}`}
+      </p>}
+      {!!coverage?.length && <details className="result-news-coverage">
+        <summary className="text-button">More coverage ({coverage.length} {coverage.length === 1 ? 'outlet' : 'outlets'})</summary>
+        <ul>{coverage.map(item => <li key={item.href}>
+          <a href={item.href} target={target} rel="noreferrer">{item.title}</a> <span className="result-date">{item.source}</span>
+        </li>)}</ul>
+      </details>}
+      {!!additional?.length && (
         <ul className="result-sitelinks" aria-label={'More from ' + host}>
-          {additional.map(item => <li key={item.url.href}>
-            <a className="result-link" href={item.url.href} target={target} rel="noreferrer">{item.result.title || pathLabel(item.url) || host}</a>
-          </li>)}
+          {additional.map(item => <ResultItem {...props} key={item.url.href} entry={item} additional={undefined} versions={undefined}
+            compact={{ label: item.result.title || pathLabel(item.url) || host }} />)}
         </ul>
       )}
-      {versions.length > 0 && (
+      {!!versions?.length && (
         <details className="result-versions" onToggle={event => setVersionsOpen(event.currentTarget.open)}>
           <summary className="text-button"><ChevronDown size={14} aria-hidden="true" />Other versions ({versions.length})</summary>
           {versionsOpen && <ul className="result-sitelinks" aria-label={`Other versions of ${title}`}>
-            {versions.map(item => <li key={item.url.href}>
-              <a className="result-link" href={item.url.href} target={target} rel="noreferrer" aria-label={`Version ${item.label}`}>{item.label}</a>
-            </li>)}
+            {versions.map(item => <ResultItem {...props} key={item.url.href} entry={item.entry} additional={undefined} versions={undefined}
+              compact={{ label: item.label, ariaLabel: `Version ${item.label}` }} />)}
           </ul>}
         </details>
       )}
       {video && !thumbnail && <VideoPreview url={url.href} title={title} newTab={newTab} />}
     </>
   return (
-    <li className="result" data-video-thumbnail={Boolean(video && thumbnail) || undefined} data-news-thumbnail={Boolean(news && thumbnail) || undefined}
+    <li className={compact ? 'result result-compact' : 'result'} data-result-url={url.href} data-source-highlighted={highlightedUrl === url.href || undefined}
+      data-selected={selected || undefined} data-video-thumbnail={Boolean(video && thumbnail) || undefined} data-news-thumbnail={Boolean(news && thumbnail) || undefined}
       data-row-start={imageTile?.rowStart || undefined} style={imageTile ? { width: imageTile.width } : undefined}>
       {preview && <ImageThumbnail key={result.imageUrl + ' ' + result.thumbnailUrl}
         thumbnail={result.thumbnailUrl} image={result.imageUrl} title={title} source={host} contain={containImage} open={preview}
@@ -251,13 +395,21 @@ function ResultItem({ entry, additional, versions, preview, imageTile, media, vi
 }
 
 interface ResultsProps {
-  data: SearchResponse
-  location: SearchLocation
+  data: SearchResponse<SearchResponseProvider>
+  location: Omit<SearchLocation, 'category'> & { category: SearchCategory }
   preferences: Preferences
   pageColor?: string
   setDomain: (host: string, rule: DomainRule | undefined) => void
   onQuery: (query: string) => void
   onClearScope?: () => void
+  summarizeEnabled?: boolean
+  pulpoOrigin?: string
+  collections?: readonly SearchCollection[]
+  onSaveToCollection?: (item: CollectionItem, collectionId?: string) => void
+  onVerbatimQuery?: (query: string) => void
+  highlightedUrl?: string
+  spellingFallback?: boolean
+  legacyDomainLabels?: boolean
   imageRefinements?: { value: ImageRefinements; update: (value: ImageRefinements) => void }
   imageToolbar?: HTMLElement | null
   mediaToolbar?: HTMLElement | null
@@ -281,11 +433,16 @@ function withinBatches<T extends { result: SearchResult }, U>(entries: T[], batc
   return [...batches].sort(([left], [right]) => left - right).flatMap(([, items]) => arrange(items))
 }
 
-export function Results({ data, location, preferences, pageColor, setDomain, onQuery, onClearScope, imageRefinements, imageToolbar, mediaToolbar, batchOf, more, gallery, stats, onShown }: ResultsProps) {
+export function Results({
+  data, location, preferences, pageColor, setDomain, onQuery, onClearScope, imageRefinements, imageToolbar, mediaToolbar,
+  batchOf, more, gallery, stats, onShown, summarizeEnabled, pulpoOrigin = defaultPulpoOrigin, collections, onSaveToCollection,
+  onVerbatimQuery, highlightedUrl, spellingFallback = false, legacyDomainLabels = false,
+}: ResultsProps) {
   const [expandedQuery, setExpandedQuery] = useState<string | null>(null)
   const [preview, setPreview] = useState<{ entries: ResultWithUrl[]; startIndex: number; opener: HTMLButtonElement }>()
   const [imageRefinement, setImageRefinement] = useState<{ query: string; value: ImageRefinements }>()
   const [videoDuration, setVideoDuration] = useState<{ scope: string; value: VideoDuration }>()
+  const [sourceSelection, setSourceSelection] = useState<{ query: string; urls: string[] }>()
   const [newsOrder, setNewsOrder] = useState<'relevance' | 'newest'>()
   const [localGalleryLimit, setLocalGalleryLimit] = useState(imageBatchSize)
   const galleryLimit = gallery?.limit ?? localGalleryLimit
@@ -297,11 +454,23 @@ export function Results({ data, location, preferences, pageColor, setDomain, onQ
   const images = location.category === 'images'
   const videos = location.category === 'videos'
   const news = location.category === 'news'
+  const summarize = (summarizeEnabled ?? true) && (location.category === 'web' || news || location.category === 'academic')
   const media = videos || location.category === 'podcasts'
   const results = resultEntries(data, preferences)
   const podcastShows = location.category === 'podcasts' && data.podcastShows
     ? visibleEntries(resultEntries({ ...data, results: data.podcastShows }, preferences), false) : []
-  const hiddenCount = results.filter(item => item.rule === 'hide').length
+  const hiddenCount = results.filter(item => item.rule === 'block').length
+  const selectedUrls = sourceSelection?.query === location.query ? sourceSelection.urls : []
+  const handoff = normalizeSearchHandoff(location.query, selectedUrls)
+
+  function toggleSource(url: string) {
+    setSourceSelection(previous => {
+      const urls = previous?.query === location.query ? previous.urls : []
+      const next = urls.includes(url) ? urls.filter(item => item !== url)
+        : normalizeSearchHandoff(location.query, [...urls, url])?.sources ?? urls
+      return { query: location.query, urls: next }
+    })
+  }
   const visible = withinBatches(results, batchOf, entries => visibleEntries(entries, showHidden))
   const now = Date.now()
   const newsEntries = news ? visible.map(entry => ({ entry, time: newsSourceTime(entry.result.publishedAt, now) })) : []
@@ -312,14 +481,14 @@ export function Results({ data, location, preferences, pageColor, setDomain, onQ
   const withoutDuration = videoEntries.filter(item => !item.duration).length
   const knownDurations = videoEntries.length - withoutDuration
   const canFilterVideoDuration = knownDurations >= 2 && knownDurations > withoutDuration
-  const durationScope = videos ? data.provider + searchPath(location) : ''
+  const durationScope = videos ? data.provider + searchPath({ ...location, category: 'videos' }) : ''
   const duration = canFilterVideoDuration && videoDuration?.scope === durationScope ? videoDuration.value : 'any'
   const refinements = imageRefinements?.value ?? (imageRefinement?.query === location.query ? imageRefinement.value : defaultImageRefinements)
   const refiningImages = images && hasImageFilters(refinements)
   const matching = refiningImages ? visible.filter(entry => matchesImageRefinements(entry, refinements)) : visible
   const ordered = images ? withinBatches(matching, batchOf, entries => orderImageEntries(entries, refinements.order))
     : newestNews && canSortNews ? withinBatches(newsEntries.map(item => ({ ...item, result: item.entry.result })), batchOf, entries => entries
-      .sort((left, right) => Number(right.entry.rule === 'pin') - Number(left.entry.rule === 'pin')
+      .sort((left, right) => compareDomainTiers(left.entry, right.entry)
         || (right.time === left.time ? 0 : (right.time ?? -Infinity) - (left.time ?? -Infinity)))).map(item => item.entry)
     : matching
   const shown = images ? ordered.slice(0, galleryLimit)
@@ -337,12 +506,24 @@ export function Results({ data, location, preferences, pageColor, setDomain, onQ
   const imagesToReveal = Math.min(imageBatchSize, ordered.length - shown.length)
   const answerUrl = safeHttpUrl(data.answer?.url)
   const knowledgeUrl = safeHttpUrl(data.knowledge?.url)
-  const knowledge = knowledgeUrl && domainRule(knowledgeUrl.hostname.replace(/\.$/, ''), preferences.domains) !== 'hide'
+  const knowledgeRule = knowledgeUrl && domainRule(knowledgeUrl.hostname.replace(/^www\./, '').replace(/\.$/, ''), preferences.domains)
+  const knowledge = knowledgeRule !== 'hide' && knowledgeRule !== 'block'
     ? data.knowledge : undefined
-  const knowledgeArticle = knowledge && data.provider === 'kagi'
+  const knowledgeArticle = knowledge && !knowledge.thumbnailUrl
     ? data.results.find(result => safeHttpUrl(result.url)?.href === knowledgeUrl?.href) : undefined
   const knowledgeImage = safeHttpUrl(knowledgeArticle?.thumbnailUrl ?? knowledgeArticle?.imageUrl)
-  const terms = queryTerms(location.query)
+  const altered = data.alteredQuery?.trim()
+  const alteredQuery = altered && altered.toLowerCase() !== location.query.toLowerCase() ? altered : undefined
+  const spellCorrection = data.spellCorrection?.trim() || (spellingFallback ? suggestedSpelling(location.query, data) : undefined)
+  const suggestion = spellCorrection && spellCorrection.toLowerCase() !== location.query.toLowerCase() ? spellCorrection : undefined
+  const blockedRelated = new Set([location.query, alteredQuery, suggestion].map(query => query?.toLowerCase()))
+  const related = (data.related ?? []).map(query => query.trim()).filter(query => {
+    const normalized = query.toLowerCase()
+    if (!query || blockedRelated.has(normalized)) return false
+    blockedRelated.add(normalized)
+    return true
+  })
+  const terms = queryTerms(alteredQuery ?? location.query)
   const searchSite = location.category === 'web' && location.query.length < 240 && !/\bsite:/i.test(location.query)
     ? (host: string) => onQuery(location.query + ' site:' + host)
     : undefined
@@ -408,9 +589,19 @@ export function Results({ data, location, preferences, pageColor, setDomain, onQ
 
   return (
     <div className={'results-body' + (images ? ' image-results-body' : videoGrid ? ' video-results-body' : '')}>
-      {knowledge && knowledgeUrl && <KnowledgeCard knowledge={knowledge} url={knowledgeUrl} newTab={preferences.newTab}
-        thumbnail={knowledgeImage?.origin === 'https://p.kagi.com' ? knowledgeImage.href : undefined} />}
+      {knowledge && <KnowledgeCard knowledge={knowledge} newTab={preferences.newTab} thumbnail={knowledgeImage?.href} onQuery={onQuery} />}
       <div className="results-column" tabIndex={-1}>
+        {alteredQuery ? <p className="spelling-suggestion">
+          Showing results for <button type="button" className="text-button" onClick={() => onQuery(alteredQuery)}>{alteredQuery}</button> ·{' '}
+          <button type="button" className="text-button" onClick={() => {
+            if (onVerbatimQuery) onVerbatimQuery(location.query)
+            else onQuery(JSON.stringify(location.query))
+          }}>Search instead for {location.query}</button>
+        </p> : suggestion && <p className="spelling-suggestion">
+          Did you mean <button type="button" className="text-button" onClick={() => onQuery(suggestion)}>{suggestion}</button>?
+        </p>}
+        {data.devCard && <PackageCard packageInfo={{ ...data.devCard, homepageUrl: data.devCard.homepage,
+          weeklyDownloads: data.devCard.registry === 'npm' ? data.devCard.downloads : undefined }} newTab={preferences.newTab} />}
         {stats && !images && shown.length > 0 && duration === 'any' && <p className="result-stats">{formatResultStats(shown.length, stats)}</p>}
         {data.answer && (
           <aside className="answer" aria-label="Direct answer">
@@ -447,11 +638,13 @@ export function Results({ data, location, preferences, pageColor, setDomain, onQ
                 preview={images ? opener => setPreview({ entries: ordered, startIndex: index, opener }) : undefined}
                 imageTile={imageTiles[index]}
                 media={media} video={videos} newsNow={news ? now : undefined}
+                query={location.query} summarize={summarize} selectedUrls={selectedUrls} toggleSource={toggleSource}
+                highlightedUrl={highlightedUrl} legacyDomainLabels={legacyDomainLabels} collections={collections} onSaveToCollection={onSaveToCollection}
                 newTab={preferences.newTab} setDomain={setDomain} showHidden={showHidden} searchSite={searchSite} terms={terms} pageColor={pageColor} />
             ))}
           </ol>
           </>
-        ) : !data.answer && !knowledge && !podcastShows.length && (
+        ) : !data.answer && !knowledge && !podcastShows.length && !data.devCard && (
           <section className="search-message">
             <h2>{noMatchingImages ? 'No images match these filters' : noMatchingVideos ? 'No videos match this duration' : hiddenCount ? 'All results are hidden' : 'No results found'}</h2>
             {noMatchingImages && <p>{more?.next ? 'Clear the image filters or load more images.' : 'Clear the image filters to see every image.'}</p>}
@@ -465,6 +658,20 @@ export function Results({ data, location, preferences, pageColor, setDomain, onQ
         </button>}
         <LoadMore control={more} reveal={imagesToReveal > 0 ? revealImages : undefined}
           onLoad={images ? revealImages : () => { firstRevealed.current = groups.length }} />
+        {related.length > 0 && <section className="related-searches" aria-label="Related searches">
+          <h2>Related searches</h2>
+          <ul className="result-sitelinks">{related.map(query => <li key={query}>
+            <button type="button" className="secondary-button" onClick={() => onQuery(query)}>{query}</button>
+          </li>)}</ul>
+        </section>}
+        {handoff && <div className="pulpo-source-selection" style={{ position: 'sticky', bottom: 0, zIndex: 1 }}>
+          <a className="secondary-button" href={new URL(searchHandoffPath(handoff), pulpoOrigin).href}
+            target="_blank" rel="noopener noreferrer">Ask Pulpo with {handoff.sources.length} selected {handoff.sources.length === 1 ? 'source' : 'sources'}</a>
+          <button type="button" className="text-button" onClick={() => {
+            setSourceSelection(undefined)
+            list.current?.parentElement?.focus()
+          }}>Clear</button>
+        </div>}
       </div>
       {images && preview && <ImageViewer {...preview} newTab={preferences.newTab} close={() => setPreview(undefined)} />}
     </div>

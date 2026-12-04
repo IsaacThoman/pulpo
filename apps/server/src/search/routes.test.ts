@@ -1,12 +1,17 @@
 import rateLimit from '@fastify/rate-limit'
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SEARCH_ACCOUNT_PREFERENCES_KEY } from '@pulpo/contracts/search'
+import { userPreferences } from '../database/schema.js'
 import { AppError, unauthorized } from '../lib/errors.js'
 import { registerSearchRoutes } from './routes.js'
 import { invalidateSearchSettings } from './settings.js'
 
 const mocks = vi.hoisted(() => ({
   authenticated: true,
+  userId: 'search-user',
+  preferences: undefined as Record<string, unknown> | undefined,
+  redis: { status: 'end', get: vi.fn(), set: vi.fn(), del: vi.fn(), eval: vi.fn() },
   enabled: true,
   placeKey: undefined as string | undefined,
   firecrawlPlacePrice: undefined as number | undefined,
@@ -18,6 +23,11 @@ const mocks = vi.hoisted(() => ({
   openverse: false,
   settings: {} as Record<string, unknown>,
   fetch: vi.fn(),
+  wikimedia: vi.fn(),
+  braveKey: undefined as string | undefined,
+  exaKey: undefined as string | undefined,
+  groundedStream: vi.fn(),
+  materialize: vi.fn(),
   reserve: vi.fn(),
   settle: vi.fn(),
   release: vi.fn(),
@@ -27,8 +37,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../config.js', () => ({
   getConfig: () => ({
+    PUBLIC_URL: 'https://app.example.com',
     SEARCH_PUBLIC_URL: mocks.enabled ? 'https://search.example.com' : undefined,
     SEARCH_BRAVE_PLACES_API_KEY: mocks.placeKey,
+    SEARCH_BRAVE_API_KEY: mocks.braveKey,
+    SEARCH_EXA_API_KEY: mocks.exaKey,
     SEARCH_FIRECRAWL_PLACES_PRICE_MICROS: mocks.firecrawlPlacePrice,
     SEARCH_FIRECRAWL_NEWS_PRICE_MICROS: mocks.firecrawlNewsPrice,
     SEARCH_OPENVERSE_ENABLED: mocks.openverse,
@@ -39,7 +52,7 @@ vi.mock('../lib/crypto.js', () => ({ decryptSecret: (value: string) => value }))
 vi.mock('../auth/service.js', () => ({
   requireUser: () => {
     if (!mocks.authenticated) throw unauthorized()
-    return { id: 'search-user' }
+    return { id: mocks.userId }
   },
 }))
 vi.mock('../accounting/service.js', () => ({
@@ -47,18 +60,22 @@ vi.mock('../accounting/service.js', () => ({
   settleMeteredBudget: mocks.settle,
   releaseMeteredBudget: mocks.release,
 }))
+vi.mock('../redis.js', () => ({ redis: mocks.redis }))
 vi.mock('../database/client.js', () => ({
   db: {
-    select: () => ({ from: () => ({ where: () => ({ limit: async () => {
+    select: () => ({ from: (table: unknown) => ({ where: () => ({ limit: async () => {
+      if (table === userPreferences) return [{ values: mocks.preferences }]
       mocks.settingsReads += 1
       return [{ value: mocks.settings }]
     } }) }) }),
     insert: () => ({ values: mocks.record }),
   },
 }))
-vi.mock('./quick-answer.js', () => ({
+vi.mock('./quick-answer.js', async importOriginal => ({
+  ...await importOriginal<typeof import('./quick-answer.js')>(),
   quickAnswerCapability: mocks.quickCapability, startQuickAnswer: mocks.quickStart,
   streamQuickAnswer: mocks.quickStream, cancelQuickAnswer: mocks.quickCancel,
+  streamGroundedQuickAnswer: mocks.groundedStream, materializeQuickAnswer: mocks.materialize,
 }))
 
 let app: FastifyInstance
@@ -71,8 +88,20 @@ const reusableImages = (payload: Record<string, unknown>) => app.inject({ method
 
 beforeEach(async () => {
   mocks.authenticated = true
+  mocks.userId = 'search-user'
+  mocks.preferences = undefined
+  mocks.redis.status = 'end'
+  mocks.redis.get.mockReset().mockResolvedValue(null)
+  mocks.redis.set.mockReset().mockResolvedValue('OK')
+  mocks.redis.del.mockReset().mockResolvedValue(1)
+  mocks.redis.eval.mockReset().mockResolvedValue(null)
   mocks.enabled = true
   mocks.placeKey = undefined
+  mocks.braveKey = undefined
+  mocks.exaKey = undefined
+  mocks.materialize.mockReset()
+  mocks.groundedStream.mockReset()
+  mocks.wikimedia.mockReset().mockImplementation(async () => new Response(null, { status: 404 }))
   mocks.firecrawlPlacePrice = undefined
   mocks.firecrawlNewsPrice = undefined
   mocks.quickCapability.mockReset().mockResolvedValue(undefined)
@@ -95,7 +124,9 @@ beforeEach(async () => {
   mocks.record.mockReset().mockResolvedValue(undefined)
   mocks.settingsReads = 0
   invalidateSearchSettings()
-  vi.stubGlobal('fetch', mocks.fetch)
+  vi.stubGlobal('fetch', (url: string | URL, init?: RequestInit) =>
+    String(url).startsWith('https://en.wikipedia.org/api/rest_v1/page/summary/')
+      ? mocks.wikimedia(url, init) : mocks.fetch(url, init))
   app = Fastify()
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof AppError) return reply.code(error.statusCode).send({ error: { code: error.code } })
@@ -106,7 +137,7 @@ beforeEach(async () => {
     errorResponseBuilder: (_request, context) => new AppError(context.statusCode, 'rate_limit_exceeded', 'Rate limit exceeded'),
   })
   app.addHook('onRequest', async request => {
-    request.user = mocks.authenticated ? { id: 'search-user' } as FastifyRequest['user'] : null
+    request.user = mocks.authenticated ? { id: mocks.userId, name: 'Test Searcher', email: 'test@example.com' } as FastifyRequest['user'] : null
   })
   registerSearchRoutes(app)
 })
@@ -139,6 +170,7 @@ describe('Pulpo Search API', () => {
     expect(response.statusCode).toBe(200)
     expect(response.headers['content-type']).toContain('application/opensearchdescription+xml')
     expect(response.body).toContain('template="https://search.example.com/search?q={searchTerms}"')
+    expect(response.body).toContain('type="application/x-suggestions+json" template="https://search.example.com/api/search/suggest?format=opensearch&amp;q={searchTerms}"')
   })
 
   it('exposes enabled providers and configured prices without credentials', async () => {
@@ -171,6 +203,15 @@ describe('Pulpo Search API', () => {
     expect(response.json()).toMatchObject({ provider: 'openverse', results: [] })
     expect(mocks.fetch).toHaveBeenCalledOnce()
     expect(mocks.reserve).not.toHaveBeenCalled()
+  })
+
+  it('keeps the Openverse request limit independent for signed-in accounts', async () => {
+    mocks.openverse = true
+    mocks.fetch.mockImplementation(async () => Response.json({ page: 1, page_count: 0, results: [] }))
+    for (let i = 0; i < 16; i += 1) expect((await reusableImages({ query: 'study ' + i })).statusCode).toBe(200)
+    expect((await reusableImages({ query: 'one more study' })).statusCode).toBe(429)
+    mocks.userId = 'another-searcher'
+    expect((await reusableImages({ query: 'someone else’s study' })).statusCode).toBe(200)
   })
 
   it('honors an upstream Openverse cooldown for subsequent searches', async () => {
@@ -275,7 +316,7 @@ describe('Pulpo Search API', () => {
     const response = await places({ query: 'coffee', location: 'Boston' })
     expect(response.statusCode).toBe(200)
     expect(response.headers['cache-control']).toBe('no-store')
-    expect(response.json()).toEqual({ provider: 'brave', results: [{ name: 'Coffee Shop', address: '12 Main St, Boston' }] })
+    expect(response.json()).toMatchObject({ provider: 'brave', results: [{ name: 'Coffee Shop', address: '12 Main St, Boston' }] })
     expect(mocks.reserve).toHaveBeenCalledExactlyOnceWith({ userId: 'search-user', costMicros: 5000 })
     expect(mocks.reserve.mock.invocationCallOrder[0]).toBeLessThan(mocks.fetch.mock.invocationCallOrder[0]!)
     expect(mocks.fetch).toHaveBeenCalledTimes(1)
@@ -297,7 +338,7 @@ describe('Pulpo Search API', () => {
     }] } }))
     const response = await places({ query: 'coffee', location: 'Boston' })
     expect(response.statusCode).toBe(200)
-    expect(response.json()).toEqual({ provider: 'firecrawl', results: [{ name: 'Coffee Shop', address: '12 Main St, Boston' }] })
+    expect(response.json()).toMatchObject({ provider: 'firecrawl', results: [{ name: 'Coffee Shop', address: '12 Main St, Boston' }] })
     expect(mocks.reserve).toHaveBeenCalledExactlyOnceWith({ userId: 'search-user', costMicros: 12000 })
     expect(mocks.reserve.mock.invocationCallOrder[0]).toBeLessThan(mocks.fetch.mock.invocationCallOrder[0]!)
     expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith('https://api.firecrawl.dev/v2/scrape', expect.objectContaining({
@@ -336,6 +377,24 @@ describe('Pulpo Search API', () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(1)
     expect(mocks.release).toHaveBeenCalledExactlyOnceWith('kagi-hold')
     expect(mocks.settle).not.toHaveBeenCalled()
+  })
+
+  it('serves a canonical Places hit without another reservation', async () => {
+    const entries = new Map<string, string>()
+    mocks.redis.status = 'ready'
+    mocks.redis.get.mockImplementation(async (key: string) => entries.get(key) ?? null)
+    mocks.redis.set.mockImplementation(async (key: string, value: string) => { entries.set(key, value) })
+    mocks.placeKey = 'brave-test-secret'
+    mocks.fetch.mockResolvedValueOnce(Response.json({ type: 'locations', results: [
+      { type: 'location_result', title: 'Coffee Shop', postal_address: { displayAddress: '12 Main St, Boston' } },
+    ] }))
+    expect((await places({ query: 'Coffee Shop', location: 'Boston' })).statusCode).toBe(200)
+    const hit = await places({ query: 'coffee   shop', location: 'boston', openNow: false })
+    expect(hit.json()).toMatchObject({ provider: 'brave', cached: true, results: [{ name: 'Coffee Shop' }] })
+    expect(hit.headers['server-timing']).toContain('cache;dur=')
+    expect(mocks.reserve).toHaveBeenCalledOnce()
+    expect(mocks.settle).toHaveBeenCalledOnce()
+    expect(mocks.fetch).toHaveBeenCalledOnce()
   })
 
   it('releases empty and failed Places attempts and does not fetch when credits fall short', async () => {
@@ -395,7 +454,7 @@ describe('Pulpo Search API', () => {
     }))
     const response = await query({ query: 'current events', category: 'news', providers: ['kagi', 'firecrawl'], region: 'ca', date: 'year' })
     expect(response.statusCode).toBe(200)
-    expect(response.json()).toEqual({
+    expect(response.json()).toMatchObject({
       provider: 'firecrawl',
       results: [{ url: 'https://example.com/article', title: 'Article', snippet: 'Some news' }],
     })
@@ -435,7 +494,7 @@ describe('Pulpo Search API', () => {
     ] } }))
     const result = await query({ query: 'news', category: 'news', limit: 40 })
     expect(result.statusCode).toBe(200)
-    expect(result.json().results).toEqual([
+    expect(result.json().results).toMatchObject([
       { url: 'https://example.com/article', title: 'Article', snippet: 'Publisher summary', imageUrl: 'https://example.com/article.jpg', publishedAt: '2025-11-18T16:00:00.000Z' },
       { url: 'https://example.com/other', title: 'Other article', snippet: '' },
     ])
@@ -448,7 +507,7 @@ describe('Pulpo Search API', () => {
     mocks.fetch.mockResolvedValueOnce(Response.json({ success: true, data: { web: [] } }))
     mocks.fetch.mockResolvedValueOnce(Response.json({ data: { search: [] } }))
     const response = await query({ query: 'no matches', providers: ['firecrawl', 'kagi'] })
-    expect(response.json()).toEqual({ provider: 'firecrawl', results: [] })
+    expect(response.json()).toMatchObject({ provider: 'firecrawl', results: [] })
     expect(mocks.reserve.mock.calls.map(([input]) => input.costMicros)).toEqual([7_000, 12_000])
     expect(mocks.release).toHaveBeenCalledTimes(2)
     expect(mocks.settle).not.toHaveBeenCalled()
@@ -460,7 +519,7 @@ describe('Pulpo Search API', () => {
 
     const response = await query({ query: 'Tallinn Estonia' })
     expect(response.statusCode).toBe(200)
-    expect(response.json()).toEqual({
+    expect(response.json()).toMatchObject({
       provider: 'kagi', results: [], hasMore: false,
       knowledge: { url: infobox.url, title: infobox.title, summary: 'Tallinn is the capital of Estonia.', facts: [] },
     })
@@ -500,7 +559,7 @@ describe('Pulpo Search API', () => {
     expect(JSON.parse(mocks.fetch.mock.calls[1]![1].body)).toMatchObject({
       query: 'list comprehension', includeDomains: ['docs.python.org'],
     })
-    expect(response.json()).toEqual({
+    expect(response.json()).toMatchObject({
       provider: 'firecrawl',
       results: [{ url: 'https://examples.docs.python.org/reference', title: 'Real subdomain', snippet: 'Content' }],
     })
@@ -522,7 +581,7 @@ describe('Pulpo Search API', () => {
     expect(JSON.parse(mocks.fetch.mock.calls[0]![1].body)).toMatchObject({
       query: '"literal site:docs.test"', lens: { sites_excluded: ['example.com'] },
     })
-    expect(response.json()).toEqual({
+    expect(response.json()).toMatchObject({
       provider: 'kagi',
       results: [{ url: 'https://myexample.com/guide', title: 'Different domain', snippet: 'Visible' }],
       hasMore: false,
@@ -536,7 +595,7 @@ describe('Pulpo Search API', () => {
     ]) {
       const response = await query(payload)
       expect(response.statusCode).toBe(200)
-      expect(response.json()).toEqual({ provider: 'kagi', results: [] })
+      expect(response.json()).toMatchObject({ provider: 'kagi', results: [] })
     }
     expect(mocks.reserve).not.toHaveBeenCalled()
     expect(mocks.fetch).not.toHaveBeenCalled()
@@ -568,7 +627,7 @@ describe('Pulpo Search API', () => {
     } }))
     const response = await query({ query: 'example media', category, providers: ['firecrawl', 'kagi'], limit: 1 })
     expect(response.statusCode).toBe(200)
-    expect(response.json()).toEqual({
+    expect(response.json()).toMatchObject({
       provider: 'kagi', results: [{ url, title: 'Playback source', snippet: 'Match', imageUrl, publishedAt: '2026-11-20' }], hasMore: true,
       ...(category === 'podcasts' ? { podcastShows: [{ url: 'https://example.com/creator', title: 'Podcast show', snippet: '' }] } : {}),
     })
@@ -586,7 +645,7 @@ describe('Pulpo Search API', () => {
     } }))
     const response = await query({ query: 'example', page: 10, limit: 1, providers: ['firecrawl', 'kagi'] })
     expect(response.statusCode).toBe(200)
-    expect(response.json()).toEqual({
+    expect(response.json()).toMatchObject({
       provider: 'kagi', results: [{ url: 'https://example.com/end', title: 'Last page', snippet: 'Content' }], hasMore: false,
     })
     expect(JSON.parse(mocks.fetch.mock.calls[0]![1].body)).toMatchObject({ page: 10, workflow: 'search' })
@@ -698,7 +757,7 @@ describe('Search timing', () => {
     mocks.fetch.mockRejectedValueOnce(new DOMException('The operation timed out.', 'TimeoutError'))
     mocks.fetch.mockResolvedValueOnce(Response.json({ success: true, data: { web: [] } }))
     const response = await query({ query: 'slow', providers: ['kagi', 'firecrawl'] })
-    expect(response.json()).toEqual({ provider: 'firecrawl', results: [], degraded: { failed: ['kagi'] } })
+    expect(response.json()).toMatchObject({ provider: 'firecrawl', results: [], degraded: { failed: ['kagi'] } })
     expect(response.headers['server-timing']).toContain('kagi;dur=')
     expect(response.headers['server-timing']).toContain('desc="timeout"')
     expect(await recorded()).toMatchObject({
@@ -754,6 +813,65 @@ describe('Search provider chain', () => {
   const firecrawlEmpty = () => Response.json({ success: true, data: { web: [] } })
   const firecrawlBody = (call: number) => JSON.parse(mocks.fetch.mock.calls[call]![1].body)
 
+  it('resolves account category, region, SafeSearch and limit defaults without a browser provider list', async () => {
+    mocks.preferences = { [SEARCH_ACCOUNT_PREFERENCES_KEY]: {
+      defaultProvider: 'kagi', categoryProviders: { news: { defaultProvider: 'firecrawl', fallbackProvider: 'none' } },
+      defaultRegion: 'ca', safeSearch: false, limit: 10,
+    } }
+    mocks.fetch.mockResolvedValueOnce(Response.json({ success: true, data: { news: [] } }))
+    expect((await query({ query: 'news', category: 'news' })).json().provider).toBe('firecrawl')
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+    expect(firecrawlBody(0)).toMatchObject({ country: 'CA', safe: false, limit: 10, sources: ['news'] })
+  })
+
+  it('shares canonical Redis results across users without a second provider call or charge', async () => {
+    const entries = new Map<string, string>()
+    mocks.redis.status = 'ready'
+    mocks.redis.get.mockImplementation(async (key: string) => entries.get(key) ?? null)
+    mocks.redis.set.mockImplementation(async (key: string, value: string) => { entries.set(key, value) })
+    mocks.fetch.mockResolvedValueOnce(kagiResults())
+    expect((await query({ query: '  TIDE   pools', providers: ['kagi'] })).statusCode).toBe(200)
+    mocks.userId = 'another-searcher'
+    const hit = await query({ query: 'tide pools', providers: ['kagi'] })
+    expect(hit.json()).toMatchObject({ provider: 'kagi', cached: true })
+    expect(hit.headers['server-timing']).toMatch(/cache;dur=\d+/)
+    expect(hit.headers['server-timing']).not.toMatch(/reserve|settle/)
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+    expect(mocks.reserve).toHaveBeenCalledOnce()
+    expect(mocks.settle).toHaveBeenCalledOnce()
+  })
+
+  it('hedges after the primary budget and immediately cancels and releases the loser', async () => {
+    let primarySignal: AbortSignal | undefined
+    mocks.fetch.mockImplementationOnce((_url, init: RequestInit) => {
+      primarySignal = init.signal ?? undefined
+      return new Promise(() => {})
+    }).mockResolvedValueOnce(firecrawlResults())
+    const response = await query({ query: 'hedged', providers: ['kagi', 'firecrawl'] })
+    expect(response.json()).toMatchObject({ provider: 'firecrawl' })
+    expect(response.headers['server-timing']).toContain('hedged')
+    expect(response.headers['server-timing']).toContain('desc="cancelled"')
+    expect(primarySignal?.aborted).toBe(true)
+    expect(mocks.release).toHaveBeenCalledExactlyOnceWith('kagi-hold')
+    expect(mocks.settle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reservationId: 'firecrawl-hold' }))
+  })
+
+  it('retries a speculative budget refusal after the empty primary has released its hold', async () => {
+    mocks.reserve.mockReset().mockResolvedValueOnce('primary-hold')
+      .mockRejectedValueOnce(new AppError(402, 'insufficient_balance', 'Insufficient balance'))
+      .mockResolvedValueOnce('fallback-hold')
+    let finishPrimary!: (response: Response) => void
+    const primary = new Promise<Response>(resolve => { finishPrimary = resolve })
+    mocks.fetch.mockReturnValueOnce(primary).mockResolvedValueOnce(firecrawlResults())
+    const response = query({ query: 'funded fallback', providers: ['kagi', 'firecrawl'] }).then(result => result)
+    await vi.waitFor(() => expect(mocks.reserve).toHaveBeenCalledTimes(2), { timeout: 2_000 })
+    finishPrimary(Response.json({ data: { search: [] } }))
+    expect((await response).json().provider).toBe('firecrawl')
+    expect(mocks.reserve).toHaveBeenCalledTimes(3)
+    expect(mocks.release).toHaveBeenCalledExactlyOnceWith('primary-hold')
+    expect(mocks.settle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reservationId: 'fallback-hold' }))
+  })
+
   it('gives a provider with a fallback a shorter deadline than the last one, and tells Firecrawl when to stop', async () => {
     const timeout = vi.spyOn(AbortSignal, 'timeout')
     try {
@@ -808,7 +926,7 @@ describe('Search provider chain', () => {
 
   it('reports providers that failed or ran out of credits alongside an empty answer', async () => {
     mocks.fetch.mockResolvedValueOnce(kagiFailure()).mockResolvedValueOnce(firecrawlEmpty())
-    expect((await query({ query: 'nothing', providers: ['kagi', 'firecrawl'] })).json()).toEqual({
+    expect((await query({ query: 'nothing', providers: ['kagi', 'firecrawl'] })).json()).toMatchObject({
       provider: 'firecrawl', results: [], degraded: { failed: ['kagi'] },
     })
 
@@ -816,7 +934,7 @@ describe('Search provider chain', () => {
     mocks.fetch.mockResolvedValueOnce(firecrawlEmpty())
     const budget = await query({ query: 'nothing', providers: ['kagi', 'firecrawl'] })
     expect(budget.statusCode).toBe(200)
-    expect(budget.json()).toEqual({ provider: 'firecrawl', results: [], degraded: { budget: true } })
+    expect(budget.json()).toMatchObject({ provider: 'firecrawl', results: [], degraded: { budget: true } })
     expect(mocks.release).toHaveBeenCalledWith('firecrawl-hold')
   })
 
@@ -839,5 +957,330 @@ describe('Search provider chain', () => {
     invalidateSearchSettings()
     await app.inject('/api/search/config')
     expect(mocks.settingsReads).toBe(2)
+  })
+})
+
+describe('orchestrated Search', () => {
+  const hit = (url: string, title: string) => ({
+    url, title, description: 'A useful description with more than thirty-five characters.',
+  })
+
+  function cacheEntries() {
+    const entries = new Map<string, string>()
+    mocks.redis.status = 'ready'
+    mocks.redis.get.mockImplementation(async key => entries.get(key) ?? null)
+    mocks.redis.set.mockImplementation(async (key, value) => { entries.set(key, value) })
+    return entries
+  }
+
+  it('advertises all new capabilities through bootstrap and keeps the Places key separate', async () => {
+    mocks.placeKey = 'places-only-secret'
+    expect((await app.inject('/api/search/config')).json()).toMatchObject({ brave: false, exa: false })
+    mocks.braveKey = 'brave-web-secret'
+    mocks.exaKey = 'exa-secret'
+    mocks.quickCapability.mockResolvedValue({ modelName: 'Main', fastModelName: 'Fast', mode: 'grounded' })
+    const response = await app.inject('/api/search/bootstrap')
+    expect(response.json().config).toMatchObject({
+      defaultOrder: ['kagi', 'firecrawl', 'brave', 'exa'], newsDefaultOrder: ['brave', 'kagi', 'firecrawl', 'exa'],
+      brave: true, exa: true, blended: true, academic: true, discussions: true,
+      suggest: true, clock: true, dictionary: true, summarize: true, collections: true,
+      quickAnswer: { mode: 'grounded', fastModelName: 'Fast' },
+    })
+    expect(response.body).not.toContain('secret')
+  })
+
+  it('prefers native Brave News, clusters coverage, and uses the cached publisher thumbnail', async () => {
+    mocks.braveKey = 'brave-key'
+    const entries = cacheEntries()
+    entries.set('search:og:v1:https://daily.example.com/transit', '"https://daily.example.com/og.jpg"')
+    const anchor = new Date().toISOString()
+    mocks.fetch.mockResolvedValueOnce(Response.json({ results: [
+      { ...hit('https://daily.example.com/transit', 'City launches new electric transit buses'), page_age: anchor },
+      { ...hit('https://weekly.example.com/transit', 'New electric buses launched as city expands transit'),
+        page_age: anchor, thumbnail: { src: 'https://weekly.example.com/thumbnail.jpg' } },
+    ] }))
+    const response = await query({ query: 'electric buses', category: 'news', region: 'de', lang: 'de', verbatim: true })
+    expect(response.json()).toMatchObject({
+      provider: 'brave', providers: ['brave'], cached: false, blended: false, results: [{
+        url: 'https://daily.example.com/transit', thumbnailUrl: 'https://daily.example.com/og.jpg',
+        relatedCoverage: [{ url: 'https://weekly.example.com/transit' }], sources: ['brave'],
+      }],
+    })
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+    const [url, request] = mocks.fetch.mock.calls[0]!
+    expect(url.href).toContain('/news/search?')
+    expect(url.searchParams.get('country')).toBe('DE')
+    expect(url.searchParams.get('search_lang')).toBe('de')
+    expect(url.searchParams.get('spellcheck')).toBe('false')
+    expect(request.headers['X-Subscription-Token']).toBe('brave-key')
+    expect(mocks.settle).toHaveBeenCalledWith(expect.objectContaining({ costMicros: 5_000 }))
+  })
+
+  it('falls back from Brave News to Kagi and scopes provider health to the category', async () => {
+    mocks.braveKey = 'brave-key'
+    mocks.reserve.mockResolvedValue('hold')
+    mocks.fetch.mockImplementation(async url => String(url).includes('/news/search')
+      ? new Response(null, { status: 503 })
+      : String(url).includes('kagi.com') ? Response.json({ data: { news: [hit('https://example.com/news', 'Kagi news')] } })
+        : Response.json({ web: { results: [hit('https://example.com/web', 'Brave web')] } }))
+    for (let i = 0; i < 4; i += 1) {
+      expect((await query({ query: 'latest story', category: 'news' })).json().provider).toBe('kagi')
+    }
+    expect(mocks.fetch.mock.calls.filter(([url]) => String(url).includes('/news/search'))).toHaveLength(3)
+    expect((await query({ query: 'brave web', providers: ['brave'], limit: 1 })).json().provider).toBe('brave')
+  })
+
+  it('fuses independent Brave and Exa rankings and meters each contributing index', async () => {
+    mocks.braveKey = 'brave-key'
+    mocks.exaKey = 'exa-key'
+    mocks.fetch.mockImplementation(async url => {
+      if (String(url).includes('brave.com')) return Response.json({
+        query: { altered: 'canonical ranking' }, related: { results: ['ranking systems'] },
+        web: { results: [hit('https://one.example/articles', 'First result'), hit('https://shared.example/articles', 'Shared result')] },
+      })
+      return Response.json({ results: [
+        { ...hit('https://two.example/articles', 'Another result'), highlights: ['An Exa snippet'] },
+        { ...hit('https://shared.example/articles?utm_source=exa', 'Shared result'), highlights: ['A longer, corroborated snippet'] },
+      ] })
+    })
+    const response = await query({ query: 'canoncal ranking', mode: 'blended', providers: ['brave', 'exa'], limit: 3 })
+    expect(response.json()).toMatchObject({
+      provider: 'brave', providers: ['brave', 'exa'], blended: true, alteredQuery: 'canonical ranking', spellCorrection: 'canonical ranking',
+      related: ['ranking systems'], results: [
+        { title: 'Shared result', sources: ['brave', 'exa'] },
+        { title: 'First result', sources: ['brave'] },
+        { title: 'Another result', sources: ['exa'] },
+      ],
+    })
+    expect(mocks.reserve.mock.calls.map(([input]) => input.costMicros)).toEqual([5_000, 7_000])
+    expect(mocks.settle).toHaveBeenCalledTimes(2)
+    const [, request] = mocks.fetch.mock.calls.find(([url]) => String(url).includes('exa.ai'))!
+    expect(request.headers['x-api-key']).toBe('exa-key')
+    expect(JSON.parse(request.body)).toMatchObject({ query: 'canoncal ranking', numResults: 3 })
+  })
+
+  it('keeps the baseline isolated from the orchestrated cache for the live evaluation header', async () => {
+    cacheEntries()
+    const payload = { query: 'baseline experiment', providers: ['kagi'] }
+    const lookup = (variant: string) => app.inject({
+      method: 'POST', url: '/api/search/query', payload, headers: { 'x-search-eval-variant': variant },
+    })
+    mocks.fetch.mockImplementation(async () => Response.json({ data: {
+      search: [{ url: 'https://example.com/result', title: 'Result', snippet: 'Some useful text.' }],
+    } }))
+    const baseline = (await lookup('baseline')).json()
+    expect(baseline).toMatchObject({ provider: 'kagi', results: [{ title: 'Result' }] })
+    expect(baseline).not.toHaveProperty('providers')
+    expect((await lookup('orchestrated')).json()).toMatchObject({ providers: ['kagi'], cached: false })
+    expect((await lookup('orchestrated')).json()).toMatchObject({ cached: true })
+    expect(mocks.fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('applies all four site rules after reading the shared pool and backfills a blocked slot', async () => {
+    const entries = cacheEntries()
+    const hosts = ['block', 'lower', 'normal', 'boost', 'pin', ...Array.from({ length: 15 }, (_, i) => 'other' + i)]
+    mocks.fetch.mockResolvedValueOnce(Response.json({ data: {
+      search: hosts.map(name => ({ url: 'https://' + name + '.example.com/result', title: name,
+        snippet: 'A substantial snippet with enough text for ranking.' })),
+      direct_answer: [{ url: 'https://block.example.com/source', title: 'Blocked answer', snippet: 'Blocked text' }],
+    } }))
+    const payload = { query: 'four tier rules', providers: ['kagi'], limit: 10 }
+    const first = (await query(payload)).json()
+    expect(first.results).toHaveLength(10)
+    expect(first.results[0].title).toBe('block')
+    mocks.userId = 'another-searcher'
+    mocks.preferences = { [SEARCH_ACCOUNT_PREFERENCES_KEY]: { domains: {
+      'block.example.com': 'hide', 'lower.example.com': 'lower', 'boost.example.com': 'boost', 'pin.example.com': 'pin',
+    } } }
+    const second = (await query(payload)).json()
+    expect(second).toMatchObject({ cached: true, results: [{ title: 'pin' }, { title: 'boost' }, { title: 'normal' },
+      ...Array.from({ length: 7 }, () => expect.objectContaining({ title: expect.stringMatching(/^other/) }))] })
+    expect(second).not.toHaveProperty('answer')
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+    expect(mocks.settle).toHaveBeenCalledOnce()
+    expect([...entries].filter(([key]) => key.includes(':serp:'))).toHaveLength(1)
+  })
+
+  it('uses distinct slices of the cached window for small Web pages', async () => {
+    cacheEntries()
+    mocks.fetch.mockResolvedValueOnce(Response.json({ data: { search: Array.from({ length: 25 }, (_, i) => ({
+      url: 'https://example.org/result/' + i, title: 'Result ' + i, snippet: 'An original result with a substantial plain-text description.',
+    })) } }))
+    const payload = { query: 'paged pool', providers: ['kagi'], limit: 10 }
+    expect((await query(payload)).json()).toMatchObject({ cached: false, hasMore: true,
+      results: Array.from({ length: 10 }, (_, i) => expect.objectContaining({ title: 'Result ' + i })),
+    })
+    expect((await query({ ...payload, page: 2 })).json()).toMatchObject({ cached: true, hasMore: true,
+      results: Array.from({ length: 10 }, (_, i) => expect.objectContaining({ title: 'Result ' + (i + 10) })),
+    })
+    expect((await query({ ...payload, page: 3 })).json()).toMatchObject({ cached: true, hasMore: false,
+      results: Array.from({ length: 5 }, (_, i) => expect.objectContaining({ title: 'Result ' + (i + 20) })),
+    })
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+  })
+
+  it('looks up each account’s custom lens and shares only equivalent upstream constraints', async () => {
+    cacheEntries()
+    const lens = {
+      id: 'reading', name: 'My reading list', includeDomains: ['docs.example.com'], excludeDomains: ['spam.docs.example.com'],
+      keywords: ['getting started'], region: 'nz', date: 'week',
+    }
+    const responseWith = (domain: string) => Response.json({ data: { search: [{
+      url: 'https://' + domain + '/path', title: 'Useful reference', snippet: 'This is a useful reference for getting started.',
+    }, { url: 'https://spam.docs.example.com/page', title: 'Excluded', snippet: 'Outside scope' }] } })
+    mocks.preferences = { [SEARCH_ACCOUNT_PREFERENCES_KEY]: { lenses: [lens] } }
+    mocks.fetch.mockResolvedValueOnce(responseWith('docs.example.com'))
+    const payload = { query: 'custom reference', providers: ['kagi'], lens: 'reading' }
+    expect((await query(payload)).json()).toMatchObject({ results: [{ url: 'https://docs.example.com/path' }], cached: false })
+    expect(JSON.parse(mocks.fetch.mock.calls[0]![1].body)).toMatchObject({
+      query: '(custom reference) "getting started"', filters: { region: 'NZ' },
+      lens: { sites_included: ['docs.example.com'], sites_excluded: ['spam.docs.example.com'] },
+    })
+    mocks.userId = 'another-searcher'
+    mocks.preferences = undefined
+    expect((await query(payload)).statusCode).toBe(400)
+    mocks.preferences = { [SEARCH_ACCOUNT_PREFERENCES_KEY]: { lenses: [{ ...lens, id: 'books', name: 'Books', smallWebBoost: true }] } }
+    expect((await query({ ...payload, lens: 'books' })).json()).toMatchObject({ cached: true })
+    mocks.preferences = { [SEARCH_ACCOUNT_PREFERENCES_KEY]: { lenses: [{ ...lens, includeDomains: ['library.example.org'] }] } }
+    mocks.fetch.mockResolvedValueOnce(responseWith('library.example.org'))
+    expect((await query(payload)).json()).toMatchObject({ cached: false, results: [{ url: 'https://library.example.org/path' }] })
+    expect(mocks.fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses OpenAlex, arXiv and PubMed for direct academic search without reserving credits', async () => {
+    mocks.fetch.mockImplementation(async url => {
+      switch (new URL(url).hostname) {
+        case 'api.openalex.org':
+          return Response.json({ results: [{ id: 'https://openalex.org/W1', title: 'A published paper', publication_year: 2024 }] })
+        case 'export.arxiv.org':
+          return new Response('<feed><entry><id>https://arxiv.org/abs/1234.5678</id><title>An arXiv preprint</title><summary>Abstract.</summary></entry></feed>')
+        default:
+          return String(url).includes('esearch.fcgi') ? Response.json({ esearchresult: { idlist: ['123'], count: '1' } })
+            : new Response('<PubmedArticle><PMID>123</PMID><ArticleTitle>A medical paper</ArticleTitle></PubmedArticle>')
+      }
+    })
+    const result = await query({ query: 'sample research', category: 'academic' })
+    expect(result.statusCode).toBe(200)
+    expect(result.json().results).toEqual(expect.arrayContaining(
+      ['openalex', 'arxiv', 'pubmed'].map(source => expect.objectContaining({ academic: expect.objectContaining({ source }) })),
+    ))
+    expect(mocks.fetch).toHaveBeenCalledTimes(4)
+    expect(mocks.reserve).not.toHaveBeenCalled()
+  })
+
+  it('combines discussion indexes with explicit Reddit and other web matches', async () => {
+    mocks.fetch.mockImplementation(async url => {
+      switch (new URL(url).hostname) {
+        case 'hn.algolia.com':
+          return Response.json({ hits: [{ objectID: '1', title: 'HN thread', num_comments: 30 }] })
+        case 'api.stackexchange.com':
+          return Response.json({ items: [{ question_id: 2, title: 'Stack question', answer_count: 2 }] })
+        default:
+          return Response.json({ data: { search: [{ url: 'https://reddit.com/r/pulpo/comments/a1/topic/', title: 'Reddit thread' }] } })
+      }
+    })
+    const result = await query({ query: 'community topic', category: 'discussions', providers: ['kagi'] })
+    expect(result.json()).toMatchObject({ providers: ['kagi', 'hackernews', 'stackexchange'], blended: true })
+    expect(result.json().results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ title: 'Reddit thread', sources: ['kagi'] }),
+      expect.objectContaining({ discussion: expect.objectContaining({ source: 'hackernews', commentCount: 30 }) }),
+      expect.objectContaining({ discussion: expect.objectContaining({ source: 'stackexchange', commentCount: 2 }) }),
+    ]))
+    expect(mocks.reserve).toHaveBeenCalledOnce()
+  })
+
+  it('enriches Web results with Wikimedia and developer package cards', async () => {
+    mocks.wikimedia.mockResolvedValueOnce(Response.json({
+      title: 'Ada Lovelace', extract: 'An English mathematician.',
+      thumbnail: { source: 'https://upload.wikimedia.org/ada.jpg' },
+    }))
+    mocks.fetch.mockImplementation(async url => {
+      if (String(url).includes('registry.npmjs.org')) return Response.json({ name: 'example-package', 'dist-tags': { latest: '1.0.0' } })
+      if (String(url).includes('api.npmjs.org')) return Response.json({ downloads: 12 })
+      return Response.json({ data: { search: [hit('https://example.org/search', 'Web match')] } })
+    })
+    expect((await query({ query: 'Who is Ada Lovelace?', providers: ['kagi'] })).json()).toMatchObject({
+      knowledge: { title: 'Ada Lovelace', thumbnailUrl: 'https://upload.wikimedia.org/ada.jpg' },
+    })
+    expect((await query({ query: 'npm example-package', providers: ['kagi'] })).json()).toMatchObject({
+      devCard: { registry: 'npm', name: 'example-package', version: '1.0.0', downloads: 12 },
+    })
+    expect(mocks.reserve).toHaveBeenCalledTimes(2)
+  })
+
+  it('authenticates Suggest and serves both response formats without charging the account', async () => {
+    cacheEntries()
+    mocks.authenticated = false
+    expect((await app.inject('/api/search/suggest?q=pulpo')).statusCode).toBe(401)
+    mocks.authenticated = true
+    mocks.placeKey = 'just-local'
+    mocks.fetch.mockResolvedValueOnce(Response.json([{ phrase: 'pulpo search' }]))
+    const native = await app.inject('/api/search/suggest?q=pulpo&format=pulpo')
+    expect(native.json()).toEqual({ query: 'pulpo', suggestions: [{ text: 'pulpo search', kind: 'query' }] })
+    const open = await app.inject('/api/search/suggest?q=pulpo&format=opensearch')
+    expect(open.headers['content-type']).toContain('application/x-suggestions+json')
+    expect(open.json()).toEqual(['pulpo', ['pulpo search']])
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+    expect(mocks.reserve).not.toHaveBeenCalled()
+  })
+
+  it('resolves both clock URLs locally and validates and caches dictionary lookups', async () => {
+    cacheEntries()
+    for (const path of ['clock', 'time']) {
+      const response = await app.inject('/api/search/' + path + '?location=Kathmandu%2C%20Nepal')
+      expect(response.json()).toMatchObject({ status: 'found', timeZone: 'Asia/Kathmandu', utcOffset: '+05:45' })
+      expect(response.headers['cache-control']).toBe('no-store')
+    }
+    expect((await app.inject('/api/search/define?word=123')).statusCode).toBe(400)
+    mocks.fetch.mockResolvedValueOnce(Response.json([{ word: 'serendipity', meanings: [
+      { partOfSpeech: 'noun', definitions: [{ definition: 'A fortunate discovery.' }] },
+    ] }]))
+    expect((await app.inject('/api/search/define?word=Serendipity')).json()).toMatchObject({
+      status: 'found', word: 'serendipity', entries: [{ meanings: [{ definitions: [{ definition: 'A fortunate discovery.' }] }] }],
+    })
+    expect((await app.inject('/api/search/define?word=serendipity')).statusCode).toBe(200)
+    expect(mocks.fetch).toHaveBeenCalledOnce()
+    mocks.authenticated = false
+    expect((await app.inject('/api/search/define?word=serendipity')).statusCode).toBe(401)
+  })
+
+  it('validates grounded sources, streams SSE, and materializes only on the dedicated request', async () => {
+    const sources = [{ url: 'https://docs.example.org/page', title: 'Docs', snippet: 'Evidence.' }]
+    const payload = { query: 'What do the docs say?', sources }
+    const stream = (body: unknown) => app.inject({ method: 'POST', url: '/api/search/quick-answer/stream', payload: JSON.stringify(body), headers: { 'content-type': 'application/json' } })
+    const { sendSearchEvents } = await import('./quick-answer.js')
+    mocks.groundedStream.mockImplementation((reply: FastifyReply) => sendSearchEvents(reply, undefined, async function* () {
+      yield { type: 'text', text: 'Evidence [1]' }
+      yield { type: 'done' }
+    }))
+    expect((await stream({ ...payload, sources: [{ ...sources[0], url: 'http://127.0.0.1/' }] })).statusCode).toBe(400)
+    const response = await stream(payload)
+    expect(response.headers['content-type']).toContain('text/event-stream')
+    expect(response.body).toContain('data: {"type":"text","text":"Evidence [1]"}')
+    expect(response.body).toContain('data: {"type":"done"}')
+    expect(mocks.groundedStream).toHaveBeenCalledWith(expect.any(Object), 'search-user', payload)
+    expect(mocks.materialize).not.toHaveBeenCalled()
+    mocks.materialize.mockResolvedValue({ chatId: 'saved-chat' })
+    const materialized = await app.inject({
+      method: 'POST', url: '/api/search/quick-answer/materialize', payload: { ...payload, answer: 'Evidence [1]' },
+    })
+    expect(materialized.json()).toEqual({ chatId: 'saved-chat' })
+    expect(mocks.materialize).toHaveBeenCalledWith('search-user', { ...payload, answer: 'Evidence [1]' })
+    mocks.authenticated = false
+    expect((await stream(payload)).statusCode).toBe(401)
+  })
+
+  it('uses the shared SSE summary cache and rejects private page URLs before sending an event', async () => {
+    mocks.redis.status = 'ready'
+    mocks.redis.get.mockImplementation(async key => String(key).startsWith('search:summary:v1:')
+      ? '"- Point one\\n- Point two\\n- Point three"' : null)
+    const summarize = (url: string) => app.inject({ method: 'POST', url: '/api/search/summarize', payload: { url } })
+    expect((await summarize('http://private.internal/page')).statusCode).toBe(400)
+    const response = await summarize('https://example.org/page')
+    expect(response.headers['content-type']).toContain('text/event-stream')
+    expect(response.body).toContain('data: {"type":"text","text":"- Point one\\n- Point two\\n- Point three"}')
+    expect(response.body).toContain('data: {"type":"done"}')
+    expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(mocks.reserve).not.toHaveBeenCalled()
   })
 })

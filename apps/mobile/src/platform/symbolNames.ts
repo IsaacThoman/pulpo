@@ -61,6 +61,7 @@ export const materialSymbolNames: Record<string, string> = {
   "camera.fill": "photo_camera",
   "square.and.arrow.up": "share",
   "square.and.arrow.down": "download",
+  "printer": "print",
   "arrowshape.turn.up.left": "reply",
   "arrow.clockwise": "refresh",
   "arrow.counterclockwise": "restore",

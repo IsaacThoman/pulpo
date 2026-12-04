@@ -21,6 +21,29 @@ describe('Search account preferences', () => {
     vi.unstubAllGlobals()
   })
 
+  it('uses bootstrapped preferences and syncs only pending edits on initial load', async () => {
+    const read = vi.spyOn(api, 'preferences').mockResolvedValue({ preferences: null })
+    const save = vi.spyOn(api, 'updatePreferences').mockImplementation(async (_id, patch) => ({
+      preferences: { ...defaultSearchAccountPreferences, defaultRegion: 'ca', ...patch },
+    }))
+    const bootstrap = { userId: 'account', preferences: { ...defaultSearchAccountPreferences, defaultRegion: 'ca' as const } }
+    const first = renderHook(() => useSearchPreferences('account', bootstrap))
+    expect(first.result.current.initialAccountPreferences).toMatchObject({ defaultRegion: 'ca' })
+    expect(first.result.current.syncStatus).toBe('synced')
+    expect(read).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+    first.unmount()
+
+    window.localStorage.setItem('pulpo-search-account-settings-v1:account', JSON.stringify({
+      confirmed: defaultSearchAccountPreferences, pending: { safeSearch: false },
+    }))
+    const second = renderHook(() => useSearchPreferences('account', bootstrap))
+    await waitFor(() => expect(second.result.current.syncStatus).toBe('synced'))
+    expect(second.result.current.initialAccountPreferences).toMatchObject({ defaultRegion: 'ca', safeSearch: false })
+    expect(read).not.toHaveBeenCalled()
+    expect(save).toHaveBeenCalledExactlyOnceWith('account', { safeSearch: false }, undefined, expect.any(AbortSignal))
+  })
+
   it('migrates existing settings to one account and keeps browser-only preferences local', async () => {
     window.localStorage.setItem(preferencesStorageKey, JSON.stringify({
       limit: 10, newTab: true, theme: 'dark', rememberRecentQueries: true,

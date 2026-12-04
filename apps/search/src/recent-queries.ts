@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { MAX_QUERY_LENGTH } from './navigation'
 
 const storagePrefix = 'pulpo-search-recents-v1:'
-const limit = 20
+const browserLimit = 20
+const accountLimit = 50
 const empty: readonly string[] = []
 
 function cleanQuery(value: unknown) {
@@ -11,21 +12,24 @@ function cleanQuery(value: unknown) {
   return query.length <= MAX_QUERY_LENGTH && !/^!(?:\s+!)*$/.test(query) ? query : ''
 }
 
+export function normalizeRecentQueries(values: readonly unknown[], limit = accountLimit): string[] {
+  const seen = new Set<string>()
+  const queries: string[] = []
+  for (const entry of values) {
+    const query = cleanQuery(entry)
+    const normalized = query.toLowerCase()
+    if (!query || seen.has(normalized)) continue
+    seen.add(normalized)
+    queries.push(query)
+    if (queries.length === limit) break
+  }
+  return queries
+}
+
 function readQueries(key: string, fallback = empty): readonly string[] {
   try {
     const value: unknown = JSON.parse(window.localStorage.getItem(key) ?? '[]')
-    if (!Array.isArray(value)) return empty
-    const seen = new Set<string>()
-    const queries: string[] = []
-    for (const entry of value) {
-      const query = cleanQuery(entry)
-      const normalized = query.toLowerCase()
-      if (!query || seen.has(normalized)) continue
-      seen.add(normalized)
-      queries.push(query)
-      if (queries.length === limit) break
-    }
-    return queries
+    return Array.isArray(value) ? normalizeRecentQueries(value, browserLimit) : empty
   } catch {
     return fallback
   }
@@ -48,14 +52,26 @@ export function matchRecentQueries(queries: readonly string[], value: string) {
   }).slice(0, 6)
 }
 
-export function useRecentQueries(accountId: string | undefined, enabled: boolean) {
+interface SyncedQueries {
+  queries: readonly string[]
+  update: (queries: string[]) => void
+}
+
+export function useRecentQueries(accountId: string | undefined, enabled: boolean, synced?: SyncedQueries) {
   const key = accountId ? storagePrefix + accountId : null
   const [history, setHistory] = useState<{ key: string; queries: readonly string[] } | null>(null)
-  const recentQueries = enabled && key && history?.key === key ? history.queries : empty
+  const syncedQueries = synced?.queries
+  const recentQueries = !key ? empty : syncedQueries ?? (enabled && history?.key === key ? history.queries : empty)
 
   useEffect(() => {
-    if (!key || !enabled) {
-      if (key) writeQueries(key, empty)
+    if (!key) return
+    if (!enabled) {
+      writeQueries(key, empty)
+      setHistory(null)
+      return
+    }
+    if (syncedQueries) {
+      writeQueries(key, syncedQueries.slice(0, browserLimit))
       setHistory(null)
       return
     }
@@ -66,21 +82,25 @@ export function useRecentQueries(accountId: string | undefined, enabled: boolean
     refresh()
     window.addEventListener('storage', sync)
     return () => window.removeEventListener('storage', sync)
-  }, [enabled, key])
+  }, [enabled, key, syncedQueries])
 
   function rememberQuery(value: string) {
     const query = cleanQuery(value)
-    if (!enabled || !key || !query) return
-    const normalized = query.toLowerCase()
-    const queries = [query, ...readQueries(key, recentQueries).filter(item => item.toLowerCase() !== normalized)].slice(0, limit)
-    writeQueries(key, queries)
-    setHistory({ key, queries })
+    if ((!enabled && !synced) || !key || !query) return
+    const previous = synced?.queries ?? readQueries(key, recentQueries)
+    const queries = normalizeRecentQueries([query, ...previous], synced ? accountLimit : browserLimit)
+    if (enabled) {
+      writeQueries(key, queries.slice(0, browserLimit))
+      if (!synced) setHistory({ key, queries })
+    }
+    synced?.update(queries)
   }
 
   function clearRecentQueries() {
     if (!key) return
     writeQueries(key, empty)
     setHistory({ key, queries: empty })
+    synced?.update([])
   }
 
   return { recentQueries, rememberQuery, clearRecentQueries }
