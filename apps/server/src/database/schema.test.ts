@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import {
   backupJobs,
   billingAccounts,
+  billingHandoffCodes,
   billingCheckouts,
   billingOrders,
   billingSubscriptions,
@@ -41,6 +42,7 @@ describe('user-owned operational records', () => {
     ['backup jobs', backupJobs],
     ['budget reservations', budgetReservations],
     ['billing accounts', billingAccounts],
+    ['billing handoff codes', billingHandoffCodes],
     ['billing checkouts', billingCheckouts],
     ['billing orders', billingOrders],
     ['billing subscriptions', billingSubscriptions],

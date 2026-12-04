@@ -100,6 +100,11 @@ interface AuthState {
   instanceError: string
   refreshSettings: () => Promise<void>
   bootstrap: () => Promise<void>
+  /**
+   * Re-reads the cookie session after the server changed it outside a sign-in form
+   * (a billing handoff). Returns whether a different account than the cached one is now active.
+   */
+  refreshSession: () => Promise<{ accountChanged: boolean }>
   login: (email: string, password: string, twoFactorCode?: string) => Promise<LoginResult>
   passkeyLogin: (useBrowserAutofill?: boolean) => Promise<AuthResult>
   signup: (name: string, username: string, email: string, password: string) => Promise<AuthResult>
@@ -367,6 +372,18 @@ export const useAuth = create<AuthState>()((set, get) => ({
       if (bootstrapPromise === request) bootstrapPromise = null
     }).catch(() => undefined)
     return request
+  },
+
+  refreshSession: async () => {
+    const previousUserId = get().user?.id ?? null
+    invalidateBootstrap()
+    set({ checkingSession: true })
+    await get().bootstrap()
+    const nextUserId = get().user?.id ?? null
+    const accountChanged = previousUserId !== null && previousUserId !== nextUserId
+    // The persisted query cache belongs to the account that was active before.
+    if (accountChanged) await forgetActiveAccountQueries()
+    return { accountChanged }
   },
 
   login: async (email, password, twoFactorCode) => {

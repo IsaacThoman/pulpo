@@ -24,6 +24,7 @@ import { apiRequest } from '@/lib/api'
 import { openExternalUrl } from '@/lib/runtime'
 import { APP_STORE_SUBSCRIPTIONS_URL, appStoreSubscriptionSubtitle, autoTopUpActionLabel, autoTopUpSettingsError, billedByAppStore, billingPlanName, billingPlanTextClass, defaultAutoTopUpSettings, fetchBillingSummary, formatPlanStorage, managedBillingPlan, openBillingPortal, paymentStatusLabel, pendingBillingPlan, planChoiceDisabled, planChoiceLabel, saveAutoTopUpSettings, type BillingPlan } from '@/lib/billing'
 import { queryClient } from '@/lib/query-client'
+import { billingOpenedFromIos, PULPO_APP_URL, rememberBillingFromIos } from '@/lib/billing-handoff'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -50,6 +51,11 @@ function SectionHeading({ title, description }: { title: string; description: st
   return <div><h2 className="text-sm font-semibold">{title}</h2><p className="mt-0.5 text-xs text-muted-foreground">{description}</p></div>
 }
 
+/** Opens the iOS app when billing was handed off from it. */
+function ReturnToPulpo({ variant }: { variant: 'default' | 'outline' }) {
+  return <Button asChild className="shrink-0" size="sm" variant={variant}><a href={PULPO_APP_URL}><Smartphone />{ui("Return to Pulpo")}</a></Button>
+}
+
 function newCheckoutKey(): string {
   return crypto.randomUUID()
 }
@@ -62,6 +68,10 @@ export function BillingPage() {
   const checkoutId = searchParams.get('checkout_id')
   const checkoutReturned = searchParams.get('checkout') === 'success'
   const autoTopUpReturned = searchParams.get('autotopup') === '1'
+  const fromIosParam = searchParams.get('from') === 'ios'
+  // Stripe Checkout returns without `from=ios`; the tab remembers that billing came from the app.
+  const [openedFromIos] = useState(billingOpenedFromIos)
+  const fromIos = fromIosParam || openedFromIos
   const summaryQuery = useQuery({
     queryKey: ['billing', userId],
     queryFn: fetchBillingSummary,
@@ -90,6 +100,10 @@ export function BillingPage() {
   const [saveCardForAutoTopUp, setSaveCardForAutoTopUp] = useState(false)
   const [autoThresholdInput, setAutoThresholdInput] = useState('5.00')
   const [autoLimitInput, setAutoLimitInput] = useState('')
+
+  useEffect(() => {
+    if (fromIosParam) rememberBillingFromIos()
+  }, [fromIosParam])
 
   useEffect(() => {
     // Returning from an abandoned card checkout reopens the auto top-up settings.
@@ -259,14 +273,17 @@ export function BillingPage() {
     <div className="flex h-full flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mobile-page-content mx-auto w-full max-w-5xl space-y-8 px-5 py-6 sm:px-6 sm:py-8">
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight">{ui("Billing")}</h1>
-            <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{ui("There are two ways to pay for usage: buy credits and pay as you go, or subscribe to a monthly plan. You can use either one or both.")}</p>
+          <div className="flex items-start gap-4">
+            <div className="min-w-0 flex-1">
+              <h1 className="text-xl font-semibold tracking-tight">{ui("Billing")}</h1>
+              <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{ui("There are two ways to pay for usage: buy credits and pay as you go, or subscribe to a monthly plan. You can use either one or both.")}</p>
+            </div>
+            {fromIos && !checkoutReturned && <ReturnToPulpo variant="outline" />}
           </div>
 
           {checkoutReturned && (
             <div className={cn(
-              'flex items-center gap-3 rounded-lg border px-4 py-3 text-sm',
+              'flex flex-wrap items-center gap-3 rounded-lg border px-4 py-3 text-sm',
               checkoutQuery.isError || checkoutQuery.data?.status === 'failed' || checkoutQuery.data?.status === 'expired'
                 ? 'border-destructive/30 bg-destructive/5 text-destructive'
                 : 'bg-muted/30',
@@ -283,7 +300,10 @@ export function BillingPage() {
                   : autoTopUpReturned
                     ? ui("Saving your card… this page will update automatically.")
                     : ui("Confirming your payment… this page will update automatically.")}</span>
-              <Button className="ml-auto" size="sm" variant="ghost" onClick={() => navigate('/billing', { replace: true })}>{ui("Dismiss")}</Button>
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                {fromIos && <ReturnToPulpo variant="default" />}
+                <Button size="sm" variant="ghost" onClick={() => navigate('/billing', { replace: true })}>{ui("Dismiss")}</Button>
+              </div>
             </div>
           )}
 

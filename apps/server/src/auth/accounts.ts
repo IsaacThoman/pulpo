@@ -25,7 +25,7 @@ export function parseSignedInAccountTokens(value: string | undefined): string[] 
   return [...new Set(tokens)].slice(0, MAX_SIGNED_IN_ACCOUNTS - 1)
 }
 
-interface ResolvedAccount {
+export interface ResolvedAccount {
   token: string
   sessionId: string
   expiresAt: Date
@@ -54,7 +54,7 @@ interface SignedInAccounts {
 }
 
 /** Reads both cookies, dropping expired, revoked, and duplicate sessions. */
-async function readSignedInAccounts(request: FastifyRequest): Promise<SignedInAccounts & { redundant: string[] }> {
+export async function readSignedInAccounts(request: FastifyRequest): Promise<SignedInAccounts & { redundant: string[] }> {
   const config = getConfig()
   const activeToken = request.cookies[config.SESSION_COOKIE_NAME]
   const otherTokens = parseSignedInAccountTokens(request.cookies[signedInAccountsCookieName()])
@@ -77,7 +77,7 @@ async function readSignedInAccounts(request: FastifyRequest): Promise<SignedInAc
   return { active, others, redundant }
 }
 
-function writeOtherAccounts(reply: FastifyReply, others: ResolvedAccount[]): void {
+export function writeOtherAccounts(reply: FastifyReply, others: ResolvedAccount[]): void {
   const config = getConfig()
   if (others.length === 0) {
     reply.clearCookie(signedInAccountsCookieName(), { path: '/' })
@@ -93,7 +93,7 @@ function writeOtherAccounts(reply: FastifyReply, others: ResolvedAccount[]): voi
   })
 }
 
-function setActiveAccount(reply: FastifyReply, account: ResolvedAccount): void {
+export function setActiveAccount(reply: FastifyReply, account: ResolvedAccount): void {
   const config = getConfig()
   reply.setCookie(config.SESSION_COOKIE_NAME, account.token, {
     httpOnly: true,
@@ -117,7 +117,7 @@ function serializeAccount(account: ResolvedAccount, active: boolean): SignedInAc
   }
 }
 
-async function deleteSessions(ids: string[]): Promise<void> {
+export async function deleteSessions(ids: string[]): Promise<void> {
   if (ids.length > 0) await db.delete(sessions).where(inArray(sessions.id, ids))
 }
 

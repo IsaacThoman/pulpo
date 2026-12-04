@@ -19,6 +19,7 @@ import { AppError } from './lib/errors.js'
 import { authenticateApplicationRequest, registerSearchAuthRoutes } from './auth/search-routes.js'
 import { registerAuthRoutes } from './auth/routes.js'
 import { registerAccountSwitchingRoutes, signedInAccountsCookieName } from './auth/accounts.js'
+import { registerBillingHandoffRoutes } from './auth/billing-handoff.js'
 import { registerCatalogRoutes } from './catalog/routes.js'
 import { registerChatRoutes } from './chats/routes.js'
 import { registerApiKeyRoutes } from './api-keys/routes.js'
@@ -200,6 +201,7 @@ export async function buildApp() {
   await registerAuthRoutes(app)
   registerSearchAuthRoutes(app)
   await registerAccountSwitchingRoutes(app)
+  registerBillingHandoffRoutes(app)
   await registerDeviceSessionRoutes(app)
   await registerAccountDeletionRoutes(app)
   await registerProfileRoutes(app)

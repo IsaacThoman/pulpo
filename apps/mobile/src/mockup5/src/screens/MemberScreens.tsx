@@ -5,6 +5,7 @@ import { UsageLimitsSettings } from '../../../features/usage-limits/UsageLimitsS
 import { FriendsSettingsEntry } from '../../../features/friends/FriendsSettingsEntry';
 import { AppStorePlans } from '../../../features/app-store/AppStorePlans';
 import { useAppStorePlans } from '../../../features/app-store/useAppStorePlans';
+import { USAGE_AND_BILLING, useCreditsAvailable, useUsageSettingsEntry } from '../../../features/credits/useCredits';
 import { MaterialToggleRow } from '../../../platform/MaterialUI';
 import { showActions } from '../../../platform/materialActions';
 import { useSubpageBack } from '../../../platform/useSubpageBack';
@@ -299,25 +300,26 @@ const settingsSections: { id: SettingsSection; title: string; detail: string; ic
   { id: 'data', title: 'Data Controls', detail: 'Storage and deletion', icon: 'externaldrive' },
   { id: 'trash', title: 'Trash', detail: 'Retention and deleted chats and files', icon: 'trash' },
 ];
-// Shown only on instances that bill usage. Percentages only: the app never shows balances or prices.
-const usageSection = { id: 'usage', title: 'Usage', detail: 'Plan and usage limits', icon: 'gauge.with.dots.needle.33percent' } as const;
+// Shown only on instances that bill usage. Where features/credits shows credits, it is Usage & Billing.
+const usageSection = { id: 'usage', icon: 'gauge.with.dots.needle.33percent' } as const;
 
 export function MemberSettingsScreen({ navigation }: NativeStackScreenProps<RootStackParamList, 'Settings'>) {
   const theme = useAppTheme(); const session = usePrototypeStore((state) => state.session); const instance = usePrototypeStore((state) => state.instance);
   const usageLimits = useSessionStore((state) => state.config?.capabilities.usageLimits ?? false);
+  const usageEntry = useUsageSettingsEntry();
   const open = (section: SettingsSection) => navigation.navigate('SettingsDetail', { section });
-  if (Platform.OS === 'ios') return <SwiftUIHost modifiers={[tint(theme.blue)]} style={styles.flex}><SwiftUIForm><SwiftUISection><SwiftUIButton modifiers={[buttonStyle('plain'), foregroundStyle('primary')]} onPress={() => navigation.navigate('Account')}><SwiftUIHStack spacing={12} modifiers={[contentShape(shapes.rectangle())]}><SwiftUIRNHostView matchContents><ProfileAvatar size={42} /></SwiftUIRNHostView><SwiftUIVStack alignment="leading" spacing={2}><SwiftUIText modifiers={[font({ textStyle: 'headline' })]}>{session.user?.name ?? 'Pulpo Member'}</SwiftUIText><SwiftUIText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle('secondary')]}>{session.user?.email ?? ''}</SwiftUIText></SwiftUIVStack><SwiftUISpacer /><SwiftUIImage systemName="chevron.right" size={11} color={theme.tertiary} /></SwiftUIHStack></SwiftUIButton></SwiftUISection>{usageLimits ? <SwiftUISection title="Plan"><NativeSettingsLink icon={usageSection.icon} title={usageSection.title} detail={usageSection.detail} onPress={() => open(usageSection.id)} /></SwiftUISection> : null}<FriendsSettingsEntry onPress={() => navigation.navigate('Friends')} /><SwiftUISection title="Preferences">{settingsSections.slice(0, 4).map((section) => <NativeSettingsLink key={section.id} icon={section.icon} title={section.title} detail={section.detail} onPress={() => open(section.id)} />)}</SwiftUISection><SwiftUISection title="Data and support">{settingsSections.slice(4).map((section) => <NativeSettingsLink key={section.id} icon={section.icon} title={section.title} detail={section.detail} onPress={() => open(section.id)} />)}</SwiftUISection></SwiftUIForm></SwiftUIHost>;
+  if (Platform.OS === 'ios') return <SwiftUIHost modifiers={[tint(theme.blue)]} style={styles.flex}><SwiftUIForm><SwiftUISection><SwiftUIButton modifiers={[buttonStyle('plain'), foregroundStyle('primary')]} onPress={() => navigation.navigate('Account')}><SwiftUIHStack spacing={12} modifiers={[contentShape(shapes.rectangle())]}><SwiftUIRNHostView matchContents><ProfileAvatar size={42} /></SwiftUIRNHostView><SwiftUIVStack alignment="leading" spacing={2}><SwiftUIText modifiers={[font({ textStyle: 'headline' })]}>{session.user?.name ?? 'Pulpo Member'}</SwiftUIText><SwiftUIText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle('secondary')]}>{session.user?.email ?? ''}</SwiftUIText></SwiftUIVStack><SwiftUISpacer /><SwiftUIImage systemName="chevron.right" size={11} color={theme.tertiary} /></SwiftUIHStack></SwiftUIButton></SwiftUISection>{usageLimits ? <SwiftUISection title="Plan"><NativeSettingsLink icon={usageSection.icon} title={usageEntry.title} detail={usageEntry.detail} value={usageEntry.value} onPress={() => open(usageSection.id)} /></SwiftUISection> : null}<FriendsSettingsEntry onPress={() => navigation.navigate('Friends')} /><SwiftUISection title="Preferences">{settingsSections.slice(0, 4).map((section) => <NativeSettingsLink key={section.id} icon={section.icon} title={section.title} detail={section.detail} onPress={() => open(section.id)} />)}</SwiftUISection><SwiftUISection title="Data and support">{settingsSections.slice(4).map((section) => <NativeSettingsLink key={section.id} icon={section.icon} title={section.title} detail={section.detail} onPress={() => open(section.id)} />)}</SwiftUISection></SwiftUIForm></SwiftUIHost>;
   return <Screen><PageHeader title="Settings" subtitle={new URL(instance.url).hostname} onBack={() => navigation.goBack()} />
     <Pressable accessibilityRole="button" accessibilityLabel="Account" onPress={() => navigation.navigate('Account')}><Card style={styles.profileCard}><ProfileAvatar size={48} /><View style={styles.flex}><Text style={[styles.profileName, { color: theme.text }]}>{session.user?.name ?? 'Pulpo Member'}</Text><Text style={[styles.profileEmail, { color: theme.secondary }]}>{session.user?.email}</Text></View></Card></Pressable>
-    {usageLimits ? <><SectionTitle>Plan</SectionTitle><Card><ListRow icon={usageSection.icon} title={usageSection.title} detail={usageSection.detail} last onPress={() => open(usageSection.id)} /></Card></> : null}
+    {usageLimits ? <><SectionTitle>Plan</SectionTitle><Card><ListRow icon={usageSection.icon} title={usageEntry.title} detail={usageEntry.detail} value={usageEntry.value} last onPress={() => open(usageSection.id)} /></Card></> : null}
     <FriendsSettingsEntry onPress={() => navigation.navigate('Friends')} />
     <SectionTitle>Preferences</SectionTitle><Card>{settingsSections.slice(0, 4).map((section, index, list) => <ListRow key={section.id} icon={section.icon} title={section.title} detail={section.detail} last={index === list.length - 1} onPress={() => open(section.id)} />)}</Card>
     <SectionTitle>Data and support</SectionTitle><Card>{settingsSections.slice(4).map((section, index, list) => <ListRow key={section.id} icon={section.icon} title={section.title} detail={section.detail} last={index === list.length - 1} onPress={() => open(section.id)} />)}</Card>
   </Screen>;
 }
 
-function NativeSettingsLink({ icon, title, detail, onPress }: { icon: string; title: string; detail: string; onPress: () => void }) {
-  return <SwiftUIButton modifiers={[buttonStyle('plain'), foregroundStyle('primary')]} onPress={onPress}><SwiftUIHStack spacing={12} modifiers={[contentShape(shapes.rectangle())]}><SwiftUIImage systemName={icon as never} size={17} modifiers={[frame({ width: 22, height: 22 })]} /><SwiftUIVStack alignment="leading" spacing={2}><SwiftUIText modifiers={[font({ textStyle: 'subheadline', weight: 'medium' }), lineLimit(2)]}>{title}</SwiftUIText><SwiftUIText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle('secondary'), lineLimit(3)]}>{detail}</SwiftUIText></SwiftUIVStack><SwiftUISpacer /><SwiftUIImage systemName="chevron.right" size={11} /></SwiftUIHStack></SwiftUIButton>;
+function NativeSettingsLink({ icon, title, detail, value, onPress }: { icon: string; title: string; detail: string; value?: string; onPress: () => void }) {
+  return <SwiftUIButton modifiers={[buttonStyle('plain'), foregroundStyle('primary')]} onPress={onPress}><SwiftUIHStack spacing={12} modifiers={[contentShape(shapes.rectangle())]}><SwiftUIImage systemName={icon as never} size={17} modifiers={[frame({ width: 22, height: 22 })]} /><SwiftUIVStack alignment="leading" spacing={2}><SwiftUIText modifiers={[font({ textStyle: 'subheadline', weight: 'medium' }), lineLimit(2)]}>{title}</SwiftUIText><SwiftUIText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle('secondary'), lineLimit(3)]}>{detail}</SwiftUIText></SwiftUIVStack><SwiftUISpacer />{value ? <SwiftUIText modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle('secondary'), lineLimit(1)]}>{value}</SwiftUIText> : null}<SwiftUIImage systemName="chevron.right" size={11} /></SwiftUIHStack></SwiftUIButton>;
 }
 
 const settingTitles: Record<SettingsSection, string> = { general: 'General', interface: 'Interface', personalization: 'Personalization', data: 'Data Controls', trash: 'Trash', usage: 'Usage' };
@@ -350,9 +352,11 @@ export function SettingsDetailScreen({ navigation, route }: NativeStackScreenPro
     : storage.isError || !userId
       ? 'Unavailable'
       : 'Loading…';
+  const credits = useCreditsAvailable();
+  const title = section === 'usage' && credits ? USAGE_AND_BILLING : settingTitles[section];
   useLayoutEffect(() => {
-    if (Platform.OS === 'ios') navigation.setOptions({ title: settingTitles[section] });
-  }, [navigation, section]);
+    if (Platform.OS === 'ios') navigation.setOptions({ title });
+  }, [navigation, title]);
   const appStorePlans = useAppStorePlans(section === 'usage');
   if (appStorePlans) return <AppStorePlans {...appStorePlans} />;
   if (Platform.OS === 'ios') return <SwiftUIHost key={section === 'data' ? storageLabel : section} modifiers={[tint(theme.blue)]} style={styles.flex}><SwiftUIForm modifiers={[scrollDismissesKeyboard('immediately')]}>
@@ -405,7 +409,7 @@ export function SettingsDetailScreen({ navigation, route }: NativeStackScreenPro
       <SwiftUISection><NativeSettingsLink icon="trash" title="Open Trash" detail="Restore or delete trashed chats and files" onPress={openTrash} /></SwiftUISection>
     </>}
   </SwiftUIForm></SwiftUIHost>;
-  return <Screen><PageHeader title={settingTitles[section]} onBack={() => navigation.goBack()} />
+  return <Screen><PageHeader title={title} onBack={() => navigation.goBack()} />
     {section === 'general' && <><SectionTitle>Appearance</SectionTitle><Card><View style={{ padding: 16 }}><Segmented label="Appearance" options={[{ value: 'system', label: 'System' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }] as const} value={preferences.theme} onChange={(value) => setPreference('theme', value)} /></View></Card></>}
     {section === 'interface' && <><SectionTitle>Chat history</SectionTitle><Card><ListRow icon="arrow.up.arrow.down" iconColor={theme.blue} title="Chat order" detail={chatOrderDetail} value={preferences.chatSortMode === 'recent' ? 'Recent' : 'Default'} last onPress={() => showActions('Chat order', chatOrderOptions.map((option) => ({ label: option.label, selected: preferences.chatSortMode === option.value, onPress: () => setPreference('chatSortMode', option.value) })))} /></Card><SectionTitle>Conversation</SectionTitle><Card><Toggle title="Show prompt suggestions" detail="Show suggested prompts in new chats." value={preferences.showPromptSuggestions} onChange={(value) => setPreference('showPromptSuggestions', value)} /><Toggle title="Show model warnings" detail="Show notes from your administrator about the selected model." value={preferences.showModelWarnings} onChange={(value) => setPreference('showModelWarnings', value)} /><Toggle title="Show reasoning" detail="Show expandable work details." value={preferences.showReasoning} onChange={(value) => setPreference('showReasoning', value)} /><Toggle title="Show response costs" detail={RESPONSE_COST_DETAIL} value={preferences.showResponseCost} onChange={(value) => setPreference('showResponseCost', value)} /><Toggle title="Haptics" detail="Feedback for sends, menus, and completion." value={preferences.haptics} onChange={(value) => setPreference('haptics', value)} last /></Card><SectionTitle>Offline storage</SectionTitle><Card><ListRow title="Chats kept on device" detail="Recent chats remain instantly available." value={`${preferences.localChatLimit}`} /><ListRow title="Attachment cache" detail="Maximum local file data." value={`${preferences.attachmentCacheMb} MB`} last /></Card></>}
     {section === 'personalization' && <><CustomInstructionsSettings /><SpeechSettings /><AgentFilesSettings /><ImageGenerationSettings /></>}

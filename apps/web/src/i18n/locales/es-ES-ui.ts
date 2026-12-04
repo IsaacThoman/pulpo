@@ -1165,6 +1165,8 @@ const esUi: Record<string, string> = {
   "Live leases, owners, queue state, and forced cleanup deadlines.": "Asignaciones activas, propietarios, estado de la cola y plazos de limpieza forzada.",
   "Loading active participants…": "Cargando participantes activos...",
   "Loading billing…": "Cargando facturación...",
+  "Opening billing…": "Abriendo facturación…",
+  "Return to Pulpo": "Volver a Pulpo",
   "Loading codes…": "Cargando códigos...",
   "Loading friends…": "Cargando amigos...",
   "Loading MEMORY.md…": "Cargando MEMORY.md…",
