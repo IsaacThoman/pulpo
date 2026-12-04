@@ -65,11 +65,17 @@
     "vitepress": "1.6.4"
   },
   "overrides": {
+    "@electron/rebuild": {
+      "node-gyp": "https://codeload.github.com/nodejs/node-gyp/tar.gz/2fa51a3c4de3353195ff9f3bf37965365314110b"
+    },
     "@expo/cli": {
       "zod": "^4.6.7"
     },
     "braces": "$braces",
     "decode-uri-component": "$decode-uri-component",
+    "engine.io-client": {
+      "ws": "^8.23.0"
+    },
     "expo-modules-core": "57.0.9",
     "image-size": "$image-size",
     "linkify-it": "6.1.0",
