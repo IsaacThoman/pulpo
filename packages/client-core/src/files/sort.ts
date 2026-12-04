@@ -34,11 +34,19 @@ export function fileKindKey(node: Pick<FileNode, 'kind' | 'name'>): string {
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 
+export interface FileSortOptions<T> {
+  /** The date "modified" sorts by (the trash sorts by when items were trashed). */
+  dateOf?: (node: T) => string
+  /** Off in the trash, where an item keeps its pin but is not listed as pinned. */
+  pinnedFirst?: boolean
+}
+
 /**
- * Folders always come first, as in desktop file managers; ties fall back to the name. `dateOf` is
- * the date "modified" sorts by (the trash sorts by when items were trashed).
+ * Pinned items come first, whichever way the list is sorted. Within them, and within the rest,
+ * folders come first, as in desktop file managers; ties fall back to the name.
  */
-export function sortFileNodes<T extends FileNode>(nodes: readonly T[], sort: FileSort, dateOf: (node: T) => string = (node) => node.updatedAt): T[] {
+export function sortFileNodes<T extends FileNode>(nodes: readonly T[], sort: FileSort, options: FileSortOptions<T> = {}): T[] {
+  const { dateOf = (node: T) => node.updatedAt, pinnedFirst = true } = options
   const direction = sort.direction === 'asc' ? 1 : -1
   const compare = (left: T, right: T): number => {
     switch (sort.key) {
@@ -49,6 +57,8 @@ export function sortFileNodes<T extends FileNode>(nodes: readonly T[], sort: Fil
     }
   }
   return [...nodes].sort((left, right) => {
+    const pinned = pinnedFirst ? Number(Boolean(right.pinned)) - Number(Boolean(left.pinned)) : 0
+    if (pinned) return pinned
     const folders = Number(right.kind === 'folder') - Number(left.kind === 'folder')
     if (folders) return folders
     return (compare(left, right) || collator.compare(left.name, right.name)) * direction

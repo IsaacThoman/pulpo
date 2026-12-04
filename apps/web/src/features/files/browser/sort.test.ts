@@ -28,6 +28,20 @@ describe('file sorting', () => {
     expect(sortFileNodes(nodes, { key: 'kind', direction: 'asc' }).slice(2).map((item) => item.name)).toEqual(['notes', 'file 9.txt', 'file 10.txt'])
   })
 
+  it('keeps pinned items above everything else, in both directions', () => {
+    const listed = [...nodes, { ...node('zz pinned.md', 'blob'), pinned: true }, { ...node('Pinned folder', 'folder'), pinned: true }]
+    expect(sortFileNodes(listed, { key: 'name', direction: 'asc' }).map((item) => item.name))
+      .toEqual(['Pinned folder', 'zz pinned.md', 'alpha', 'Zeta', 'file 9.txt', 'file 10.txt', 'notes'])
+    expect(sortFileNodes(listed, { key: 'name', direction: 'desc' }).map((item) => item.name))
+      .toEqual(['Pinned folder', 'zz pinned.md', 'Zeta', 'alpha', 'notes', 'file 10.txt', 'file 9.txt'])
+  })
+
+  it('can leave pinned items in place, as the trash does', () => {
+    const listed = [node('b.txt', 'blob'), { ...node('c.txt', 'blob'), pinned: true }, node('a.txt', 'blob')]
+    expect(sortFileNodes(listed, { key: 'name', direction: 'asc' }, { pinnedFirst: false }).map((item) => item.name))
+      .toEqual(['a.txt', 'b.txt', 'c.txt'])
+  })
+
   it('flips the active column and starts dates and sizes newest/largest first', () => {
     expect(toggleFileSort({ key: 'name', direction: 'asc' }, 'name')).toEqual({ key: 'name', direction: 'desc' })
     expect(toggleFileSort({ key: 'name', direction: 'asc' }, 'size')).toEqual({ key: 'size', direction: 'desc' })

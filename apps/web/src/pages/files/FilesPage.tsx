@@ -259,7 +259,7 @@ function FilesBrowser({ folderId, layout }: { folderId: string | null; layout: F
   const trashName = ui("Trash")
   const trashColor = useSettings((state) => state.trashColor)
   const nodes = useMemo(() => {
-    if (inTrash) return sortFileNodes((listing.data?.children ?? []) as TrashItem[], sort, (node) => node.trashedAt)
+    if (inTrash) return sortFileNodes((listing.data?.children ?? []) as TrashItem[], sort, { dateOf: (node) => node.trashedAt, pinnedFirst: false })
     // The trash sits at the top of My files with the other built-in folders.
     const children = folderId === null && listing.data ? [...listing.data.children, trashFolderNode(trashName, trashColor)] : listing.data?.children ?? []
     return sortFileNodes(children, sort)

@@ -145,7 +145,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
   const items = useMemo(() => {
     const query = search.trim().toLocaleLowerCase()
     const visible = query ? children.filter((node) => node.name.toLocaleLowerCase().includes(query)) : children
-    return inTrash ? sortFileNodes(visible as TrashItem[], sort, (node) => node.trashedAt) : sortFileNodes(visible, sort)
+    return inTrash ? sortFileNodes(visible as TrashItem[], sort, { dateOf: (node) => node.trashedAt, pinnedFirst: false }) : sortFileNodes(visible, sort)
   }, [children, inTrash, search, sort])
   // Uploads into this folder that the listing does not show yet (or that failed).
   const localUploads = useMemo(() => inTrash ? [] : uploads.filter((upload) => (
