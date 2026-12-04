@@ -1134,7 +1134,7 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=tides')
     render(<App callback={null} />)
     await screen.findByRole('link', { name: 'Result 1.0' })
-    const loadMore = screen.getByRole<HTMLButtonElement>('button', { name: 'Load more' })
+    const loadMore = await screen.findByRole<HTMLButtonElement>('button', { name: 'Load more' })
     loadMore.focus()
     fireEvent.click(loadMore)
     // The busy button stays focusable so keyboard focus isn't dropped while the batch loads.
@@ -1151,6 +1151,31 @@ describe('Pulpo Search', () => {
     expect(window.location.search).not.toContain('page=')
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
     expect(screen.getByText('No more results.')).toBeDefined()
+    expect(search).toHaveBeenCalledTimes(2)
+  })
+
+  it('waits to show Load more until bootstrap and account preferences are ready for a cold query', async () => {
+    const pagedConfig = {
+      ...config, providers: config.providers.map(provider => ({ ...provider, maxPage: provider.id === 'kagi' ? 10 : 1 })),
+    }
+    let resolveBootstrap!: (value: Awaited<ReturnType<typeof api.bootstrap>>) => void
+    bootstrap.mockReturnValue(new Promise(resolve => { resolveBootstrap = resolve }))
+    search.mockImplementation(async ({ page }) => ({
+      provider: 'kagi', hasMore: !page,
+      results: [{ url: `https://example.com/page-${page ?? 1}`, title: `Result ${page ?? 1}`, snippet: '' }],
+    }))
+    window.history.replaceState(null, '', '/search?q=tides')
+    render(<App callback={null} />)
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+
+    resolveBootstrap({
+      user, config: pagedConfig, preferences: null, appearance: { theme: 'system', colorTheme: 'pulpo' },
+    })
+    const loadMore = await screen.findByRole<HTMLButtonElement>('button', { name: 'Load more' })
+    fireEvent.click(loadMore)
+    expect(loadMore.textContent).toBe('Loading…')
+    await screen.findByRole('link', { name: 'Result 2' })
     expect(search).toHaveBeenCalledTimes(2)
   })
 
@@ -1176,7 +1201,7 @@ describe('Pulpo Search', () => {
     await screen.findByRole('link', { name: 'Shared result' })
     expect(document.querySelector('.result-stats')?.textContent).toMatch(/^1 result from Firecrawl in \d+\.\d\d seconds$/)
     expect(screen.queryByText(/continues these results/)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Load more from Kagi' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more from Kagi' }))
     await screen.findByRole('link', { name: 'Kagi three' })
     expect(search).toHaveBeenLastCalledWith(expect.not.objectContaining({ page: expect.anything() }), expect.any(AbortSignal))
     expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ providers: ['kagi'] }), expect.any(AbortSignal))
@@ -1204,7 +1229,7 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=tides')
     render(<App callback={null} />)
     await screen.findByRole('link', { name: 'First page' })
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     await screen.findByText('Those results were already shown.')
     expect(search).toHaveBeenCalledTimes(2)
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
@@ -1233,7 +1258,7 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=tides')
     const first = render(<App callback={null} />)
     await screen.findByRole('link', { name: 'Result 1.0' })
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     await screen.findByRole('link', { name: 'Result 2.2' })
     Object.defineProperty(window, 'scrollY', { configurable: true, value: 640 })
     window.dispatchEvent(new Event('pagehide'))
@@ -1307,7 +1332,7 @@ describe('Pulpo Search', () => {
 
   it('searches as usual when this tab cannot save results', async () => {
     const navigation = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'back_forward' } as PerformanceNavigationTiming])
-    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+    const setItem = vi.spyOn(Object.getPrototypeOf(window.sessionStorage), 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
     window.history.replaceState(null, '', '/search?q=tides')
     const first = render(<App callback={null} />)
     await screen.findByRole('link', { name: 'tides field guide' })
@@ -1330,7 +1355,7 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=tides')
     render(<App callback={null} />)
     await screen.findByRole('link', { name: 'tides 1.0' })
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     await screen.findByRole('link', { name: 'tides 2.0' })
     fireEvent.click(screen.getByRole('link', { name: 'Pulpo Search home' }))
     submit('tides')
@@ -1389,7 +1414,7 @@ describe('Pulpo Search', () => {
     await screen.findByRole('button', { name: 'Preview image: Repeated' })
     fireEvent.click(screen.getByText('Refine images'))
     fireEvent.change(screen.getByLabelText('Size'), { target: { value: 'large' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     await screen.findByRole('button', { name: 'Preview image: New large image' })
     expect(screen.getAllByRole('button', { name: 'Preview image: Repeated' })).toHaveLength(1)
     expect(screen.queryByRole('button', { name: 'Preview image: New small image' })).toBeNull()
@@ -1413,7 +1438,7 @@ describe('Pulpo Search', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     expect(screen.getByRole('button', { name: 'Preview image: Photo 1.25' })).toBeDefined()
     expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expandedImages: true }), expect.any(AbortSignal))
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     await screen.findByRole('button', { name: 'Preview image: Photo 2.0' })
     expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ expandedImages: true, page: 2, providers: ['kagi'] }), expect.any(AbortSignal))
     expect(screen.getByRole('button', { name: 'Preview image: Photo 2.25' })).toBeDefined()
