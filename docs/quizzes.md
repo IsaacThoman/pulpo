@@ -2,7 +2,9 @@
 
 Ask Pulpo to quiz you, or for practice questions or flashcards, and the reply can
 include an interactive quiz. It works in every chat, with or without agent tools, on
-web, desktop, and mobile.
+web, desktop, and mobile. You can turn **Interactive quizzes** off in **Settings → Agent**
+(or under **Personalization → Agent** on mobile) to stop Pulpo from instructing models to
+generate interactive quizzes; existing quizzes and `.quiz` files still open normally.
 
 ## Taking a quiz
 

@@ -33,6 +33,7 @@ import { createWorkspaceTools } from './tools.js'
 import { createAppTools, toolShowsImage } from './app-tools.js'
 import { publishAdminUsage } from '../admin/usage-events.js'
 import { buildAgentSystemPrompt, buildAgentUserPrompt, buildToolsDisabledSystemPrompt, cloudAgentPrompt, computerAgentPrompt, withoutAgentTools } from './policy.js'
+import { quizzesEnabled } from '../responses/quiz-instructions.js'
 import { runPostResponseTasks, type PostResponseTaskResult } from '../responses/post-tasks.js'
 import { calculateCostMicros, workspaceBillableMinutes, workspaceHoldMicros, workspaceUsageMicros } from '../accounting/pricing.js'
 import { truncateUtf8 } from './output.js'
@@ -200,6 +201,7 @@ async function runAgentGeneration(record: {
   const webToolsSettings = parseWebToolsSettings(webToolsRow?.value)
   const preferenceValues = (preferencesRow?.values ?? {}) as Record<string, unknown>
   const costLimitMicros = agentCostLimitMicros(preferenceValues)
+  const quizzes = quizzesEnabled(preferenceValues)
   const customInstructions = composeCustomInstructions(
     parsePersonalizationSettings(personalizationRow?.value),
     preferenceValues,
@@ -244,7 +246,7 @@ async function runAgentGeneration(record: {
   const { memoryContext, recallContext, recallItem } = memory
   let toolsDisabled = record.response.agentCapacityAction === 'continue_without_agent'
   const toolsDisabledSystemPrompt = () => withGenerationTimeContext(
-    [buildToolsDisabledSystemPrompt(record.model.systemPrompt, customInstructions, memoryContext), recallContext, answerInstructions].filter(Boolean).join('\n\n'),
+    [buildToolsDisabledSystemPrompt(record.model.systemPrompt, customInstructions, memoryContext, { quizzes }), recallContext, answerInstructions].filter(Boolean).join('\n\n'),
     record.response, Date.now(),
   )
   const baseAgentSystemPrompt = buildAgentSystemPrompt(
@@ -252,7 +254,7 @@ async function runAgentGeneration(record: {
     record.model.agentInstructions,
     customInstructions,
     memoryContext,
-    computerFullAccess ? computerAgentPrompt(computerDescription) : cloudAgentPrompt({ screen: workspaceDesktop }),
+    computerFullAccess ? computerAgentPrompt(computerDescription, { quizzes }) : cloudAgentPrompt({ screen: workspaceDesktop, quizzes }),
   )
   const computerFolderContext = computerFolderMode && computerSelection?.folder
     ? describeComputerFolder({ folder: computerSelection.folder, mode: computerFolderMode })

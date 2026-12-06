@@ -546,10 +546,12 @@ describe('shared contracts', () => {
     expect(document.account).toMatchObject({
       theme: 'system', trashRetention: '30d', automaticChatExpiration: '24h', newChatAutoExpire: false,
       nickname: '', animationSpeed: 1, showPromptSuggestions: true, showResponseCost: false, favoriteModelIds: null, agentModes: {},
-      agentCostLimitEnabled: true, agentCostLimitMicros: 1_000_000,
+      agentCostLimitEnabled: true, agentCostLimitMicros: 1_000_000, quizzesEnabled: true,
       instructionPresetSelections: {},
       sidebarPins: { searchChats: true, files: true, usage: false, billing: false, friends: false, apiKeys: false },
     })
+    expect(managementAccountSettingsSchema.parse({ username: 'pulpo_user', quizzesEnabled: false }).quizzesEnabled).toBe(false)
+    expect(managementAccountSettingsSchema.safeParse({ username: 'pulpo_user', quizzesEnabled: 'no' }).success).toBe(false)
     expect(managementAccountSettingsSchema.parse({ username: 'pulpo_user', newChatAutoExpire: false }).newChatAutoExpire).toBe(false)
     expect(managementAccountSettingsSchema.parse({ username: 'pulpo_user', showPromptSuggestions: false }).showPromptSuggestions).toBe(false)
     expect(managementAccountSettingsSchema.safeParse({ username: 'pulpo_user', showPromptSuggestions: 'false' }).success).toBe(false)

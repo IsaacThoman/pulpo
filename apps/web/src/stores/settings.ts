@@ -56,6 +56,8 @@ export interface SettingsState {
   agentFilesAskBeforeBrowsing: boolean
   /** What the agent may change in Files in new chats. */
   agentFileChangeMode: FileAccessMode
+  /** Include instructions for interactive quizzes and flashcards in model prompts. */
+  quizzesEnabled: boolean
   chatWidth: 'full' | 'narrow'
   animationSpeed: number
   customInstructions: string
@@ -106,6 +108,7 @@ export const DEFAULT_SETTINGS = {
   agentCostLimitMicros: DEFAULT_AGENT_COST_LIMIT_MICROS,
   agentFilesAskBeforeBrowsing: true,
   agentFileChangeMode: 'suggest' as FileAccessMode,
+  quizzesEnabled: true,
   chatWidth: 'narrow' as const,
   animationSpeed: DEFAULT_ANIMATION_SPEED,
   customInstructions: '',
@@ -164,6 +167,7 @@ export const useSettings = create<SettingsState>()(
           trashColor: trashColorSchema.catch(DEFAULT_TRASH_COLOR).parse(saved.trashColor),
           colorTheme: normalizeColorThemeId(saved.colorTheme),
           customThemes: normalizeCustomThemes(saved.customThemes),
+          quizzesEnabled: saved.quizzesEnabled !== false,
         }
       },
     }
