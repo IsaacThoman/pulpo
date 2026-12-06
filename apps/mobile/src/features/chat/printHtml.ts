@@ -75,8 +75,11 @@ const renderer: RendererObject = {
 const markdownParser = new Marked({ gfm: true, breaks: false, async: false })
 markdownParser.use({ extensions: [blockMath, inlineMath], renderer })
 
+/** Page margin in points (1in), wide enough that printers' unprintable edges never clip text. */
+export const PRINT_MARGIN_PT = 72
+
 const PRINT_STYLES = `
-@page { margin: 18mm 16mm; }
+@page { margin: ${PRINT_MARGIN_PT}pt; }
 :root { color-scheme: light; }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
