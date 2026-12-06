@@ -13,6 +13,12 @@ const mocks = vi.hoisted(() => ({
   api: { appStoreAccountToken: vi.fn(), syncAppStoreTransaction: vi.fn() },
   insets: { top: 0, bottom: 0, left: 0, right: 0 },
   scrollContent: [] as unknown[],
+  credits: vi.fn(() => false),
+  creditSummary: vi.fn(() => ({ data: undefined as { availableBalanceMicros: number; onHold: boolean } | undefined })),
+  promo: vi.fn(() => ({ data: undefined as { available: boolean } | null | undefined })),
+  refreshCredits: vi.fn(),
+  refreshControl: null as null | { onRefresh: () => void },
+  creditsCardProps: [] as unknown[],
 }))
 vi.mock('react-native', () => {
   type Props = { children?: ReactNode; onPress?: () => void; disabled?: boolean; accessibilityLabel?: string }
@@ -24,8 +30,10 @@ vi.mock('react-native', () => {
     Platform: { OS: 'ios' },
     StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
     ActivityIndicator: () => createElement('progress'),
-    ScrollView: ({ children, contentContainerStyle }: Props & { contentContainerStyle?: unknown }) => {
+    RefreshControl: (props: { onRefresh: () => void }) => props,
+    ScrollView: ({ children, contentContainerStyle, refreshControl }: Props & { contentContainerStyle?: unknown; refreshControl?: { props: { onRefresh: () => void } } }) => {
       mocks.scrollContent.push(contentContainerStyle)
+      mocks.refreshControl = refreshControl?.props ?? null
       return createElement('div', null, children)
     },
     View: element('div'),
@@ -41,6 +49,19 @@ vi.mock('../usage-limits/UsageLimitsSettings', () => ({
   UsageLimitCard: ({ row }: { row: { label: string } }) => createElement('div', null, row.label),
 }))
 vi.mock('../../api/client', () => ({ mobileApi: mocks.api, ApiError: class extends Error {} }))
+vi.mock('../credits/useCredits', () => ({
+  useCreditsAvailable: mocks.credits,
+  useCreditSummary: mocks.creditSummary,
+  useSignupPromoOffer: mocks.promo,
+  useRefreshCredits: () => mocks.refreshCredits,
+}))
+vi.mock('../credits/CreditsSettings', () => ({
+  CreditsCard: (props: unknown) => {
+    mocks.creditsCardProps.push(props)
+    return createElement('div', null, 'Credits card')
+  },
+  PaymentHistoryCard: () => createElement('div', null, 'Payment history card'),
+}))
 import { AppStorePlans } from './AppStorePlans'
 
 const offer = { eight: 'pulpoEight', fat: 'pulpoFat' }
@@ -73,6 +94,11 @@ afterEach(() => {
   vi.resetAllMocks()
   mocks.insets = { top: 0, bottom: 0, left: 0, right: 0 }
   mocks.scrollContent = []
+  mocks.creditsCardProps = []
+  mocks.refreshControl = null
+  mocks.credits.mockReturnValue(false)
+  mocks.creditSummary.mockReturnValue({ data: undefined })
+  mocks.promo.mockReturnValue({ data: undefined })
 })
 
 describe('App Store plan cards', () => {
@@ -150,6 +176,67 @@ describe('App Store plan cards', () => {
     mount()
     fireEvent.click(await screen.findByText('Try Again'))
     expect(await screen.findByText('Choose Eight')).toBeTruthy()
+  })
+
+  it('puts credits above the plans on the US storefront when there is a balance, a hold, or free credits', async () => {
+    mocks.credits.mockReturnValue(true)
+    for (const [summary, promo] of [
+      [{ availableBalanceMicros: 1, onHold: false }, null],
+      [{ availableBalanceMicros: 0, onHold: true }, null],
+      [undefined, { available: true }],
+    ] as const) {
+      mocks.creditSummary.mockReturnValue({ data: summary })
+      mocks.promo.mockReturnValue({ data: promo })
+      mount()
+      await screen.findByText('Choose Eight')
+      const text = document.body.textContent ?? ''
+      expect(text.indexOf('Credits card')).toBeLessThan(text.indexOf('Plans'))
+      expect(text.indexOf('Plans')).toBeLessThan(text.indexOf('Choose Eight'))
+      expect(text.indexOf('Restore Purchases')).toBeLessThan(text.indexOf('Payment history card'))
+      expect(text.match(/Credits card/g)).toHaveLength(1)
+      cleanup()
+    }
+  })
+
+  it('puts credits after the plans, before payment history, with nothing to spend or claim, and while loading', async () => {
+    mocks.credits.mockReturnValue(true)
+    for (const summary of [{ availableBalanceMicros: 0, onHold: false }, undefined]) {
+      mocks.creditSummary.mockReturnValue({ data: summary })
+      mocks.promo.mockReturnValue({ data: { available: false } })
+      mount()
+      await screen.findByText('Choose Eight')
+      const text = document.body.textContent ?? ''
+      expect(text.indexOf('Plans')).toBeLessThan(text.indexOf('Choose Eight'))
+      expect(text.indexOf('Restore Purchases')).toBeLessThan(text.indexOf('Credits card'))
+      expect(text.indexOf('Credits card')).toBeLessThan(text.indexOf('Payment history card'))
+      cleanup()
+    }
+  })
+
+  it('frames credits by whether the account subscribes', async () => {
+    mocks.credits.mockReturnValue(true)
+    mount()
+    await screen.findByText('Choose Eight')
+    expect(mocks.creditsCardProps.at(-1)).toMatchObject({ subscribed: false })
+    cleanup()
+    mount(fatSubscriber)
+    await screen.findByText('Current plan')
+    expect(mocks.creditsCardProps.at(-1)).toMatchObject({ subscribed: true })
+  })
+
+  it('refreshes the plan, and credits where shown, when pulled', async () => {
+    mount()
+    await screen.findByText('Choose Eight')
+    mocks.refreshControl!.onRefresh()
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+    expect(mocks.refreshCredits).not.toHaveBeenCalled()
+    cleanup()
+    mocks.credits.mockReturnValue(true)
+    mount()
+    await screen.findByText('Choose Eight')
+    mocks.refreshControl!.onRefresh()
+    await waitFor(() => expect(mocks.refreshCredits).toHaveBeenCalledTimes(1))
+    expect(onChanged).toHaveBeenCalledTimes(2)
   })
 
   it('keeps the plans clear of a side safe area, like iPhone Duo’s vertical bar', async () => {

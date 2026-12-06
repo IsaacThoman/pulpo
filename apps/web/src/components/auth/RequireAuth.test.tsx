@@ -37,6 +37,15 @@ function OpenedChat() {
   return <p>{useLocation().pathname}</p>
 }
 
+function OpenedPage() {
+  const location = useLocation()
+  return <p>{`${location.pathname}${location.search}`}</p>
+}
+
+function LoginState() {
+  return <p>{JSON.stringify(useLocation().state)}</p>
+}
+
 function renderAt(path: string, login: ReactNode = <p>login page</p>) {
   return render(
     <MemoryRouter initialEntries={[path]}>
@@ -45,6 +54,7 @@ function renderAt(path: string, login: ReactNode = <p>login page</p>) {
         <Route element={<RequireAuth />}>
           <Route index element={<p>chat page</p>} />
           <Route path="c/:chatId" element={<OpenedChat />} />
+          <Route path="billing" element={<OpenedPage />} />
         </Route>
       </Routes>
     </MemoryRouter>,
@@ -82,6 +92,27 @@ describe('RequireAuth', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
 
     expect(await screen.findByText(chatPath)).toBeTruthy()
+  })
+
+  it('keeps the Billing query in the login return state', () => {
+    renderAt('/billing?topup=1&from=ios', <LoginState />)
+    const state = JSON.parse(screen.getByText(/billing/).textContent!) as unknown
+    expect(state).toEqual({ from: '/billing?topup=1&from=ios' })
+    expect(authReturnLoginState(state)).toEqual({ from: '/billing?topup=1&from=ios' })
+  })
+
+  it('returns to Billing with its top-up query after signing in', async () => {
+    authState.login.mockImplementationOnce(async () => {
+      authState.user = { id: 'owner', role: 'user' }
+      return { ok: true }
+    })
+    renderAt('/billing?topup=1', <LoginPage />)
+
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'owner@example.test' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(await screen.findByText('/billing?topup=1')).toBeTruthy()
   })
 
   it.each([`//example.test${chatPath}`, `https://example.test${chatPath}`, `${chatPath}/other`, `${chatPath}?next=/`, '/c/invalid'])('rejects invalid chat login return %s', (from) => {

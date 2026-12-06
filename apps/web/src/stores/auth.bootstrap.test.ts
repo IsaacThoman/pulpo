@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from 'vitest'
 
-vi.mock('@/lib/local-first/database', () => ({ clearLocalUserData: vi.fn() }))
+const removeClient = vi.hoisted(() => vi.fn(async () => undefined))
+vi.mock('@/lib/local-first/database', () => ({ clearLocalUserData: vi.fn(), indexedDbPersister: { removeClient } }))
 vi.mock('@/lib/local-first/composer-sync', () => ({ clearWebComposerSync: vi.fn() }))
 vi.mock('@/lib/local-first/composer-drafts', () => ({ clearRuntimeComposerDrafts: vi.fn() }))
 vi.mock('./chat', () => ({ useChat: { setState: vi.fn() } }))
@@ -19,6 +20,7 @@ const user = { id: 'audit-user', name: 'Audit', username: 'audit', email: 'audit
 
 beforeEach(() => {
   requests = []
+  removeClient.mockClear()
   localStorage.clear()
   useAuth.setState({ user: null, checkingSession: true, setupRequired: null })
   vi.stubGlobal('fetch', vi.fn((input: string) => new Promise<Response>((resolve, reject) => {
@@ -149,4 +151,53 @@ it('defaults usage visibility for profiles that predate it', async () => {
   useAuth.getState().replaceUser({ ...useAuth.getState().user!, usageVisibility: 'public' })
   expect(useAuth.getState().user?.usageVisibility).toBe('public')
   expect(JSON.parse(localStorage.getItem('pulpo-profile')!).usageVisibility).toBe('public')
+})
+
+it('refreshSession reports accountChanged and clears persisted queries when the cookie switched accounts', async () => {
+  const cachedA = { ...user, id: 'account-a', role: 'user' as const, initials: 'A' } as NonNullable<ReturnType<typeof useAuth.getState>['user']>
+  useAuth.setState({ user: cachedA, checkingSession: false })
+  localStorage.setItem('pulpo-profile', JSON.stringify(cachedA))
+
+  const refreshing = useAuth.getState().refreshSession()
+  const accountB = { ...user, id: 'account-b', email: 'b@example.com' }
+  for (const request of requests) {
+    request.resolve(request.path.endsWith('/api/me') ? { user: accountB } : request.path.endsWith('setup-status') ? { required: false } : { signupEnabled: true })
+  }
+
+  expect(await refreshing).toEqual({ accountChanged: true })
+  expect(useAuth.getState().user?.id).toBe('account-b')
+  expect(JSON.parse(localStorage.getItem('pulpo-profile')!).id).toBe('account-b')
+  expect(removeClient).toHaveBeenCalledOnce()
+})
+
+it('refreshSession rejects and clears cached profile and queries when /api/me fails with a network or 5xx error', async () => {
+  const cachedA = { ...user, id: 'account-a', role: 'user' as const, initials: 'A' } as NonNullable<ReturnType<typeof useAuth.getState>['user']>
+  useAuth.setState({ user: cachedA, checkingSession: false })
+  localStorage.setItem('pulpo-profile', JSON.stringify(cachedA))
+
+  const refreshing = useAuth.getState().refreshSession()
+  for (const request of requests) {
+    if (request.path.endsWith('/api/me')) request.resolve({ error: { message: 'Temporary failure' } }, 503)
+    else request.resolve(request.path.endsWith('setup-status') ? { required: false } : { signupEnabled: true })
+  }
+
+  await expect(refreshing).rejects.toThrow('Temporary failure')
+  expect(useAuth.getState().user).toBeNull()
+  expect(useAuth.getState().checkingSession).toBe(false)
+  expect(localStorage.getItem('pulpo-profile')).toBeNull()
+  expect(removeClient).toHaveBeenCalledOnce()
+})
+
+it('refreshSession rejects and clears cached profile on network errors so handoff reloads cleanly', async () => {
+  const cachedA = { ...user, id: 'account-a', role: 'user' as const, initials: 'A' } as NonNullable<ReturnType<typeof useAuth.getState>['user']>
+  useAuth.setState({ user: cachedA, checkingSession: false })
+  localStorage.setItem('pulpo-profile', JSON.stringify(cachedA))
+
+  const refreshing = useAuth.getState().refreshSession()
+  requests.forEach((request) => request.reject(new TypeError('Failed to fetch')))
+
+  await expect(refreshing).rejects.toThrow('Failed to fetch')
+  expect(useAuth.getState().user).toBeNull()
+  expect(localStorage.getItem('pulpo-profile')).toBeNull()
+  expect(removeClient).toHaveBeenCalledOnce()
 })

@@ -23,7 +23,7 @@ export function RequireAuth() {
   }
 
   if (!user) {
-    const from = searchHandoffReturn(location.pathname, location.hash) ?? location.pathname
+    const from = searchHandoffReturn(location.pathname, location.hash) ?? `${location.pathname}${location.search}`
     return <Navigate to="/login" replace state={{ from }} />
   }
 
