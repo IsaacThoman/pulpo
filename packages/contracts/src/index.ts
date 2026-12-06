@@ -1887,6 +1887,8 @@ export const managementAccountSettingsSchema = z.object({
   agentFilesAskBeforeBrowsing: z.boolean().default(true),
   /** What the agent may change in Files in new chats. */
   agentFileChangeMode: fileAccessModeSchema.default('suggest'),
+  /** Include instructions for interactive quizzes and flashcards in model prompts. */
+  quizzesEnabled: z.boolean().default(true),
   chatWidth: z.enum(['full', 'narrow']).default('narrow'),
   animationSpeed: animationSpeedSchema,
   customInstructions: z.string().max(CUSTOM_INSTRUCTIONS_MAX_LENGTH).default(''),

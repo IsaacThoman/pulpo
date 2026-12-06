@@ -16,7 +16,7 @@ import { instanceColorThemesQuery } from './instance-color-themes'
 
 const persistedKeys = [
   'imageGeneration', 'speech', 'composerSyncEnabled', 'theme', 'colorTheme', 'customThemes', 'language', 'sendWithEnter', 'doubleShiftSearch', 'streamResponses', 'showPromptSuggestions', 'showModelWarnings', 'modelWarningDismissals', 'showReasoning', 'showResponseCost',
-  'agentCostLimitEnabled', 'agentCostLimitMicros', 'agentFilesAskBeforeBrowsing', 'agentFileChangeMode',
+  'agentCostLimitEnabled', 'agentCostLimitMicros', 'agentFilesAskBeforeBrowsing', 'agentFileChangeMode', 'quizzesEnabled',
   'chatWidth', 'animationSpeed', 'customInstructions', 'instructionPresetSelections', 'nickname', 'memoryEnabled', 'agentModes',
   'leaderboardColor', 'generation',
   'localChatLimit',
@@ -152,6 +152,7 @@ export function SettingsBridge() {
         sidebarPins: normalizeSidebarPins(remote.values.sidebarPins),
         colorTheme: normalizeColorThemeId(remote.values.colorTheme),
         customThemes: normalizeCustomThemes(remote.values.customThemes),
+        quizzesEnabled: remote.values.quizzesEnabled !== false,
         instanceThemes: local.instanceThemes,
         ownerUserId: userId,
       }

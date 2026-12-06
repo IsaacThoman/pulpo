@@ -2,12 +2,16 @@
 
 Ask Pulpo to quiz you, or for practice questions or flashcards, and the reply can
 include an interactive quiz. It works in every chat, with or without agent tools, on
-web, desktop, and mobile.
+web, desktop, and mobile. You can turn **Interactive quizzes** off in **Settings → Agent**
+(or under **Personalization → Agent** on mobile) to stop Pulpo from instructing models to
+generate interactive quizzes; existing quizzes and `.quiz` files still open normally.
 
 ## Taking a quiz
 
 Pick an answer to lock it in. Pulpo marks it right or wrong and shows the explanation,
-if the quiz has one. **Show hint** reveals a hint before you answer. You can move on
+if the quiz has one. A question that says **Select all that apply** takes checkboxes: tick
+every option you think is correct, then **Check answer** (**Check** on mobile). It counts as
+right only when you pick all of the correct options and none of the others. **Show hint** reveals a hint before you answer. You can move on
 without answering, and the numbered dots jump to any question. A dot turns green or red
 once its question is answered.
 
@@ -57,7 +61,10 @@ A quiz is JSON. In a reply it sits in a fenced code block whose language is `qui
 ```
 
 - `answer` is the zero-based index of the correct option. Each question has 2 to 8
-  options and one correct answer.
+  options.
+- For a question with more than one correct option, make `answer` a list of indexes, such
+  as `[0, 2]`. The question asks the reader to select all that apply. A list always makes a
+  select-all question, even one with a single index.
 - Set `"shuffle": false` on a question to keep its options in the order written, such as
   steps in a sequence.
 - `title`, `hint`, `explanation`, `shuffle`, `cards`, and `version` are optional. A quiz

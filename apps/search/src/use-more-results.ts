@@ -98,7 +98,7 @@ export function useMoreResults({ key, request, first, category, pagers, restore 
   }
   const batches = firstBatch ? [firstBatch, ...active.batches] : []
   const merged = mergeBatches(batches, category)
-  const next = merged.results.length ? nextBatch(batches, pagerPages) : undefined
+  const next = key && request && merged.results.length ? nextBatch(batches, pagerPages) : undefined
 
   useEffect(() => {
     // A new visit replaces what an earlier visit to the same search saved.

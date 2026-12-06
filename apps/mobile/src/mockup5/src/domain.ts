@@ -173,6 +173,7 @@ export interface AppPreferences {
   agentCostLimitMicros: number;
   agentFilesAskBeforeBrowsing: boolean;
   agentFileChangeMode: import('@pulpo/contracts').FileAccessMode;
+  quizzesEnabled: boolean;
   memoryEnabled: boolean;
   customInstructions: string;
   instructionPresetSelections: Record<string, boolean>;

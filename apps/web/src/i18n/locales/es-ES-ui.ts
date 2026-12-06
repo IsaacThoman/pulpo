@@ -2781,6 +2781,8 @@ const esUi: Record<string, string> = {
   "Show hint": "Mostrar pista",
   "See results": "Ver resultados",
   "Skip": "Omitir",
+  "Select all that apply.": "Selecciona todas las que correspondan.",
+  "Check answer": "Comprobar respuesta",
   "Show front": "Mostrar anverso",
   "Show back": "Mostrar reverso",
   "Front side": "Anverso",
@@ -3210,6 +3212,8 @@ const esUi: Record<string, string> = {
   "Expanded gallery": "Galería ampliada",
   "Location": "Ubicación",
   "Open now": "Abierto ahora",
+  "Interactive quizzes": "Cuestionarios interactivos",
+  "Let models create interactive quizzes and flashcards when you ask for them.": "Permite que los modelos creen cuestionarios interactivos y tarjetas de estudio cuando se lo pidas.",
 }
 
 export default esUi
