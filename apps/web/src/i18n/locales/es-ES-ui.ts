@@ -3210,6 +3210,8 @@ const esUi: Record<string, string> = {
   "Expanded gallery": "Galería ampliada",
   "Location": "Ubicación",
   "Open now": "Abierto ahora",
+  "Interactive quizzes": "Cuestionarios interactivos",
+  "Let models create interactive quizzes and flashcards when you ask for them.": "Permite que los modelos creen cuestionarios interactivos y tarjetas de estudio cuando se lo pidas.",
 }
 
 export default esUi

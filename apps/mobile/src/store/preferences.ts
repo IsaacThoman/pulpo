@@ -198,6 +198,7 @@ export const usePreferencesStore = create<PreferenceState>((set, get) => ({
       agentCostLimitMicros: defaults.agentCostLimitMicros,
       agentFilesAskBeforeBrowsing: defaults.agentFilesAskBeforeBrowsing,
       agentFileChangeMode: defaults.agentFileChangeMode,
+      quizzesEnabled: defaults.quizzesEnabled,
       customInstructions: defaults.customInstructions,
       instructionPresetSelections: {},
       favoriteModelIds: [],

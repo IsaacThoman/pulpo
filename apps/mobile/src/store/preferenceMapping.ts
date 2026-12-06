@@ -29,6 +29,8 @@ export interface Preferences {
   agentFilesAskBeforeBrowsing: boolean
   /** What the agent may change in Files in new chats. */
   agentFileChangeMode: FileAccessMode
+  /** Include instructions for interactive quizzes and flashcards in model prompts. */
+  quizzesEnabled: boolean
   memoryEnabled: boolean
   /** Account custom instructions appended to every conversation. */
   customInstructions: string
@@ -59,7 +61,7 @@ export const defaultPreferences: Preferences = {
   speech: speechPreferencesSchema.parse(undefined),
   theme: 'system', textSize: 'default', streamResponses: true, showPromptSuggestions: true, showModelWarnings: true, modelWarningDismissals: {}, showReasoning: true, memoryEnabled: false, customInstructions: '', instructionPresetSelections: {},
   showResponseCost: false, agentCostLimitEnabled: true, agentCostLimitMicros: DEFAULT_AGENT_COST_LIMIT_MICROS,
-  agentFilesAskBeforeBrowsing: true, agentFileChangeMode: DEFAULT_FILE_ACCESS_MODE,
+  agentFilesAskBeforeBrowsing: true, agentFileChangeMode: DEFAULT_FILE_ACCESS_MODE, quizzesEnabled: true,
   haptics: true, composerSyncEnabled: true, sendWithEnter: true, attachmentCacheMb: 256, localChatLimit: 50,
   trashRetention: '30d', automaticChatExpiration: '24h', newChatAutoExpire: false, chatSortMode: 'default', trashColor: DEFAULT_TRASH_COLOR, favoriteModelIds: [], providerOrder: [], defaultModelId: null, agentModes: {},
   generation: {},
@@ -93,6 +95,7 @@ export function preferencesFromServer(values: Record<string, unknown>): Partial<
   // Accounts that never chose are asked, and the agent suggests changes, as on the server.
   result.agentFilesAskBeforeBrowsing = values.agentFilesAskBeforeBrowsing !== false
   result.agentFileChangeMode = fileAccessModeSchema.catch(DEFAULT_FILE_ACCESS_MODE).parse(values.agentFileChangeMode)
+  result.quizzesEnabled = values.quizzesEnabled !== false
   if (typeof values.memoryEnabled === 'boolean') result.memoryEnabled = values.memoryEnabled
   if (typeof values.customInstructions === 'string') result.customInstructions = values.customInstructions
   if (typeof values.defaultModelId === 'string') result.defaultModelId = values.defaultModelId || null
@@ -139,7 +142,7 @@ function validAgentModes(value: unknown): Preferences['agentModes'] {
 
 export function serverPreferenceKey(key: keyof Preferences): string | null {
   return key === 'attachmentCacheMb' ? 'localAttachmentCacheMb'
-    : ['imageGeneration', 'speech', 'composerSyncEnabled', 'theme', 'sendWithEnter', 'streamResponses', 'showPromptSuggestions', 'showModelWarnings', 'modelWarningDismissals', 'showReasoning', 'showResponseCost', 'agentCostLimitEnabled', 'agentCostLimitMicros', 'agentFilesAskBeforeBrowsing', 'agentFileChangeMode', 'memoryEnabled', 'customInstructions', 'instructionPresetSelections', 'localChatLimit', 'trashRetention', 'automaticChatExpiration', 'newChatAutoExpire', 'chatSortMode', 'trashColor', 'defaultModelId', 'favoriteModelIds', 'providerOrder', 'generation', 'agentModes'].includes(key)
+    : ['imageGeneration', 'speech', 'composerSyncEnabled', 'theme', 'sendWithEnter', 'streamResponses', 'showPromptSuggestions', 'showModelWarnings', 'modelWarningDismissals', 'showReasoning', 'showResponseCost', 'agentCostLimitEnabled', 'agentCostLimitMicros', 'agentFilesAskBeforeBrowsing', 'agentFileChangeMode', 'quizzesEnabled', 'memoryEnabled', 'customInstructions', 'instructionPresetSelections', 'localChatLimit', 'trashRetention', 'automaticChatExpiration', 'newChatAutoExpire', 'chatSortMode', 'trashColor', 'defaultModelId', 'favoriteModelIds', 'providerOrder', 'generation', 'agentModes'].includes(key)
       ? key
       : null
 }
