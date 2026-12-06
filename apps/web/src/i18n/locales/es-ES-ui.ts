@@ -1165,6 +1165,8 @@ const esUi: Record<string, string> = {
   "Live leases, owners, queue state, and forced cleanup deadlines.": "Asignaciones activas, propietarios, estado de la cola y plazos de limpieza forzada.",
   "Loading active participants…": "Cargando participantes activos...",
   "Loading billing…": "Cargando facturación...",
+  "Opening billing…": "Abriendo facturación…",
+  "Return to Pulpo": "Volver a Pulpo",
   "Loading codes…": "Cargando códigos...",
   "Loading friends…": "Cargando amigos...",
   "Loading MEMORY.md…": "Cargando MEMORY.md…",
@@ -3210,6 +3212,8 @@ const esUi: Record<string, string> = {
   "Expanded gallery": "Galería ampliada",
   "Location": "Ubicación",
   "Open now": "Abierto ahora",
+  "Interactive quizzes": "Cuestionarios interactivos",
+  "Let models create interactive quizzes and flashcards when you ask for them.": "Permite que los modelos creen cuestionarios interactivos y tarjetas de estudio cuando se lo pidas.",
 }
 
 export default esUi

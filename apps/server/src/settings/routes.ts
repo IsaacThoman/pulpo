@@ -113,6 +113,9 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
     if ('agentFileChangeMode' in patch && !fileAccessModeSchema.safeParse(patch.agentFileChangeMode).success) {
       throw new AppError(400, 'invalid_agent_file_change_mode', 'Choose what the agent may change in your Files')
     }
+    if ('quizzesEnabled' in patch && typeof patch.quizzesEnabled !== 'boolean') {
+      throw new AppError(400, 'invalid_quizzes_setting', 'Choose whether interactive quizzes should be enabled')
+    }
     let previousTrashRetention = DEFAULT_TRASH_RETENTION
     let previousMemoryEnabled = false
     let saved: typeof userPreferences.$inferSelect | undefined

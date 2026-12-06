@@ -1190,6 +1190,10 @@ export function SettingsModal({
                   )}
                   <ComputerAccessSettings />
                   <Separator className="my-3" />
+                  <Row label={ui("Interactive quizzes")} hint={ui("Let models create interactive quizzes and flashcards when you ask for them.")}>
+                    {(control) => <Switch {...control} checked={s.quizzesEnabled} onCheckedChange={(v) => s.set('quizzesEnabled', v)} />}
+                  </Row>
+                  <Separator className="my-3" />
                   <ImageGenerationSettings />
                 </div>
               )}

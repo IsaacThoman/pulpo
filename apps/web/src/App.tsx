@@ -61,6 +61,7 @@ const ResetPasswordPage = lazy(() => import('@/pages/auth/ResetPasswordPage').th
 const PendingPage = lazy(() => import('@/pages/auth/PendingPage').then((module) => ({ default: module.PendingPage })))
 const SharedChatPage = lazy(() => import('@/pages/SharedChatPage').then((module) => ({ default: module.SharedChatPage })))
 const MobilePasskeyPage = lazy(() => import('@/pages/MobilePasskeyPage').then((module) => ({ default: module.MobilePasskeyPage })))
+const BillingHandoffPage = lazy(() => import('@/pages/BillingHandoffPage').then((module) => ({ default: module.BillingHandoffPage })))
 const MobilePasskeyEnrollmentPage = lazy(() => import('@/pages/MobilePasskeyPage').then((module) => ({ default: module.MobilePasskeyEnrollmentPage })))
 
 function RequireBilling({ children }: { children: ReactNode }) {
@@ -139,6 +140,7 @@ export default function App() {
         <Route path="support" element={<ExternalRedirect to={`${DOCS_URL}/support`} />} />
         <Route path="mobile/passkey" element={<LocalizedRoute><MobilePasskeyPage /></LocalizedRoute>} />
         <Route path="mobile/passkey/enroll" element={<LocalizedRoute><MobilePasskeyEnrollmentPage /></LocalizedRoute>} />
+        <Route path="billing/handoff" element={<LocalizedRoute><BillingHandoffPage /></LocalizedRoute>} />
 
         <Route element={<RequireAuth />}>
           <Route element={<LocalizedRoute><AppLayout /></LocalizedRoute>}>

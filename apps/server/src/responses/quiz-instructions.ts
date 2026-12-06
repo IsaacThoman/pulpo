@@ -6,7 +6,12 @@ export const QUIZ_INSTRUCTIONS = `Pulpo shows an interactive quiz with flashcard
 /** In the workspace a quiz can also be a file the user keeps or opens later. */
 export const QUIZ_FILE_INSTRUCTIONS = 'A file ending in .quiz that holds the same JSON opens as a quiz in Pulpo.'
 
+/** Interactive quizzes default on for accounts that have not turned them off. */
+export function quizzesEnabled(preferences?: Record<string, unknown> | null): boolean {
+  return preferences?.quizzesEnabled !== false
+}
+
 /** Quiz instructions for conversations shown in Pulpo's apps; API callers render their own output. */
-export function quizInstructions(response: { origin: string }): string {
-  return response.origin === 'api' ? '' : QUIZ_INSTRUCTIONS
+export function quizInstructions(response: { origin: string }, enabled = true): string {
+  return !enabled || response.origin === 'api' ? '' : QUIZ_INSTRUCTIONS
 }

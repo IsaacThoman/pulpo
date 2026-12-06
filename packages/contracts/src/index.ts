@@ -227,6 +227,12 @@ export const mobileConfigSchema = z.object({
     /** Whether the instance bills usage, so accounts can have plan usage limits. Older servers omit it. */
     usageLimits: z.boolean().optional().default(false),
     /**
+     * Whether native apps may show the account's credit balance, claim the signup promo, and link to
+     * Billing on the web to add credits. The iOS app does so only on the United States App Store
+     * storefront, where App Review allows links to other ways to pay. Older servers omit it.
+     */
+    credits: z.boolean().optional().default(false),
+    /**
      * Files and its collaborative documents. Older servers omit it; clients then hide Files.
      * `docSchemaVersion` is the document schema the server accepts edits in, so a client whose
      * bundled editor speaks another version can open documents read only instead of failing to join.
@@ -313,6 +319,83 @@ export const usageLimitsSchema = z.object({
   custom: z.array(customUsageLimitSchema),
 })
 export type UsageLimits = z.infer<typeof usageLimitsSchema>
+
+/**
+ * The parts of GET /api/billing/summary the native apps show where `capabilities.credits` allows:
+ * balances in micros of a US dollar, and recent payments.
+ */
+export const creditSummarySchema = z.object({
+  balanceMicros: z.number().int(),
+  /** Held by responses still running. */
+  balancePendingMicros: z.number().int().nonnegative(),
+  availableBalanceMicros: z.number().int(),
+  /** Null outside a Pool. */
+  poolBalanceMicros: z.number().int().nullable(),
+  poolBalancePendingMicros: z.number().int().nullable(),
+  availablePoolBalanceMicros: z.number().int().nullable(),
+  /** Billable usage is paused while a payment reversal is reviewed. */
+  onHold: z.boolean(),
+  /** Servers older than the billing handoff send only `enabled`, `thresholdCents` and `amountCents`. */
+  autoTopUp: z.object({
+    enabled: z.boolean(),
+    state: z.enum(['off', 'active', 'limit_reached', 'payment_failed', 'payment_method_removed']).optional(),
+    thresholdCents: z.number().int().nullable(),
+    amountCents: z.number().int().nullable(),
+    monthlyLimitCents: z.number().int().nullable().optional(),
+    monthSpentCents: z.number().int().nonnegative().optional(),
+    monthResetsAt: isoDateSchema.optional(),
+    lastAttempt: z.object({
+      status: z.string(),
+      creditCents: z.number().int(),
+      failureMessage: z.string().nullable(),
+      createdAt: isoDateSchema,
+    }).nullable().optional(),
+  }),
+  payments: z.array(z.object({
+    id: z.string(),
+    /** Older servers omit it; their payments are all Stripe. */
+    provider: z.enum(['stripe', 'app_store']).optional().default('stripe'),
+    kind: z.enum(['credits', 'subscription']),
+    automatic: z.boolean(),
+    plan: z.enum(['eight', 'fat']).nullable(),
+    requestedCreditCents: z.number().int().nullable(),
+    amountCents: z.number().int(),
+    status: z.string(),
+    createdAt: isoDateSchema,
+  })),
+})
+export type CreditSummary = z.infer<typeof creditSummarySchema>
+
+/** Where the web app finishes an iOS billing handoff; the one-time code travels in the URL fragment. */
+export const BILLING_HANDOFF_PATH = '/billing/handoff'
+export const billingHandoffDestinationSchema = z.enum(['billing', 'topup'])
+export type BillingHandoffDestination = z.infer<typeof billingHandoffDestinationSchema>
+/** POST /api/mobile/billing/handoff: a bearer session asks for a short-lived web billing link. */
+export const billingHandoffInputSchema = z.object({ destination: billingHandoffDestinationSchema.default('billing') })
+export type BillingHandoffInput = z.input<typeof billingHandoffInputSchema>
+export const billingHandoffResponseSchema = z.object({ url: z.string().url(), expiresAt: isoDateSchema })
+export type BillingHandoffResponse = z.infer<typeof billingHandoffResponseSchema>
+/** POST /api/auth/billing-handoff: the browser redeems the code once for a session cookie. */
+export const billingHandoffRedeemInputSchema = z.object({ code: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/) })
+export type BillingHandoffRedeemInput = z.infer<typeof billingHandoffRedeemInputSchema>
+export const billingHandoffRedeemResponseSchema = z.object({
+  redirectTo: z.enum(['/billing?from=ios', '/billing?topup=1&from=ios']),
+})
+export type BillingHandoffRedeemResponse = z.infer<typeof billingHandoffRedeemResponseSchema>
+
+/** GET /api/billing/signup-promo: free credits a new account can claim once, or null. */
+export const signupPromoResponseSchema = z.object({
+  offer: z.object({
+    amountMicros: z.number().int().nonnegative(),
+    /** The administrator's banner copy; empty uses the client's default. */
+    message: z.string(),
+    eligibleUntil: isoDateSchema,
+    /** False while the instance budget for this period is used up. */
+    available: z.boolean(),
+    resetsAt: isoDateSchema,
+  }).nullable(),
+})
+export type SignupPromoOffer = NonNullable<z.infer<typeof signupPromoResponseSchema>['offer']>
 
 export const twoFactorStatusSchema = z.object({
   enabled: z.boolean(),
@@ -1804,6 +1887,8 @@ export const managementAccountSettingsSchema = z.object({
   agentFilesAskBeforeBrowsing: z.boolean().default(true),
   /** What the agent may change in Files in new chats. */
   agentFileChangeMode: fileAccessModeSchema.default('suggest'),
+  /** Include instructions for interactive quizzes and flashcards in model prompts. */
+  quizzesEnabled: z.boolean().default(true),
   chatWidth: z.enum(['full', 'narrow']).default('narrow'),
   animationSpeed: animationSpeedSchema,
   customInstructions: z.string().max(CUSTOM_INSTRUCTIONS_MAX_LENGTH).default(''),

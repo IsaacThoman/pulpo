@@ -110,6 +110,17 @@ describe('settings dialog accessibility', () => {
     expect(screen.getByRole('textbox', { name: 'MEMORY.md' })).toBeTruthy()
   })
 
+  it('names the agent controls and toggles interactive quizzes', () => {
+    useSettings.setState({ quizzesEnabled: true })
+    open('agent')
+    const quizzes = screen.getByRole('switch', { name: 'Interactive quizzes' })
+    expect(quizzes.getAttribute('aria-checked')).toBe('true')
+    expect(document.getElementById(quizzes.getAttribute('aria-describedby')!)?.textContent).toContain('interactive quizzes and flashcards')
+    fireEvent.click(quizzes)
+    expect(useSettings.getState().quizzesEnabled).toBe(false)
+    expect(quizzes.getAttribute('aria-checked')).toBe('false')
+  })
+
   it('names the data and trash selects', () => {
     open('data')
     expect(screen.getByRole('combobox', { name: 'Automatic chat expiration' })).toBeTruthy()
