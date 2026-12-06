@@ -69,6 +69,14 @@ describe('BillingHandoffPage', () => {
     expect(screen.queryByText(/^opened/)).toBeNull()
   })
 
+  it('reloads into Billing when session validation fails after redeeming the code', async () => {
+    refreshSession.mockRejectedValueOnce(new Error('Temporary failure'))
+    renderHandoff('#code=abc')
+
+    await waitFor(() => expect(openBillingAfterAccountChange).toHaveBeenCalledExactlyOnceWith('/billing?topup=1&from=ios'))
+    expect(screen.queryByText(/^opened/)).toBeNull()
+  })
+
   it('only follows Billing redirects from the server', async () => {
     apiRequest.mockResolvedValueOnce({ redirectTo: 'https://example.test/billing' })
     renderHandoff('#code=abc')

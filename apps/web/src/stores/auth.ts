@@ -102,7 +102,8 @@ interface AuthState {
   bootstrap: () => Promise<void>
   /**
    * Re-reads the cookie session after the server changed it outside a sign-in form
-   * (a billing handoff). Returns whether a different account than the cached one is now active.
+   * (a billing handoff). Requires a validated `/api/me` response; throws on network or
+   * server failures after clearing any cached account state so the caller can reload.
    */
   refreshSession: () => Promise<{ accountChanged: boolean }>
   login: (email: string, password: string, twoFactorCode?: string) => Promise<LoginResult>
@@ -164,6 +165,26 @@ async function forgetActiveAccountQueries(): Promise<void> {
   await queryClient.cancelQueries()
   queryClient.clear()
   await indexedDbPersister.removeClient()
+}
+
+function fallbackPublicSettings(state: AuthState): PublicAuthSettings {
+  return {
+    signupEnabled: state.signupEnabled,
+    pendingDetails: state.pendingDetails,
+    adminEmail: state.adminEmail,
+    pendingMessage: state.pendingMessage,
+    apiKeysEnabled: state.apiKeysEnabled,
+    filesEnabled: state.filesEnabled,
+    maxAttachmentBytes: state.maxAttachmentBytes,
+    maxInlineImages: state.maxInlineImages,
+    billingEnabled: state.billingEnabled,
+    inviteCodesEnabled: state.inviteCodesEnabled,
+    messageReportsEnabled: state.messageReportsEnabled,
+    codexEnabled: false,
+    dictationEnabled: state.dictationEnabled,
+    urlImportEnabled: state.urlImportEnabled,
+    searchUrl: state.searchUrl,
+  }
 }
 
 // Accounts share cookies and storage across tabs: follow another tab's account change.
@@ -333,23 +354,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
         ),
       ])
       if (version !== bootstrapVersion) return
-      const publicSettings = authSettings ?? {
-        signupEnabled: get().signupEnabled,
-        pendingDetails: get().pendingDetails,
-        adminEmail: get().adminEmail,
-        pendingMessage: get().pendingMessage,
-        apiKeysEnabled: get().apiKeysEnabled,
-        filesEnabled: get().filesEnabled,
-        maxAttachmentBytes: get().maxAttachmentBytes,
-        maxInlineImages: get().maxInlineImages,
-        billingEnabled: get().billingEnabled,
-        inviteCodesEnabled: get().inviteCodesEnabled,
-        messageReportsEnabled: get().messageReportsEnabled,
-        codexEnabled: false,
-        dictationEnabled: get().dictationEnabled,
-        urlImportEnabled: get().urlImportEnabled,
-        searchUrl: get().searchUrl,
-      }
+      const publicSettings = authSettings ?? fallbackPublicSettings(get())
       try {
         if (!authResult.ok) throw authResult.error
         const response = authResult.value
@@ -374,16 +379,52 @@ export const useAuth = create<AuthState>()((set, get) => ({
     return request
   },
 
-  refreshSession: async () => {
+  refreshSession: () => {
     const previousUserId = get().user?.id ?? null
     invalidateBootstrap()
+    const version = bootstrapVersion
     set({ checkingSession: true })
-    await get().bootstrap()
-    const nextUserId = get().user?.id ?? null
-    const accountChanged = previousUserId !== null && previousUserId !== nextUserId
-    // The persisted query cache belongs to the account that was active before.
-    if (accountChanged) await forgetActiveAccountQueries()
-    return { accountChanged }
+    const request = (async () => {
+      const [setupStatus, authSettings, authResult] = await Promise.all([
+        apiRequest<{ required: boolean }>('/api/auth/setup-status').catch(() => null),
+        apiRequest<PublicAuthSettings>('/api/auth/settings').catch(() => null),
+        apiRequest<AuthResponse>('/api/me').then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        ),
+      ])
+      if (version !== bootstrapVersion) throw new Error('Session refresh was superseded.')
+      const publicSettings = authSettings ?? fallbackPublicSettings(get())
+      if (authResult.ok) {
+        const user = normalizeUser(authResult.value.user)
+        cacheProfile(user)
+        set({ user, checkingSession: false, setupRequired: setupStatus?.required ?? false, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true })
+        const accountChanged = previousUserId !== null && previousUserId !== user.id
+        // The persisted query cache belongs to the account that was active before.
+        if (accountChanged) await forgetActiveAccountQueries()
+        return { accountChanged }
+      }
+      const error = authResult.error
+      if (error instanceof ApiError && error.status === 401) {
+        cacheProfile(null)
+        set({ user: null, checkingSession: false, setupRequired: setupStatus?.required ?? false, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true })
+        const accountChanged = previousUserId !== null
+        if (accountChanged) await forgetActiveAccountQueries()
+        return { accountChanged }
+      }
+      // The session cookie may already belong to a different account; never preserve the
+      // previously cached profile or query cache when session validation fails.
+      cacheProfile(null)
+      set({ user: null, checkingSession: false, setupRequired: setupStatus?.required ?? get().setupRequired, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true })
+      await forgetActiveAccountQueries()
+      throw error
+    })()
+    const shared = request.then(() => undefined, () => undefined)
+    bootstrapPromise = shared
+    void shared.finally(() => {
+      if (bootstrapPromise === shared) bootstrapPromise = null
+    })
+    return request
   },
 
   login: async (email, password, twoFactorCode) => {
