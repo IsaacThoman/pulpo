@@ -32,6 +32,8 @@ export function useCreditsNamespace(): string {
   return userId ? cacheNamespace(instanceUrl, userId) : ''
 }
 
+const appStoreStorefrontKey = ['app-store-storefront'] as const
+
 /** Whether this build may show credits for the signed-in account; see `creditsAllowed`. */
 export function useCreditsAvailable(): boolean {
   const instanceUrl = useSessionStore((state) => state.instanceUrl)
@@ -39,23 +41,31 @@ export function useCreditsAvailable(): boolean {
   const capability = useSessionStore((state) => state.config?.capabilities.credits)
   // Builds from before the storefront check have no `storefront` and never show credits.
   const eligible = Boolean(Platform.OS === 'ios' && typeof storeKit?.storefront === 'function' && signedIn && capability && appStoreHostAllowed(instanceUrl))
+  const queryClient = useQueryClient()
   const storefront = useQuery({
-    queryKey: ['app-store-storefront'],
+    queryKey: appStoreStorefrontKey,
     queryFn: async () => (await storeKit?.storefront()) ?? null,
     enabled: eligible,
-    // The Apple Account's country can change while the app runs; StoreKit caches it locally.
-    staleTime: 5 * 60_000,
+    // StoreKit caches the storefront locally; always re-check on mount and foreground so changing
+    // Apple Account regions updates US-only billing UI immediately.
+    staleTime: 0,
     networkMode: 'always',
   })
-  // No storefront yet (a cold launch offline): ask StoreKit again each time the app comes forward,
-  // instead of waiting out the stale time with credits hidden.
-  const missingStorefront = eligible && storefront.data === null
-  const { refetch: refetchStorefront } = storefront
   useEffect(() => {
-    if (!missingStorefront) return
-    const subscription = AppState.addEventListener('change', (state) => { if (state === 'active') void refetchStorefront() })
-    return () => subscription.remove()
-  }, [missingStorefront, refetchStorefront])
+    if (!eligible) return
+    const appState = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void queryClient.invalidateQueries({ queryKey: appStoreStorefrontKey })
+    })
+    const storefrontSub = typeof storeKit?.addListener === 'function'
+      ? storeKit.addListener('onStorefront', ({ countryCode }) => {
+        queryClient.setQueryData(appStoreStorefrontKey, countryCode)
+      })
+      : null
+    return () => {
+      appState.remove()
+      storefrontSub?.remove()
+    }
+  }, [eligible, queryClient])
   if (!eligible) return false
   return creditsAllowed({ platform: Platform.OS, instanceUrl, capability, storefront: storefront.data })
 }

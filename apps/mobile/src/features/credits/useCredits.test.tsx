@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   openURL: vi.fn(),
   platform: 'ios',
   appStateListeners: [] as ((state: string) => void)[],
+  storefrontListeners: [] as ((event: { countryCode: string }) => void)[],
   storefront: vi.fn(),
   session: { instanceUrl: 'https://pulpo.baby', user: { id: 'user' } as { id: string } | null, config: { capabilities: { credits: true } } },
   api: { creditSummary: vi.fn(), signupPromo: vi.fn(), claimSignupPromo: vi.fn(), billingHandoff: vi.fn() },
@@ -23,7 +24,15 @@ vi.mock('react-native', () => ({
   Platform: { get OS() { return mocks.platform } },
 }))
 vi.mock('../../api/client', () => ({ mobileApi: mocks.api, ApiError: class extends Error { code = '' } }))
-vi.mock('../app-store/storeKit', () => ({ storeKit: { storefront: mocks.storefront } }))
+vi.mock('../app-store/storeKit', () => ({
+  storeKit: {
+    storefront: mocks.storefront,
+    addListener: (_event: string, listener: (event: { countryCode: string }) => void) => {
+      mocks.storefrontListeners.push(listener)
+      return { remove: () => { mocks.storefrontListeners = mocks.storefrontListeners.filter((item) => item !== listener) } }
+    },
+  },
+}))
 vi.mock('../../store/session', () => ({ useSessionStore: (selector: (state: unknown) => unknown) => selector(mocks.session) }))
 import { useCreditsAvailable, useOpenWebBilling, useUsageSettingsEntry } from './useCredits'
 
@@ -35,6 +44,7 @@ const summary: CreditSummary = {
 const offer = { amountMicros: 1_000_000, message: '', eligibleUntil: '2026-12-28T00:00:00.000Z', available: true, resetsAt: '2026-12-01T00:00:00.000Z' }
 const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) }, children)
 const foreground = () => act(() => { for (const listener of [...mocks.appStateListeners]) listener('active') })
+const emitStorefront = (countryCode: string) => act(() => { for (const listener of [...mocks.storefrontListeners]) listener({ countryCode }) })
 
 beforeEach(() => {
   mocks.storefront.mockResolvedValue('USA')
@@ -47,6 +57,7 @@ afterEach(() => {
   vi.resetAllMocks()
   mocks.platform = 'ios'
   mocks.appStateListeners = []
+  mocks.storefrontListeners = []
   mocks.session = { instanceUrl: 'https://pulpo.baby', user: { id: 'user' }, config: { capabilities: { credits: true } } }
 })
 
@@ -93,8 +104,26 @@ describe('the App Store storefront', () => {
     await foreground()
     await waitFor(() => expect(result.current).toBe(true))
     expect(mocks.storefront).toHaveBeenCalledTimes(2)
-    // With a storefront it stops listening.
-    await waitFor(() => expect(mocks.appStateListeners.length).toBe(0))
+  })
+
+  it('hides credits immediately when the storefront changes to a non-US region on foreground', async () => {
+    mocks.storefront.mockResolvedValueOnce('USA').mockResolvedValue('GBR')
+    const { result } = renderHook(() => useCreditsAvailable(), { wrapper })
+    await waitFor(() => expect(result.current).toBe(true))
+    await foreground()
+    await waitFor(() => expect(result.current).toBe(false))
+    expect(mocks.storefront).toHaveBeenCalledTimes(2)
+  })
+
+  it('reacts immediately to StoreKit Storefront.updates events', async () => {
+    mocks.storefront.mockResolvedValue('USA')
+    const { result } = renderHook(() => useCreditsAvailable(), { wrapper })
+    await waitFor(() => expect(result.current).toBe(true))
+    expect(mocks.storefrontListeners.length).toBe(1)
+    await emitStorefront('GBR')
+    await waitFor(() => expect(result.current).toBe(false))
+    await emitStorefront('USA')
+    await waitFor(() => expect(result.current).toBe(true))
   })
 
   it('doesn’t listen where credits can never show', async () => {
@@ -103,6 +132,7 @@ describe('the App Store storefront', () => {
     await foreground()
     expect(mocks.storefront).not.toHaveBeenCalled()
     expect(mocks.appStateListeners.length).toBe(0)
+    expect(mocks.storefrontListeners.length).toBe(0)
   })
 })
 
