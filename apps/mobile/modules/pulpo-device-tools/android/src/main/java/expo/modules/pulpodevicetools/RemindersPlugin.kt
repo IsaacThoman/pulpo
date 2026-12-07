@@ -1,10 +1,15 @@
 package expo.modules.pulpodevicetools
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -24,6 +29,10 @@ class RemindersPlugin : PhoneToolPlugin {
     val dueAtMs: Long?,
     val completed: Boolean,
     val createdAtMs: Long,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val radiusMeters: Float? = null,
+    val locationLabel: String? = null,
   ) {
     fun toJson(): JSONObject = JSONObject().apply {
       put("id", id)
@@ -32,6 +41,10 @@ class RemindersPlugin : PhoneToolPlugin {
       if (dueAtMs != null) put("dueAtMs", dueAtMs)
       put("completed", completed)
       put("createdAtMs", createdAtMs)
+      if (latitude != null) put("latitude", latitude)
+      if (longitude != null) put("longitude", longitude)
+      if (radiusMeters != null) put("radiusMeters", radiusMeters.toDouble())
+      if (locationLabel != null) put("locationLabel", locationLabel)
     }
 
     fun toMap(): Map<String, Any?> = buildMap {
@@ -41,6 +54,12 @@ class RemindersPlugin : PhoneToolPlugin {
       if (dueAtMs != null) put("dueAt", ToolArgs.formatIso(dueAtMs))
       put("completed", completed)
       put("createdAt", ToolArgs.formatIso(createdAtMs))
+      if (latitude != null && longitude != null) {
+        put("latitude", latitude)
+        put("longitude", longitude)
+        put("radiusMeters", radiusMeters ?: DEFAULT_GEOFENCE_RADIUS_METERS)
+      }
+      if (locationLabel != null) put("locationLabel", locationLabel)
     }
 
     companion object {
@@ -51,7 +70,11 @@ class RemindersPlugin : PhoneToolPlugin {
         val dueAtMs = if (obj.has("dueAtMs") && !obj.isNull("dueAtMs")) obj.optLong("dueAtMs") else null
         val completed = obj.optBoolean("completed", false)
         val createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis())
-        return ReminderRecord(id, title, notes, dueAtMs, completed, createdAtMs)
+        val latitude = if (obj.has("latitude") && !obj.isNull("latitude")) obj.optDouble("latitude") else null
+        val longitude = if (obj.has("longitude") && !obj.isNull("longitude")) obj.optDouble("longitude") else null
+        val radiusMeters = if (obj.has("radiusMeters") && !obj.isNull("radiusMeters")) obj.optDouble("radiusMeters").toFloat() else null
+        val locationLabel = obj.optString("locationLabel").takeIf { it.isNotBlank() }
+        return ReminderRecord(id, title, notes, dueAtMs, completed, createdAtMs, latitude, longitude, radiusMeters, locationLabel)
       }
     }
   }
@@ -84,7 +107,9 @@ class RemindersPlugin : PhoneToolPlugin {
       val lines = filtered.map { r ->
         val status = if (r.completed) "[done] " else ""
         val due = r.dueAtMs?.let { " (due ${ToolArgs.formatIso(it)})" }.orEmpty()
-        "- $status${r.title}$due [id=${r.id}]"
+        val loc = r.locationLabel?.let { " (at $it)" }
+          ?: if (r.latitude != null && r.longitude != null) " (at ${r.latitude},${r.longitude})" else ""
+        "- $status${r.title}$due$loc [id=${r.id}]"
       }
       "Found ${items.size} reminder(s):\n${lines.joinToString("\n")}"
     }
@@ -108,6 +133,14 @@ class RemindersPlugin : PhoneToolPlugin {
       null
     }
 
+    val latitude = ToolArgs.double(args, "latitude")
+    val longitude = ToolArgs.double(args, "longitude")
+    val radiusMeters = ToolArgs.double(args, "radiusMeters")?.toFloat()?.coerceIn(25f, 50_000f)
+    val locationLabel = ToolArgs.string(args, "locationLabel")
+    if ((latitude == null) != (longitude == null)) {
+      return PhoneToolResult.Failure("invalid_arguments", "Provide both latitude and longitude for a location reminder.")
+    }
+
     val record = ReminderRecord(
       id = UUID.randomUUID().toString(),
       title = title,
@@ -115,6 +148,10 @@ class RemindersPlugin : PhoneToolPlugin {
       dueAtMs = dueAtMs,
       completed = false,
       createdAtMs = System.currentTimeMillis(),
+      latitude = latitude,
+      longitude = longitude,
+      radiusMeters = if (latitude != null) (radiusMeters ?: DEFAULT_GEOFENCE_RADIUS_METERS) else null,
+      locationLabel = locationLabel,
     )
 
     val reminders = loadReminders(toolContext.context).toMutableList()
@@ -126,9 +163,17 @@ class RemindersPlugin : PhoneToolPlugin {
       scheduleAlarm(toolContext.context, record)
     }
 
+    var geofenceNote = ""
+    if (latitude != null && longitude != null) {
+      PulpoReminderReceiver.ensureNotificationChannel(toolContext.context)
+      val armed = scheduleGeofence(toolContext.context, record)
+      val place = locationLabel ?: "${String.format("%.4f", latitude)}, ${String.format("%.4f", longitude)}"
+      geofenceNote = if (armed) " when arriving at $place" else " (saved for $place; grant location permission to trigger automatically)"
+    }
+
     val dueSuffix = dueAtMs?.let { " for ${ToolArgs.formatIso(it)}" }.orEmpty()
     return PhoneToolResult.Success(
-      text = "Created reminder \"$title\"$dueSuffix.",
+      text = "Created reminder \"$title\"$dueSuffix$geofenceNote.",
       data = record.toMap(),
     )
   }
@@ -151,8 +196,13 @@ class RemindersPlugin : PhoneToolPlugin {
 
     if (completed) {
       cancelAlarmAndNotification(toolContext.context, id)
-    } else if (updated.dueAtMs != null && updated.dueAtMs > System.currentTimeMillis()) {
-      scheduleAlarm(toolContext.context, updated)
+    } else {
+      if (updated.dueAtMs != null && updated.dueAtMs > System.currentTimeMillis()) {
+        scheduleAlarm(toolContext.context, updated)
+      }
+      if (updated.latitude != null && updated.longitude != null) {
+        scheduleGeofence(toolContext.context, updated)
+      }
     }
 
     return PhoneToolResult.Success(
@@ -180,12 +230,12 @@ class RemindersPlugin : PhoneToolPlugin {
     )
   }
 
-  /** Re-arms alarms for open reminders still due in the future; AlarmManager forgets them on reboot. */
+  /** Re-arms alarms and geofences for open reminders after reboot. */
   fun rescheduleAll(context: Context) {
     val now = System.currentTimeMillis()
-    loadReminders(context)
-      .filter { !it.completed && (it.dueAtMs ?: 0L) > now }
-      .forEach { scheduleAlarm(context, it) }
+    val open = loadReminders(context).filter { !it.completed }
+    open.filter { (it.dueAtMs ?: 0L) > now }.forEach { scheduleAlarm(context, it) }
+    open.filter { it.latitude != null && it.longitude != null }.forEach { scheduleGeofence(context, it) }
   }
 
   private fun scheduleAlarm(context: Context, record: ReminderRecord) {
@@ -196,11 +246,56 @@ class RemindersPlugin : PhoneToolPlugin {
     alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
   }
 
+  @SuppressLint("MissingPermission")
+  private fun scheduleGeofence(context: Context, record: ReminderRecord): Boolean {
+    val lat = record.latitude ?: return false
+    val lon = record.longitude ?: return false
+    val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    if (!hasFine && !hasCoarse) return false
+    val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+    val pendingIntent = buildGeofencePendingIntent(context, record.id, record.title, record.notes, record.locationLabel)
+    return runCatching {
+      locationManager.addProximityAlert(
+        lat,
+        lon,
+        record.radiusMeters ?: DEFAULT_GEOFENCE_RADIUS_METERS,
+        -1L,
+        pendingIntent,
+      )
+      true
+    }.getOrDefault(false)
+  }
+
+  @SuppressLint("MissingPermission")
   private fun cancelAlarmAndNotification(context: Context, reminderId: String) {
     val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
     val pendingIntent = buildAlarmPendingIntent(context, reminderId, null, null)
     alarmManager?.cancel(pendingIntent)
+    val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+    runCatching { locationManager?.removeProximityAlert(buildGeofencePendingIntent(context, reminderId, null, null, null)) }
     runCatching { NotificationManagerCompat.from(context).cancel(reminderId.hashCode()) }
+  }
+
+  private fun buildGeofencePendingIntent(
+    context: Context,
+    reminderId: String,
+    title: String?,
+    notes: String?,
+    locationLabel: String?,
+  ): PendingIntent {
+    val intent = Intent(context, PulpoReminderReceiver::class.java).apply {
+      putExtra(PulpoReminderReceiver.EXTRA_REMINDER_ID, reminderId)
+      if (title != null) putExtra(PulpoReminderReceiver.EXTRA_TITLE, title)
+      val body = listOfNotNull(locationLabel?.let { "Arrived at $it" }, notes).joinToString(" — ").takeIf { it.isNotEmpty() }
+      if (body != null) putExtra(PulpoReminderReceiver.EXTRA_NOTES, body)
+    }
+    return PendingIntent.getBroadcast(
+      context,
+      ("geo:$reminderId").hashCode(),
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
   }
 
   private fun buildAlarmPendingIntent(
@@ -248,5 +343,6 @@ class RemindersPlugin : PhoneToolPlugin {
   companion object {
     private const val PREFS_NAME = "pulpo_device_reminders"
     private const val KEY_REMINDERS = "reminders_json"
+    private const val DEFAULT_GEOFENCE_RADIUS_METERS = 150f
   }
 }

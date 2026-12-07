@@ -16,6 +16,7 @@ class ActionsPlugin : PhoneToolPlugin {
     "message_draft",
     "open_url",
     "app_open",
+    "apps_list",
     "call_start",
     "share_text",
     "camera_open",
@@ -28,6 +29,7 @@ class ActionsPlugin : PhoneToolPlugin {
       "message_draft" -> messageDraft(args, toolContext)
       "open_url" -> openUrl(args, toolContext)
       "app_open" -> openApp(args, toolContext)
+      "apps_list" -> listApps(args, toolContext)
       "call_start" -> callStart(args, toolContext)
       "share_text" -> shareText(args, toolContext)
       "camera_open" -> cameraOpen(args, toolContext)
@@ -309,12 +311,55 @@ class ActionsPlugin : PhoneToolPlugin {
     )
   }
 
-  private fun openApp(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
-    val appKey = ToolArgs.string(args, "app", "name", "category")?.lowercase()
-      ?: return PhoneToolResult.Failure("invalid_arguments", "Missing required argument: app.")
+  private data class InstalledApp(val label: String, val packageName: String)
 
-    // Curated Play Store–compliant intents only; never uses QUERY_ALL_PACKAGES.
-    val intent: Intent = when (appKey) {
+  private fun queryLaunchableApps(pm: PackageManager): List<InstalledApp> {
+    val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val resolved = pm.queryIntentActivities(launcher, 0)
+    val seen = HashSet<String>()
+    return resolved.mapNotNull { info ->
+      val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+      if (!seen.add(pkg)) return@mapNotNull null
+      val label = runCatching { info.loadLabel(pm).toString().trim() }.getOrNull()
+        ?.takeIf { it.isNotEmpty() } ?: pkg
+      InstalledApp(label = label, packageName = pkg)
+    }.sortedBy { it.label.lowercase() }
+  }
+
+  private fun listApps(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    val query = ToolArgs.string(args, "query")?.lowercase()
+    val limit = (ToolArgs.int(args, "limit") ?: 50).coerceIn(1, 200)
+    val all = queryLaunchableApps(toolContext.context.packageManager)
+    val matching = if (query != null) {
+      all.filter { it.label.lowercase().contains(query) || it.packageName.lowercase().contains(query) }
+    } else {
+      all
+    }
+    val shown = matching.take(limit)
+    if (shown.isEmpty()) {
+      return PhoneToolResult.Success(
+        text = if (query != null) "No installed apps matched \"$query\"." else "No launchable apps found.",
+        data = mapOf("apps" to emptyList<Any>(), "total" to 0),
+      )
+    }
+    val lines = shown.joinToString("\n") { "- ${it.label} (${it.packageName})" }
+    val more = if (matching.size > shown.size) " (showing first ${shown.size})" else ""
+    return PhoneToolResult.Success(
+      text = "${matching.size} installed app(s)$more:\n$lines",
+      data = mapOf(
+        "apps" to shown.map { mapOf("name" to it.label, "package" to it.packageName) },
+        "total" to matching.size,
+      ),
+    )
+  }
+
+  private fun openApp(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    val rawApp = ToolArgs.string(args, "app", "name", "category")
+      ?: return PhoneToolResult.Failure("invalid_arguments", "Missing required argument: app.")
+    val appKey = rawApp.lowercase()
+    val pm = toolContext.context.packageManager
+
+    val categoryIntent: Intent? = when (appKey) {
       "maps" -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MAPS)
       "calendar" -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR)
       "clock", "alarms" -> Intent(AlarmClock.ACTION_SHOW_ALARMS)
@@ -327,26 +372,48 @@ class ActionsPlugin : PhoneToolPlugin {
       "phone", "dialer" -> Intent(Intent.ACTION_DIAL)
       "contacts" -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CONTACTS)
       "calculator" -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALCULATOR)
-      else -> return PhoneToolResult.Failure(
-        "unsupported",
-        "Unsupported app target \"$appKey\". Supported targets: maps, calendar, clock, camera, settings, music, browser, email, messages, phone, contacts, calculator.",
-      )
-    }.apply {
-      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      else -> null
     }
 
+    if (categoryIntent != null) {
+      categoryIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      val launched = runCatching {
+        toolContext.context.startActivity(categoryIntent)
+        true
+      }.getOrDefault(false)
+      if (launched) {
+        return PhoneToolResult.Success(
+          text = "Opened $rawApp.",
+          data = mapOf("app" to rawApp),
+        )
+      }
+    }
+
+    val installed = queryLaunchableApps(pm)
+    val match = installed.firstOrNull { it.packageName.equals(rawApp, ignoreCase = true) }
+      ?: installed.firstOrNull { it.label.equals(rawApp, ignoreCase = true) }
+      ?: installed.firstOrNull { it.label.lowercase().startsWith(appKey) }
+      ?: installed.firstOrNull { it.label.lowercase().contains(appKey) || it.packageName.lowercase().contains(appKey) }
+      ?: return PhoneToolResult.Failure(
+        "not_found",
+        "No installed app matched \"$rawApp\". Use apps_list to check installed app names.",
+      )
+
+    val launchIntent = pm.getLaunchIntentForPackage(match.packageName)
+      ?: return PhoneToolResult.Failure("unavailable", "Could not launch \"${match.label}\" (${match.packageName}).")
+    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
     val launched = runCatching {
-      toolContext.context.startActivity(intent)
+      toolContext.context.startActivity(launchIntent)
       true
     }.getOrDefault(false)
-
     if (!launched) {
-      return PhoneToolResult.Failure("unavailable", "No installed app can handle \"$appKey\".")
+      return PhoneToolResult.Failure("unavailable", "Could not open \"${match.label}\".")
     }
 
     return PhoneToolResult.Success(
-      text = "Opened $appKey.",
-      data = mapOf("app" to appKey),
+      text = "Opened ${match.label}.",
+      data = mapOf("app" to match.label, "package" to match.packageName),
     )
   }
 

@@ -250,6 +250,9 @@ public final class PulpoDeviceToolsModule: Module {
       "health": ["supported": false, "permission": "not_required"],
       "screen_time": ["supported": false, "permission": "not_required"],
       "notification_access": ["supported": false, "permission": "not_required"],
+      "smart_home": ["supported": true, "permission": "not_required"],
+      "sms_calls": ["supported": false, "permission": "not_required"],
+      "screen_control": ["supported": false, "permission": "not_required"],
     ]
   }
 

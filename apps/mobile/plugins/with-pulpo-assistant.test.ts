@@ -15,16 +15,12 @@ const {
   writeAssistantResources,
 } = require('./with-pulpo-assistant.js')
 
-// CALL_PHONE and the notification listener are used deliberately behind opt-in capabilities.
+// CALL_PHONE, SMS/call-log reads, notification listener, and accessibility screen control are opt-in packs (off by default).
 const BANNED_PLAY_STORE_PERMISSIONS = [
   'android.permission.QUERY_ALL_PACKAGES',
-  'android.permission.SEND_SMS',
-  'android.permission.READ_SMS',
   'android.permission.RECEIVE_SMS',
-  'android.permission.READ_CALL_LOG',
   'android.permission.WRITE_CALL_LOG',
   'android.permission.PROCESS_OUTGOING_CALLS',
-  'android.permission.BIND_ACCESSIBILITY_SERVICE',
   'android.permission.ACCESS_BACKGROUND_LOCATION',
   'android.permission.SCHEDULE_EXACT_ALARM',
 ]
@@ -98,6 +94,9 @@ describe('with-pulpo-assistant config plugin', () => {
       expect(entry?.$['tools:ignore']).toBe(permission.protected ? 'ProtectedPermissions' : undefined)
     }
     expect(byName.has('android.permission.CALL_PHONE')).toBe(true)
+    expect(byName.has('android.permission.SEND_SMS')).toBe(true)
+    expect(byName.has('android.permission.READ_SMS')).toBe(true)
+    expect(byName.has('android.permission.READ_CALL_LOG')).toBe(true)
     expect(byName.get('android.permission.WRITE_SETTINGS')?.$['tools:ignore']).toBe('ProtectedPermissions')
     expect(byName.get('android.permission.PACKAGE_USAGE_STATS')?.$['tools:ignore']).toBe('ProtectedPermissions')
 
@@ -141,6 +140,11 @@ describe('with-pulpo-assistant config plugin', () => {
       /<service[^>]*android:name="expo\.modules\.pulpodevicetools\.PulpoNotificationListener"[^>]*android:permission="android\.permission\.BIND_NOTIFICATION_LISTENER_SERVICE"/,
     )
     expect(xml).toContain('android.service.notification.NotificationListenerService')
+    expect(xml).toMatch(
+      /<service[^>]*android:name="expo\.modules\.pulpodevicetools\.PulpoAccessibilityService"[^>]*android:permission="android\.permission\.BIND_ACCESSIBILITY_SERVICE"/,
+    )
+    expect(xml).toContain('android.accessibilityservice.AccessibilityService')
+    expect(xml).toContain('@xml/pulpo_accessibility_service_config')
 
     expect(xml).toContain('androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE')
     expect(xml).toMatch(

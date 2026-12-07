@@ -21,6 +21,7 @@ import { useRealtimeStore, type PulpoSocket } from '../../providers/realtimeStor
 import { registerAccountCleanup } from '../../store/accountCleanup'
 import { getPulpoDeviceToolsBridge, type PulpoDeviceToolsBridge } from './nativeBridge'
 import type { PhoneToolsSettings } from './settings'
+import { executeSmartHomeTool, getSmartHomeToken } from './smartHome'
 import { usePhoneToolsStore } from './store'
 
 const DEFAULT_CONFIRMATION_TTL_MS = PHONE_CONFIRMATION_TIMEOUT_MS + 60_000
@@ -342,7 +343,12 @@ export async function handlePhoneRequest(
 
   try {
     const nativeArgs = prepareNativeToolArgs(request.tool, request.args, resolvedCustomShortcut)
-    const result = await bridge.executeTool(request.tool, nativeArgs)
+    const result = request.tool === 'smart_home_list' || request.tool === 'smart_home_call'
+      ? await executeSmartHomeTool(request.tool, nativeArgs, {
+          url: settings.smartHomeUrl,
+          token: await getSmartHomeToken(usePhoneToolsStore.getState().namespace),
+        })
+      : await bridge.executeTool(request.tool, nativeArgs)
     if (!result.ok) {
       return {
         id: request.id,
@@ -359,6 +365,7 @@ export async function handlePhoneRequest(
       result: {
         text: result.text.slice(0, PHONE_RESULT_TEXT_MAX_CHARACTERS),
         ...(result.data ? { data: result.data } : {}),
+        ...(result.image ? { image: result.image } : {}),
       },
     }
   } catch (error) {

@@ -25,6 +25,9 @@ const PLAY_STORE_SAFE_PERMISSIONS = [
  */
 const OPT_IN_PERMISSIONS = [
   { name: 'android.permission.CALL_PHONE' },
+  { name: 'android.permission.SEND_SMS' },
+  { name: 'android.permission.READ_SMS' },
+  { name: 'android.permission.READ_CALL_LOG' },
   { name: 'android.permission.WRITE_SETTINGS', protected: true },
   { name: 'android.permission.PACKAGE_USAGE_STATS', protected: true },
   { name: 'android.permission.health.READ_STEPS' },

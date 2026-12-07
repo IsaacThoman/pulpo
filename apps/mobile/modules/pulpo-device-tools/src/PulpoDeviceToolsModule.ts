@@ -6,7 +6,10 @@ export type PhoneToolName =
   | 'calendar_update_event'
   | 'calendar_delete_event'
   | 'alarm_set'
+  | 'alarm_dismiss'
+  | 'alarm_snooze'
   | 'timer_set'
+  | 'timer_dismiss'
   | 'alarms_open'
   | 'timers_open'
   | 'contacts_search'
@@ -20,6 +23,7 @@ export type PhoneToolName =
   | 'message_draft'
   | 'open_url'
   | 'app_open'
+  | 'apps_list'
   | 'call_start'
   | 'share_text'
   | 'camera_open'
@@ -29,6 +33,19 @@ export type PhoneToolName =
   | 'health_read'
   | 'screen_time_read'
   | 'notifications_read'
+  | 'notification_reply'
+  | 'notification_dismiss'
+  | 'media_now_playing'
+  | 'smart_home_list'
+  | 'smart_home_call'
+  | 'sms_send'
+  | 'sms_read'
+  | 'call_log_read'
+  | 'phone_screen_view'
+  | 'phone_screen_tap'
+  | 'phone_screen_type'
+  | 'phone_screen_swipe'
+  | 'phone_screen_action'
   | 'reminders_list'
   | 'reminders_create'
   | 'reminders_complete'
@@ -67,6 +84,9 @@ export type PhoneCapability =
   | 'screen_time'
   | 'notification_access'
   | 'media'
+  | 'smart_home'
+  | 'sms_calls'
+  | 'screen_control'
 
 export type PhonePermissionState = 'granted' | 'denied' | 'undetermined' | 'not_required'
 
@@ -91,7 +111,7 @@ export interface PhoneCapabilityStatus {
 export type PhoneCapabilityStatuses = Record<PhoneCapability, PhoneCapabilityStatus>
 
 export type PhoneToolResult =
-  | { ok: true; text: string; data?: Record<string, unknown> }
+  | { ok: true; text: string; data?: Record<string, unknown>; image?: { mimeType: 'image/jpeg' | 'image/png'; data: string; width: number; height: number } }
   | { ok: false; code: PhoneErrorCode; message: string }
 
 declare class PulpoDeviceToolsNativeModule extends NativeModule {
@@ -120,6 +140,9 @@ export const ALL_PHONE_CAPABILITIES: readonly PhoneCapability[] = [
   'screen_time',
   'notification_access',
   'media',
+  'smart_home',
+  'sms_calls',
+  'screen_control',
 ] as const
 
 let cachedNativeModule: PulpoDeviceToolsNativeModule | null | undefined
@@ -158,6 +181,9 @@ function unsupportedStatuses(): PhoneCapabilityStatuses {
     screen_time: { supported: false, permission: 'not_required' },
     notification_access: { supported: false, permission: 'not_required' },
     media: { supported: false, permission: 'not_required' },
+    smart_home: { supported: false, permission: 'not_required' },
+    sms_calls: { supported: false, permission: 'not_required' },
+    screen_control: { supported: false, permission: 'not_required' },
   }
 }
 

@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -16,6 +17,11 @@ import androidx.core.content.ContextCompat
 
 class PulpoReminderReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
+    if (intent.hasExtra(LocationManager.KEY_PROXIMITY_ENTERING) &&
+      !intent.getBooleanExtra(LocationManager.KEY_PROXIMITY_ENTERING, true)
+    ) {
+      return
+    }
     val reminderId = intent.getStringExtra(EXTRA_REMINDER_ID) ?: return
     val title = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Reminder"
     val notes = intent.getStringExtra(EXTRA_NOTES)?.takeIf { it.isNotBlank() }

@@ -1,4 +1,5 @@
 import type { Context, ImageContent, TextContent } from '@earendil-works/pi-ai'
+import { isPhoneScreenTool } from '@pulpo/contracts'
 import { isAppTool, toolShowsImage } from './app-tools.js'
 
 export type ToolResultImageMode = 'native' | 'user_message'
@@ -76,7 +77,7 @@ const isImagePart = (part: unknown): boolean => !!part && typeof part === 'objec
 
 function appPicturesIn(message: unknown): number {
   const result = message as { role?: unknown; toolName?: unknown; content?: unknown }
-  if (result?.role !== 'toolResult' || typeof result.toolName !== 'string' || !isAppTool(result.toolName) || !Array.isArray(result.content)) return 0
+  if (result?.role !== 'toolResult' || typeof result.toolName !== 'string' || (!isAppTool(result.toolName) && !isPhoneScreenTool(result.toolName)) || !Array.isArray(result.content)) return 0
   return result.content.filter(isImagePart).length
 }
 

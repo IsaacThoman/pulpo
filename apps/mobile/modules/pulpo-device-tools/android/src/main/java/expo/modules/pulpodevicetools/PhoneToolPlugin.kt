@@ -16,6 +16,7 @@ sealed class PhoneToolResult {
   data class Success(
     val text: String,
     val data: Map<String, Any?>? = null,
+    val image: Map<String, Any?>? = null,
   ) : PhoneToolResult()
 
   data class Failure(
@@ -28,6 +29,7 @@ sealed class PhoneToolResult {
       put("ok", true)
       put("text", text)
       if (data != null) put("data", data)
+      if (image != null) put("image", image)
     }
     is Failure -> mapOf(
       "ok" to false,

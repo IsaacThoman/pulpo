@@ -49,6 +49,12 @@ vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => null,
 }))
 
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: vi.fn(async () => null),
+  setItemAsync: vi.fn(async () => undefined),
+  deleteItemAsync: vi.fn(async () => undefined),
+}))
+
 vi.mock('../../api/client', () => ({
   apiRequest: apiMock.apiRequest,
 }))
@@ -113,6 +119,9 @@ function makeBridge(overrides: Partial<PulpoDeviceToolsBridge> = {}): PulpoDevic
       health: { supported: true, permission: 'granted' as const },
       screen_time: { supported: true, permission: 'granted' as const },
       notification_access: { supported: true, permission: 'granted' as const },
+      smart_home: { supported: true, permission: 'not_required' as const },
+      sms_calls: { supported: true, permission: 'granted' as const },
+      screen_control: { supported: true, permission: 'granted' as const },
     })),
     requestCapabilityPermission: vi.fn(async () => 'granted' as const),
     isDeviceLocked: vi.fn(async () => false),
@@ -555,5 +564,32 @@ describe('phone-tools service', () => {
       updatedAt: new Date().toISOString(),
     })
     expect(activePhoneSessionIds()).toEqual([])
+  })
+
+  it('forwards screenshot image payloads from phone_screen_view results', async () => {
+    beginPhoneSession(makeSelection({ capabilities: ['screen_control'], confirmCapabilities: [] }))
+    const bridge = makeBridge({
+      executeTool: vi.fn(async () => ({
+        ok: true as const,
+        text: 'App: Settings\n[1] Button "Wi-Fi"',
+        image: { mimeType: 'image/jpeg' as const, data: 'AAAA', width: 540, height: 1200 },
+      })),
+    })
+    const settings = makeSettings({
+      capabilities: { ...CORE_ASSISTANT_DEFAULTS, screen_control: 'allow' },
+    })
+    const response = await handlePhoneRequest(
+      makeRequest({ tool: 'phone_screen_view', args: {} }),
+      { settings, bridge },
+    )
+    expect(response).toEqual({
+      id: REQUEST_ID,
+      sessionId: SESSION_ID,
+      ok: true,
+      result: {
+        text: 'App: Settings\n[1] Button "Wi-Fi"',
+        image: { mimeType: 'image/jpeg', data: 'AAAA', width: 540, height: 1200 },
+      },
+    })
   })
 })

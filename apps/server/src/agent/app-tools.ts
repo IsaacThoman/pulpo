@@ -1,4 +1,4 @@
-import { COMPUTER_APP_TYPE_MAX_CHARACTERS, type ComputerApp, type ComputerAppActionInput, type ComputerAppElement, type ComputerDescription, type ToolImagePreview } from '@pulpo/contracts'
+import { COMPUTER_APP_TYPE_MAX_CHARACTERS, isPhoneScreenTool, type ComputerApp, type ComputerAppActionInput, type ComputerAppElement, type ComputerDescription, type ToolImagePreview } from '@pulpo/contracts'
 import { Type } from '@earendil-works/pi-ai'
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import type { ComputerAppView } from './computer-workspace.js'
@@ -34,9 +34,9 @@ export function isAppTool(name: string | undefined): name is AppToolName {
   return (APP_TOOL_NAMES as readonly string[]).includes(name ?? '')
 }
 
-/** Tools whose result carries a picture the agent looked at: a file's (`view_image`), or an app window's. */
+/** Tools whose result carries a picture the agent looked at: a file's (`view_image`), an app window's, or a phone screen's. */
 export function toolShowsImage(name: string | undefined): boolean {
-  return name === 'view_image' || (isAppTool(name) && name !== 'app_list')
+  return name === 'view_image' || (isAppTool(name) && name !== 'app_list') || isPhoneScreenTool(name)
 }
 
 /** The most characters of element list one result carries; a window with more is cut and says so. */
