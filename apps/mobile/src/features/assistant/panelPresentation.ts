@@ -1,4 +1,5 @@
 import {
+  ASSISTANT_AWAIT_REPLY_TOOL,
   findCostLimitItem,
   findPhoneConfirmationItems,
   type PhoneConfirmationItem,
@@ -116,6 +117,18 @@ export function assistantReplyText(output: readonly unknown[] | undefined): stri
   }).filter(Boolean).join('\n\n')
 }
 
+/**
+ * Whether the reply ends with a question for the user: the model called `assistant_await_reply`
+ * (a server-side signal, not something the panel shows as an activity).
+ */
+export function awaitsReply(output: readonly unknown[] | undefined): boolean {
+  return (output ?? []).some((raw) => {
+    const item = raw as { type?: unknown; tool?: unknown; status?: unknown; isError?: unknown } | null
+    return item?.type === 'pulpo_tool' && item.tool === ASSISTANT_AWAIT_REPLY_TOOL
+      && item.status !== 'failed' && item.status !== 'error' && item.isError !== true
+  })
+}
+
 function activityState(status: unknown): AssistantActivityState {
   if (status === 'completed') return 'done'
   if (status === 'failed' || status === 'error') return 'failed'
@@ -134,6 +147,17 @@ function formatUsdMicros(micros: number): string {
 
 function confirmationTitle(title: string): string {
   return /[?.!…]$/.test(title) ? title : `${title}?`
+}
+
+/**
+ * What the assistant says when a phone confirmation appears on a voice turn. The summary is
+ * usually a full question ("Allow Pulpo to call Mom from your phone?"); the title is generic
+ * ("Start a phone call"), so it is the fallback.
+ */
+export function confirmationVoicePrompt(item: Pick<PhoneConfirmationItem, 'title' | 'summary'>): string {
+  const summary = item.summary?.trim()
+  const question = summary && summary.endsWith('?') && summary.length <= 160 ? summary : confirmationTitle(item.title.trim())
+  return `${question} Say yes or no.`
 }
 
 export interface TurnPresentationInput {
@@ -166,6 +190,8 @@ export function presentTurn(input: TurnPresentationInput): TurnPresentation {
   output.forEach((raw, index) => {
     const item = raw as { type?: unknown; id?: unknown; tool?: unknown; status?: unknown; arguments?: unknown } | null
     if (item?.type === 'pulpo_tool' && typeof item.tool === 'string') {
+      // The await-reply signal shows as the microphone reopening, not as a step.
+      if (item.tool === ASSISTANT_AWAIT_REPLY_TOOL) return
       const state = activityState(item.status)
       activities.push({
         id: typeof item.id === 'string' ? item.id : `tool-${index}`,

@@ -18,6 +18,10 @@ data class AssistantPanelState(
   val chat: PanelChat = PanelChat(),
   val modelName: String? = null,
   val speaking: Boolean = false,
+  /** Photo attached for the next message, or null. */
+  val photo: PanelPhoto? = null,
+  /** JS asking for the user's answer (see `replyRequest` in panel.ts); acted on once per id. */
+  val replyRequest: PanelReplyRequest? = null,
   val notice: PanelNotice? = null,
   val config: PanelConfig = PanelConfig(),
 ) {
@@ -41,6 +45,8 @@ data class AssistantPanelState(
         chat = obj.optJSONObject("chat")?.let(PanelChat::parse) ?: PanelChat(),
         modelName = obj.optStringOrNull("modelName")?.takeIf { it.isNotBlank() },
         speaking = obj.optBoolean("speaking", false),
+        photo = obj.optJSONObject("photo")?.let(PanelPhoto::parse),
+        replyRequest = obj.optJSONObject("replyRequest")?.let(PanelReplyRequest::parse),
         notice = obj.optJSONObject("notice")?.let(PanelNotice::parse),
         config = obj.optJSONObject("config")?.let(PanelConfig::parse) ?: PanelConfig(),
       )
@@ -53,6 +59,7 @@ data class PanelTurn(
   val id: String,
   val userText: String,
   val withScreen: Boolean = false,
+  val withPhoto: Boolean = false,
   val status: String = "completed",
   val text: String = "",
   val activities: List<PanelActivity> = emptyList(),
@@ -68,6 +75,7 @@ data class PanelTurn(
       id = obj.optStringOrNull("id") ?: "",
       userText = obj.optStringOrNull("userText") ?: "",
       withScreen = obj.optBoolean("withScreen", false),
+      withPhoto = obj.optBoolean("withPhoto", false),
       status = obj.optStringOrNull("status") ?: "completed",
       text = obj.optStringOrNull("text") ?: "",
       activities = obj.optJSONArray("activities").mapObjects(PanelActivity::parse),
@@ -155,6 +163,31 @@ data class PanelScreenContext(
 }
 
 @Immutable
+data class PanelPhoto(val path: String) {
+  companion object {
+    fun parse(obj: JSONObject): PanelPhoto? =
+      obj.optStringOrNull("path")?.takeIf { it.isNotBlank() }?.let(::PanelPhoto)
+  }
+}
+
+@Immutable
+data class PanelReplyRequest(
+  val id: String,
+  val mode: String = MODE_VOICE,
+) {
+  companion object {
+    const val MODE_VOICE = "voice"
+    const val MODE_KEYBOARD = "keyboard"
+
+    fun parse(obj: JSONObject): PanelReplyRequest? {
+      val id = obj.optStringOrNull("id")?.takeIf { it.isNotBlank() } ?: return null
+      val mode = if (obj.optStringOrNull("mode") == MODE_KEYBOARD) MODE_KEYBOARD else MODE_VOICE
+      return PanelReplyRequest(id, mode)
+    }
+  }
+}
+
+@Immutable
 data class PanelChat(
   val id: String? = null,
   val temporary: Boolean = false,
@@ -222,6 +255,8 @@ object PanelIntents {
   }
   fun listeningStarted() = json("listening_started")
   fun listeningFailed(message: String) = json("listening_failed") { put("message", message) }
+  fun attachPhoto(path: String) = json("attach_photo") { put("path", path) }
+  fun removePhoto() = json("remove_photo")
   fun toggleScreenContext() = json("toggle_screen_context")
   fun confirm(id: String, allow: Boolean) = json("confirm") {
     put("id", id)

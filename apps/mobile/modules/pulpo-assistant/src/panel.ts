@@ -76,6 +76,8 @@ export interface AssistantPanelTurn {
   userText: string
   /** True when the request included the current screen. */
   withScreen: boolean
+  /** True when the request included a photo the user picked. */
+  withPhoto?: boolean
   status: AssistantTurnStatus
   /** Assistant reply as Markdown (may be partial while streaming). */
   text: string
@@ -111,6 +113,22 @@ export interface AssistantPanelState {
   modelName?: string
   /** Read-aloud is playing (or loading) for the latest reply. */
   speaking: boolean
+  /** A photo the user picked (`attach_photo`), sent with the next message. Absent = none. */
+  photo?: {
+    /** Local file path of the downscaled JPEG native prepared. */
+    path: string
+  }
+  /**
+   * JS asks native to take the user's next answer: after a reply that ends with a question
+   * (`assistant_await_reply`), or to answer a phone confirmation by voice. Native acts on each new
+   * `id` once: `voice` starts listening once `speaking` is false, `keyboard` focuses the input.
+   * Native skips it when the user is already listening or has typed something. JS only sets a new
+   * id after the reply has finished being read aloud (or was stopped).
+   */
+  replyRequest?: {
+    id: string
+    mode: 'voice' | 'keyboard'
+  }
   /** Inline banner under the conversation. */
   notice?: { message: string, tone: 'error' | 'info' }
   /** Settings native needs before JS is up; native persists them for the next cold start. */
@@ -134,6 +152,10 @@ export type AssistantPanelIntent =
   | { type: 'listening_started' }
   /** Speech recognition failed; `message` is a friendly string. */
   | { type: 'listening_failed', message: string }
+  /** The user picked a photo; `path` is a local JPEG native copied (and downscaled) into the cache. */
+  | { type: 'attach_photo', path: string }
+  /** The user removed the attached photo. */
+  | { type: 'remove_photo' }
   | { type: 'toggle_screen_context' }
   | { type: 'confirm', id: string, decision: 'allow' | 'deny' }
   | { type: 'cost_limit', id: string, action: 'continue' | 'cancel' }

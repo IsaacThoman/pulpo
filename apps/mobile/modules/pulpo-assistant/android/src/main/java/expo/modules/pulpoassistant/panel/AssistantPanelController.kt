@@ -17,7 +17,9 @@ import androidx.compose.ui.text.input.TextFieldValue
 import expo.modules.pulpoassistant.AssistContextStore
 import expo.modules.pulpoassistant.PanelSpeechRecognizer
 import expo.modules.pulpoassistant.PulpoAssistantModule
+import expo.modules.pulpoassistant.PulpoPhotoPickerActivity
 import expo.modules.pulpoassistant.SpeechSupport
+import java.io.File
 import java.lang.ref.WeakReference
 
 /** Something that is currently showing the Compose panel (voice session or assist activity). */
@@ -27,6 +29,18 @@ interface AssistantPanelHost {
 
   /** Hide/finish the host. It must call [AssistantPanelController.onHostHidden] when done. */
   fun dismissPanel()
+
+  /**
+   * Starts an activity that has to show above the panel (the photo picker) without ending the
+   * panel session. Returns false when it couldn't be started.
+   */
+  fun startActivityAbovePanel(intent: Intent): Boolean = runCatching {
+    hostContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    true
+  }.getOrDefault(false)
+
+  /** Hides the panel while such an activity is in front (and shows it again), keeping the session. */
+  fun setPanelObscured(obscured: Boolean) = Unit
 }
 
 /** Everything the panel UI can do. Implemented by [AssistantPanelController]; previews use no-ops. */
@@ -43,11 +57,14 @@ internal interface AssistantPanelActions {
   fun openExternalUrl(url: String)
   /** Opens Pulpo without JS (used when the JS controller never came up). */
   fun openAppDirectly()
+  /** Opens the system photo picker; the chosen image is attached to the next message. */
+  fun pickPhoto()
 }
 
 internal data class PendingEcho(
   val text: String,
   val withScreen: Boolean,
+  val withPhoto: Boolean = false,
   /** Number of turns with the same `userText` when this was submitted. */
   val baseline: Int,
   val createdAt: Long,
@@ -84,6 +101,8 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   private const val RECENT_CAPTURE_MS = 2_000L
 
   const val BOOT_FAILED_MESSAGE = "Pulpo couldn't start. Open the app and try again."
+  private const val PHOTO_FAILED_MESSAGE = "Couldn't attach that photo. Try another one."
+  private const val PHOTO_PICKER_UNAVAILABLE_MESSAGE = "Couldn't open your photos."
 
   val model = PanelUiModel()
 
@@ -105,6 +124,16 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   private var lastRevision = -1L
   private var lastDraftRevision = Long.MIN_VALUE
   private var speech: PanelSpeechRecognizer? = null
+
+  // `replyRequest` from JS: each id is acted on once, after read-aloud has ended.
+  private var pendingReplyRequest: PanelReplyRequest? = null
+  private var handledReplyRequestId: String? = null
+  /** The current listening was opened by a reply request (silence then ends it quietly). */
+  private var requestedListening = false
+
+  /** The photo picker is in front of the panel; hosts must not end the session meanwhile. */
+  var pickingPhoto = false
+    private set
 
   private val bootTimeout = Runnable {
     if (sessionActive && !isAttached) {
@@ -190,6 +219,8 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     if (!sessionActive) return
     sessionActive = false
     stopSpeech()
+    pickingPhoto = false
+    pendingReplyRequest = null
     main.removeCallbacks(bootTimeout)
     main.removeCallbacks(releaseHold)
     holdDelivery = false
@@ -260,6 +291,10 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     if (parsed.phase == AssistantPanelState.PHASE_SIGNED_OUT && model.listening) {
       stopSpeech()
     }
+    parsed.replyRequest?.let { request ->
+      if (request.id != handledReplyRequestId && request.id != pendingReplyRequest?.id) pendingReplyRequest = request
+    }
+    serveReplyRequest()
     if (model.echoes.isNotEmpty()) {
       val now = SystemClock.elapsedRealtime()
       model.echoes = model.echoes.filter { echo ->
@@ -299,7 +334,9 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     submit(text, voice = false)
   }
 
-  override fun startListening() {
+  override fun startListening() = beginListening(requested = false)
+
+  private fun beginListening(requested: Boolean) {
     val ctx = appContext ?: return
     if (!SpeechSupport.hasMicPermission(ctx)) {
       model.localNotice = PanelNotice(SpeechSupport.MIC_PERMISSION_MESSAGE, PanelNotice.TONE_INFO)
@@ -317,6 +354,7 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
       return
     }
     model.listening = true
+    requestedListening = requested
     model.localNotice = null
     enqueue(PanelIntents.listeningStarted())
   }
@@ -338,11 +376,50 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   }
 
   override fun sendIntent(json: String) {
-    if (PanelIntents.typeOf(json) == "new_chat") {
-      model.echoes = emptyList()
-      model.localNotice = null
+    when (PanelIntents.typeOf(json)) {
+      "new_chat" -> {
+        model.echoes = emptyList()
+        model.localNotice = null
+      }
+      // A tap answered the confirmation the panel may be listening for.
+      "confirm" -> if (model.listening) stopSpeech()
     }
     enqueue(json)
+  }
+
+  override fun pickPhoto() {
+    val current = host ?: return
+    val ctx = appContext ?: return
+    if (pickingPhoto) return
+    stopSpeech()
+    pickingPhoto = true
+    current.setPanelObscured(true)
+    if (!current.startActivityAbovePanel(Intent(ctx, PulpoPhotoPickerActivity::class.java))) {
+      pickingPhoto = false
+      current.setPanelObscured(false)
+      model.localNotice = PanelNotice(PHOTO_PICKER_UNAVAILABLE_MESSAGE, PanelNotice.TONE_INFO)
+    }
+  }
+
+  /** The picker closed (with or without a choice): show the panel again. */
+  fun onPhotoPickerClosed() {
+    if (!pickingPhoto) return
+    pickingPhoto = false
+    host?.setPanelObscured(false)
+  }
+
+  /** The chosen photo was prepared at [path] (a downscaled JPEG in the cache), or failed (null). */
+  fun onPhotoImported(path: String?) {
+    if (!sessionActive) {
+      path?.let { runCatching { File(it).delete() } }
+      return
+    }
+    if (path == null) {
+      model.localNotice = PanelNotice(PHOTO_FAILED_MESSAGE, PanelNotice.TONE_INFO)
+      return
+    }
+    model.localNotice = null
+    enqueue(PanelIntents.attachPhoto(path))
   }
 
   override fun openExternalUrl(url: String) {
@@ -374,19 +451,27 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   }
 
   override fun onSpeechFinal(text: String) {
+    val requested = requestedListening
+    requestedListening = false
     model.listening = false
     model.level = 0f
     val trimmed = text.trim()
     if (trimmed.isEmpty()) {
-      failListening(SpeechSupport.NO_MATCH_MESSAGE)
+      // Nothing heard after the panel reopened the mic by itself: just go back to idle.
+      if (!requested) failListening(SpeechSupport.NO_MATCH_MESSAGE)
     } else {
       submit(trimmed, voice = true)
     }
   }
 
   override fun onSpeechError(code: Int) {
+    val requested = requestedListening
+    requestedListening = false
     model.listening = false
     model.level = 0f
+    val heardNothing = code == android.speech.SpeechRecognizer.ERROR_NO_MATCH ||
+      code == android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+    if (requested && heardNothing) return
     failListening(SpeechSupport.friendlyMessage(code))
     if (code == android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
       model.focusInputRequest++
@@ -410,6 +495,8 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
 
   private fun resetForNewSession() {
     stopSpeech()
+    pendingReplyRequest = null
+    pickingPhoto = false
     lastRevision = -1L
     lastDraftRevision = Long.MIN_VALUE
     model.panel = AssistantPanelState(config = persistedConfig ?: PanelConfig())
@@ -439,14 +526,39 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
 
   private fun submit(text: String, voice: Boolean) {
     model.localNotice = null
-    val baseline = model.panel.turns.count { it.userText.trim() == text }
-    model.echoes = model.echoes + PendingEcho(
-      text = text,
-      withScreen = model.panel.screenContext.available && model.panel.screenContext.included,
-      baseline = baseline,
-      createdAt = SystemClock.elapsedRealtime(),
-    )
+    // A spoken answer to a confirmation card ("yes") is a decision, not a new message: no echo.
+    val answersConfirmation = voice && model.panel.turns.lastOrNull()?.confirmation != null
+    if (!answersConfirmation) {
+      val baseline = model.panel.turns.count { it.userText.trim() == text }
+      model.echoes = model.echoes + PendingEcho(
+        text = text,
+        withScreen = model.panel.screenContext.available && model.panel.screenContext.included,
+        withPhoto = model.panel.photo != null,
+        baseline = baseline,
+        createdAt = SystemClock.elapsedRealtime(),
+      )
+    }
     enqueue(PanelIntents.submit(text, voice))
+  }
+
+  /**
+   * Acts on the latest `replyRequest` once read-aloud has ended: reopens the mic (or focuses the
+   * input), unless the user is already listening or typing, or the panel can't take input.
+   */
+  private fun serveReplyRequest() {
+    val request = pendingReplyRequest ?: return
+    if (model.panel.speaking) return
+    pendingReplyRequest = null
+    handledReplyRequestId = request.id
+    if (!sessionActive || host == null || pickingPhoto || model.bootFailed) return
+    if (model.panel.phase == AssistantPanelState.PHASE_SIGNED_OUT) return
+    if (model.listening || model.input.text.isNotBlank()) return
+    val ctx = appContext ?: return
+    if (request.mode == PanelReplyRequest.MODE_KEYBOARD || !SpeechSupport.hasMicPermission(ctx)) {
+      model.focusInputRequest++
+      return
+    }
+    beginListening(requested = true)
   }
 
   private fun failListening(message: String) {
@@ -456,6 +568,7 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
 
   private fun stopSpeech() {
     speech?.destroy()
+    requestedListening = false
     model.listening = false
     model.level = 0f
   }
