@@ -128,6 +128,25 @@ it('creates an explicitly configured native Mistral provider with its default en
   await waitFor(() => expect(mocks.api).toHaveBeenCalledWith('/api/admin/providers', { method: 'POST', body: expect.objectContaining({ apiFormat: 'mistral_chat_completions', baseUrl: 'https://api.mistral.ai/v1' }) }))
 })
 
+it('creates a native Google Gemini provider with its default endpoint and automatic prompt caching', async () => {
+  mockProviders()
+  render(<AdminProvidersPage />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Add provider' }))
+  await chooseFormat('Google Gemini (:generateContent)')
+  expect(baseUrlInput().value).toBe('https://generativelanguage.googleapis.com/v1beta')
+  expect(screen.queryByText('Cache affinity transport')).toBeNull()
+  fireEvent.change(screen.getByLabelText('Provider name'), { target: { value: 'Google AI Studio' } })
+  fireEvent.change(screen.getByLabelText('Provider API key'), { target: { value: 'AIza-key' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+  await waitFor(() => expect(mocks.api).toHaveBeenCalledWith('/api/admin/providers', { method: 'POST', body: expect.objectContaining({
+    name: 'Google AI Studio',
+    apiFormat: 'google_gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    cacheAffinityMode: 'none',
+    cacheIsolationMode: 'none',
+  }) }))
+})
+
 it('assigns a default data retention tag when creating a provider', async () => {
   mockProviders()
   render(<AdminProvidersPage />)

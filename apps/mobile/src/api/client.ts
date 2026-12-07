@@ -191,7 +191,7 @@ export const mobileApi = {
   }),
   /** Plan usage limits as percentages, without balances or prices. */
   usageLimits: () => apiRequest<unknown>('/api/billing/limits').then((value) => usageLimitsSchema.parse(value)),
-  /** Credit balances and recent payments; shown only where `capabilities.credits` allows (features/credits). */
+  /** Credit balances and auto top-up state; shown only where `capabilities.credits` allows (features/credits). */
   creditSummary: () => apiRequest<unknown>('/api/billing/summary').then((value) => creditSummarySchema.parse(value)),
   signupPromo: () => apiRequest<unknown>('/api/billing/signup-promo').then((value) => signupPromoResponseSchema.parse(value).offer),
   claimSignupPromo: () => apiRequest<{ amountMicros: number; balanceMicros: number }>('/api/billing/signup-promo/claim', { method: 'POST', body: {} }),

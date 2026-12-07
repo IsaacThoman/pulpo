@@ -5,7 +5,7 @@ import type { UsageLimits } from '@pulpo/contracts'
 import { useAppTheme, type AppTheme } from '../../mockup5/src/theme'
 import { UsageLimitCard } from '../usage-limits/UsageLimitsSettings'
 import { usageLimitRows } from '../usage-limits/format'
-import { CreditsCard, PaymentHistoryCard } from '../credits/CreditsSettings'
+import { CreditsCard } from '../credits/CreditsSettings'
 import { useCreditsAvailable, useCreditSummary, useRefreshCredits, useSignupPromoOffer } from '../credits/useCredits'
 import { PRIVACY_POLICY_URL, TERMS_OF_USE_URL, type AppStoreProductIds } from './availability'
 import { periodLabel, planBenefits, planButtonColors, planFillColor, planTintColor, planTitleColor, priceLabel, SUBSCRIPTION_TERMS, subscriptionStatusLabel } from './format'
@@ -18,7 +18,7 @@ const SHORT_NAMES: Record<PaidPlan, string> = { eight: 'Eight', fat: 'Fat' }
  * The Usage screen for an account that can subscribe in the App Store (iOS, hosted Pulpo): a card for
  * each plan with the App Store's price, the web's selling points, and a button that buys it. App Store
  * subscribers also see their usage limits, and their plan's card shows its renewal and opens Manage
- * Subscription. On the US App Store storefront the screen adds credits and, last, payment history:
+ * Subscription. On the US App Store storefront the screen adds credits:
  * credits come first when there is a balance, a hold, or free credits to claim, and otherwise follow the
  * plans (also while they load, so the plans don't move down).
  */
@@ -135,7 +135,6 @@ export function AppStorePlans({ kit, offer, limits, onChanged }: {
     </View>
     {/* After the plans' renewal terms, which belong beside the subscribe buttons. */}
     {credits && !creditsFirst ? <CreditsCard surface={surface} subscribed={Boolean(subscription)} /> : null}
-    {credits ? <PaymentHistoryCard surface={surface} /> : null}
   </ScrollView>
 }
 

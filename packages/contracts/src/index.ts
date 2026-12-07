@@ -1201,10 +1201,10 @@ export const sidebarPinsSchema = z.object({
   // Shown by default; saved preferences that predate these keys keep them visible.
   searchChats: z.boolean().default(true),
   files: z.boolean().default(true),
-  /** Deprecated: usage moved into your profile, so no sidebar item reads it; kept so saved pins still parse. */
+  /** Deprecated: the old Usage item, superseded by `friends`; kept so saved pins still parse. */
   usage: z.boolean().default(false),
   billing: z.boolean().default(false),
-  /** The People item, keyed by its former name. */
+  /** The Usage item (formerly Friends), keyed by its former name. */
   friends: z.boolean().default(false),
   apiKeys: z.boolean().default(false),
 })
@@ -1254,13 +1254,14 @@ export const providerCacheIsolationModeSchema = z.enum([
 export const providerCacheScopeSchema = z.enum(['agent_run', 'chat', 'user'])
 export const providerToolResultImageModeSchema = z.enum(['native', 'user_message'])
 /** Wire protocol Pulpo speaks to a provider's text generation endpoint. */
-export const providerApiFormatSchema = z.enum(['openai_responses', 'openai_chat_completions', 'mistral_chat_completions', 'anthropic_messages'])
+export const providerApiFormatSchema = z.enum(['openai_responses', 'openai_chat_completions', 'mistral_chat_completions', 'anthropic_messages', 'google_gemini'])
 export type ProviderApiFormat = z.infer<typeof providerApiFormatSchema>
 export const PROVIDER_API_FORMAT_DEFAULT_BASE_URLS = {
   openai_responses: 'https://api.openai.com/v1',
   openai_chat_completions: 'https://api.openai.com/v1',
   mistral_chat_completions: 'https://api.mistral.ai/v1',
   anthropic_messages: 'https://api.anthropic.com/v1',
+  google_gemini: 'https://generativelanguage.googleapis.com/v1beta',
 } as const satisfies Record<ProviderApiFormat, string>
 
 export const createProviderSchema = z.object({

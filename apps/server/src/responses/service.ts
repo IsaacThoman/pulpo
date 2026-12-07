@@ -12,6 +12,7 @@ import { newId } from '../lib/ids.js'
 import { generationQueue } from '../jobs.js'
 import { parseAgentSettings, parseAuthSettings, parseLoggingSettings } from '../settings/application-settings.js'
 import { publishAdminUsage } from '../admin/usage-events.js'
+import { parseResponseUsage } from './usage.js'
 import { PresetResolutionError, resolvePresetActions, type PresetResolutionModel } from './presets.js'
 import { attachmentsRequireAgentMode } from '../attachments/policy.js'
 import {
@@ -409,7 +410,7 @@ export function toSnapshot(response: typeof responses.$inferSelect): ResponseSna
     status: response.status,
     sequence: response.lastSequence,
     output: sanitizeOutputForClient(response.output as unknown[]),
-    usage: response.usage as ResponseSnapshot['usage'],
+    usage: parseResponseUsage(response.usage),
     error: response.error,
     updatedAt: response.updatedAt.toISOString(),
   }

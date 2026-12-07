@@ -54,6 +54,11 @@ beforeAll(async () => {
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         for (const event of anthropicEvents) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
         res.end()
+      } else if (req.method === 'POST' && req.url === '/v1/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(`data: ${JSON.stringify({ responseId: 'gem_1', modelVersion: 'gemini-3.1-pro-preview', candidates: [{ content: { role: 'model', parts: [{ thought: true, text: 'think', thoughtSignature: 'c2ln' }] } }] })}\n\n`)
+        res.write(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'Ciao' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 15, cachedContentTokenCount: 5, candidatesTokenCount: 4, thoughtsTokenCount: 2 } })}\n\n`)
+        res.end()
       } else if (req.method === 'POST' && req.url === '/v1/responses') {
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ id: 'resp_1', object: 'response', status: 'completed', output: [], usage: null }))
@@ -93,8 +98,14 @@ const pulpoReasoning = { type: 'reasoning', id: 'rs_pulpo_1', summary: [], pulpo
 describe('withoutPulpoReasoning', () => {
   it('drops only reasoning items produced by translated providers', () => {
     const native = { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'x' }
-    const body = { model: 'm', input: [{ role: 'user', content: 'hi' }, pulpoReasoning, native, null] }
-    expect(withoutPulpoReasoning(body).input).toEqual([{ role: 'user', content: 'hi' }, native, null])
+    const signedCall = { type: 'function_call', call_id: 'c1', name: 'tool', arguments: '{}', pulpo_format: 'google_gemini', pulpo_signature: 'c2ln' }
+    const body = { model: 'm', input: [{ role: 'user', content: 'hi' }, pulpoReasoning, native, signedCall, null] }
+    expect(withoutPulpoReasoning(body).input).toEqual([
+      { role: 'user', content: 'hi' },
+      native,
+      { type: 'function_call', call_id: 'c1', name: 'tool', arguments: '{}' },
+      null,
+    ])
     const untouched = { model: 'm', input: [native] }
     expect(withoutPulpoReasoning(untouched)).toBe(untouched)
     const text = { model: 'm', input: 'hi' }
@@ -126,6 +137,7 @@ describe('providerApiFormat', () => {
     expect(providerApiFormat({ apiFormat: null })).toBe('openai_responses')
     expect(providerApiFormat({ apiFormat: 'gemini' })).toBe('openai_responses')
     expect(providerApiFormat({ apiFormat: 'anthropic_messages' })).toBe('anthropic_messages')
+    expect(providerApiFormat({ apiFormat: 'google_gemini' })).toBe('google_gemini')
     expect(providerApiFormat({ apiFormat: 'openai_chat_completions' })).toBe('openai_chat_completions')
   })
 })
@@ -229,6 +241,26 @@ describe('createUpstreamTextClient over HTTP', () => {
     const client = createUpstreamTextClient(provider('anthropic_messages'), { maxRetries: 0 })
     const response = await client.responses.create({ model: 'claude-sonnet-4-5', input: 'hello', stream: false })
     expect(response).toMatchObject({ id: 'msg_9', status: 'completed', output_text: 'Bonjour', usage: { input_tokens: 10, output_tokens: 9 } })
+  })
+
+  it('streams and collects Google Gemini providers over native REST SSE', async () => {
+    const client = createUpstreamTextClient(provider('google_gemini'), { maxRetries: 0 })
+    expect(client.format).toBe('google_gemini')
+    expect(client.openai).toBeUndefined()
+    const response = await client.responses.create({ ...body, model: 'gemini-3.1-pro-preview', stream: false })
+    expect(response).toMatchObject({
+      id: 'gem_1',
+      status: 'completed',
+      output_text: 'Ciao',
+      output: [
+        { type: 'reasoning', summary: [{ text: 'think' }], pulpo_format: 'google_gemini', pulpo_signature: 'c2ln' },
+        { type: 'message', content: [{ type: 'output_text', text: 'Ciao' }] },
+      ],
+      usage: { input_tokens: 15, input_tokens_details: { cached_tokens: 5 }, output_tokens: 6, output_tokens_details: { reasoning_tokens: 2 } },
+    })
+    expect(requests[0]).toMatchObject({ method: 'POST', url: '/v1/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse' })
+    expect(requests[0]!.headers['x-goog-api-key']).toBe('sk-test-key')
+    expect(requests[0]!.headers.authorization).toBeUndefined()
   })
 
   it('sends Responses providers the original body without Pulpo reasoning items', async () => {

@@ -194,5 +194,19 @@ export const materialSymbolNames: Record<string, string> = {
   "curlybraces.square": "data_object",
   "tablecells": "table_chart",
   "minus": "horizontal_rule",
-  "keyboard.chevron.compact.down": "keyboard_hide"
+  "keyboard.chevron.compact.down": "keyboard_hide",
+  // Friends, account, settings and attachments
+  "person.2": "group",
+  "person.2.badge.plus": "group_add",
+  "person.badge.minus": "person_remove",
+  "person.crop.circle.badge.minus": "person_remove",
+  "crown": "crown",
+  "crown.fill": "crown",
+  "hand.raised": "back_hand",
+  "gift": "redeem",
+  "desktopcomputer": "desktop_windows",
+  "shield": "shield",
+  "checkmark.shield.fill": "verified_user",
+  "arrow.up.arrow.down": "swap_vert",
+  "rectangle.on.rectangle.angled": "slideshow"
 };

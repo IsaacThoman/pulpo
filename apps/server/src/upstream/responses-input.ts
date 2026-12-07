@@ -20,9 +20,9 @@ export type NeutralReasoning = {
 export type NeutralEntry =
   | { kind: 'system'; text: string }
   | { kind: 'user'; parts: NeutralPart[] }
-  | { kind: 'assistant'; text: string }
+  | { kind: 'assistant'; text: string; format?: string; model?: string; signature?: string }
   | { kind: 'reasoning'; reasoning: NeutralReasoning }
-  | { kind: 'function_call'; callId: string; name: string; arguments: string }
+  | { kind: 'function_call'; callId: string; name: string; arguments: string; format?: string; model?: string; signature?: string }
   | { kind: 'function_output'; callId: string; output: NeutralPart[] }
 
 type JsonRecord = Record<string, unknown>
@@ -109,7 +109,16 @@ export function neutralConversation(payload: { input?: unknown; instructions?: u
         if (text.trim()) entries.push({ kind: 'system', text })
       } else if (item.role === 'assistant') {
         const text = partsText(parts)
-        if (text) entries.push({ kind: 'assistant', text })
+        const signature = typeof item.pulpo_signature === 'string' && item.pulpo_signature ? item.pulpo_signature : undefined
+        if (text || signature) {
+          entries.push({
+            kind: 'assistant',
+            text,
+            ...(typeof item.pulpo_format === 'string' ? { format: item.pulpo_format } : {}),
+            ...(typeof item.pulpo_model === 'string' ? { model: item.pulpo_model } : {}),
+            ...(signature ? { signature } : {}),
+          })
+        }
       } else if (item.role === 'user') {
         if (parts.length) entries.push({ kind: 'user', parts })
       }
@@ -117,7 +126,16 @@ export function neutralConversation(payload: { input?: unknown; instructions?: u
     }
     if (type === 'function_call' && typeof item.name === 'string') {
       const callId = typeof item.call_id === 'string' ? item.call_id : typeof item.id === 'string' ? item.id : `call_${entries.length}`
-      entries.push({ kind: 'function_call', callId, name: item.name, arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments ?? {}) })
+      const signature = typeof item.pulpo_signature === 'string' && item.pulpo_signature ? item.pulpo_signature : undefined
+      entries.push({
+        kind: 'function_call',
+        callId,
+        name: item.name,
+        arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments ?? {}),
+        ...(typeof item.pulpo_format === 'string' ? { format: item.pulpo_format } : {}),
+        ...(typeof item.pulpo_model === 'string' ? { model: item.pulpo_model } : {}),
+        ...(signature ? { signature } : {}),
+      })
       continue
     }
     if (type === 'function_call_output' && typeof item.call_id === 'string') {
@@ -249,6 +267,11 @@ export function withoutInlineMedia(value: unknown): { value: unknown; mediaItems
     if (Array.isArray(entry)) return entry.map(walk)
     const item = record(entry)
     if (!item) return entry
+    // Gemini `inlineData` carries raw base64 alongside `mimeType` without a `data:` URL prefix.
+    if (typeof item.mimeType === 'string' && typeof item.data === 'string' && item.data.length > 256) {
+      mediaItems += 1
+      return { ...item, data: '[inline media]' }
+    }
     return Object.fromEntries(Object.entries(item).map(([key, field]) => [key, walk(field)]))
   }
   return { value: walk(value), mediaItems }
