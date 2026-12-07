@@ -1,323 +1,173 @@
 // @vitest-environment jsdom
-import { act, createElement, type ChangeEvent, type ReactNode } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createElement, type ReactNode } from 'react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { Action } from '../../platform/MaterialUI.types'
+
+type Option = { value: string; label: string }
 
 const mocks = vi.hoisted(() => ({
-  preferencesState: {
-    automaticChatExpiration: '24h' as 'disabled' | '24h' | '7d',
-    newChatAutoExpire: false,
+  platform: 'android',
+  assistantAvailable: true,
+  defaultAssistant: false,
+  openDefaultAssistantSettings: vi.fn(async () => undefined),
+  statuses: {} as Record<string, { supported: boolean; permission: string }>,
+  requestPermission: vi.fn(async () => 'granted'),
+  openPermissionSettings: vi.fn(async () => undefined),
+  showActions: vi.fn(),
+  prototype: {
+    models: [
+      { id: 'agent', name: 'Agent Model', enabled: true, agentEnabled: true },
+      { id: 'chat-only', name: 'Chat Model', enabled: true, agentEnabled: false },
+    ],
+    preferences: { automaticChatExpiration: 'disabled', newChatAutoExpire: false },
+    phoneToolsAccess: true,
   },
-  prototypeModels: [
-    { id: 'model-fast', name: 'Pulpo Fast', provider: 'Pulpo', agentEnabled: true, enabled: true },
-    { id: 'model-pro', name: 'Pulpo Pro', provider: 'Pulpo', agentEnabled: true, enabled: true },
-  ],
-  uuidCounter: 0,
 }))
 
 vi.mock('react-native', () => ({
-  Platform: { OS: 'android' },
+  Platform: { get OS() { return mocks.platform } },
   AppState: { addEventListener: () => ({ remove: vi.fn() }) },
-  StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
-  View: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
-  ScrollView: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
-  Text: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
-  Pressable: ({
-    children,
-    onPress,
-    disabled,
-    accessibilityLabel,
-    accessibilityRole,
-  }: {
-    children?: ReactNode
-    onPress?: () => void
-    disabled?: boolean
-    accessibilityLabel?: string
-    accessibilityRole?: string
-  }) =>
-    createElement(
-      'button',
-      {
-        onClick: onPress,
-        disabled: Boolean(disabled),
-        'aria-label': accessibilityLabel,
-        role: accessibilityRole,
-      },
-      children,
-    ),
-  Switch: ({
-    value,
-    onValueChange,
-    accessibilityLabel,
-  }: {
-    value: boolean
-    onValueChange: (next: boolean) => void
-    accessibilityLabel?: string
-  }) =>
-    createElement('input', {
-      type: 'checkbox',
-      checked: value,
-      'aria-label': accessibilityLabel,
-      onChange: (event: ChangeEvent<HTMLInputElement>) => onValueChange(event.target.checked),
-    }),
-  TextInput: ({
-    value,
-    onChangeText,
-    accessibilityLabel,
-    placeholder,
-  }: {
-    value: string
-    onChangeText: (text: string) => void
-    accessibilityLabel?: string
-    placeholder?: string
-  }) =>
-    createElement('input', {
-      value,
-      placeholder,
-      'aria-label': accessibilityLabel,
-      onChange: (event: ChangeEvent<HTMLInputElement>) => onChangeText(event.target.value),
-    }),
-  Modal: ({ visible, children }: { visible: boolean; children?: ReactNode }) =>
-    visible ? createElement('div', { 'data-modal': 'true' }, children) : null,
+  Text: ({ children }: { children: ReactNode }) => createElement('p', null, children),
 }))
-
-vi.mock('expo-crypto', () => ({
-  randomUUID: () => `shortcut-${++mocks.uuidCounter}`,
+vi.mock('@expo/ui/swift-ui', () => ({
+  Section: ({ title, children, footer }: { title?: string; children: ReactNode; footer?: ReactNode }) => createElement('section', { 'aria-label': title }, children, footer),
+  Text: ({ children }: { children: ReactNode }) => createElement('p', null, children),
+  Button: ({ label, onPress }: { label: string; onPress: () => void }) => createElement('button', { onClick: onPress }, label),
 }))
-
-vi.mock('expo-modules-core', () => ({
-  requireOptionalNativeModule: () => null,
+vi.mock('@expo/ui/swift-ui/modifiers', () => ({ foregroundStyle: vi.fn() }))
+vi.mock('../../../modules/pulpo-assistant', () => ({
+  isPulpoAssistantAvailable: () => mocks.assistantAvailable,
+  isDefaultAssistant: async () => mocks.defaultAssistant,
+  openDefaultAssistantSettings: mocks.openDefaultAssistantSettings,
 }))
-
-vi.mock('expo-haptics', () => ({
-  selectionAsync: vi.fn(async () => undefined),
-}))
-
-vi.mock('lucide-react-native', () => {
-  const icon = (name: string) => () => createElement('span', { 'data-icon': name })
-  return {
-    AlarmClock: icon('AlarmClock'),
-    AlertTriangle: icon('AlertTriangle'),
-    Bell: icon('Bell'),
-    Calendar: icon('Calendar'),
-    Check: icon('Check'),
-    ChevronDown: icon('ChevronDown'),
-    ChevronLeft: icon('ChevronLeft'),
-    ChevronRight: icon('ChevronRight'),
-    Clock: icon('Clock'),
-    Compass: icon('Compass'),
-    Edit3: icon('Edit3'),
-    Plus: icon('Plus'),
-    ShieldCheck: icon('ShieldCheck'),
-    Smartphone: icon('Smartphone'),
-    Sparkles: icon('Sparkles'),
-    Trash2: icon('Trash2'),
-    Users: icon('Users'),
-    X: icon('X'),
-    Zap: icon('Zap'),
-  }
-})
-
-vi.mock('../../data/database', () => ({
-  getValue: vi.fn(async () => null),
-  setValue: vi.fn(async () => undefined),
-}))
-
-vi.mock('../../theme', () => ({
-  useAppTheme: () => ({
-    isDark: false,
-    background: '#f5f5f7',
-    elevated: '#fff',
-    elevated2: '#eee',
-    glass: '#fff',
-    text: '#111',
-    secondary: '#666',
-    tertiary: '#999',
-    separator: '#ddd',
-    accent: '#111',
-    accentText: '#fff',
-    blue: '#075FBE',
-    green: '#0B7735',
-    orange: '#A24B00',
-    red: '#C5221F',
-    disabledBackground: '#eee',
-    disabledText: '#666',
-    fill: '#f4f4f6',
-    fillStrong: '#e9e9ed',
-    shadow: '#000',
+vi.mock('../phone-tools/nativeBridge', () => ({
+  getPulpoDeviceToolsBridge: () => ({
+    isAvailable: () => true,
+    getCapabilityStatuses: async () => mocks.statuses,
+    requestCapabilityPermission: mocks.requestPermission,
+    openSystemPermissionSettings: mocks.openPermissionSettings,
   }),
 }))
-
-vi.mock('../../store/preferences', () => ({
-  usePreferencesStore: (selector: (s: typeof mocks.preferencesState) => unknown) => selector(mocks.preferencesState),
+vi.mock('../../data/database', () => ({ getValue: vi.fn(), setValue: vi.fn() }))
+vi.mock('../../mockup5/src/store/prototypeStore', () => ({ usePrototypeStore: (selector: (state: unknown) => unknown) => selector(mocks.prototype) }))
+vi.mock('../../mockup5/src/theme', () => ({ useAppTheme: () => ({ secondary: 'gray' }) }))
+vi.mock('../../mockup5/src/components/PrototypeUI', () => ({
+  Card: ({ children }: { children: ReactNode }) => createElement('div', null, children),
+  SectionTitle: ({ children }: { children: ReactNode }) => createElement('h2', null, children),
+  ListRow: ({ title, detail, value, onPress, children }: { title: string; detail?: string; value?: string; onPress?: () => void; children?: ReactNode }) =>
+    createElement('div', null, onPress ? createElement('button', { onClick: onPress }, title) : createElement('span', null, title), detail ? createElement('small', null, detail) : null, value ? createElement('em', null, value) : null, children),
+}))
+vi.mock('../../mockup5/src/components/NativeSettingsRows', () => ({
+  NativeToggleRow: ({ title, value, onChange }: { title: string; value: boolean; onChange: (value: boolean) => void }) => createElement('input', { type: 'checkbox', 'aria-label': title, checked: value, onChange: () => onChange(!value) }),
+  NativeSettingsLink: ({ title, onPress }: { title: string; onPress: () => void }) => createElement('button', { onClick: onPress }, title),
+}))
+vi.mock('../../platform/MaterialUI', () => ({
+  MaterialToggleRow: ({ title, value, onChange }: { title: string; value: boolean; onChange: (value: boolean) => void }) => createElement('input', { type: 'checkbox', 'aria-label': title, checked: value, onChange: () => onChange(!value) }),
+  MaterialButton: ({ label, onPress }: { label: string; onPress: () => void }) => createElement('button', { onClick: onPress }, label),
+}))
+vi.mock('../../platform/NativeChoiceRow', () => ({
+  NativeChoiceRow: ({ title, detail, value, options, onChange, children }: { title: string; detail?: string; value: string; options: Option[]; onChange: (value: string) => void; children?: ReactNode }) =>
+    createElement('div', null, createElement('select', { 'aria-label': title, value, onChange: (event: { target: { value: string } }) => onChange(event.target.value) }, options.map((option) => createElement('option', { key: option.value, value: option.value }, option.label))), detail ? createElement('small', null, detail) : null, children),
+}))
+vi.mock('../../platform/materialActions', () => ({ showActions: mocks.showActions }))
+vi.mock('../speech/SpeechPicker', () => ({
+  SpeechPicker: ({ label, value, options, onChange }: { label: string; value: string; options: Array<{ id: string; label: string }>; onChange: (value: string) => void }) =>
+    createElement('select', { 'aria-label': label, value, onChange: (event: { target: { value: string } }) => onChange(event.target.value) }, options.map((option) => createElement('option', { key: option.id, value: option.id }, option.label))),
 }))
 
-vi.mock('../../mockup5/src/store/prototypeStore', () => ({
-  usePrototypeStore: (selector: (s: { models: typeof mocks.prototypeModels }) => unknown) =>
-    selector({ models: mocks.prototypeModels }),
-}))
+import { usePhoneToolsStore } from '../phone-tools/store'
+import { AssistantSettings } from './AssistantSettingsScreen'
 
-import {
-  setPulpoDeviceToolsBridgeForTesting,
-  usePhoneToolsStore,
-  type PulpoDeviceToolsBridge,
-} from '../phone-tools'
-import {
-  setPulpoAssistantBridgeForTesting,
-  type PulpoAssistantBridge,
-} from './nativeBridge'
-import { AssistantSettingsScreen } from './AssistantSettingsScreen'
+const onOpenDataControls = vi.fn()
+const onEditShortcut = vi.fn()
+const mount = async () => {
+  render(<AssistantSettings onOpenDataControls={onOpenDataControls} onEditShortcut={onEditShortcut} />)
+  await act(async () => undefined)
+}
+/** Picks a choice from the action sheet the last `showActions` call opened. */
+const shownActions = (): Action[] => mocks.showActions.mock.calls.at(-1)![1]
+const choose = (label: string) => act(() => shownActions().find((action) => action.label === label)!.onPress())
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-
-let container: HTMLDivElement
-let root: Root
-let deviceBridge: PulpoDeviceToolsBridge
-let assistantBridge: PulpoAssistantBridge
-
-beforeEach(async () => {
-  mocks.uuidCounter = 0
-  mocks.preferencesState = { automaticChatExpiration: '24h', newChatAutoExpire: false }
+beforeEach(() => {
   usePhoneToolsStore.getState().reset()
-  await usePhoneToolsStore.getState().hydrate('https://pulpo.baby|user-1')
+  mocks.platform = 'android'
+  mocks.assistantAvailable = true
+  mocks.defaultAssistant = false
+  mocks.statuses = {}
+  mocks.prototype.preferences.automaticChatExpiration = 'disabled'
+})
+afterEach(() => { cleanup(); vi.clearAllMocks() })
 
-  deviceBridge = {
-    isAvailable: () => true,
-    executeTool: vi.fn(async () => ({ ok: true as const, text: 'ok' })),
-    getCapabilityStatuses: vi.fn(async () => ({
-      calendar: { supported: true, permission: 'undetermined' as const },
-      clock: { supported: true, permission: 'not_required' as const },
-      contacts: { supported: true, permission: 'granted' as const },
-      device: { supported: true, permission: 'granted' as const },
-      actions: { supported: true, permission: 'not_required' as const },
-      reminders: { supported: true, permission: 'denied' as const },
-      custom_shortcuts: { supported: true, permission: 'not_required' as const },
-    })),
-    requestCapabilityPermission: vi.fn(async () => 'granted' as const),
-    isDeviceLocked: vi.fn(async () => false),
-    openSystemPermissionSettings: vi.fn(async () => undefined),
-  }
+it('opens the system setting for the default assistant on Android', async () => {
+  await mount()
+  fireEvent.click(screen.getByText('Set Pulpo as your default assistant'))
+  expect(mocks.openDefaultAssistantSettings).toHaveBeenCalled()
 
-  assistantBridge = {
-    isAvailable: () => true,
-    isDefaultAssistant: vi.fn(async () => false),
-    openDefaultAssistantSettings: vi.fn(async () => undefined),
-    getPendingAssistContext: vi.fn(async () => null),
-    clearPendingAssistContext: vi.fn(async () => undefined),
-    startNativeSpeechRecognition: vi.fn(async () => true),
-    stopNativeSpeechRecognition: vi.fn(async () => undefined),
-    dismissAssistantOverlay: vi.fn(async () => undefined),
-    addSpeechPartialListener: () => ({ remove: vi.fn() }),
-    addSpeechResultListener: () => ({ remove: vi.fn() }),
-    addSpeechErrorListener: () => ({ remove: vi.fn() }),
-    addSpeechEndListener: () => ({ remove: vi.fn() }),
-  }
-
-  setPulpoDeviceToolsBridgeForTesting(deviceBridge)
-  setPulpoAssistantBridgeForTesting(assistantBridge)
-
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
+  cleanup(); mocks.defaultAssistant = true
+  await mount()
+  expect(screen.getByText('Pulpo is your default assistant')).toBeTruthy()
 })
 
-afterEach(async () => {
-  await act(async () => root.unmount())
-  container.remove()
-  setPulpoDeviceToolsBridgeForTesting(null)
-  setPulpoAssistantBridgeForTesting(null)
+it('saves the assistant’s behavior, model, and chat history on Android', async () => {
+  await mount()
+  fireEvent.click(screen.getByLabelText('Listen when opened'))
+  fireEvent.click(screen.getByLabelText('Read replies aloud'))
+  expect(usePhoneToolsStore.getState().settings).toMatchObject({ assistantAutoListen: false, assistantAutoSpeak: false })
+
+  // Only agent models can use phone tools.
+  expect(screen.queryByRole('option', { name: 'Chat Model' })).toBeNull()
+  fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'agent' } })
+  expect(usePhoneToolsStore.getState().settings.assistantModelId).toBe('agent')
+  fireEvent.change(screen.getByLabelText('Model'), { target: { value: '' } })
+  expect(usePhoneToolsStore.getState().settings.assistantModelId).toBeNull()
+
+  expect(screen.getByText('Temporary')).toBeTruthy()
+  expect(screen.queryByText('Data Controls')).toBeNull()
+  fireEvent.click(screen.getByText('Assistant chats'))
+  expect(shownActions().map((action) => action.label)).toEqual(['Temporary', 'Like new chats', 'Saved, then expire', 'Saved'])
+  choose('Saved, then expire')
+  expect(usePhoneToolsStore.getState().settings.assistantChatMode).toBe('normal_expiring')
+  expect(screen.getByText(/Automatic expiration is off, so they won’t expire/)).toBeTruthy()
+  fireEvent.click(screen.getByText('Data Controls'))
+  expect(onOpenDataControls).toHaveBeenCalled()
 })
 
-describe('AssistantSettingsScreen', () => {
-  it('renders Android system assistant section, all 4 chat history modes, and expiration warning when disabled', async () => {
-    mocks.preferencesState = { automaticChatExpiration: 'disabled', newChatAutoExpire: false }
-    const onOpenDataControls = vi.fn()
+it('asks for the phone permission when a tool is turned on', async () => {
+  mocks.statuses = { calendar: { supported: true, permission: 'undetermined' }, contacts: { supported: true, permission: 'denied' }, reminders: { supported: false, permission: 'undetermined' } }
+  await mount()
+  expect(screen.queryByText('Reminders')).toBeNull()
+  fireEvent.click(screen.getByText('Calendar'))
+  choose('Ask first')
+  await act(async () => undefined)
+  expect(usePhoneToolsStore.getState().settings.capabilities.calendar).toBe('ask')
+  expect(mocks.requestPermission).toHaveBeenCalledWith('calendar')
 
-    await act(async () =>
-      root.render(<AssistantSettingsScreen platformOverride="android" onOpenDataControls={onOpenDataControls} />),
-    )
+  await act(async () => { await usePhoneToolsStore.getState().setCapabilityPolicy('contacts', 'allow') })
+  expect(screen.getByText('Allow access in system settings to use this.')).toBeTruthy()
+  fireEvent.click(screen.getByText('Contacts'))
+  choose('Open system settings')
+  expect(mocks.openPermissionSettings).toHaveBeenCalledWith('contacts')
+})
 
-    expect(container.textContent).toContain('Set Pulpo as Default Assistant')
-    expect(container.textContent).toContain('Quick Settings Tile')
-    expect(container.textContent).toContain('Alarms & Timers')
-    expect(container.textContent).toContain('Temporary chat')
-    expect(container.textContent).toContain('Normal chat (follow default)')
-    expect(container.textContent).toContain('Normal chat (expiring)')
-    expect(container.textContent).toContain('Normal chat (never expires)')
+it('shows phone tools and shortcuts without the assistant on iOS', async () => {
+  mocks.platform = 'ios'
+  await usePhoneToolsStore.getState().upsertCustomShortcut({ id: 'lights', name: 'Lights', description: 'Toggle the lights', urlTemplate: 'https://example.com', params: [], confirmBeforeRun: true })
+  await mount()
+  expect(screen.queryByText(/default assistant/)).toBeNull()
+  expect(screen.queryByLabelText('Alarms & Timers')).toBeNull()
 
-    // Open Android default assistant settings
-    const setDefaultBtn = container.querySelector<HTMLButtonElement>('[aria-label="Set Pulpo as Default Assistant"]')!
-    await act(async () => setDefaultBtn.click())
-    expect(assistantBridge.openDefaultAssistantSettings).toHaveBeenCalledOnce()
+  fireEvent.change(screen.getByLabelText('Reminders'), { target: { value: 'allow' } })
+  expect(usePhoneToolsStore.getState().settings.capabilities.reminders).toBe('allow')
+  fireEvent.click(screen.getByLabelText('Use in chats'))
+  expect(usePhoneToolsStore.getState().settings.enabledInChats).toBe(false)
 
-    // Select normal_expiring when automaticChatExpiration === 'disabled' -> shows warning
-    const expiringBtn = container.querySelector<HTMLButtonElement>('[aria-label="Normal chat (expiring)"]')!
-    await act(async () => expiringBtn.click())
-    expect(usePhoneToolsStore.getState().settings.assistantChatMode).toBe('normal_expiring')
-    expect(container.textContent).toContain('Auto-expiration period is disabled')
-  })
+  fireEvent.click(screen.getByText('Use Recommended Settings'))
+  await act(async () => undefined)
+  expect(usePhoneToolsStore.getState().settings).toMatchObject({ enabledInChats: true, capabilities: { calendar: 'allow', clock: 'off', actions: 'ask' } })
 
-  it('hides Alarms & Timers on iOS and shows Apple Shortcuts / Action Button guidance', async () => {
-    await act(async () => root.render(<AssistantSettingsScreen platformOverride="ios" />))
-    expect(container.textContent).toContain('Apple Shortcuts')
-    expect(container.textContent).toContain('Action Button')
-    expect(container.textContent).not.toContain('Alarms & Timers')
-  })
-
-  it('enables core assistant plugins and requests permissions via Enable Core Assistant button', async () => {
-    await act(async () => root.render(<AssistantSettingsScreen platformOverride="android" />))
-    const enableBtn = container.querySelector<HTMLButtonElement>('[aria-label="Enable Core Assistant"]')!
-    await act(async () => enableBtn.click())
-
-    expect(usePhoneToolsStore.getState().settings.capabilities.calendar).toBe('allow')
-    expect(usePhoneToolsStore.getState().settings.capabilities.clock).toBe('allow')
-    expect(usePhoneToolsStore.getState().settings.capabilities.actions).toBe('ask')
-    expect(deviceBridge.requestCapabilityPermission).toHaveBeenCalledWith('calendar')
-    expect(deviceBridge.requestCapabilityPermission).toHaveBeenCalledWith('contacts')
-  })
-
-  it('updates capability policies, switches, and lets users add and delete a custom shortcut', async () => {
-    await act(async () => root.render(<AssistantSettingsScreen platformOverride="android" />))
-
-    // Change Calendar policy to Ask
-    const calendarAsk = container.querySelector<HTMLButtonElement>('[aria-label="Calendar policy Ask"]')!
-    await act(async () => calendarAsk.click())
-    expect(usePhoneToolsStore.getState().settings.capabilities.calendar).toBe('ask')
-
-    // Toggle allowWhileLocked off
-    const lockSwitch = container.querySelector<HTMLInputElement>('[aria-label="Allow basic actions while locked"]')!
-    await act(async () => lockSwitch.click())
-    expect(usePhoneToolsStore.getState().settings.allowWhileLocked).toBe(false)
-
-    // Add a custom shortcut
-    const addBtn = container.querySelector<HTMLButtonElement>('[aria-label="Add custom shortcut"]')!
-    await act(async () => addBtn.click())
-
-    const setInputValue = (label: string, value: string) => {
-      const input = container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      setter.call(input, value)
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-      input.dispatchEvent(new Event('change', { bubbles: true }))
-    }
-
-    await act(async () => {
-      setInputValue('Shortcut name', 'Living Room Lights')
-      setInputValue('Shortcut description', 'Toggle living room lights')
-      setInputValue('Shortcut URL template', 'https://home.local/lights?room={{room}}')
-    })
-
-    const saveBtn = container.querySelector<HTMLButtonElement>('[aria-label="Save shortcut"]')!
-    await act(async () => saveBtn.click())
-
-    expect(usePhoneToolsStore.getState().settings.customShortcuts).toHaveLength(1)
-    expect(usePhoneToolsStore.getState().settings.customShortcuts[0]?.name).toBe('Living Room Lights')
-    expect(usePhoneToolsStore.getState().settings.capabilities.custom_shortcuts).toBe('ask')
-    expect(container.textContent).toContain('Living Room Lights')
-
-    // Delete the custom shortcut
-    const deleteBtn = container.querySelector<HTMLButtonElement>('[aria-label="Delete Living Room Lights"]')!
-    await act(async () => deleteBtn.click())
-    expect(usePhoneToolsStore.getState().settings.customShortcuts).toHaveLength(0)
-  })
+  fireEvent.click(screen.getByText('Lights'))
+  expect(onEditShortcut).toHaveBeenLastCalledWith('lights')
+  fireEvent.click(screen.getByText('Add Shortcut'))
+  expect(onEditShortcut).toHaveBeenLastCalledWith()
 })

@@ -107,7 +107,35 @@ object AssistContextStore {
     }
   }
 
-  fun extractFromStructure(structure: AssistStructure?): ExtractedAssistData {
+  /**
+   * Drops context captured before [timestampMs] (a previous assistant invocation), keeping anything
+   * the current invocation already delivered.
+   */
+  fun clearCapturedBefore(timestampMs: Long) {
+    synchronized(lock) {
+      val existing = current ?: return
+      if (existing.capturedAt < timestampMs) {
+        existing.screenshotPath?.let(::deleteFileQuietly)
+        current = null
+      }
+    }
+  }
+
+  /**
+   * A human label for the captured screen: the app's name when the package manager can resolve it,
+   * else a real window title. Window titles that are just component names ("pkg/.Activity") are dropped.
+   */
+  fun screenLabel(context: Context, packageName: String?, windowTitle: String?): String? {
+    if (!packageName.isNullOrBlank()) {
+      runCatching {
+        val pm = context.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString().trim()
+      }.getOrNull()?.takeIf { it.isNotEmpty() && it != packageName }?.let { return it }
+    }
+    return windowTitle?.trim()?.takeIf { it.isNotEmpty() && !it.contains('/') && it != packageName }
+  }
+
+  fun extractFromStructure(structure: AssistStructure?, context: Context? = null): ExtractedAssistData {
     if (structure == null) {
       return ExtractedAssistData(text = null, packageName = null, title = null)
     }
@@ -156,7 +184,8 @@ object AssistContextStore {
     return ExtractedAssistData(
       text = builder.toString().takeIf { it.isNotBlank() },
       packageName = packageName,
-      title = title,
+      title = if (context != null) screenLabel(context, packageName, title)
+        else title?.takeIf { !it.contains('/') },
     )
   }
 

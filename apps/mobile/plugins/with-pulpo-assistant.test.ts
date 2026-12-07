@@ -154,6 +154,15 @@ describe('with-pulpo-assistant config plugin', () => {
     expect(assistActivity).toBeDefined()
     expect(assistActivity.$['android:excludeFromRecents']).toBe('true')
     expect(assistActivity.$['android:theme']).toBe('@style/Theme.PulpoAssistant.Translucent')
+    // The activity hosts the Compose panel itself now: it must survive rotation / IME / theme
+    // changes and stay alive while the user types, so it handles config changes and has no noHistory.
+    expect(assistActivity.$['android:noHistory']).toBeUndefined()
+    expect(assistActivity.$['android:launchMode']).toBe('singleTask')
+    expect(assistActivity.$['android:taskAffinity']).toBe('')
+    expect(assistActivity.$['android:windowSoftInputMode']).toContain('adjustResize')
+    for (const change of ['orientation', 'screenSize', 'keyboardHidden', 'uiMode']) {
+      expect(assistActivity.$['android:configChanges'].split('|')).toContain(change)
+    }
     const assistActions = assistActivity['intent-filter'].flatMap(
       (f: { action: Array<{ $: { 'android:name': string } }> }) =>
         f.action.map((a) => a.$['android:name']),
@@ -203,6 +212,8 @@ describe('with-pulpo-assistant config plugin', () => {
     expect(stylesXml).toBe(ASSISTANT_STYLES_XML)
     expect(stylesXml).toContain('name="Theme.PulpoAssistant.Translucent"')
     expect(stylesXml).toContain('name="android:windowIsTranslucent">true')
+    expect(stylesXml).toContain('name="android:windowBackground">@android:color/transparent')
+    expect(stylesXml).toContain('name="android:navigationBarColor">@android:color/transparent')
   })
 
   it('gracefully falls back when PulpoDeviceTools and PulpoAssistant modules are imported in vitest', async () => {

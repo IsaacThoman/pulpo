@@ -1,25 +1,12 @@
-import {
-  AlarmClock,
-  Bell,
-  Calendar,
-  Compass,
-  Smartphone,
-  Users,
-  Zap,
-  type LucideIcon,
-} from 'lucide-react-native'
 import type { PhoneCapability } from '@pulpo/contracts'
 
-const CAPABILITY_ICONS: Record<PhoneCapability, LucideIcon> = {
-  calendar: Calendar,
-  clock: AlarmClock,
-  contacts: Users,
-  device: Smartphone,
-  actions: Compass,
-  reminders: Bell,
-  custom_shortcuts: Zap,
-}
-
-export function capabilityIcon(capability: PhoneCapability): LucideIcon {
-  return CAPABILITY_ICONS[capability] ?? Smartphone
+/** SF Symbols for the capability rows in Settings; Android draws them through platform/symbolNames. */
+export const PHONE_CAPABILITY_SYMBOLS: Record<PhoneCapability, string> = {
+  calendar: 'calendar',
+  clock: 'clock',
+  contacts: 'person.crop.circle',
+  device: 'iphone',
+  actions: 'arrow.up.forward.app',
+  reminders: 'checklist',
+  custom_shortcuts: 'bolt.fill',
 }

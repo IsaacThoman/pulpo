@@ -2,7 +2,6 @@ import {
   ASSISTANT_CHAT_MODES,
   PHONE_CAPABILITIES,
   PHONE_CAPABILITY_POLICIES,
-  PHONE_TOOL_CAPABILITY,
   phoneCustomShortcutSchema,
   type AssistantChatMode,
   type PhoneCapability,
@@ -10,7 +9,6 @@ import {
   type PhoneCustomShortcut,
   type PhonePlatform,
   type PhoneSelection,
-  type PhoneToolName,
 } from '@pulpo/contracts'
 import type { AutomaticChatExpirationPreference } from '../../store/preferenceMapping'
 
@@ -192,7 +190,6 @@ export function normalizePhoneToolsSettings(raw: unknown): PhoneToolsSettings {
 export interface PhoneCapabilityMeta {
   id: PhoneCapability
   label: string
-  shortLabel: string
   description: string
   androidOnly?: boolean
 }
@@ -201,79 +198,37 @@ export const PHONE_CAPABILITY_META: Record<PhoneCapability, PhoneCapabilityMeta>
   calendar: {
     id: 'calendar',
     label: 'Calendar',
-    shortLabel: 'Calendar',
     description: 'Read, create, update, and delete calendar events.',
   },
   clock: {
     id: 'clock',
     label: 'Alarms & Timers',
-    shortLabel: 'Clock',
     description: 'Set alarms and timers using Android Clock.',
     androidOnly: true,
   },
   contacts: {
     id: 'contacts',
     label: 'Contacts',
-    shortLabel: 'Contacts',
     description: 'Search names, phone numbers, and email addresses.',
   },
   device: {
     id: 'device',
     label: 'Device & Controls',
-    shortLabel: 'Device',
     description: 'Battery, connectivity, flashlight, media controls, location, and clipboard.',
   },
   actions: {
     id: 'actions',
     label: 'Apps & Actions',
-    shortLabel: 'Actions',
     description: 'Navigate with Maps, prepare calls, draft messages, and open URLs or apps.',
   },
   reminders: {
     id: 'reminders',
     label: 'Reminders',
-    shortLabel: 'Reminders',
     description: 'Create, list, complete, and remove reminders.',
   },
   custom_shortcuts: {
     id: 'custom_shortcuts',
     label: 'Custom Shortcuts',
-    shortLabel: 'Shortcuts',
     description: 'Run your own URL and intent templates with parameters.',
   },
-}
-
-const PHONE_TOOL_LABELS: Record<PhoneToolName, string> = {
-  calendar_list_events: 'Checking your calendar…',
-  calendar_create_event: 'Creating calendar event…',
-  calendar_update_event: 'Updating calendar event…',
-  calendar_delete_event: 'Deleting calendar event…',
-  alarm_set: 'Setting an alarm…',
-  timer_set: 'Setting a timer…',
-  alarms_open: 'Opening alarms…',
-  timers_open: 'Opening timers…',
-  contacts_search: 'Searching contacts…',
-  device_status: 'Checking device status…',
-  device_control: 'Adjusting device control…',
-  location_get: 'Checking location…',
-  clipboard_read: 'Reading clipboard…',
-  clipboard_write: 'Copying to clipboard…',
-  maps_navigate: 'Opening Maps navigation…',
-  call_prepare: 'Preparing phone call…',
-  message_draft: 'Drafting a message…',
-  open_url: 'Opening link…',
-  app_open: 'Opening app…',
-  reminders_list: 'Checking reminders…',
-  reminders_create: 'Creating reminder…',
-  reminders_complete: 'Completing reminder…',
-  reminders_delete: 'Deleting reminder…',
-  custom_shortcut_run: 'Running custom shortcut…',
-}
-
-export function phoneToolLabel(tool: PhoneToolName): string {
-  return PHONE_TOOL_LABELS[tool]
-}
-
-export function phoneToolCapabilityLabel(tool: PhoneToolName): string {
-  return PHONE_CAPABILITY_META[PHONE_TOOL_CAPABILITY[tool]].shortLabel
 }

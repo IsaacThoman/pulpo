@@ -297,13 +297,28 @@ export function filesPermissionPlace(item: Pick<FilesPermissionItem, 'path'>): s
   return path ? `“${path}”` : 'My files'
 }
 
-/** Label for a phone tool confirmation step inside an activity disclosure. */
+/** Whether a reply is still waiting on this phone tool confirmation (in progress, before it expires). */
+export function phoneConfirmationIsLive(item: PhoneConfirmationItem, active: boolean, now = Date.now()): boolean {
+  return active && item.status === 'awaiting_decision' && Date.parse(item.expires_at) > now
+}
+
+/** The phone tool confirmation a work block is waiting on, while the reply can still take an answer. */
+export function waitingPhoneConfirmation(steps: readonly TimelineStep[], active: boolean, now = Date.now()): PhoneConfirmationItem | undefined {
+  const step = steps.findLast((candidate) => candidate.kind === 'phone_confirmation' && phoneConfirmationIsLive(candidate.phoneConfirmation, active, now))
+  return step?.kind === 'phone_confirmation' ? step.phoneConfirmation : undefined
+}
+
+/**
+ * What a phone tool confirmation shows in its work block: `live` is whether the reply is still
+ * waiting for this answer. The item's title names the action, like “Set an alarm”.
+ */
 export function phoneConfirmationLabel(item: PhoneConfirmationItem, live: boolean): string {
+  const action = item.title.charAt(0).toLowerCase() + item.title.slice(1)
   switch (item.status) {
-    case 'allowed': return `Allowed: ${item.title}`
-    case 'denied': return `Cancelled: ${item.title}`
-    case 'expired': return `Timed out: ${item.title}`
-    case 'awaiting_decision': return live ? `Waiting to confirm: ${item.title}` : `Timed out: ${item.title}`
+    case 'allowed': return `Allowed to ${action}`
+    case 'denied': return `Not allowed to ${action}`
+    case 'expired': return `Didn’t get an answer to “${item.title}”`
+    case 'awaiting_decision': return live ? `Waiting for your OK to ${action}` : `Didn’t get an answer to “${item.title}”`
   }
 }
 
@@ -313,7 +328,7 @@ export function pendingPhoneConfirmation(output: readonly unknown[] | undefined,
   for (const item of [...output ?? []].reverse()) {
     if ((item as { type?: unknown } | null)?.type !== 'pulpo_phone_confirmation') continue
     const parsed = phoneConfirmationItemSchema.safeParse(item)
-    if (parsed.success && parsed.data.status === 'awaiting_decision' && Date.parse(parsed.data.expires_at) > now) return parsed.data
+    if (parsed.success && phoneConfirmationIsLive(parsed.data, true, now)) return parsed.data
   }
   return undefined
 }

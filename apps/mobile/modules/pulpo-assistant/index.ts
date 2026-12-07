@@ -7,6 +7,11 @@ export {
   isDefaultAssistant,
   isPulpoAssistantAvailable,
   onAssistInvoked,
+  onPanelIntent,
+  attachPanelController,
+  detachPanelController,
+  openAppUrl,
+  setPanelState,
   onSpeechEnd,
   onSpeechError,
   onSpeechPartial,
@@ -27,3 +32,5 @@ export type {
   SpeechPartialEvent,
   SpeechResultEvent,
 } from './src/PulpoAssistantModule'
+
+export * from './src/panel'

@@ -64,6 +64,21 @@ const TARGETED_QUERY_INTENTS = [
   })),
 ];
 
+const ASSIST_ACTIVITY_CONFIG_CHANGES = [
+  'orientation',
+  'screenSize',
+  'smallestScreenSize',
+  'screenLayout',
+  'keyboard',
+  'keyboardHidden',
+  'navigation',
+  'uiMode',
+  'density',
+  'fontScale',
+  'layoutDirection',
+  'locale',
+].join('|');
+
 const VOICE_INTERACTION_SERVICE_XML = `<?xml version="1.0" encoding="utf-8"?>
 <voice-interaction-service
   xmlns:android="http://schemas.android.com/apk/res/android"
@@ -76,12 +91,16 @@ const VOICE_INTERACTION_SERVICE_XML = `<?xml version="1.0" encoding="utf-8"?>
 
 const ASSISTANT_STYLES_XML = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
+  <!-- PulpoAssistActivity: transparent, edge-to-edge window; the Compose panel draws its own scrim and sheet. -->
   <style name="Theme.PulpoAssistant.Translucent" parent="android:Theme.Translucent.NoTitleBar">
     <item name="android:windowIsTranslucent">true</item>
     <item name="android:windowBackground">@android:color/transparent</item>
     <item name="android:windowNoTitle">true</item>
     <item name="android:windowAnimationStyle">@null</item>
     <item name="android:backgroundDimEnabled">false</item>
+    <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+    <item name="android:statusBarColor">@android:color/transparent</item>
+    <item name="android:navigationBarColor">@android:color/transparent</item>
   </style>
 </resources>
 `;
@@ -207,15 +226,19 @@ function applyPulpoAssistantManifest(androidManifest) {
     ],
   });
 
+  // Hosts the native Compose assistant panel when Pulpo isn't the default assistant (and for the
+  // Quick Settings tile). It must survive config changes and the keyboard, so no noHistory; it
+  // handles those changes itself instead of being recreated mid-conversation.
   upsertByName(mainApplication.activity, {
     $: {
       'android:name': 'expo.modules.pulpoassistant.PulpoAssistActivity',
       'android:exported': 'true',
       'android:excludeFromRecents': 'true',
-      'android:noHistory': 'true',
       'android:launchMode': 'singleTask',
       'android:taskAffinity': '',
       'android:theme': '@style/Theme.PulpoAssistant.Translucent',
+      'android:configChanges': ASSIST_ACTIVITY_CONFIG_CHANGES,
+      'android:windowSoftInputMode': 'adjustResize|stateUnchanged',
     },
     'intent-filter': [
       {
@@ -290,3 +313,4 @@ module.exports.PLAY_STORE_SAFE_PERMISSIONS = PLAY_STORE_SAFE_PERMISSIONS;
 module.exports.TARGETED_QUERY_INTENTS = TARGETED_QUERY_INTENTS;
 module.exports.VOICE_INTERACTION_SERVICE_XML = VOICE_INTERACTION_SERVICE_XML;
 module.exports.ASSISTANT_STYLES_XML = ASSISTANT_STYLES_XML;
+module.exports.ASSIST_ACTIVITY_CONFIG_CHANGES = ASSIST_ACTIVITY_CONFIG_CHANGES;

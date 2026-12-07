@@ -1,4 +1,5 @@
 import type { NativeModule } from 'expo'
+import type { AssistantPanelIntentEvent } from './panel'
 
 export interface AssistContext {
   text?: string
@@ -33,6 +34,8 @@ export type PulpoAssistantEvents = {
   onSpeechError(event: SpeechErrorEvent): void
   onSpeechEnd(event: Record<string, never>): void
   onAssistInvoked(event: AssistInvokedEvent): void
+  /** A user intent from the native assistant panel; see `panel.ts`. */
+  onPanelIntent(event: AssistantPanelIntentEvent): void
 }
 
 export type PulpoAssistantEventName = keyof PulpoAssistantEvents
@@ -45,6 +48,14 @@ declare class PulpoAssistantNativeModule extends NativeModule<PulpoAssistantEven
   startNativeSpeechRecognition(locale?: string): Promise<boolean>
   stopNativeSpeechRecognition(): Promise<void>
   dismissAssistantOverlay(): Promise<void>
+  /** Renders a JSON-encoded `AssistantPanelState` in every attached native panel. */
+  setPanelState(json: string): void
+  /** Marks the JS controller ready; native flushes queued `onPanelIntent` events. */
+  attachPanelController(): void
+  /** Native queues intents again until the next attach. */
+  detachPanelController(): void
+  /** Hides the native panel and opens `url` (a `pulpo://` deep link) in the main app. */
+  openAppUrl(url: string): Promise<void>
 }
 
 export interface AssistantEventSubscription {
@@ -116,6 +127,28 @@ export async function dismissAssistantOverlay(): Promise<void> {
   const nativeModule = getNativeModule()
   if (!nativeModule) return
   return nativeModule.dismissAssistantOverlay()
+}
+
+export function setPanelState(json: string): void {
+  getNativeModule()?.setPanelState(json)
+}
+
+export function attachPanelController(): void {
+  getNativeModule()?.attachPanelController()
+}
+
+export function detachPanelController(): void {
+  getNativeModule()?.detachPanelController()
+}
+
+export async function openAppUrl(url: string): Promise<void> {
+  const nativeModule = getNativeModule()
+  if (!nativeModule) return
+  return nativeModule.openAppUrl(url)
+}
+
+export function onPanelIntent(listener: (event: AssistantPanelIntentEvent) => void): AssistantEventSubscription {
+  return addAssistantListener('onPanelIntent', listener)
 }
 
 export function addAssistantListener<K extends PulpoAssistantEventName>(

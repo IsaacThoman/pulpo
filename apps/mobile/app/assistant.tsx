@@ -1,8 +1,3 @@
-import { useLocalSearchParams } from 'expo-router'
-import { AssistantOverlayScreen } from '@/features/assistant/AssistantOverlayScreen'
-
-export default function AssistantRoute() {
-  const params = useLocalSearchParams<{ source?: string | string[] }>()
-  const source = Array.isArray(params.source) ? params.source[0] : params.source
-  return <AssistantOverlayScreen source={source} />
-}
+// pulpo://assistant links open the app itself; the assistant panel's links (a chat, its settings)
+// are handled by the native navigator once signed in. See src/features/assistant/links.ts.
+export default function AssistantRoute() { return null }

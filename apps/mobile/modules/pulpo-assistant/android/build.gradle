@@ -1,7 +1,15 @@
-plugins {
-  id 'com.android.library'
-  id 'expo-module-gradle-plugin'
+buildscript {
+  repositories {
+    mavenCentral()
+  }
+  dependencies {
+    classpath("org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin:${kotlinVersion}")
+  }
 }
+
+apply plugin: 'com.android.library'
+apply plugin: 'expo-module-gradle-plugin'
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
 
 group = 'expo.modules.pulpoassistant'
 version = '1.0.0'
@@ -12,8 +20,30 @@ android {
     versionCode 1
     versionName '1.0.0'
   }
+  buildFeatures {
+    compose true
+  }
+  lintOptions {
+    abortOnError false
+  }
 }
 
 dependencies {
-  implementation "androidx.core:core-ktx:1.15.0"
+  // Headless JS task + ReactHost access for the assistant session controller.
+  implementation 'com.facebook.react:react-android'
+
+  // Same Compose / Material 3 versions as @expo/ui so the app resolves a single copy.
+  implementation 'androidx.compose.foundation:foundation-android:1.10.6'
+  implementation 'androidx.compose.ui:ui-android:1.10.6'
+  implementation 'androidx.compose.material3:material3:1.5.0-alpha17'
+  implementation 'androidx.compose.material3:material3-android:1.5.0-alpha17'
+  implementation 'androidx.compose.ui:ui-tooling-preview-android:1.10.6'
+  debugImplementation 'androidx.compose.ui:ui-tooling:1.10.6'
+
+  // Lifecycle / saved-state owners for the Compose panel hosted in a VoiceInteractionSession.
+  implementation 'androidx.lifecycle:lifecycle-runtime:2.10.0'
+  implementation 'androidx.lifecycle:lifecycle-viewmodel:2.10.0'
+  implementation 'androidx.savedstate:savedstate:1.4.0'
+  implementation 'androidx.activity:activity:1.11.0'
+  implementation 'androidx.core:core-ktx:1.18.0'
 }

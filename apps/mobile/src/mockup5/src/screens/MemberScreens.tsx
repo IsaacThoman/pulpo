@@ -1,5 +1,5 @@
 import { CustomInstructionsSettings } from '../../../features/personalization/CustomInstructionsSettings';
-import { AssistantSettingsScreen } from '../../../features/assistant';
+import { AssistantSettings } from '../../../features/assistant/AssistantSettingsScreen';
 import { ImageGenerationSettings } from '../../../features/image-generation/ImageGenerationSettings';
 import { SpeechSettings } from '../../../features/speech/SpeechSettings';
 import { UsageLimitsSettings } from '../../../features/usage-limits/UsageLimitsSettings';
@@ -37,12 +37,12 @@ import {
   SecureField as SwiftUISecureField,
   Spacer as SwiftUISpacer,
   Text as SwiftUIText,
-  Toggle as SwiftUIToggle,
   VStack as SwiftUIVStack,
   useNativeState,
 } from '@expo/ui/swift-ui';
 import { accessibilityHint, accessibilityLabel, accessibilityValue, background, buttonStyle, contentShape, font, foregroundStyle, frame, labelStyle, lineLimit, scrollDismissesKeyboard, shapes, tint } from '@expo/ui/swift-ui/modifiers';
 import { Card, EmptyState, Field, ListRow, NativeSwitch, PageHeader, PrimaryButton, Screen, SectionTitle, Segmented } from '../components/PrototypeUI';
+import { NativeSettingsLink, NativeToggleRow } from '../components/NativeSettingsRows';
 import { useAppTheme } from '../theme';
 import { ProfileAvatar } from '../components/ProfileAvatar';
 import { SymbolView } from '../../../platform/SymbolView';
@@ -298,7 +298,9 @@ const settingsSections: { id: SettingsSection; title: string; detail: string; ic
   { id: 'general', title: 'General', detail: 'Theme and appearance', icon: 'slider.horizontal.3' },
   { id: 'interface', title: 'Interface', detail: 'Chat order, reasoning, haptics, and offline storage', icon: 'rectangle.3.group' },
   { id: 'personalization', title: 'Personalization', detail: 'Instructions, speech, and images', icon: 'sparkles' },
-  { id: 'assistant', title: 'Assistant & Phone', detail: 'Default assistant, chat history, and phone plugins', icon: 'mic' },
+  Platform.OS === 'ios'
+    ? { id: 'assistant', title: 'Phone Tools', detail: 'Calendar, contacts, reminders, and shortcuts', icon: 'iphone' }
+    : { id: 'assistant', title: 'Assistant & Phone', detail: 'Default assistant and phone tools', icon: 'iphone' },
   { id: 'data', title: 'Data Controls', detail: 'Storage and deletion', icon: 'externaldrive' },
   { id: 'trash', title: 'Trash', detail: 'Retention and deleted chats and files', icon: 'trash' },
 ];
@@ -320,16 +322,7 @@ export function MemberSettingsScreen({ navigation }: NativeStackScreenProps<Root
   </Screen>;
 }
 
-function NativeSettingsLink({ icon, title, detail, value, onPress }: { icon: string; title: string; detail: string; value?: string; onPress: () => void }) {
-  return <SwiftUIButton modifiers={[buttonStyle('plain'), foregroundStyle('primary')]} onPress={onPress}><SwiftUIHStack spacing={12} modifiers={[contentShape(shapes.rectangle())]}><SwiftUIImage systemName={icon as never} size={17} modifiers={[frame({ width: 22, height: 22 })]} /><SwiftUIVStack alignment="leading" spacing={2}><SwiftUIText modifiers={[font({ textStyle: 'subheadline', weight: 'medium' }), lineLimit(2)]}>{title}</SwiftUIText><SwiftUIText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle('secondary'), lineLimit(3)]}>{detail}</SwiftUIText></SwiftUIVStack><SwiftUISpacer />{value ? <SwiftUIText modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle('secondary'), lineLimit(1)]}>{value}</SwiftUIText> : null}<SwiftUIImage systemName="chevron.right" size={11} /></SwiftUIHStack></SwiftUIButton>;
-}
-
-const settingTitles: Record<SettingsSection, string> = { general: 'General', interface: 'Interface', personalization: 'Personalization', assistant: 'Assistant & Phone', data: 'Data Controls', trash: 'Trash', usage: 'Usage' };
-
-function NativeToggleRow({ title, detail, value, onChange, icon }: { title: string; detail: string; value: boolean; onChange: (value: boolean) => void; icon?: string }) {
-  const theme = useAppTheme();
-  return <SwiftUIToggle isOn={value} onIsOnChange={onChange} systemImage={icon as never} modifiers={[tint(theme.green)]}><SwiftUIText>{title}</SwiftUIText><SwiftUIText modifiers={[foregroundStyle('secondary'), font({ textStyle: 'footnote' })]}>{detail}</SwiftUIText></SwiftUIToggle>;
-}
+const settingTitles: Record<SettingsSection, string> = { general: 'General', interface: 'Interface', personalization: 'Personalization', assistant: Platform.OS === 'ios' ? 'Phone Tools' : 'Assistant & Phone', data: 'Data Controls', trash: 'Trash', usage: 'Usage' };
 
 export function SettingsDetailScreen({ navigation, route }: NativeStackScreenProps<RootStackParamList, 'SettingsDetail'>) {
   const section = route.params.section;
@@ -359,16 +352,10 @@ export function SettingsDetailScreen({ navigation, route }: NativeStackScreenPro
   useLayoutEffect(() => {
     if (Platform.OS === 'ios') navigation.setOptions({ title });
   }, [navigation, title]);
+  const openShortcut = (shortcutId?: string) => navigation.navigate('PhoneShortcut', shortcutId ? { shortcutId } : undefined);
+  const openDataControls = () => navigation.push('SettingsDetail', { section: 'data' });
   const appStorePlans = useAppStorePlans(section === 'usage');
   if (appStorePlans) return <AppStorePlans {...appStorePlans} />;
-  if (section === 'assistant') {
-    return (
-      <Screen>
-        {Platform.OS !== 'ios' ? <PageHeader title={title} onBack={() => navigation.goBack()} /> : null}
-        <AssistantSettingsScreen onOpenDataControls={() => navigation.push('SettingsDetail', { section: 'data' })} />
-      </Screen>
-    );
-  }
   if (Platform.OS === 'ios') return <SwiftUIHost key={section === 'data' ? storageLabel : section} modifiers={[tint(theme.blue)]} style={styles.flex}><SwiftUIForm modifiers={[scrollDismissesKeyboard('immediately')]}>
     {section === 'general' && <>
       <SwiftUISection title="Appearance">
@@ -392,6 +379,7 @@ export function SettingsDetailScreen({ navigation, route }: NativeStackScreenPro
       </SwiftUISection>
     </>}
     {section === 'personalization' && <><CustomInstructionsSettings /><SpeechSettings /><AgentSettings /><ImageGenerationSettings /></>}
+    {section === 'assistant' && <AssistantSettings onOpenDataControls={openDataControls} onEditShortcut={openShortcut} />}
     {section === 'usage' && <UsageLimitsSettings />}
     {section === 'data' && <>
       <SwiftUISection title="Memories">
@@ -423,6 +411,7 @@ export function SettingsDetailScreen({ navigation, route }: NativeStackScreenPro
     {section === 'general' && <><SectionTitle>Appearance</SectionTitle><Card><View style={{ padding: 16 }}><Segmented label="Appearance" options={[{ value: 'system', label: 'System' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }] as const} value={preferences.theme} onChange={(value) => setPreference('theme', value)} /></View></Card></>}
     {section === 'interface' && <><SectionTitle>Chat history</SectionTitle><Card><ListRow icon="arrow.up.arrow.down" iconColor={theme.blue} title="Chat order" detail={chatOrderDetail} value={preferences.chatSortMode === 'recent' ? 'Recent' : 'Default'} last onPress={() => showActions('Chat order', chatOrderOptions.map((option) => ({ label: option.label, selected: preferences.chatSortMode === option.value, onPress: () => setPreference('chatSortMode', option.value) })))} /></Card><SectionTitle>Conversation</SectionTitle><Card><Toggle title="Show prompt suggestions" detail="Show suggested prompts in new chats." value={preferences.showPromptSuggestions} onChange={(value) => setPreference('showPromptSuggestions', value)} /><Toggle title="Show model warnings" detail="Show notes from your administrator about the selected model." value={preferences.showModelWarnings} onChange={(value) => setPreference('showModelWarnings', value)} /><Toggle title="Show reasoning" detail="Show expandable work details." value={preferences.showReasoning} onChange={(value) => setPreference('showReasoning', value)} /><Toggle title="Show response costs" detail={RESPONSE_COST_DETAIL} value={preferences.showResponseCost} onChange={(value) => setPreference('showResponseCost', value)} /><Toggle title="Haptics" detail="Feedback for sends, menus, and completion." value={preferences.haptics} onChange={(value) => setPreference('haptics', value)} last /></Card><SectionTitle>Offline storage</SectionTitle><Card><ListRow title="Chats kept on device" detail="Recent chats remain instantly available." value={`${preferences.localChatLimit}`} /><ListRow title="Attachment cache" detail="Maximum local file data." value={`${preferences.attachmentCacheMb} MB`} last /></Card></>}
     {section === 'personalization' && <><CustomInstructionsSettings /><SpeechSettings /><AgentSettings /><ImageGenerationSettings /></>}
+    {section === 'assistant' && <AssistantSettings onOpenDataControls={openDataControls} onEditShortcut={openShortcut} />}
     {section === 'usage' && <UsageLimitsSettings />}
     {section === 'data' && <><SectionTitle>Memories</SectionTitle><Card><Toggle title="Memories" detail="Use your MEMORY.md profile and recall relevant context from eligible chats." value={preferences.memoryEnabled} onChange={(value) => setPreference('memoryEnabled', value)} last /></Card><SectionTitle>Chat expiration</SectionTitle><Card><ListRow icon="hourglass" iconColor={theme.green} title="Automatic expiration" detail="Move chats to Trash automatically unless saved within the selected period." value={preferences.automaticChatExpiration === 'disabled' ? 'Disabled' : preferences.automaticChatExpiration} last onPress={() => showActions('Automatic chat expiration', [{ label: 'Disabled', selected: preferences.automaticChatExpiration === 'disabled', onPress: () => setPreference('automaticChatExpiration', 'disabled') }, { label: '24 hours', selected: preferences.automaticChatExpiration === '24h', onPress: () => setPreference('automaticChatExpiration', '24h') }, { label: '7 days', selected: preferences.automaticChatExpiration === '7d', onPress: () => setPreference('automaticChatExpiration', '7d') }])} /></Card><SectionTitle>File storage</SectionTitle><Card style={styles.storage}><View style={styles.storageLine}><Text style={[styles.storageTitle, { color: theme.text }]}>{storageLabel}</Text><Text style={[styles.storagePercent, { color: theme.secondary }]}>{`${Math.round(storageProgress * 100)}%`}</Text></View><View style={[styles.storageTrack, { backgroundColor: theme.fillStrong }]}><View style={[styles.storageBar, { backgroundColor: theme.blue, width: `${storageProgress * 100}%` }]} /></View><Text style={[styles.helper, { color: theme.secondary }]}>Uploaded files and model-created files count toward this allowance.</Text></Card><SectionTitle>Danger zone</SectionTitle><Card><ListRow icon="trash" iconColor={theme.red} title="Trash all chats" detail={`${chats.filter((chat) => chat.deletedAt === null).length} active chats`} destructive last onPress={() => Alert.alert('Trash all chats?', 'Chats remain recoverable according to your trash retention setting.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Trash all', style: 'destructive', onPress: trashAllChats }])} /></Card></>}
     {section === 'trash' && <><SectionTitle>Retention</SectionTitle><Card><ListRow icon="clock" iconColor={theme.blue} title="Keep trashed items" detail={retentionFooter} value={TRASH_RETENTION_LABELS[preferences.trashRetention]} last onPress={() => showActions('Trash retention', retentionOptions.map((option) => ({ label: option.label, selected: preferences.trashRetention === option.value, onPress: () => setPreference('trashRetention', option.value) })))} /></Card><SectionTitle>Trashed items</SectionTitle><Card><ListRow icon="trash" iconColor={theme.red} title="Open trash" detail="Restore or delete trashed chats and files" last onPress={openTrash} /></Card></>}

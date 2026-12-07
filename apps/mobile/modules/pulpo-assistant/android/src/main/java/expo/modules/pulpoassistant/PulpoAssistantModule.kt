@@ -5,20 +5,18 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.service.voice.VoiceInteractionService
 import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.pulpoassistant.panel.AssistantPanelController
 import java.lang.ref.WeakReference
-import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,14 +38,18 @@ class PulpoAssistantModule : Module() {
       "onSpeechError",
       "onSpeechEnd",
       "onAssistInvoked",
+      "onPanelIntent",
     )
 
     OnCreate {
       currentRef = WeakReference(this@PulpoAssistantModule)
+      appContext.reactContext?.let { ctx -> onMain { AssistantPanelController.init(ctx) } }
     }
 
     OnDestroy {
       destroyRecognizerOnMain()
+      val module = this@PulpoAssistantModule
+      onMain { AssistantPanelController.detach(module) }
       if (currentRef?.get() === this@PulpoAssistantModule) {
         currentRef = null
       }
@@ -80,6 +82,41 @@ class PulpoAssistantModule : Module() {
     AsyncFunction("dismissAssistantOverlay") {
       dismissOverlay()
     }
+
+    // region Native assistant panel (see src/panel.ts)
+
+    Function("setPanelState") { json: String ->
+      onMain { AssistantPanelController.setStateJson(json) }
+    }
+
+    Function("attachPanelController") {
+      val module = this@PulpoAssistantModule
+      onMain {
+        appContext.reactContext?.let(AssistantPanelController::init)
+        AssistantPanelController.attach(module)
+      }
+    }
+
+    Function("detachPanelController") {
+      val module = this@PulpoAssistantModule
+      onMain { AssistantPanelController.detach(module) }
+    }
+
+    AsyncFunction("openAppUrl") { url: String ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction
+      onMain { AssistantPanelController.openAppUrl(ctx, url) }
+    }
+
+    // endregion
+  }
+
+  /** Delivers a JSON-encoded `AssistantPanelIntent` to the JS controller. */
+  internal fun emitPanelIntent(json: String) {
+    emitEvent("onPanelIntent", mapOf("json" to json))
+  }
+
+  private fun onMain(block: () -> Unit) {
+    if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
   }
 
   private fun checkIsDefaultAssistant(): Boolean {
@@ -138,7 +175,7 @@ class PulpoAssistantModule : Module() {
     mainHandler.post {
       try {
         destroyRecognizerLocked()
-        val recognizer = createBestSpeechRecognizer(ctx)
+        val recognizer = SpeechSupport.createBest(ctx)?.first
         if (recognizer == null) {
           emitEvent(
             "onSpeechError",
@@ -159,7 +196,7 @@ class PulpoAssistantModule : Module() {
           override fun onError(error: Int) {
             emitEvent(
               "onSpeechError",
-              mapOf("code" to error, "message" to speechErrorMessage(error)),
+              mapOf("code" to error, "message" to SpeechSupport.technicalMessage(error)),
             )
             emitEvent("onSpeechEnd", emptyMap())
           }
@@ -182,15 +219,7 @@ class PulpoAssistantModule : Module() {
           override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
 
-        val languageTag = locale?.takeIf { it.isNotBlank() } ?: Locale.getDefault().toLanguageTag()
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-          putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-          putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-          putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
-          putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-          putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
-        }
-        recognizer.startListening(intent)
+        recognizer.startListening(SpeechSupport.recognizerIntent(ctx, locale))
         started.set(true)
       } catch (t: Throwable) {
         emitEvent(
@@ -215,7 +244,10 @@ class PulpoAssistantModule : Module() {
 
   private fun dismissOverlay() {
     mainHandler.post {
-      runCatching { appContext.currentActivity?.moveTaskToBack(true) }
+      // Hide the native panel if it's showing; otherwise fall back to the legacy in-app overlay.
+      if (!AssistantPanelController.dismissFromJs()) {
+        runCatching { appContext.currentActivity?.moveTaskToBack(true) }
+      }
     }
   }
 
@@ -234,34 +266,8 @@ class PulpoAssistantModule : Module() {
     runCatching { existing.destroy() }
   }
 
-  private fun createBestSpeechRecognizer(context: Context): SpeechRecognizer? {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-      SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-    ) {
-      val onDevice = runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }.getOrNull()
-      if (onDevice != null) return onDevice
-    }
-    if (SpeechRecognizer.isRecognitionAvailable(context)) {
-      return runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
-    }
-    return null
-  }
-
   private fun emitEvent(name: String, body: Map<String, Any?>) {
     runCatching { sendEvent(name, body) }
-  }
-
-  private fun speechErrorMessage(code: Int): String = when (code) {
-    SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."
-    SpeechRecognizer.ERROR_CLIENT -> "Speech recognition client error."
-    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required."
-    SpeechRecognizer.ERROR_NETWORK -> "Network error during speech recognition."
-    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech recognition network timeout."
-    SpeechRecognizer.ERROR_NO_MATCH -> "No speech recognized."
-    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy."
-    SpeechRecognizer.ERROR_SERVER -> "Speech recognition server error."
-    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech input detected."
-    else -> "Speech recognition failed (code $code)."
   }
 
   companion object {

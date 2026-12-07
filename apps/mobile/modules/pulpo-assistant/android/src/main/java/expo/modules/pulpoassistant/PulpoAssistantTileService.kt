@@ -3,13 +3,13 @@ package expo.modules.pulpoassistant
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
 /**
- * Quick Settings tile allowing one-tap launch of Pulpo's assistant overlay from the shade.
+ * Quick Settings tile that opens Pulpo's native assistant panel ([PulpoAssistActivity]) over
+ * whatever is on screen.
  */
 class PulpoAssistantTileService : TileService() {
   override fun onStartListening() {
@@ -23,19 +23,10 @@ class PulpoAssistantTileService : TileService() {
   @SuppressLint("StartActivityAndCollapseDeprecated")
   override fun onClick() {
     super.onClick()
-    val launchIntent = Intent(
-      Intent.ACTION_VIEW,
-      Uri.parse("pulpo://assistant?source=tile"),
-    ).apply {
-      setPackage(packageName)
-      addFlags(
-        Intent.FLAG_ACTIVITY_NEW_TASK or
-          Intent.FLAG_ACTIVITY_SINGLE_TOP or
-          Intent.FLAG_ACTIVITY_CLEAR_TOP,
-      )
+    val launchIntent = Intent(this, PulpoAssistActivity::class.java).apply {
+      putExtra(PulpoAssistActivity.EXTRA_SOURCE, "tile")
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-
-    PulpoAssistantModule.notifyAssistInvoked("tile")
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
       val pendingIntent = PendingIntent.getActivity(

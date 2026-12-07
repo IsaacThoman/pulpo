@@ -14,13 +14,17 @@ const directory = new Directory(Paths.cache, 'speech')
 // Clear files left behind if the OS killed the preceding playback session.
 if (directory.exists) directory.delete()
 directory.create({ intermediates: true, idempotent: true })
-export function readAloud(key: string, markdown: string) {
-  return playSpeech(key, markdown)
+/**
+ * `fromVisibleWindow`: the caller shows its own window while the app itself is in the background (the
+ * Android assistant panel), so playing is allowed even though the app is not active.
+ */
+export function readAloud(key: string, markdown: string, options?: { fromVisibleWindow?: boolean }) {
+  return playSpeech(key, markdown, options?.fromVisibleWindow ?? false)
 }
 export function previewSpeech() {
   return playSpeech('preview:settings')
 }
-async function playSpeech(key: string, markdown?: string) {
+async function playSpeech(key: string, markdown?: string, fromVisibleWindow = false) {
   const snapshot = speechPlayback.getSnapshot()
   // A finished message keeps its audio, so reading it again replays without regenerating.
   if (snapshot.key === key) { if (snapshot.phase === 'ended') speechPlayback.replay(); else speechPlayback.stop(); return }
@@ -31,7 +35,7 @@ async function playSpeech(key: string, markdown?: string) {
   let instructions = ''
   let metadata: AudioMetadata = {}
   await speechPlayback.start(key, async signal => {
-    if (AppState.currentState !== 'active') throw new Error('Open the app to read aloud')
+    if (!fromVisibleWindow && AppState.currentState !== 'active') throw new Error('Open the app to read aloud')
     const { data, defaultModelId } = await apiRequest<SpeechCatalog>('/api/speech-models', { signal })
     const modelId = preferences.modelId ?? defaultModelId
     if (!modelId) throw new Error('Choose a speech model in Settings → Personalization → Speech')

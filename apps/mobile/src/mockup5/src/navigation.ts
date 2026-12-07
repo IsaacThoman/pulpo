@@ -12,6 +12,8 @@ export type RootStackParamList = {
   Devices: undefined;
   InstanceDetails: undefined;
   SettingsDetail: { section: SettingsSection };
+  /** Adds a custom phone shortcut, or edits the one with this id (features/phone-tools). */
+  PhoneShortcut: { shortcutId?: string } | undefined;
   /** Friends, friend requests, and the Pool (features/friends). */
   Friends: undefined;
   /** Anyone's profile by username, opened from Friends (features/friends). */

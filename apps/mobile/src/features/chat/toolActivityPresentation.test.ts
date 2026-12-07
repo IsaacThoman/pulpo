@@ -67,8 +67,10 @@ describe('toolActivityPresentation', () => {
     ['calendar_list_events', 'Checking your calendar…', icons.Calendar],
     ['alarm_set', 'Setting an alarm…', icons.AlarmClock],
     ['timer_set', 'Setting a timer…', icons.Timer],
-    ['contacts_search', 'Searching contacts…', icons.Contact],
-    ['maps_navigate', 'Starting navigation…', icons.Navigation],
+    ['contacts_search', 'Searching your contacts…', icons.Contact],
+    ['maps_navigate', 'Opening directions…', icons.Navigation],
+    ['call_prepare', 'Preparing a call…', icons.Phone],
+    ['device_control', 'Changing a device setting…', icons.Smartphone],
     ['reminders_create', 'Creating a reminder…', icons.Bell],
     ['custom_shortcut_run', 'Running a shortcut…', icons.Zap],
   ])('maps %s to a friendly label and icon', (name, label, icon) => {

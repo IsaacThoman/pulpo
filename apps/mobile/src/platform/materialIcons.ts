@@ -108,6 +108,7 @@ const icons: Record<string, ImageSourcePropType> = {
   'verified_user': require('../../assets/material/verified_user.xml'),
   'tune': require('../../assets/material/tune.xml'),
   'vibration': require('../../assets/material/vibration.xml'),
+  'smartphone': require('../../assets/material/smartphone.xml'),
   'visibility': require('../../assets/material/visibility.xml'),
   'visibility_off': require('../../assets/material/visibility_off.xml'),
   'warning': require('../../assets/material/warning.xml'),

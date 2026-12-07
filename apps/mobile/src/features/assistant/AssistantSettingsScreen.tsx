@@ -1,1387 +1,195 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import {
-  AppState,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  TextInput,
-  View,
-} from 'react-native'
-import * as Crypto from 'expo-crypto'
-import {
-  AlertTriangle,
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Edit3,
-  Plus,
-  ShieldCheck,
-  Sparkles,
-  Trash2,
-  X,
-  Zap,
-} from 'lucide-react-native'
-import {
-  phoneCustomShortcutSchema,
-  type AssistantChatMode,
-  type PhoneCapability,
-  type PhoneCapabilityPolicy,
-  type PhoneCustomShortcut,
-  type PhoneCustomShortcutParam,
-  type PhonePlatform,
-} from '@pulpo/contracts'
-import { useAppTheme } from '../../theme'
-import { usePreferencesStore } from '../../store/preferences'
+import { useCallback, useEffect, useState } from 'react'
+import { AppState, Platform, Text } from 'react-native'
+import { Button, Section, Text as NativeText } from '@expo/ui/swift-ui'
+import { foregroundStyle } from '@expo/ui/swift-ui/modifiers'
+import { PHONE_CAPABILITIES, type AssistantChatMode, type PhoneCapability, type PhoneCapabilityPolicy, type PhonePlatform } from '@pulpo/contracts'
+import { isDefaultAssistant, isPulpoAssistantAvailable, openDefaultAssistantSettings } from '../../../modules/pulpo-assistant'
 import { usePrototypeStore } from '../../mockup5/src/store/prototypeStore'
-import {
-  capabilityIcon,
-  getPulpoDeviceToolsBridge,
-  PHONE_CAPABILITY_META,
-  resolveAssistantChatOptions,
-  usePhoneToolsStore,
-  type CapabilityStatus,
-} from '../phone-tools'
-import { getPulpoAssistantBridge } from './nativeBridge'
+import { useAppTheme } from '../../mockup5/src/theme'
+import { Card, ListRow, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
+import { NativeSettingsLink, NativeToggleRow } from '../../mockup5/src/components/NativeSettingsRows'
+import { MaterialButton, MaterialToggleRow } from '../../platform/MaterialUI'
+import { NativeChoiceRow } from '../../platform/NativeChoiceRow'
+import { showActions } from '../../platform/materialActions'
+import { SpeechPicker as ModelPicker } from '../speech/SpeechPicker'
+import { getPulpoDeviceToolsBridge, type CapabilityStatus } from '../phone-tools/nativeBridge'
+import { PHONE_CAPABILITY_META, resolveAssistantChatOptions } from '../phone-tools/settings'
+import { usePhoneToolsStore } from '../phone-tools/store'
+import { PHONE_CAPABILITY_SYMBOLS } from '../phone-tools/icons'
 
-export interface AssistantModelOption {
-  id: string
-  name: string
-  provider?: string
-  agentEnabled?: boolean
-  enabled?: boolean
-}
-
-export interface AssistantSettingsScreenProps {
-  onBack?: () => void
-  onOpenDataControls?: () => void
-  models?: AssistantModelOption[]
-  platformOverride?: PhonePlatform
-}
-
-const CHAT_MODE_OPTIONS: ReadonlyArray<{
-  mode: AssistantChatMode
-  title: string
-  description: string
-}> = [
-  {
-    mode: 'temporary',
-    title: 'Temporary chat',
-    description: 'Default — excluded from chat history and memory.',
-  },
-  {
-    mode: 'normal_follow_default',
-    title: 'Normal chat (follow default)',
-    description: 'Saved normally and follows your Data Controls auto-expire setting.',
-  },
-  {
-    mode: 'normal_expiring',
-    title: 'Normal chat (expiring)',
-    description: 'Saved chat that always auto-expires after your chosen period.',
-  },
-  {
-    mode: 'normal_not_expiring',
-    title: 'Normal chat (never expires)',
-    description: 'Always saved permanently in your chat history.',
-  },
+const POLICY_OPTIONS: readonly { value: PhoneCapabilityPolicy; label: string; detail: string }[] = [
+  { value: 'off', label: 'Off', detail: 'Pulpo can’t use it.' },
+  { value: 'ask', label: 'Ask first', detail: 'Pulpo asks in the chat each time.' },
+  { value: 'allow', label: 'Allow', detail: 'Pulpo uses it without asking.' },
 ]
 
-const POLICY_OPTIONS: ReadonlyArray<{ value: PhoneCapabilityPolicy; label: string }> = [
-  { value: 'off', label: 'Off' },
-  { value: 'ask', label: 'Ask' },
-  { value: 'allow', label: 'Allow' },
+const CHAT_MODES: readonly { value: AssistantChatMode; label: string; footer: string }[] = [
+  { value: 'temporary', label: 'Temporary', footer: 'Assistant chats aren’t saved to your chat history or used for memories.' },
+  { value: 'normal_follow_default', label: 'Like new chats', footer: 'Assistant chats are saved, and expire when new chats you start do, using Automatic expiration in Data Controls.' },
+  { value: 'normal_expiring', label: 'Saved, then expire', footer: 'Assistant chats are saved, then moved to Trash after the Automatic expiration period in Data Controls.' },
+  { value: 'normal_not_expiring', label: 'Saved', footer: 'Assistant chats are saved to your chat history until you delete them.' },
 ]
 
-const CORE_CAPABILITIES_ORDER: readonly PhoneCapability[] = [
-  'calendar',
-  'clock',
-  'contacts',
-  'device',
-  'actions',
-  'reminders',
-]
+const EXPIRATION_LABELS = { disabled: 'Disabled', '24h': '24 hours', '7d': '7 days' } as const
+const CHAT_DEFAULT_MODEL = ''
+const MAX_SHORTCUTS = 20
 
-function detectPlatform(override?: PhonePlatform): PhonePlatform {
-  if (override) return override
+const IN_CHATS_DETAIL = 'Let Pulpo use the tools below in chats with agent models.'
+const LOCKED_DETAIL = 'Timers, alarms, media, and the flashlight only. Personal data always needs you to unlock.'
+const PHONE_TOOLS_FOOTER = 'These settings stay on this phone. Pulpo only uses a tool after you allow it here and in system settings.'
+const PHONE_TOOLS_OFF = 'Phone tools are turned off on this Pulpo instance.'
+const RECOMMENDED_FOOTER = 'Recommended settings allow the everyday tools and ask first before opening apps or running shortcuts.'
+const SHORTCUTS_FOOTER = 'A shortcut opens a link or app, filling in values Pulpo chooses, like a smart-home webhook or a Shortcuts automation.'
+
+function phonePlatform(): PhonePlatform {
   return Platform.OS === 'ios' ? 'ios' : 'android'
 }
 
-interface ShortcutDraft {
-  id: string
-  name: string
-  description: string
-  urlTemplate: string
-  params: PhoneCustomShortcutParam[]
-  confirmBeforeRun: boolean
-}
-
-function emptyShortcutDraft(): ShortcutDraft {
-  return {
-    id: Crypto.randomUUID(),
-    name: '',
-    description: '',
-    urlTemplate: '',
-    params: [],
-    confirmBeforeRun: true,
-  }
-}
-
-export function AssistantSettingsScreen({
-  onBack,
-  onOpenDataControls,
-  models: propModels,
-  platformOverride,
-}: AssistantSettingsScreenProps) {
-  const theme = useAppTheme()
-  const platform = detectPlatform(platformOverride)
-
-  const settings = usePhoneToolsStore((state) => state.settings)
-  const setCapabilityPolicy = usePhoneToolsStore((state) => state.setCapabilityPolicy)
-  const enableCoreAssistant = usePhoneToolsStore((state) => state.enableCoreAssistant)
-  const setEnabledInChats = usePhoneToolsStore((state) => state.setEnabledInChats)
-  const setAllowWhileLocked = usePhoneToolsStore((state) => state.setAllowWhileLocked)
-  const setAssistantChatMode = usePhoneToolsStore((state) => state.setAssistantChatMode)
-  const setAssistantModelId = usePhoneToolsStore((state) => state.setAssistantModelId)
-  const setAssistantAutoListen = usePhoneToolsStore((state) => state.setAssistantAutoListen)
-  const setAssistantAutoSpeak = usePhoneToolsStore((state) => state.setAssistantAutoSpeak)
-  const upsertCustomShortcut = usePhoneToolsStore((state) => state.upsertCustomShortcut)
-  const removeCustomShortcut = usePhoneToolsStore((state) => state.removeCustomShortcut)
-
-  const automaticChatExpiration = usePreferencesStore((state) => state.automaticChatExpiration)
-  const newChatAutoExpire = usePreferencesStore((state) => state.newChatAutoExpire)
-  const storeModels = usePrototypeStore((state) => state.models)
-
-  const [isDefaultAssistant, setIsDefaultAssistant] = useState(false)
-  const [capabilityStatuses, setCapabilityStatuses] = useState<Partial<Record<PhoneCapability, CapabilityStatus>>>({})
-  const [enablingCore, setEnablingCore] = useState(false)
-  const [modelPickerOpen, setModelPickerOpen] = useState(false)
-  const [shortcutModalVisible, setShortcutModalVisible] = useState(false)
-  const [editingShortcut, setEditingShortcut] = useState<ShortcutDraft | null>(null)
-  const [shortcutError, setShortcutError] = useState<string | null>(null)
-
-  const refreshNativeStatus = useCallback(async () => {
-    const assistantBridge = getPulpoAssistantBridge()
-    const deviceBridge = getPulpoDeviceToolsBridge()
-    const [defaultStatus, statuses] = await Promise.all([
-      platform === 'android' ? assistantBridge.isDefaultAssistant().catch(() => false) : Promise.resolve(false),
-      deviceBridge.getCapabilityStatuses().catch(() => ({})),
+/** Whether Pulpo is the default assistant, and which phone permissions it has. Refreshes on return from system settings. */
+function usePhoneStatus(assistantAvailable: boolean) {
+  const [defaultAssistant, setDefaultAssistant] = useState(false)
+  const [statuses, setStatuses] = useState<Partial<Record<PhoneCapability, CapabilityStatus>>>({})
+  const refresh = useCallback(async () => {
+    const [isDefault, next] = await Promise.all([
+      assistantAvailable ? isDefaultAssistant().catch(() => false) : false,
+      getPulpoDeviceToolsBridge().getCapabilityStatuses().catch(() => ({})),
     ])
-    setIsDefaultAssistant(defaultStatus)
-    setCapabilityStatuses(statuses)
-  }, [platform])
-
+    setDefaultAssistant(isDefault)
+    setStatuses(next)
+  }, [assistantAvailable])
   useEffect(() => {
-    void refreshNativeStatus()
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void refreshNativeStatus()
-    })
-    return () => sub.remove()
-  }, [refreshNativeStatus])
-
-  const availableModels = useMemo<AssistantModelOption[]>(() => {
-    const source = propModels ?? storeModels
-    const enabled = source.filter((model) => model.enabled !== false)
-    const toolCapable = enabled.filter((model) => model.agentEnabled !== false)
-    return toolCapable.length > 0 ? toolCapable : enabled
-  }, [propModels, storeModels])
-
-  const selectedModel = useMemo(
-    () => availableModels.find((model) => model.id === settings.assistantModelId) ?? null,
-    [availableModels, settings.assistantModelId],
-  )
-
-  const resolvedChatOptions = useMemo(
-    () => resolveAssistantChatOptions({
-      mode: settings.assistantChatMode,
-      automaticChatExpiration,
-      defaultNewChatAutoExpire: newChatAutoExpire,
-    }),
-    [automaticChatExpiration, newChatAutoExpire, settings.assistantChatMode],
-  )
-
-  const visibleCapabilities = useMemo(
-    () => CORE_CAPABILITIES_ORDER.filter((cap) => !(platform === 'ios' && cap === 'clock')),
-    [platform],
-  )
-
-  const handleEnableCoreAssistant = async () => {
-    if (enablingCore) return
-    setEnablingCore(true)
-    try {
-      await enableCoreAssistant(platform)
-      const bridge = getPulpoDeviceToolsBridge()
-      const coreToRequest: PhoneCapability[] = platform === 'ios'
-        ? ['calendar', 'contacts', 'device', 'reminders']
-        : ['calendar', 'clock', 'contacts', 'device', 'reminders']
-      for (const cap of coreToRequest) {
-        await bridge.requestCapabilityPermission(cap).catch(() => 'denied')
-      }
-      await refreshNativeStatus()
-    } finally {
-      setEnablingCore(false)
-    }
-  }
-
-  const handleGrantPermission = async (cap: PhoneCapability) => {
-    const bridge = getPulpoDeviceToolsBridge()
-    const current = capabilityStatuses[cap]
-    if (current?.permission === 'denied') {
-      await bridge.openSystemPermissionSettings(cap)
-    } else {
-      await bridge.requestCapabilityPermission(cap)
-    }
-    await refreshNativeStatus()
-  }
-
-  const openNewShortcutModal = () => {
-    setShortcutError(null)
-    setEditingShortcut(emptyShortcutDraft())
-    setShortcutModalVisible(true)
-  }
-
-  const openEditShortcutModal = (shortcut: PhoneCustomShortcut) => {
-    setShortcutError(null)
-    setEditingShortcut({
-      id: shortcut.id,
-      name: shortcut.name,
-      description: shortcut.description,
-      urlTemplate: shortcut.urlTemplate,
-      params: shortcut.params.map((param) => ({ ...param })),
-      confirmBeforeRun: shortcut.confirmBeforeRun,
-    })
-    setShortcutModalVisible(true)
-  }
-
-  const closeShortcutModal = () => {
-    setShortcutModalVisible(false)
-    setEditingShortcut(null)
-    setShortcutError(null)
-  }
-
-  const saveShortcutDraft = async () => {
-    if (!editingShortcut) return
-    const parsed = phoneCustomShortcutSchema.safeParse({
-      id: editingShortcut.id,
-      name: editingShortcut.name,
-      description: editingShortcut.description,
-      urlTemplate: editingShortcut.urlTemplate,
-      params: editingShortcut.params,
-      confirmBeforeRun: editingShortcut.confirmBeforeRun,
-    })
-    if (!parsed.success) {
-      setShortcutError(parsed.error.issues[0]?.message ?? 'Please check the shortcut fields.')
-      return
-    }
-    await upsertCustomShortcut(parsed.data)
-    if (settings.capabilities.custom_shortcuts === 'off') {
-      await setCapabilityPolicy('custom_shortcuts', 'ask')
-    }
-    closeShortcutModal()
-  }
-
-  const addDraftParam = () => {
-    setEditingShortcut((prev) => (
-      prev && prev.params.length < 8
-        ? {
-            ...prev,
-            params: [...prev.params, { name: '', description: '', required: false }],
-          }
-        : prev
-    ))
-  }
-
-  const updateDraftParam = (index: number, patch: Partial<PhoneCustomShortcutParam>) => {
-    setEditingShortcut((prev) => {
-      if (!prev) return prev
-      const next = prev.params.map((param, i) => (i === index ? { ...param, ...patch } : param))
-      return { ...prev, params: next }
-    })
-  }
-
-  const removeDraftParam = (index: number) => {
-    setEditingShortcut((prev) => {
-      if (!prev) return prev
-      return { ...prev, params: prev.params.filter((_, i) => i !== index) }
-    })
-  }
-
-  return (
-    <View style={[styles.container, { backgroundColor: theme.background }]}>
-      {onBack ? (
-        <View style={[styles.topBar, { borderBottomColor: theme.separator }]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Back"
-            onPress={onBack}
-            style={({ pressed }) => [styles.backButton, pressed && { opacity: 0.7 }]}
-          >
-            <ChevronLeft color={theme.text} size={22} />
-          </Pressable>
-          <Text accessibilityRole="header" style={[styles.pageTitle, { color: theme.text }]}>
-            Assistant & Phone Tools
-          </Text>
-          <View style={styles.backButton} />
-        </View>
-      ) : null}
-
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
-        {/* 1. System Assistant */}
-        <Text style={[styles.sectionHeader, { color: theme.secondary }]}>
-          SYSTEM ASSISTANT
-        </Text>
-        <View style={[styles.card, { backgroundColor: theme.elevated, borderColor: theme.separator }]}>
-          {platform === 'android' ? (
-            <View style={styles.cardBody}>
-              <View style={styles.rowBetween}>
-                <View style={styles.titleWithIcon}>
-                  <Sparkles color={theme.blue} size={18} />
-                  <Text style={[styles.cardTitle, { color: theme.text }]}>
-                    Default digital assistant
-                  </Text>
-                </View>
-                <View
-                  style={[
-                    styles.pillBadge,
-                    {
-                      backgroundColor: theme.fill,
-                      borderColor: isDefaultAssistant ? theme.green : theme.separator,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.pillBadgeText,
-                      { color: isDefaultAssistant ? theme.green : theme.secondary },
-                    ]}
-                  >
-                    {isDefaultAssistant ? 'Active' : 'Not default'}
-                  </Text>
-                </View>
-              </View>
-              <Text style={[styles.helperText, { color: theme.secondary }]}>
-                Replace Google Assistant or Gemini so long-pressing the power button or corner swipe opens Pulpo instantly.
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Set Pulpo as Default Assistant"
-                onPress={() => void getPulpoAssistantBridge().openDefaultAssistantSettings()}
-                style={({ pressed }) => [
-                  styles.primaryButton,
-                  { backgroundColor: theme.blue, opacity: pressed ? 0.85 : 1 },
-                ]}
-              >
-                <Text style={[styles.primaryButtonText, { color: theme.accentText }]}>
-                  Set Pulpo as Default Assistant
-                </Text>
-              </Pressable>
-              <Text style={[styles.noteText, { color: theme.secondary }]}>
-                Tip: You can also add the Pulpo Assistant Quick Settings Tile from your Android shade for one-tap access.
-              </Text>
-            </View>
-          ) : (
-            <View style={styles.cardBody}>
-              <View style={styles.titleWithIcon}>
-                <Sparkles color={theme.blue} size={18} />
-                <Text style={[styles.cardTitle, { color: theme.text }]}>
-                  iOS Shortcuts & Action Button
-                </Text>
-              </View>
-              <Text style={[styles.helperText, { color: theme.secondary }]}>
-                Bind “Ask Pulpo Assistant” in Apple Shortcuts to your Action Button, Back Tap, or Lock Screen widget for instant voice access.
-              </Text>
-            </View>
-          )}
-        </View>
-
-        {/* 2. Assistant Chat History */}
-        <Text style={[styles.sectionHeader, { color: theme.secondary }]}>
-          ASSISTANT CHAT HISTORY
-        </Text>
-        <View style={[styles.card, { backgroundColor: theme.elevated, borderColor: theme.separator }]}>
-          {CHAT_MODE_OPTIONS.map((option, index) => {
-            const selected = settings.assistantChatMode === option.mode
-            return (
-              <Pressable
-                key={option.mode}
-                accessibilityRole="radio"
-                accessibilityState={{ selected }}
-                accessibilityLabel={option.title}
-                onPress={() => void setAssistantChatMode(option.mode)}
-                style={({ pressed }) => [
-                  styles.radioRow,
-                  index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.separator },
-                  pressed && { backgroundColor: theme.fill },
-                ]}
-              >
-                <View style={styles.radioTextCol}>
-                  <Text style={[styles.rowTitle, { color: theme.text }]}>
-                    {option.title}
-                  </Text>
-                  <Text style={[styles.rowSubtitle, { color: theme.secondary }]}>
-                    {option.description}
-                  </Text>
-                </View>
-                <View
-                  style={[
-                    styles.radioDotOuter,
-                    { borderColor: selected ? theme.blue : theme.tertiary },
-                  ]}
-                >
-                  {selected ? (
-                    <View style={[styles.radioDotInner, { backgroundColor: theme.blue }]} />
-                  ) : null}
-                </View>
-              </Pressable>
-            )
-          })}
-
-          {resolvedChatOptions.missingExpirationPeriod ? (
-            <View
-              style={[
-                styles.warningBanner,
-                { backgroundColor: theme.fill, borderTopColor: theme.separator },
-              ]}
-            >
-              <AlertTriangle color={theme.orange} size={16} />
-              <View style={styles.warningTextCol}>
-                <Text style={[styles.warningTitle, { color: theme.orange }]}>
-                  Auto-expiration period is disabled
-                </Text>
-                <Text style={[styles.warningDetail, { color: theme.secondary }]}>
-                  Enable an automatic chat expiration window (24 hours or 7 days) in Data Controls so expiring assistant chats expire automatically.
-                </Text>
-                {onOpenDataControls ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={onOpenDataControls}
-                    style={styles.inlineLinkButton}
-                  >
-                    <Text style={[styles.inlineLinkText, { color: theme.blue }]}>
-                      Open Data Controls
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            </View>
-          ) : null}
-        </View>
-
-        {/* 3. Voice & Model */}
-        <Text style={[styles.sectionHeader, { color: theme.secondary }]}>
-          VOICE & MODEL
-        </Text>
-        <View style={[styles.card, { backgroundColor: theme.elevated, borderColor: theme.separator }]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Assistant model"
-            onPress={() => setModelPickerOpen((open) => !open)}
-            style={({ pressed }) => [styles.settingRow, pressed && { backgroundColor: theme.fill }]}
-          >
-            <View style={styles.settingTextCol}>
-              <Text style={[styles.rowTitle, { color: theme.text }]}>
-                Assistant model
-              </Text>
-              <Text style={[styles.rowSubtitle, { color: theme.secondary }]}>
-                {selectedModel ? selectedModel.name : 'Follow current chat model'}
-              </Text>
-            </View>
-            {modelPickerOpen ? (
-              <ChevronDown color={theme.secondary} size={18} />
-            ) : (
-              <ChevronRight color={theme.secondary} size={18} />
-            )}
-          </Pressable>
-
-          {modelPickerOpen ? (
-            <View style={[styles.modelPickerList, { borderTopColor: theme.separator }]}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Follow current chat model"
-                onPress={() => {
-                  void setAssistantModelId(null)
-                  setModelPickerOpen(false)
-                }}
-                style={({ pressed }) => [styles.modelOptionRow, pressed && { backgroundColor: theme.fill }]}
-              >
-                <Text style={[styles.modelOptionText, { color: theme.text }]}>
-                  Follow current chat model
-                </Text>
-                {settings.assistantModelId === null ? (
-                  <Check color={theme.blue} size={16} />
-                ) : null}
-              </Pressable>
-              {availableModels.map((model) => (
-                <Pressable
-                  key={model.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={model.name}
-                  onPress={() => {
-                    void setAssistantModelId(model.id)
-                    setModelPickerOpen(false)
-                  }}
-                  style={({ pressed }) => [
-                    styles.modelOptionRow,
-                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.separator },
-                    pressed && { backgroundColor: theme.fill },
-                  ]}
-                >
-                  <View style={styles.settingTextCol}>
-                    <Text style={[styles.modelOptionText, { color: theme.text }]}>
-                      {model.name}
-                    </Text>
-                    {model.provider ? (
-                      <Text style={[styles.rowSubtitle, { color: theme.secondary }]}>
-                        {model.provider}
-                      </Text>
-                    ) : null}
-                  </View>
-                  {settings.assistantModelId === model.id ? (
-                    <Check color={theme.blue} size={16} />
-                  ) : null}
-                </Pressable>
-              ))}
-            </View>
-          ) : null}
-
-          <View style={[styles.switchRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.separator }]}>
-            <View style={styles.settingTextCol}>
-              <Text style={[styles.rowTitle, { color: theme.text }]}>
-                Auto-listen when opened
-              </Text>
-              <Text style={[styles.rowSubtitle, { color: theme.secondary }]}>
-                Start listening immediately when the assistant overlay opens.
-              </Text>
-            </View>
-            <Switch
-              accessibilityLabel="Auto-listen when opened"
-              value={settings.assistantAutoListen}
-              onValueChange={(value) => void setAssistantAutoListen(value)}
-            />
-          </View>
-
-          <View style={[styles.switchRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.separator }]}>
-            <View style={styles.settingTextCol}>
-              <Text style={[styles.rowTitle, { color: theme.text }]}>
-                Speak replies aloud
-              </Text>
-              <Text style={[styles.rowSubtitle, { color: theme.secondary }]}>
-                Automatically read assistant answers aloud when triggered by voice.
-              </Text>
-            </View>
-            <Switch
-              accessibilityLabel="Speak replies aloud"
-              value={settings.assistantAutoSpeak}
-              onValueChange={(value) => void setAssistantAutoSpeak(value)}
-            />
-          </View>
-
-          <View style={[styles.switchRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.separator }]}>
-            <View style={styles.settingTextCol}>
-              <Text style={[styles.rowTitle, { color: theme.text }]}>
-                Allow basic actions while locked
-              </Text>
-              <Text style={[styles.rowSubtitle, { color: theme.secondary }]}>
-                Timers, alarms, media & flashlight only. Personal data always requires unlock.
-              </Text>
-            </View>
-            <Switch
-              accessibilityLabel="Allow basic actions while locked"
-              value={settings.allowWhileLocked}
-              onValueChange={(value) => void setAllowWhileLocked(value)}
-            />
-          </View>
-        </View>
-
-        {/* 4. Phone Plugins ("This phone") */}
-        <Text style={[styles.sectionHeader, { color: theme.secondary }]}>
-          PHONE PLUGINS (“THIS PHONE”)
-        </Text>
-        <View style={[styles.card, { backgroundColor: theme.elevated, borderColor: theme.separator }]}>
-          <View style={styles.cardBody}>
-            <View style={styles.titleWithIcon}>
-              <ShieldCheck color={theme.green} size={18} />
-              <Text style={[styles.cardTitle, { color: theme.text }]}>
-                On-device permissions
-              </Text>
-            </View>
-            <Text style={[styles.helperText, { color: theme.secondary }]}>
-              Phone plugin settings stay on this device and are never synced to the server.
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Enable Core Assistant"
-              disabled={enablingCore}
-              onPress={() => void handleEnableCoreAssistant()}
-              style={({ pressed }) => [
-                styles.primaryButton,
-                { backgroundColor: theme.blue, opacity: enablingCore ? 0.6 : pressed ? 0.85 : 1 },
-              ]}
-            >
-              <Text style={[styles.primaryButtonText, { color: theme.accentText }]}>
-                {enablingCore ? 'Enabling Core Assistant…' : 'Enable Core Assistant'}
-              </Text>
-            </Pressable>
-          </View>
-
-          {visibleCapabilities.map((cap) => {
-            const meta = PHONE_CAPABILITY_META[cap]
-            const Icon = capabilityIcon(cap)
-            const status = capabilityStatuses[cap]
-            const policy = settings.capabilities[cap]
-            const permLabel = status?.permission === 'granted'
-              ? 'Granted'
-              : status?.permission === 'not_required'
-                ? 'Ready'
-                : status?.permission === 'denied'
-                  ? 'Denied'
-                  : 'Needs permission'
-            const permColor = status?.permission === 'granted' || status?.permission === 'not_required'
-              ? theme.green
-              : status?.permission === 'denied'
-                ? theme.red
-                : theme.orange
-            const showGrantButton = status?.permission === 'undetermined' || status?.permission === 'denied'
-
-            return (
-              <View
-                key={cap}
-                style={[
-                  styles.pluginCard,
-                  { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.separator },
-                ]}
-              >
-                <View style={styles.pluginHeader}>
-                  <View style={[styles.pluginIconWrap, { backgroundColor: theme.fillStrong }]}>
-                    <Icon color={policy === 'off' ? theme.secondary : theme.blue} size={17} />
-                  </View>
-                  <View style={styles.settingTextCol}>
-                    <View style={styles.pluginTitleRow}>
-                      <Text style={[styles.rowTitle, { color: theme.text }]}>
-                        {meta.label}
-                      </Text>
-                      <View style={[styles.permBadge, { backgroundColor: theme.fill, borderColor: permColor }]}>
-                        <Text style={[styles.permBadgeText, { color: permColor }]}>
-                          {permLabel}
-                        </Text>
-                      </View>
-                    </View>
-                    <Text style={[styles.rowSubtitle, { color: theme.secondary }]}>
-                      {meta.description}
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.pluginControlsRow}>
-                  <View style={[styles.segmented, { backgroundColor: theme.fill, borderColor: theme.separator }]}>
-                    {POLICY_OPTIONS.map((opt) => {
-                      const active = policy === opt.value
-                      return (
-                        <Pressable
-                          key={opt.value}
-                          accessibilityRole="button"
-                          accessibilityLabel={`${meta.label} policy ${opt.label}`}
-                          accessibilityState={{ selected: active }}
-                          onPress={() => void setCapabilityPolicy(cap, opt.value)}
-                          style={[
-                            styles.segmentItem,
-                            active && { backgroundColor: theme.blue },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.segmentText,
-                              { color: active ? theme.accentText : theme.text },
-                            ]}
-                          >
-                            {opt.label}
-                          </Text>
-                        </Pressable>
-                      )
-                    })}
-                  </View>
-
-                  {showGrantButton ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Grant ${meta.label} permission`}
-                      onPress={() => void handleGrantPermission(cap)}
-                      style={({ pressed }) => [
-                        styles.grantButton,
-                        { backgroundColor: theme.fillStrong, opacity: pressed ? 0.75 : 1 },
-                      ]}
-                    >
-                      <Text style={[styles.grantButtonText, { color: theme.blue }]}>
-                        {status?.permission === 'denied' ? 'Settings' : 'Grant'}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-              </View>
-            )
-          })}
-
-          <View style={[styles.switchRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.separator }]}>
-            <View style={styles.settingTextCol}>
-              <Text style={[styles.rowTitle, { color: theme.text }]}>
-                Allow phone tools in regular chats
-              </Text>
-              <Text style={[styles.rowSubtitle, { color: theme.secondary }]}>
-                Let normal Pulpo conversations use your enabled phone plugins, not just the Assistant overlay.
-              </Text>
-            </View>
-            <Switch
-              accessibilityLabel="Allow phone tools in regular chats"
-              value={settings.enabledInChats}
-              onValueChange={(value) => void setEnabledInChats(value)}
-            />
-          </View>
-        </View>
-
-        {/* 5. Custom Shortcuts (Plugins) */}
-        <Text style={[styles.sectionHeader, { color: theme.secondary }]}>
-          CUSTOM SHORTCUTS (PLUGINS)
-        </Text>
-        <View style={[styles.card, { backgroundColor: theme.elevated, borderColor: theme.separator }]}>
-          <View style={styles.cardBody}>
-            <View style={styles.rowBetween}>
-              <View style={styles.titleWithIcon}>
-                <Zap color={theme.blue} size={17} />
-                <Text style={[styles.cardTitle, { color: theme.text }]}>
-                  Custom shortcuts policy
-                </Text>
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Add custom shortcut"
-                onPress={openNewShortcutModal}
-                style={({ pressed }) => [
-                  styles.addShortcutButton,
-                  { backgroundColor: theme.fillStrong, opacity: pressed ? 0.8 : 1 },
-                ]}
-              >
-                <Plus color={theme.blue} size={15} />
-                <Text style={[styles.addShortcutText, { color: theme.blue }]}>
-                  Add
-                </Text>
-              </Pressable>
-            </View>
-
-            <View style={[styles.segmented, { backgroundColor: theme.fill, borderColor: theme.separator }]}>
-              {POLICY_OPTIONS.map((opt) => {
-                const active = settings.capabilities.custom_shortcuts === opt.value
-                return (
-                  <Pressable
-                    key={opt.value}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Custom Shortcuts policy ${opt.label}`}
-                    accessibilityState={{ selected: active }}
-                    onPress={() => void setCapabilityPolicy('custom_shortcuts', opt.value)}
-                    style={[
-                      styles.segmentItem,
-                      active && { backgroundColor: theme.blue },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.segmentText,
-                        { color: active ? theme.accentText : theme.text },
-                      ]}
-                    >
-                      {opt.label}
-                    </Text>
-                  </Pressable>
-                )
-              })}
-            </View>
-
-            {settings.customShortcuts.length === 0 ? (
-              <Text style={[styles.helperText, { color: theme.secondary }]}>
-                Add custom URL or intent templates (such as smart-home webhooks, Shortcuts, or deep links) using {'{{param}}'} placeholders.
-              </Text>
-            ) : null}
-          </View>
-
-          {settings.customShortcuts.map((shortcut) => (
-            <View
-              key={shortcut.id}
-              style={[
-                styles.shortcutRow,
-                { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.separator },
-              ]}
-            >
-              <View style={styles.settingTextCol}>
-                <Text style={[styles.rowTitle, { color: theme.text }]}>
-                  {shortcut.name}
-                </Text>
-                <Text style={[styles.rowSubtitle, { color: theme.secondary }]}>
-                  {shortcut.description}
-                </Text>
-                <Text numberOfLines={1} style={[styles.urlPreview, { color: theme.secondary }]}>
-                  {shortcut.urlTemplate}
-                </Text>
-              </View>
-              <View style={styles.shortcutActions}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Edit ${shortcut.name}`}
-                  onPress={() => openEditShortcutModal(shortcut)}
-                  style={styles.iconActionButton}
-                >
-                  <Edit3 color={theme.secondary} size={16} />
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Delete ${shortcut.name}`}
-                  onPress={() => void removeCustomShortcut(shortcut.id)}
-                  style={styles.iconActionButton}
-                >
-                  <Trash2 color={theme.red} size={16} />
-                </Pressable>
-              </View>
-            </View>
-          ))}
-        </View>
-      </ScrollView>
-
-      {/* Add / Edit Custom Shortcut Modal */}
-      <Modal
-        visible={shortcutModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={closeShortcutModal}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, { backgroundColor: theme.elevated, borderColor: theme.separator }]}>
-            <View style={[styles.modalHeader, { borderBottomColor: theme.separator }]}>
-              <Text style={[styles.modalTitle, { color: theme.text }]}>
-                {editingShortcut && settings.customShortcuts.some((s) => s.id === editingShortcut.id)
-                  ? 'Edit custom shortcut'
-                  : 'New custom shortcut'}
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Close shortcut modal"
-                onPress={closeShortcutModal}
-                style={styles.iconActionButton}
-              >
-                <X color={theme.secondary} size={20} />
-              </Pressable>
-            </View>
-
-            <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
-              {editingShortcut ? (
-                <>
-                  <Text style={[styles.fieldLabel, { color: theme.secondary }]}>Name</Text>
-                  <TextInput
-                    accessibilityLabel="Shortcut name"
-                    placeholder="Toggle living room lights"
-                    placeholderTextColor={theme.tertiary}
-                    value={editingShortcut.name}
-                    onChangeText={(name) => setEditingShortcut((prev) => (prev ? { ...prev, name } : prev))}
-                    style={[styles.input, { color: theme.text, backgroundColor: theme.fill, borderColor: theme.separator }]}
-                  />
-
-                  <Text style={[styles.fieldLabel, { color: theme.secondary }]}>Description</Text>
-                  <TextInput
-                    accessibilityLabel="Shortcut description"
-                    placeholder="Runs a webhook to toggle room lights"
-                    placeholderTextColor={theme.tertiary}
-                    value={editingShortcut.description}
-                    onChangeText={(description) => setEditingShortcut((prev) => (prev ? { ...prev, description } : prev))}
-                    style={[styles.input, { color: theme.text, backgroundColor: theme.fill, borderColor: theme.separator }]}
-                  />
-
-                  <Text style={[styles.fieldLabel, { color: theme.secondary }]}>
-                    URL / Intent template
-                  </Text>
-                  <TextInput
-                    accessibilityLabel="Shortcut URL template"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    placeholder="https://example.local/lights?room={{room}}"
-                    placeholderTextColor={theme.tertiary}
-                    value={editingShortcut.urlTemplate}
-                    onChangeText={(urlTemplate) => setEditingShortcut((prev) => (prev ? { ...prev, urlTemplate } : prev))}
-                    style={[styles.input, { color: theme.text, backgroundColor: theme.fill, borderColor: theme.separator }]}
-                  />
-                  <Text style={[styles.noteText, { color: theme.secondary }]}>
-                    Use {'{{param}}'} placeholders for dynamic values.
-                  </Text>
-
-                  <View style={styles.rowBetween}>
-                    <Text style={[styles.fieldLabel, { color: theme.secondary }]}>Parameters</Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Add parameter"
-                      onPress={addDraftParam}
-                      style={styles.inlineLinkButton}
-                    >
-                      <Text style={[styles.inlineLinkText, { color: theme.blue }]}>+ Add parameter</Text>
-                    </Pressable>
-                  </View>
-
-                  {editingShortcut.params.map((param, index) => (
-                    <View
-                      key={index}
-                      style={[styles.paramCard, { backgroundColor: theme.fill, borderColor: theme.separator }]}
-                    >
-                      <View style={styles.rowBetween}>
-                        <Text style={[styles.paramHeading, { color: theme.secondary }]}>
-                          Parameter {index + 1}
-                        </Text>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`Remove parameter ${index + 1}`}
-                          onPress={() => removeDraftParam(index)}
-                        >
-                          <Trash2 color={theme.red} size={15} />
-                        </Pressable>
-                      </View>
-                      <TextInput
-                        accessibilityLabel={`Parameter ${index + 1} name`}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        placeholder="room (lowercase)"
-                        placeholderTextColor={theme.tertiary}
-                        value={param.name}
-                        onChangeText={(name) => updateDraftParam(index, { name })}
-                        style={[styles.input, { color: theme.text, backgroundColor: theme.elevated, borderColor: theme.separator }]}
-                      />
-                      <TextInput
-                        accessibilityLabel={`Parameter ${index + 1} description`}
-                        placeholder="Which room to toggle"
-                        placeholderTextColor={theme.tertiary}
-                        value={param.description}
-                        onChangeText={(description) => updateDraftParam(index, { description })}
-                        style={[styles.input, { color: theme.text, backgroundColor: theme.elevated, borderColor: theme.separator }]}
-                      />
-                      <View style={styles.rowBetween}>
-                        <Text style={[styles.rowSubtitle, { color: theme.text }]}>Required</Text>
-                        <Switch
-                          accessibilityLabel={`Parameter ${index + 1} required`}
-                          value={param.required}
-                          onValueChange={(required) => updateDraftParam(index, { required })}
-                        />
-                      </View>
-                    </View>
-                  ))}
-
-                  <View style={styles.modalToggleRow}>
-                    <View style={styles.settingTextCol}>
-                      <Text style={[styles.rowTitle, { color: theme.text }]}>Confirm before running</Text>
-                      <Text style={[styles.rowSubtitle, { color: theme.secondary }]}>
-                        Show an inline Allow / Cancel card before opening this shortcut.
-                      </Text>
-                    </View>
-                    <Switch
-                      accessibilityLabel="Confirm before running"
-                      value={editingShortcut.confirmBeforeRun}
-                      onValueChange={(confirmBeforeRun) =>
-                        setEditingShortcut((prev) => (prev ? { ...prev, confirmBeforeRun } : prev))
-                      }
-                    />
-                  </View>
-
-                  {shortcutError ? (
-                    <Text accessibilityRole="alert" style={[styles.errorText, { color: theme.red }]}>
-                      {shortcutError}
-                    </Text>
-                  ) : null}
-
-                  <View style={styles.modalFooter}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Cancel shortcut"
-                      onPress={closeShortcutModal}
-                      style={[styles.secondaryButton, { backgroundColor: theme.fillStrong }]}
-                    >
-                      <Text style={[styles.secondaryButtonText, { color: theme.text }]}>Cancel</Text>
-                    </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Save shortcut"
-                      onPress={() => void saveShortcutDraft()}
-                      style={[styles.primaryButton, styles.modalSaveButton, { backgroundColor: theme.blue }]}
-                    >
-                      <Text style={[styles.primaryButtonText, { color: theme.accentText }]}>Save shortcut</Text>
-                    </Pressable>
-                  </View>
-                </>
-              ) : null}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-    </View>
-  )
+    void refresh()
+    const subscription = AppState.addEventListener('change', (state) => { if (state === 'active') void refresh() })
+    return () => subscription.remove()
+  }, [refresh])
+  return { defaultAssistant, statuses, refresh }
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  topBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  backButton: {
-    width: 36,
-    height: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pageTitle: {
-    fontSize: 17,
-    fontWeight: '600',
-  },
-  scrollContent: {
-    padding: 16,
-    paddingBottom: 40,
-    gap: 10,
-  },
-  sectionHeader: {
-    fontSize: 12,
-    fontWeight: '600',
-    letterSpacing: 0.6,
-    marginTop: 10,
-    marginLeft: 4,
-  },
-  card: {
-    borderRadius: 20,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
-  cardBody: {
-    padding: 16,
-    gap: 10,
-  },
-  rowBetween: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  titleWithIcon: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flex: 1,
-  },
-  cardTitle: {
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  helperText: {
-    fontSize: 13,
-    lineHeight: 19,
-  },
-  noteText: {
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  pillBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  pillBadgeText: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  primaryButton: {
-    minHeight: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-  },
-  primaryButtonText: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  secondaryButton: {
-    minHeight: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    flex: 1,
-  },
-  secondaryButtonText: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  radioRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-    gap: 12,
-  },
-  radioTextCol: {
-    flex: 1,
-    gap: 2,
-  },
-  radioDotOuter: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  radioDotInner: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
-  warningBanner: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    padding: 14,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  warningTextCol: {
-    flex: 1,
-    gap: 4,
-  },
-  warningTitle: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  warningDetail: {
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  inlineLinkButton: {
-    alignSelf: 'flex-start',
-    paddingVertical: 2,
-  },
-  inlineLinkText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  settingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    gap: 12,
-  },
-  switchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-    gap: 12,
-  },
-  settingTextCol: {
-    flex: 1,
-    gap: 2,
-  },
-  rowTitle: {
-    fontSize: 15,
-    fontWeight: '500',
-  },
-  rowSubtitle: {
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  modelPickerList: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 16,
-  },
-  modelOptionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 11,
-    gap: 10,
-  },
-  modelOptionText: {
-    fontSize: 14,
-    fontWeight: '500',
-  },
-  pluginCard: {
-    padding: 14,
-    gap: 12,
-  },
-  pluginHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
-  },
-  pluginIconWrap: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 2,
-  },
-  pluginTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  permBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  permBadgeText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  pluginControlsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  segmented: {
-    flex: 1,
-    flexDirection: 'row',
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 3,
-    gap: 3,
-  },
-  segmentItem: {
-    flex: 1,
-    paddingVertical: 7,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  segmentText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  grantButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
-  },
-  grantButtonText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  addShortcutButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-  },
-  addShortcutText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  shortcutRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    gap: 10,
-  },
-  urlPreview: {
-    fontSize: 11,
-    marginTop: 2,
-  },
-  shortcutActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  iconActionButton: {
-    padding: 8,
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.52)',
-    justifyContent: 'flex-end',
-  },
-  modalSheet: {
-    maxHeight: '88%',
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  modalTitle: {
-    fontSize: 17,
-    fontWeight: '600',
-  },
-  modalBody: {
-    padding: 18,
-    gap: 10,
-    paddingBottom: 28,
-  },
-  fieldLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    marginTop: 4,
-  },
-  input: {
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-  },
-  paramCard: {
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 12,
-    gap: 8,
-  },
-  paramHeading: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  modalToggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    marginTop: 6,
-  },
-  errorText: {
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  modalFooter: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 10,
-  },
-  modalSaveButton: {
-    flex: 1,
-  },
-})
+/** What a capability row says under its title: the OS permission it still needs, or what it does. */
+function capabilityDetail(capability: PhoneCapability, policy: PhoneCapabilityPolicy, status: CapabilityStatus | undefined): string {
+  if (policy !== 'off' && status?.permission === 'denied') return 'Allow access in system settings to use this.'
+  if (policy !== 'off' && status?.permission === 'undetermined') return 'Needs access on this phone.'
+  return PHONE_CAPABILITY_META[capability].description
+}
+
+/** The permission action a capability row offers, when it is on but the OS hasn’t granted access. */
+function permissionAction(capability: PhoneCapability, policy: PhoneCapabilityPolicy, status: CapabilityStatus | undefined, refresh: () => Promise<void>) {
+  if (policy === 'off') return null
+  const bridge = getPulpoDeviceToolsBridge()
+  if (status?.permission === 'denied') return { label: 'Open system settings', onPress: () => void bridge.openSystemPermissionSettings(capability) }
+  if (status?.permission === 'undetermined') return { label: 'Allow access', onPress: () => void bridge.requestCapabilityPermission(capability).catch(() => undefined).then(refresh) }
+  return null
+}
+
+/**
+ * Settings → Assistant & Phone: the Android system assistant and the phone tools Pulpo can use.
+ * Sections of the settings form (iOS) or screen (Android), like the Personalization sections.
+ */
+export function AssistantSettings({ onOpenDataControls, onEditShortcut }: { onOpenDataControls: () => void; onEditShortcut: (shortcutId?: string) => void }) {
+  const theme = useAppTheme()
+  const platform = phonePlatform()
+  const assistantAvailable = platform === 'android' && isPulpoAssistantAvailable()
+  const { defaultAssistant, statuses, refresh } = usePhoneStatus(assistantAvailable)
+  const settings = usePhoneToolsStore((state) => state.settings)
+  const store = usePhoneToolsStore.getState
+  const models = usePrototypeStore((state) => state.models)
+  const automaticChatExpiration = usePrototypeStore((state) => state.preferences.automaticChatExpiration)
+  const newChatAutoExpire = usePrototypeStore((state) => state.preferences.newChatAutoExpire)
+  const phoneToolsAccess = usePrototypeStore((state) => state.phoneToolsAccess)
+
+  const bridgeAvailable = getPulpoDeviceToolsBridge().isAvailable()
+  const capabilities = PHONE_CAPABILITIES.filter((capability) => capability !== 'custom_shortcuts'
+    && (platform === 'android' || !PHONE_CAPABILITY_META[capability].androidOnly)
+    && (!bridgeAvailable || statuses[capability]?.supported !== false))
+  const modelOptions = [{ id: CHAT_DEFAULT_MODEL, label: 'Chat default' }, ...models.filter((model) => model.enabled && model.agentEnabled).map((model) => ({ id: model.id, label: model.name }))]
+  const chatMode = CHAT_MODES.find((mode) => mode.value === settings.assistantChatMode) ?? CHAT_MODES[0]
+  const expirationMissing = resolveAssistantChatOptions({ mode: settings.assistantChatMode, automaticChatExpiration, defaultNewChatAutoExpire: newChatAutoExpire }).missingExpirationPeriod
+  const chatModeFooter = expirationMissing ? `${chatMode.footer} Automatic expiration is off, so they won’t expire.` : chatMode.footer
+  const linksDataControls = settings.assistantChatMode === 'normal_follow_default' || settings.assistantChatMode === 'normal_expiring'
+  const expirationValue = EXPIRATION_LABELS[automaticChatExpiration]
+
+  const changePolicy = async (capability: PhoneCapability, policy: PhoneCapabilityPolicy) => {
+    await store().setCapabilityPolicy(capability, policy)
+    if (policy === 'off' || statuses[capability]?.permission !== 'undetermined') return
+    await getPulpoDeviceToolsBridge().requestCapabilityPermission(capability).catch(() => undefined)
+    await refresh()
+  }
+  const applyRecommended = async () => {
+    await store().enableCoreAssistant(platform)
+    const { capabilities: policies } = store().settings
+    for (const capability of capabilities) {
+      if (policies[capability] !== 'off' && statuses[capability]?.permission === 'undetermined') {
+        await getPulpoDeviceToolsBridge().requestCapabilityPermission(capability).catch(() => undefined)
+      }
+    }
+    await refresh()
+  }
+  const defaultAssistantTitle = defaultAssistant ? 'Pulpo is your default assistant' : 'Set Pulpo as your default assistant'
+  const defaultAssistantDetail = defaultAssistant
+    ? 'Hold the power button or swipe up from a bottom corner to talk to Pulpo.'
+    : 'Choose Pulpo as the digital assistant app in Android settings.'
+  const shortcutsPolicy = settings.capabilities.custom_shortcuts
+  const canAddShortcut = settings.customShortcuts.length < MAX_SHORTCUTS
+
+  if (Platform.OS === 'ios') return <>
+    <Section title="Phone tools" footer={<NativeText modifiers={[foregroundStyle('secondary')]}>{phoneToolsAccess ? PHONE_TOOLS_FOOTER : PHONE_TOOLS_OFF}</NativeText>}>
+      <NativeToggleRow icon="bubble.left.and.bubble.right" title="Use in chats" detail={IN_CHATS_DETAIL} value={settings.enabledInChats} onChange={(value) => void store().setEnabledInChats(value)} />
+      {capabilities.map((capability) => {
+        const policy = settings.capabilities[capability]
+        const action = permissionAction(capability, policy, statuses[capability], refresh)
+        return <NativeChoiceRow key={capability} icon={PHONE_CAPABILITY_SYMBOLS[capability]} title={PHONE_CAPABILITY_META[capability].label} detail={capabilityDetail(capability, policy, statuses[capability])} value={policy} options={POLICY_OPTIONS} onChange={(next) => void changePolicy(capability, next)}>
+          {action ? <Button label={action.label} systemImage="gearshape" onPress={action.onPress} /> : null}
+        </NativeChoiceRow>
+      })}
+    </Section>
+    <Section footer={<NativeText modifiers={[foregroundStyle('secondary')]}>{RECOMMENDED_FOOTER}</NativeText>}>
+      <Button label="Use Recommended Settings" systemImage="checkmark.shield" onPress={() => void applyRecommended()} />
+    </Section>
+    <Section title="Custom shortcuts" footer={<NativeText modifiers={[foregroundStyle('secondary')]}>{SHORTCUTS_FOOTER}</NativeText>}>
+      <NativeChoiceRow icon={PHONE_CAPABILITY_SYMBOLS.custom_shortcuts} title="Shortcuts" value={shortcutsPolicy} options={POLICY_OPTIONS} onChange={(next) => void changePolicy('custom_shortcuts', next)} />
+      {settings.customShortcuts.map((shortcut) => <NativeSettingsLink key={shortcut.id} icon="link" title={shortcut.name} detail={shortcut.description} onPress={() => onEditShortcut(shortcut.id)} />)}
+      {canAddShortcut ? <Button label="Add Shortcut" systemImage="plus" onPress={() => onEditShortcut()} /> : null}
+    </Section>
+  </>
+
+  const footnote = (text: string) => <Text style={{ color: theme.secondary, paddingHorizontal: 16 }}>{text}</Text>
+  return <>
+    {assistantAvailable ? <>
+      <SectionTitle>Default assistant</SectionTitle>
+      <Card><ListRow icon="mic" title={defaultAssistantTitle} detail={defaultAssistantDetail} last onPress={() => void openDefaultAssistantSettings()} /></Card>
+      <SectionTitle>Assistant</SectionTitle>
+      <Card>
+        <MaterialToggleRow title="Listen when opened" detail="Start listening as soon as the assistant opens." value={settings.assistantAutoListen} onChange={(value) => void store().setAssistantAutoListen(value)} />
+        <MaterialToggleRow title="Read replies aloud" detail="Speak answers to requests you made by voice." value={settings.assistantAutoSpeak} onChange={(value) => void store().setAssistantAutoSpeak(value)} />
+        <MaterialToggleRow title="Allow basic actions while locked" detail={LOCKED_DETAIL} value={settings.allowWhileLocked} onChange={(value) => void store().setAllowWhileLocked(value)} />
+        <ListRow title="Model">
+          <ModelPicker label="Model" value={settings.assistantModelId ?? CHAT_DEFAULT_MODEL} placeholder="Selected model unavailable" options={modelOptions} onChange={(id) => void store().setAssistantModelId(id || null)} />
+        </ListRow>
+        <ListRow icon="hourglass" title="Assistant chats" detail={chatModeFooter} value={chatMode.label} last={!linksDataControls} onPress={() => showActions('Assistant chats', CHAT_MODES.map((mode) => ({ label: mode.label, detail: mode.footer, selected: mode.value === settings.assistantChatMode, onPress: () => void store().setAssistantChatMode(mode.value) })))} />
+        {linksDataControls ? <ListRow icon="externaldrive" title="Data Controls" detail="Automatic expiration" value={expirationValue} last onPress={onOpenDataControls} /> : null}
+      </Card>
+    </> : null}
+    <SectionTitle>Phone tools</SectionTitle>
+    <Card>
+      <MaterialToggleRow title="Use in chats" detail={IN_CHATS_DETAIL} value={settings.enabledInChats} onChange={(value) => void store().setEnabledInChats(value)} />
+      {capabilities.map((capability) => {
+        const policy = settings.capabilities[capability]
+        const meta = PHONE_CAPABILITY_META[capability]
+        const action = permissionAction(capability, policy, statuses[capability], refresh)
+        return <ListRow key={capability} icon={PHONE_CAPABILITY_SYMBOLS[capability]} title={meta.label} detail={capabilityDetail(capability, policy, statuses[capability])} value={POLICY_OPTIONS.find((option) => option.value === policy)?.label} onPress={() => showActions(meta.label, [
+          ...POLICY_OPTIONS.map((option) => ({ label: option.label, detail: option.detail, selected: option.value === policy, onPress: () => void changePolicy(capability, option.value) })),
+          ...(action ? [{ label: action.label, icon: 'gearshape', onPress: action.onPress }] : []),
+        ])} />
+      })}
+      <MaterialButton label="Use recommended settings" variant="secondary" onPress={() => void applyRecommended()} />
+    </Card>
+    {footnote(phoneToolsAccess ? `${PHONE_TOOLS_FOOTER} ${RECOMMENDED_FOOTER}` : PHONE_TOOLS_OFF)}
+    <SectionTitle>Custom shortcuts</SectionTitle>
+    <Card>
+      <ListRow icon={PHONE_CAPABILITY_SYMBOLS.custom_shortcuts} title="Shortcuts" value={POLICY_OPTIONS.find((option) => option.value === shortcutsPolicy)?.label} onPress={() => showActions('Shortcuts', POLICY_OPTIONS.map((option) => ({ label: option.label, detail: option.detail, selected: option.value === shortcutsPolicy, onPress: () => void changePolicy('custom_shortcuts', option.value) })))} />
+      {settings.customShortcuts.map((shortcut) => <ListRow key={shortcut.id} icon="link" title={shortcut.name} detail={shortcut.description} onPress={() => onEditShortcut(shortcut.id)} />)}
+      {canAddShortcut ? <ListRow icon="plus" title="Add shortcut" last onPress={() => onEditShortcut()} /> : null}
+    </Card>
+    {footnote(SHORTCUTS_FOOTER)}
+  </>
+}
