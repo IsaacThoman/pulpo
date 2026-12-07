@@ -157,5 +157,15 @@ const icons: Record<string, ImageSourcePropType> = {
   'add_comment': require('../../assets/material/add_comment.xml'),
   'folder_open': require('../../assets/material/folder_open.xml'),
   'block': require('../../assets/material/block.xml'),
+  'back_hand': require('../../assets/material/back_hand.xml'),
+  'crown': require('../../assets/material/crown.xml'),
+  'desktop_windows': require('../../assets/material/desktop_windows.xml'),
+  'group_add': require('../../assets/material/group_add.xml'),
+  'person_remove': require('../../assets/material/person_remove.xml'),
+  'print': require('../../assets/material/print.xml'),
+  'redeem': require('../../assets/material/redeem.xml'),
+  'shield': require('../../assets/material/shield.xml'),
+  'slideshow': require('../../assets/material/slideshow.xml'),
+  'swap_vert': require('../../assets/material/swap_vert.xml'),
 };
 export function materialIcon(name: string): ImageSourcePropType { return icons[materialSymbolNames[name] ?? name] ?? icons.info; }
