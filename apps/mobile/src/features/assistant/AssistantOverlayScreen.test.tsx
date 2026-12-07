@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
     { id: 'gpt-5', name: 'GPT-5', agentEnabled: true, enabled: true },
   ],
   apiRequest: vi.fn(),
+  cancelResponse: vi.fn(),
+  continuePastCostLimit: vi.fn(),
   persistChat: vi.fn(),
   uploadAttachment: vi.fn(),
   phoneToolsAccess: true,
@@ -229,6 +231,8 @@ vi.mock('../../mockup5/src/store/prototypeStore', () => ({
 }))
 
 vi.mock('../chat/api', () => ({
+  cancelResponse: mocks.cancelResponse,
+  continuePastCostLimit: mocks.continuePastCostLimit,
   persistChat: mocks.persistChat,
   uploadAttachment: mocks.uploadAttachment,
 }))
@@ -314,9 +318,14 @@ function createAssistantBridge(): PulpoAssistantBridge {
 beforeEach(async () => {
   mocks.uuidCounter = 0
   mocks.apiRequest.mockReset()
+  mocks.cancelResponse.mockReset()
+  mocks.continuePastCostLimit.mockReset()
   mocks.persistChat.mockReset()
   mocks.uploadAttachment.mockReset()
   mocks.phoneToolsAccess = true
+  mocks.prototypeModels = [
+    { id: 'gpt-5', name: 'GPT-5', agentEnabled: true, enabled: true },
+  ]
   mocks.readAloud.mockClear()
   mocks.speechStop.mockClear()
   mocks.routerReplace.mockClear()
@@ -557,5 +566,140 @@ describe('AssistantOverlayScreen', () => {
     const startBody = mocks.apiRequest.mock.calls[0]![1].body
     expect(startBody.response.attachmentIds).toEqual(['att-screen-1'])
     expect(startBody.response.phone).toBeUndefined()
+  })
+
+  it('prefers an agent-capable model when the default chat model disables tools, and omits phone tools when no agent model exists', async () => {
+    mocks.preferencesState = {
+      ...mocks.preferencesState,
+      defaultModelId: 'plain-model',
+    }
+    mocks.prototypeModels = [
+      { id: 'plain-model', name: 'Plain', agentEnabled: false, enabled: true },
+      { id: 'gpt-5', name: 'GPT-5', agentEnabled: true, enabled: true },
+    ]
+    mocks.apiRequest.mockImplementation(async (_path: string, opts: { body: { chat: { clientId: string; temporary: boolean }; response: { clientId: string } } }) => ({
+      chat: { id: opts.body.chat.clientId, temporary: opts.body.chat.temporary },
+      response: {
+        responseId: opts.body.response.clientId,
+        status: 'in_progress',
+        sequence: 1,
+        output: [],
+        usage: null,
+        error: null,
+        updatedAt: new Date().toISOString(),
+      },
+    }))
+
+    await act(async () => root.render(<AssistantOverlayScreen platformOverride="android" />))
+
+    const input = container.querySelector<HTMLInputElement>('[aria-label="Ask Pulpo"]')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(input, 'Set a timer for 2 minutes')
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click())
+
+    const firstStartBody = mocks.apiRequest.mock.calls[0]![1].body
+    expect(firstStartBody.chat.modelId).toBe('gpt-5')
+    expect(firstStartBody.response.modelId).toBe('gpt-5')
+    expect(firstStartBody.response.phone).toBeDefined()
+
+    // Now render with only a non-agent model available -> must omit phone selection
+    await act(async () => root.unmount())
+    mocks.apiRequest.mockClear()
+    mocks.prototypeModels = [
+      { id: 'plain-model', name: 'Plain', agentEnabled: false, enabled: true },
+    ]
+    root = createRoot(container)
+    await act(async () => root.render(<AssistantOverlayScreen platformOverride="android" />))
+
+    const input2 = container.querySelector<HTMLInputElement>('[aria-label="Ask Pulpo"]')!
+    await act(async () => {
+      setter.call(input2, 'Hello there')
+      input2.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click())
+
+    const secondStartBody = mocks.apiRequest.mock.calls[0]![1].body
+    expect(secondStartBody.chat.modelId).toBe('plain-model')
+    expect(secondStartBody.response.phone).toBeUndefined()
+  })
+
+  it('renders cost-limit pauses and lets the user continue past the limit', async () => {
+    let createdResponseId = ''
+    mocks.apiRequest.mockImplementation(async (_path: string, opts: { body: { chat: { clientId: string; temporary: boolean }; response: { clientId: string } } }) => {
+      createdResponseId = opts.body.response.clientId
+      return {
+        chat: { id: opts.body.chat.clientId, temporary: opts.body.chat.temporary },
+        response: {
+          responseId: createdResponseId,
+          status: 'in_progress',
+          sequence: 1,
+          output: [],
+          usage: null,
+          error: null,
+          updatedAt: new Date().toISOString(),
+        },
+      }
+    })
+    mocks.continuePastCostLimit.mockImplementation(async (id: string) => ({
+      responseId: id,
+      status: 'in_progress',
+      sequence: 3,
+      output: [
+        {
+          id: 'cost-limit-1',
+          type: 'pulpo_cost_limit',
+          status: 'continued',
+          threshold_micros: 100_000,
+          limit_micros: 100_000,
+          cost_micros: 120_000,
+          paused_at: new Date().toISOString(),
+        },
+      ],
+      usage: null,
+      error: null,
+      updatedAt: new Date().toISOString(),
+    }))
+
+    await act(async () => root.render(<AssistantOverlayScreen platformOverride="android" />))
+
+    const input = container.querySelector<HTMLInputElement>('[aria-label="Ask Pulpo"]')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(input, 'Check my week and organize events')
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click())
+
+    await act(async () => {
+      useRealtimeStore.getState().receiveSnapshot({
+        responseId: createdResponseId,
+        status: 'in_progress',
+        sequence: 2,
+        output: [
+          {
+            id: 'cost-limit-1',
+            type: 'pulpo_cost_limit',
+            status: 'awaiting_confirmation',
+            threshold_micros: 100_000,
+            limit_micros: 100_000,
+            cost_micros: 120_000,
+            paused_at: new Date().toISOString(),
+          },
+        ],
+        usage: null,
+        error: null,
+        updatedAt: new Date().toISOString(),
+      })
+    })
+
+    expect(container.textContent).toContain('Paused at $0.10 cost limit')
+    const continueBtn = container.querySelector<HTMLButtonElement>('[aria-label="Continue past cost limit"]')!
+    await act(async () => continueBtn.click())
+
+    expect(mocks.continuePastCostLimit).toHaveBeenCalledWith(createdResponseId)
+    expect(container.textContent).not.toContain('Paused at $0.10 cost limit')
   })
 })

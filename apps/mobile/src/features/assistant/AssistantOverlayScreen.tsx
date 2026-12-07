@@ -32,6 +32,7 @@ import {
 } from 'lucide-react-native'
 import { deviceTimeZone } from '@pulpo/client-core'
 import {
+  findCostLimitItem,
   findPhoneConfirmationItems,
   isPhoneTool,
   PHONE_TOOL_CAPABILITY,
@@ -51,7 +52,12 @@ import { useSessionStore } from '../../store/session'
 import { useAppTheme } from '../../theme'
 import type { ServerChat } from '../../types'
 import { usePrototypeStore } from '../../mockup5/src/store/prototypeStore'
-import { persistChat, uploadAttachment } from '../chat/api'
+import {
+  cancelResponse,
+  continuePastCostLimit,
+  persistChat,
+  uploadAttachment,
+} from '../chat/api'
 import { toolActivityPresentation } from '../chat/toolActivityPresentation'
 import { useDictation } from '../chat/useDictation'
 import { readAloud, speechPlayback } from '../speech/playback'
@@ -89,6 +95,16 @@ interface ToolPillItem {
   tool: string
   status: string
   arguments?: unknown
+}
+
+function formatUsdMicros(micros: number): string {
+  return `$${(micros / 1_000_000).toFixed(2)}`
+}
+
+interface OverlayModelInfo {
+  id: string
+  enabled?: boolean
+  agentEnabled?: boolean
 }
 
 function detectPlatform(override?: PhonePlatform): PhonePlatform {
@@ -203,8 +219,9 @@ export function AssistantOverlayScreen({
   const snapshots = useRealtimeStore((state) => state.snapshots)
   const speechState = useSyncExternalStore(speechPlayback.subscribe, speechPlayback.getSnapshot)
 
-  const [fallbackModelId, setFallbackModelId] = useState<string | null>(null)
+  const [catalogModels, setCatalogModels] = useState<OverlayModelInfo[]>([])
   const [catalogPhoneToolsAccess, setCatalogPhoneToolsAccess] = useState<boolean | null>(null)
+  const [continuingCostLimitIds, setContinuingCostLimitIds] = useState<Record<string, boolean>>({})
   const [inputText, setInputText] = useState('')
   const [turns, setTurns] = useState<OverlayTurn[]>([])
   const [chatId, setChatId] = useState<string | null>(null)
@@ -266,24 +283,27 @@ export function AssistantOverlayScreen({
 
   // Cold-launch catalog lookup if prototype store hasn't loaded models/capabilities yet
   useEffect(() => {
-    if (!isAuthenticated || (storeModels.length > 0 && storePhoneToolsAccess)) return
+    if (!isAuthenticated || storeModels.length > 0) return
     let cancelled = false
     void mobileApi.models()
       .then((catalog) => {
         if (cancelled) return
         setCatalogPhoneToolsAccess(catalog.phoneToolsAccess ?? true)
-        if (!settings.assistantModelId && !defaultModelId && storeModels.length === 0) {
-          const first = catalog.data.find((model) => model.agentEnabled) ?? catalog.data[0]
-          if (first) setFallbackModelId(first.id)
-        }
+        setCatalogModels(catalog.data.map((model) => ({
+          id: model.id,
+          enabled: true,
+          agentEnabled: model.agentEnabled,
+        })))
       })
       .catch(() => undefined)
     return () => { cancelled = true }
-  }, [defaultModelId, isAuthenticated, settings.assistantModelId, storeModels.length, storePhoneToolsAccess])
+  }, [isAuthenticated, storeModels.length])
 
   const serverPhoneToolsAccess = storeModels.length > 0
     ? storePhoneToolsAccess
     : (catalogPhoneToolsAccess ?? true)
+
+  const availableModels: OverlayModelInfo[] = storeModels.length > 0 ? storeModels : catalogModels
 
   // Check pending opt-in screen assist context
   useEffect(() => {
@@ -330,17 +350,39 @@ export function AssistantOverlayScreen({
       + (activeCapabilities.length > 3 ? ` +${activeCapabilities.length - 3}` : '')
   }, [activeCapabilities])
 
-  const resolvedModelId = useMemo(() => {
+  const resolvedModel = useMemo<OverlayModelInfo | null>(() => {
+    const wantsPhoneTools = serverPhoneToolsAccess && activeCapabilities.length > 0
+    const firstAgentModel = availableModels.find((m) => m.enabled !== false && m.agentEnabled)
+    const firstEnabledModel = availableModels.find((m) => m.enabled !== false)
+
     if (settings.assistantModelId) {
-      if (storeModels.length === 0 || storeModels.some((m) => m.id === settings.assistantModelId && m.enabled !== false)) {
-        return settings.assistantModelId
+      if (availableModels.length === 0) {
+        return { id: settings.assistantModelId, agentEnabled: true }
+      }
+      const explicit = availableModels.find((m) => m.id === settings.assistantModelId && m.enabled !== false)
+      if (explicit) return explicit
+    }
+
+    if (defaultModelId) {
+      if (availableModels.length === 0) {
+        return { id: defaultModelId, agentEnabled: true }
+      }
+      const defaultModel = availableModels.find((m) => m.id === defaultModelId && m.enabled !== false)
+      if (defaultModel) {
+        // When following the current chat model and phone tools are enabled, prefer an
+        // agent-capable model so phone tools work instead of failing admission.
+        if (wantsPhoneTools && defaultModel.agentEnabled === false && firstAgentModel) {
+          return firstAgentModel
+        }
+        return defaultModel
       }
     }
-    if (defaultModelId) return defaultModelId
-    const firstStore = storeModels.find((m) => m.enabled !== false && m.agentEnabled)
-      ?? storeModels.find((m) => m.enabled !== false)
-    return firstStore?.id ?? fallbackModelId
-  }, [defaultModelId, fallbackModelId, settings.assistantModelId, storeModels])
+
+    return firstAgentModel ?? firstEnabledModel ?? null
+  }, [activeCapabilities.length, availableModels, defaultModelId, serverPhoneToolsAccess, settings.assistantModelId])
+
+  const resolvedModelId = resolvedModel?.id ?? null
+  const modelSupportsPhoneTools = resolvedModel?.agentEnabled !== false
 
   const submitQuery = useCallback(async (rawText: string, voiceTriggered: boolean) => {
     const trimmed = rawText.trim()
@@ -379,7 +421,7 @@ export function AssistantOverlayScreen({
 
     const sessionId = phoneSessionIdRef.current ?? Crypto.randomUUID()
     phoneSessionIdRef.current = sessionId
-    const phoneSelection = serverPhoneToolsAccess
+    const phoneSelection = serverPhoneToolsAccess && modelSupportsPhoneTools
       ? buildPhoneSelection(settings, platform, {
           sessionId,
           assistantMode: true,
@@ -495,6 +537,7 @@ export function AssistantOverlayScreen({
     chatId,
     includeScreenContext,
     isAuthenticated,
+    modelSupportsPhoneTools,
     newChatAutoExpire,
     platform,
     resolvedModelId,
@@ -891,8 +934,11 @@ export function AssistantOverlayScreen({
                     const snapshot = snapshots[turn.responseId]
                     const toolPills = extractToolPills(snapshot?.output)
                     const confirmations = findPhoneConfirmationItems(snapshot?.output)
+                    const costLimit = findCostLimitItem(snapshot?.output)
                     const replyText = extractAssistantText(snapshot?.output)
                     const isStreaming = !snapshot || snapshot.status === 'queued' || snapshot.status === 'in_progress'
+                    const awaitingCostLimit = Boolean(costLimit?.status === 'awaiting_confirmation' && isStreaming)
+                    const costLimitContinuing = Boolean(continuingCostLimitIds[turn.responseId])
                     const errorObj = snapshot?.error as { message?: string } | null | undefined
 
                     return (
@@ -945,6 +991,68 @@ export function AssistantOverlayScreen({
                           />
                         ))}
 
+                        {/* Agent Cost Limit Pause Card */}
+                        {awaitingCostLimit && costLimit ? (
+                          <View
+                            style={[
+                              styles.costLimitCard,
+                              {
+                                backgroundColor: theme.fill,
+                                borderColor: theme.separator,
+                              },
+                            ]}
+                          >
+                            <Text style={[styles.costLimitTitle, { color: theme.text }]}>
+                              Paused at {formatUsdMicros(costLimit.limit_micros)} cost limit
+                            </Text>
+                            <Text style={[styles.costLimitSubtitle, { color: theme.secondary }]}>
+                              Spent {formatUsdMicros(costLimit.cost_micros)} so far. Continue for another{' '}
+                              {formatUsdMicros(costLimit.threshold_micros)}?
+                            </Text>
+                            <View style={styles.costLimitActions}>
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel="Cancel response"
+                                onPress={() => {
+                                  void cancelResponse(turn.responseId).catch((error) => {
+                                    setErrorMessage(error instanceof Error ? error.message : 'Could not cancel response.')
+                                  })
+                                }}
+                                style={[styles.costLimitSecondaryBtn, { borderColor: theme.separator }]}
+                              >
+                                <Text style={[styles.costLimitBtnText, { color: theme.text }]}>
+                                  Cancel
+                                </Text>
+                              </Pressable>
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel="Continue past cost limit"
+                                disabled={costLimitContinuing}
+                                onPress={() => {
+                                  setContinuingCostLimitIds((prev) => ({ ...prev, [turn.responseId]: true }))
+                                  void continuePastCostLimit(turn.responseId)
+                                    .then((updated) => {
+                                      if (updated?.responseId) {
+                                        useRealtimeStore.getState().receiveSnapshot(updated)
+                                      }
+                                    })
+                                    .catch((error) => {
+                                      setErrorMessage(error instanceof Error ? error.message : 'Could not continue response.')
+                                    })
+                                    .finally(() => {
+                                      setContinuingCostLimitIds((prev) => ({ ...prev, [turn.responseId]: false }))
+                                    })
+                                }}
+                                style={[styles.costLimitPrimaryBtn, { backgroundColor: theme.blue }]}
+                              >
+                                <Text style={[styles.costLimitBtnText, { color: '#ffffff' }]}>
+                                  {costLimitContinuing ? 'Continuing…' : 'Continue'}
+                                </Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                        ) : null}
+
                         {/* Streaming / Completed Assistant Reply */}
                         {replyText ? (
                           <View style={styles.assistantReplyBlock}>
@@ -952,7 +1060,7 @@ export function AssistantOverlayScreen({
                               {replyText}
                             </Text>
                           </View>
-                        ) : isStreaming && confirmations.length === 0 ? (
+                        ) : isStreaming && confirmations.length === 0 && !awaitingCostLimit ? (
                           <View style={styles.thinkingRow}>
                             <ActivityIndicator size="small" color={theme.blue} />
                             <Text style={[styles.thinkingText, { color: theme.secondary }]}>
@@ -1343,6 +1451,42 @@ const styles = StyleSheet.create({
   toolPillText: {
     fontSize: 12,
     fontWeight: '500',
+  },
+  costLimitCard: {
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 12,
+    gap: 6,
+  },
+  costLimitTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  costLimitSubtitle: {
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  costLimitActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 8,
+    marginTop: 4,
+  },
+  costLimitSecondaryBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  costLimitPrimaryBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  costLimitBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
   },
   assistantReplyBlock: {
     paddingVertical: 2,
