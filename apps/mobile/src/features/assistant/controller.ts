@@ -772,12 +772,16 @@ export function createAssistantController(
       }
       attachmentIds.push(uploadedId)
     }
+    let screenshotAttached = false
     if (context?.screenshotPath) {
       const uploadedId = await env.api.uploadScreenshot(context.screenshotPath, existingChatId).catch(() => null)
-      if (uploadedId) attachmentIds.push(uploadedId)
+      if (uploadedId) {
+        attachmentIds.push(uploadedId)
+        screenshotAttached = true
+      }
     }
     if (generation !== conversation) return
-    const input = context ? formatScreenContextPrompt(text, context, attachmentIds.length > 0) : text
+    const input = context ? formatScreenContextPrompt(text, context, screenshotAttached) : text
 
     phoneSessionId ??= env.randomId()
     const phoneSelection = phoneToolsAccess() && model.agentEnabled !== false

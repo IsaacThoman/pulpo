@@ -1079,6 +1079,20 @@ describe('photos', () => {
     expect(harness.latest().turns[1]).not.toHaveProperty('withPhoto')
   })
 
+  it('does not call a picked photo a screenshot when the screen capture is text only', async () => {
+    const context: AssistContext = { text: 'Flight UA 123 departs 9:40', title: 'Boarding pass', capturedAt: 1 }
+    const harness = createHarness({ context })
+    await harness.start()
+    harness.intent({ type: 'toggle_screen_context' })
+    harness.intent({ type: 'attach_photo', path: '/cache/photo.jpg' })
+    await harness.settle()
+    await harness.send('Is this the same gate?')
+    const response = harness.env.api.startChat.mock.calls[0]![0].response as { input: string; attachmentIds: string[] }
+    expect(response.attachmentIds).toEqual(['photo-1'])
+    expect(response.input).toBe(formatScreenContextPrompt('Is this the same gate?', context, false))
+    expect(response.input).not.toContain('screenshot')
+  })
+
   it('can be removed before sending', async () => {
     const harness = createHarness()
     await harness.start()
