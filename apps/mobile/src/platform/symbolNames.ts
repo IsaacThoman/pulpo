@@ -107,6 +107,7 @@ export const materialSymbolNames: Record<string, string> = {
   "circle.lefthalf.filled": "contrast",
   "brain.head.profile": "psychology",
   "iphone.radiowaves.left.and.right": "vibration",
+  "iphone": "smartphone",
   "rectangle.3.group": "dashboard",
   "bubble.left": "chat_bubble_outline",
   "bubble.left.and.bubble.right": "forum",

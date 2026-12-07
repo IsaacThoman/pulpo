@@ -2,7 +2,7 @@ import { historyPageQuery, loadHistoryPage } from '../chats/history-page.js'
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
-import { computerSelectionSchema, editMessageSchema, idSchema, timeZoneSchema } from '@pulpo/contracts'
+import { computerSelectionSchema, editMessageSchema, idSchema, phoneSelectionSchema, timeZoneSchema } from '@pulpo/contracts'
 import { billingUserForRequest, requireUser } from '../auth/service.js'
 import { db } from '../database/client.js'
 import { chats, requestLogs, responses, usageEvents, users } from '../database/schema.js'
@@ -78,8 +78,9 @@ const generationSelectionSchema = z.object({
   modelId: z.string().trim().min(1).optional(),
   presetSelections: z.record(z.string(), z.string()).optional(),
   agentMode: z.boolean().optional(),
-  /** Never inherited: the original reply's session belonged to its own message. */
+  /** Each device session belongs to the message that supplied it. */
   computer: computerSelectionSchema.optional(),
+  phone: phoneSelectionSchema.optional(),
 })
 
 export async function registerMessageRoutes(app: FastifyInstance): Promise<void> {
@@ -112,6 +113,7 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
         attachmentIds,
         agentMode: generation.agentMode,
         computer: selection.computer,
+        phone: selection.phone,
       },
     })
     await bumpRevision(user.id, original.chatId)
@@ -133,6 +135,7 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
       attachmentIds: selectedAttachmentIds,
       agentMode: selectedAgentMode,
       computer,
+      phone,
     } = editMessageSchema.parse(request.body)
     const idempotencyKey = request.headers['idempotency-key'] as string | undefined
     if (id.endsWith(':input')) {
@@ -166,6 +169,7 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
           attachmentIds,
           agentMode: generation.agentMode,
           computer,
+          phone,
         },
       })
       await bumpRevision(user.id, original.chatId)

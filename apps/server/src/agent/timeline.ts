@@ -1,5 +1,5 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core'
-import type { CompactionItem, ComputerChangesItem, CostLimitItem, FileChangesItem, FilesPermissionItem, RecallItem, ToolImagePreview } from '@pulpo/contracts'
+import type { CompactionItem, ComputerChangesItem, CostLimitItem, FileChangesItem, FilesPermissionItem, PhoneConfirmationItem, RecallItem, ToolImagePreview } from '@pulpo/contracts'
 
 export type ToolTimelineItem = {
   id: string
@@ -118,6 +118,7 @@ export function buildAgentOutput(options: {
   costLimitItems?: CostLimitItem[]
   /** Requests to browse Files, each shown after the turn that asked. */
   filesPermissionItems?: FilesPermissionItem[]
+  phoneConfirmationItems?: PhoneConfirmationItem[]
   fileChangesItem?: FileChangesItem
   /** What the reply changed, or suggested changing, in the folder shared from the user's computer. */
   computerChangesItem?: ComputerChangesItem
@@ -137,6 +138,7 @@ export function buildAgentOutput(options: {
     recallItems = [],
     costLimitItems = [],
     filesPermissionItems = [],
+    phoneConfirmationItems = [],
     fileChangesItem,
     computerChangesItem,
     turnDurationsMs,
@@ -169,6 +171,7 @@ export function buildAgentOutput(options: {
     )
     output.push(...costLimitItems.filter((item) => item.agent_turn === assistantTurn))
     output.push(...filesPermissionItems.filter((item) => item.agent_turn === assistantTurn))
+    output.push(...phoneConfirmationItems.filter((item) => item.agent_turn === assistantTurn))
     for (const part of content) {
       if ((part as { type?: string }).type === 'toolCall' && typeof (part as { id?: string }).id === 'string') {
         seenToolIds.add((part as { id: string }).id)
@@ -189,6 +192,7 @@ export function buildAgentOutput(options: {
 
   output.push(...costLimitItems.filter((item) => !output.includes(item)))
   output.push(...filesPermissionItems.filter((item) => !output.includes(item)))
+  output.push(...phoneConfirmationItems.filter((item) => !output.includes(item)))
   if (fileChangesItem) output.push(fileChangesItem)
   if (computerChangesItem) output.push(computerChangesItem)
 

@@ -1,4 +1,4 @@
-import { filesPermissionItemSchema, type CompactionItem, type CostLimitItem, type FilesPermissionItem, type RecallItem, type ToolImagePreview } from '@pulpo/contracts'
+import { filesPermissionItemSchema, phoneConfirmationItemSchema, type CompactionItem, type CostLimitItem, type FilesPermissionItem, type PhoneConfirmationItem, type RecallItem, type ToolImagePreview } from '@pulpo/contracts'
 import { recalledChatLabel } from './recall-label'
 
 export type ToolItem = {
@@ -34,6 +34,7 @@ export type TimelineStep =
   | { kind: 'recall'; recall: RecallItem }
   | { kind: 'cost_limit'; costLimit: CostLimitItem }
   | { kind: 'files_permission'; filesPermission: FilesPermissionItem }
+  | { kind: 'phone_confirmation'; phoneConfirmation: PhoneConfirmationItem }
   | { kind: 'message'; text: string }
 
 export type TimelineSegment =
@@ -190,6 +191,13 @@ export function buildMessageTimeline(output: unknown[], showReasoning: boolean):
       activity.steps.push({ kind: 'files_permission', filesPermission: parsed.data })
       continue
     }
+    if (value.type === 'pulpo_phone_confirmation') {
+      const parsed = phoneConfirmationItemSchema.safeParse(item)
+      if (!parsed.success) continue
+      activity ??= { kind: 'activity', steps: [], active: false }
+      activity.steps.push({ kind: 'phone_confirmation', phoneConfirmation: parsed.data })
+      continue
+    }
     if (value.type === 'pulpo_compaction') {
       flush()
       const compaction = item as CompactionItem
@@ -246,7 +254,7 @@ export function buildMessageTimeline(output: unknown[], showReasoning: boolean):
 
 export function activityDurationMs(steps: TimelineStep[]): number | undefined {
   const durations = steps.flatMap((step) => {
-    if (step.kind === 'recall' || step.kind === 'cost_limit' || step.kind === 'files_permission' || step.kind === 'message') return []
+    if (step.kind === 'recall' || step.kind === 'cost_limit' || step.kind === 'files_permission' || step.kind === 'phone_confirmation' || step.kind === 'message') return []
     if (step.kind === 'reasoning') return step.durationMs === undefined ? [] : [step.durationMs]
     const duration = step.kind === 'tool'
       ? step.tool.durationMs
@@ -287,4 +295,40 @@ export function pendingFilesPermission(output: readonly unknown[] | undefined, i
 export function filesPermissionPlace(item: Pick<FilesPermissionItem, 'path'>): string {
   const path = item.path.replace(/^\/+|\/+$/g, '')
   return path ? `“${path}”` : 'My files'
+}
+
+/** Whether a reply is still waiting on this phone tool confirmation (in progress, before it expires). */
+export function phoneConfirmationIsLive(item: PhoneConfirmationItem, active: boolean, now = Date.now()): boolean {
+  return active && item.status === 'awaiting_decision' && Date.parse(item.expires_at) > now
+}
+
+/** The phone tool confirmation a work block is waiting on, while the reply can still take an answer. */
+export function waitingPhoneConfirmation(steps: readonly TimelineStep[], active: boolean, now = Date.now()): PhoneConfirmationItem | undefined {
+  const step = steps.findLast((candidate) => candidate.kind === 'phone_confirmation' && phoneConfirmationIsLive(candidate.phoneConfirmation, active, now))
+  return step?.kind === 'phone_confirmation' ? step.phoneConfirmation : undefined
+}
+
+/**
+ * What a phone tool confirmation shows in its work block: `live` is whether the reply is still
+ * waiting for this answer. The item's title names the action, like “Set an alarm”.
+ */
+export function phoneConfirmationLabel(item: PhoneConfirmationItem, live: boolean): string {
+  const action = item.title.charAt(0).toLowerCase() + item.title.slice(1)
+  switch (item.status) {
+    case 'allowed': return `Allowed to ${action}`
+    case 'denied': return `Not allowed to ${action}`
+    case 'expired': return `Didn’t get an answer to “${item.title}”`
+    case 'awaiting_decision': return live ? `Waiting for your OK to ${action}` : `Didn’t get an answer to “${item.title}”`
+  }
+}
+
+/** The phone tool confirmation a reply is waiting on, while the user can still answer it. */
+export function pendingPhoneConfirmation(output: readonly unknown[] | undefined, inProgress: boolean, now = Date.now()): PhoneConfirmationItem | undefined {
+  if (!inProgress) return undefined
+  for (const item of [...output ?? []].reverse()) {
+    if ((item as { type?: unknown } | null)?.type !== 'pulpo_phone_confirmation') continue
+    const parsed = phoneConfirmationItemSchema.safeParse(item)
+    if (parsed.success && phoneConfirmationIsLive(parsed.data, true, now)) return parsed.data
+  }
+  return undefined
 }

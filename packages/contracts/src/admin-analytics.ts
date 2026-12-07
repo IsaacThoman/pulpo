@@ -24,8 +24,9 @@ export const CLIENT_FEATURES_HEADER = 'x-pulpo-client-features'
 /**
  * `files-permission`: shows and answers an Agent reply's request to browse Files.
  * `computer`: a desktop app that can lend the agent the computer it runs on.
+ * `phone-tools`: a mobile app that can execute Play Store–safe native phone tools and confirmations.
  */
-export const CLIENT_FEATURES = ['files-permission', 'computer'] as const
+export const CLIENT_FEATURES = ['files-permission', 'computer', 'phone-tools'] as const
 export type ClientFeature = typeof CLIENT_FEATURES[number]
 /** What every client built from this code can do. A client adds the features only it has. */
 const COMMON_CLIENT_FEATURES: readonly ClientFeature[] = ['files-permission']

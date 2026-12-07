@@ -12,7 +12,7 @@ import { mistralConversationsApi } from '@earendil-works/pi-ai/api/mistral-conve
 import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy'
 import { anthropicAgentReasoning, chatCompletionsSamplingParameters, explicitReasoningEffort, googleAgentPayload, googleAgentReasoning, mistralAgentPayload, piModelForProvider } from '../upstream/pi-model.js'
 import type { Api, AssistantMessage, Context, Message, Model, SimpleStreamOptions, ThinkingLevel, ToolChoice } from '@earendil-works/pi-ai'
-import { agentCostLimitMicros, findCostLimitItem, findCostLimitItems, findFilesPermissionItems, isComputerFolderMode, toolImagePreviewSchema, type ClientFeature, type FilesPermissionItem, type ToolImagePreview, type CompactionItem, type ComputerChangesItem, type CostLimitItem, type FileChangesItem, type RecallItem, type ResponseSnapshot } from '@pulpo/contracts'
+import { agentCostLimitMicros, findCostLimitItem, findCostLimitItems, findFilesPermissionItems, findPhoneConfirmationItems, isComputerFolderMode, toolImagePreviewSchema, type ClientFeature, type FilesPermissionItem, type ToolImagePreview, type CompactionItem, type ComputerChangesItem, type CostLimitItem, type FileChangesItem, type PhoneConfirmationItem, type RecallItem, type ResponseSnapshot } from '@pulpo/contracts'
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { db } from '../database/client.js'
 import { agentRuns, applicationSettings, attachments, chats, generationAttempts, models, providerConnections, requestLogs, responses, toolExecutions, userPreferences } from '../database/schema.js'
@@ -29,6 +29,9 @@ import { releaseWorkspaceForChat, WorkspaceManager } from './controller.js'
 import { COMPUTER_UNAVAILABLE_MESSAGE, COMPUTER_UNAVAILABLE_USER_MESSAGE, ComputerWorkspace, describeComputer } from './computer-workspace.js'
 import { computerChangesItem as buildComputerChangesItem, routeRelayRequests } from './computer-relay.js'
 import { createComputerFolderRelay, describeComputerFolder } from '../computer/folder-relay.js'
+import { expirePhoneConfirmation, phoneConfirmationRequest, redisPhoneConfirmationAnswers, waitForPhoneConfirmationDecision } from '../phone/confirmation.js'
+import { phoneAssistantPrompt, phoneToolsAddendum } from '../phone/prompt.js'
+import { createPhoneTools } from '../phone/tools.js'
 import type { AgentWorkspace, WorkspaceLeaseEvent } from './workspace.js'
 import { createWorkspaceTools } from './tools.js'
 import { createAppTools, toolShowsImage } from './app-tools.js'
@@ -159,8 +162,8 @@ export async function processAgentGeneration(responseId: string, codexAllowed: b
     const [record] = await db.select({ response: responses, model: models, provider: providerConnections })
       .from(responses).innerJoin(models, eq(responses.modelId, models.id)).innerJoin(providerConnections, eq(models.providerConnectionId, providerConnections.id))
       .where(eq(responses.id, responseId)).limit(1)
-    if (!record || !record.response.agentMode) return
-    if (record.response.idempotencyScope === searchQuickAnswerScope) quickAnswerChatId = record.response.chatId
+    if (!record || (!record.response.agentMode && !record.response.phone)) return
+    if (record.response.agentMode && record.response.idempotencyScope === searchQuickAnswerScope) quickAnswerChatId = record.response.chatId
     if (['completed', 'cancelled'].includes(record.response.status)) return
     await runAgentGeneration(record, codexAllowed, startedAt)
   } catch (error) {
@@ -196,6 +199,10 @@ async function runAgentGeneration(record: {
     db.select().from(applicationSettings).where(eq(applicationSettings.key, 'auth')).limit(1).then((rows) => rows[0]),
   ])
   const settings = parseAgentSettings(settingsRow?.value)
+  const phoneSelection = record.response.phone ?? null
+  const phoneOnly = phoneSelection !== null && !record.response.agentMode
+  if (phoneSelection && (!settings.phoneToolsAccess || !record.model.agentEnabled)) throw new Error('Phone tools are no longer available')
+  if (!phoneOnly && (!settings.enabled || !record.model.agentEnabled)) throw new Error('Agent mode is no longer available')
   const quickAnswer = record.response.idempotencyScope === searchQuickAnswerScope
   const workspaceDesktop = settings.workspaceDesktop && !quickAnswer
   const answerInstructions = quickAnswer ? searchQuickAnswerInstructions : ''
@@ -209,7 +216,7 @@ async function runAgentGeneration(record: {
   )
   // "This computer": with full access the tools run on the user's computer instead of a cloud
   // workspace; the folder modes keep the cloud workspace and reach the folder through `pulpo computer`.
-  const computerSelection = record.response.computer ?? null
+  const computerSelection = record.response.agentMode ? record.response.computer ?? null : null
   if (computerSelection && !settings.computerAccess) throw new Error('Using this computer is turned off for Pulpo Agent')
   const computerSession = computerSelection ? { userId: record.response.userId, sessionId: computerSelection.sessionId } : undefined
   const computerFolderMode = computerSelection && isComputerFolderMode(computerSelection.access) ? computerSelection.access : undefined
@@ -230,7 +237,7 @@ async function runAgentGeneration(record: {
     temporary: isolatedChat,
     computer: computerFullAccess ? { description: computerDescription } : undefined,
   })
-  const filesAllowed = filesAccess.allowed
+  const filesAllowed = !phoneOnly && filesAccess.allowed
   const fileScope = filesAllowed ? await loadChatFileScope(record.response.userId, record.response.chatId) : null
   // Only an app that said it can show the request is asked; otherwise the reply would wait for nobody.
   const canAskToBrowseFiles = record.response.clientFeatures.includes('files-permission' satisfies ClientFeature)
@@ -245,7 +252,7 @@ async function runAgentGeneration(record: {
     output: record.response.output,
   })
   const { memoryContext, recallContext, recallItem } = memory
-  let toolsDisabled = record.response.agentCapacityAction === 'continue_without_agent'
+  let toolsDisabled = record.response.agentMode && record.response.agentCapacityAction === 'continue_without_agent'
   const toolsDisabledSystemPrompt = () => withGenerationTimeContext(
     [buildToolsDisabledSystemPrompt(record.model.systemPrompt, customInstructions, memoryContext, { quizzes }), recallContext, answerInstructions].filter(Boolean).join('\n\n'),
     record.response, Date.now(),
@@ -255,13 +262,15 @@ async function runAgentGeneration(record: {
     record.model.agentInstructions,
     customInstructions,
     memoryContext,
-    computerFullAccess ? computerAgentPrompt(computerDescription, { quizzes }) : cloudAgentPrompt({ screen: workspaceDesktop, quizzes }),
+    phoneOnly ? phoneAssistantPrompt(phoneSelection, { quizzes })
+      : computerFullAccess ? computerAgentPrompt(computerDescription, { quizzes })
+        : cloudAgentPrompt({ screen: workspaceDesktop, quizzes }),
   )
   const computerFolderContext = computerFolderMode && computerSelection?.folder
     ? describeComputerFolder({ folder: computerSelection.folder, mode: computerFolderMode })
     : ''
-  const currentAgentSystemPrompt = [baseAgentSystemPrompt, fileScopeContext, computerFolderContext, recallContext, answerInstructions].filter(Boolean).join('\n\n')
-  if (!settings.enabled || !record.model.agentEnabled) throw new Error('Agent mode is no longer available')
+  const phoneContext = phoneSelection && !phoneOnly ? phoneToolsAddendum(phoneSelection) : ''
+  const currentAgentSystemPrompt = [baseAgentSystemPrompt, fileScopeContext, computerFolderContext, phoneContext, recallContext, answerInstructions].filter(Boolean).join('\n\n')
   const allHistory = await db.select().from(responses).where(and(
     eq(responses.chatId, record.response.chatId),
     isNull(responses.deletedAt),
@@ -341,7 +350,7 @@ async function runAgentGeneration(record: {
   const visited = new Set([record.model.id]); let fallbackId = record.model.fallbackModelId
   while (fallbackId && runtimes.length < MAX_MODEL_CHAIN_LENGTH && !visited.has(fallbackId)) {
     const [next] = await db.select({ model: models, provider: providerConnections }).from(models).innerJoin(providerConnections, eq(models.providerConnectionId, providerConnections.id)).where(and(eq(models.id, fallbackId), eq(models.enabled, true))).limit(1)
-    if (!next || !codexAllowed && next.provider.id === CODEX_PROVIDER_ID) break
+    if (!next || (!codexAllowed && next.provider.id === CODEX_PROVIDER_ID) || (phoneSelection && !next.model.agentEnabled)) break
     visited.add(next.model.id); runtimes.push(runtime(next.model, next.provider)); fallbackId = next.model.fallbackModelId
   }
   const resolveStickyRuntimeIndex = async (startingIndex: number): Promise<{ index: number; stickyUsed: boolean }> => {
@@ -462,6 +471,13 @@ async function runAgentGeneration(record: {
     staleFilesPermissionItems.push(expired)
     return expired
   })
+  const stalePhoneConfirmationItems: PhoneConfirmationItem[] = []
+  const phoneConfirmationItems = findPhoneConfirmationItems(record.response.output as unknown[]).map((item) => {
+    if (item.status !== 'awaiting_decision') return item
+    const expired = expirePhoneConfirmation(item)
+    stalePhoneConfirmationItems.push(expired)
+    return expired
+  })
   let fileChangesItem = (record.response.output as unknown[]).find((raw): raw is FileChangesItem => (
     (raw as { type?: string } | null)?.type === 'pulpo_file_changes'
   ))
@@ -543,6 +559,7 @@ async function runAgentGeneration(record: {
         recallItems,
         costLimitItems,
         filesPermissionItems,
+        phoneConfirmationItems: phoneConfirmationItems.map((item) => item.status === 'awaiting_decision' ? expirePhoneConfirmation(item) : item),
         fileChangesItem,
         computerChangesItem,
         turnDurationsMs,
@@ -555,6 +572,10 @@ async function runAgentGeneration(record: {
     const [updated] = await db.select().from(responses).where(eq(responses.id, responseId)).limit(1)
     if (updated) await publishSnapshot(toSnapshot(updated))
     lastSnapshotAt = Date.now()
+  }
+  if (stalePhoneConfirmationItems.length) {
+    for (const item of stalePhoneConfirmationItems) await emit('pulpo.agent.phone_confirmation', item)
+    await snapshot()
   }
   const snapshotIfDue = async () => {
     if (agentSnapshotIsDue(lastSnapshotAt, Date.now(), config.RESPONSE_SNAPSHOT_INTERVAL_MS)) await snapshot()
@@ -604,7 +625,7 @@ async function runAgentGeneration(record: {
   /** Everything streamFn changes in a provider request without bookkeeping; the summarizer shares it so its prefix is identical. */
   const prepareProviderContext = async (context: Context): Promise<Context> => {
     context = { ...context, messages: withoutStaleAppPictures(wireHistory(context.messages)) }
-    if (!toolsDisabled) context = { ...context, systemPrompt: [context.systemPrompt, await manager.contextNotice()].filter(Boolean).join('\n\n') }
+    if (!toolsDisabled && manager) context = { ...context, systemPrompt: [context.systemPrompt, await manager.contextNotice()].filter(Boolean).join('\n\n') }
     let preparedContext = await interceptAgentContextImages(context, active.model, imageInterceptor, active.provider)
     preparedContext = adaptToolResultImagesForProvider(
       preparedContext,
@@ -782,7 +803,6 @@ async function runAgentGeneration(record: {
     promptRecorded = true
   }
   const nextDisplayTurn = () => nextAgentDisplayTurn([...archivedDisplayMessages, ...agent.state.messages.slice(skipMessageCount)])
-  let manager!: AgentWorkspace
   const disableAgentTools = () => {
     toolsDisabled = true
     agentSystemPrompt = toolsDisabledSystemPrompt()
@@ -790,6 +810,7 @@ async function runAgentGeneration(record: {
     agent.state.tools = []
   }
   const onWorkspaceLease: WorkspaceLeaseEvent = async (state, details = {}) => {
+    if (!manager) return
     if ((state === 'waiting' || state === 'provisioning') && workspaceStartedAtMs === undefined) {
       workspaceStartedAtMs = Date.now()
     }
@@ -827,7 +848,7 @@ async function runAgentGeneration(record: {
     await emit(`pulpo.agent.workspace.${state}`, workspaceItem)
     await snapshotIfDue()
   }
-  manager = computerDescribed && computerSession
+  const manager: AgentWorkspace | undefined = phoneOnly ? undefined : computerDescribed && computerSession
     ? new ComputerWorkspace({
       responseId, chatId: record.response.chatId, userId: record.response.userId,
       session: computerSession, described: computerDescribed, onLeaseEvent: onWorkspaceLease,
@@ -838,7 +859,7 @@ async function runAgentGeneration(record: {
     if (!item || item.startedAt) return
     const startedAt = new Date()
     Object.assign(item, { status: 'running', startedAt: startedAt.toISOString() })
-    await db.update(toolExecutions).set({ workspaceLeaseId: manager.leaseId, status: 'running', startedAt, updatedAt: startedAt }).where(and(eq(toolExecutions.agentRunId, runId), eq(toolExecutions.operationId, operationId)))
+    await db.update(toolExecutions).set({ workspaceLeaseId: manager?.leaseId, status: 'running', startedAt, updatedAt: startedAt }).where(and(eq(toolExecutions.agentRunId, runId), eq(toolExecutions.operationId, operationId)))
     await emit('pulpo.agent.tool.started', item)
     await snapshotIfDue()
   }
@@ -851,7 +872,7 @@ async function runAgentGeneration(record: {
     onProviderAttempts: (operationId, execution) => { webProviderExecutions.set(operationId, execution) },
     reserveBillableCost: (amountMicros) => extendBudgetReservationFixedCost(responseId, amountMicros),
   })
-  const imageTools = createImageGenerationTools({
+  const imageTools = manager ? createImageGenerationTools({
     model: (await selectedImageModel(record.response.userId))?.model ?? null,
     onStarted: markToolStarted,
     execute: (operationId, args, signal) => executeImageGeneration({
@@ -859,9 +880,9 @@ async function runAgentGeneration(record: {
       operationId, args, signal, userId: record.response.userId, chatId: record.response.chatId,
       responseId, runId, manager, reserveCost: micros => micros > 0 ? extendBudgetReservationFixedCost(responseId, micros) : Promise.resolve(),
     }),
-  })
+  }) : []
   const readToolCost = async () => {
-    await recoverSavedImageGenerations(responseId, runId, manager)
+    if (manager) await recoverSavedImageGenerations(responseId, runId, manager)
     const [row] = await db.select({ total: sql<number>`coalesce(sum(${toolExecutions.billedCostMicros}), 0)::bigint` })
       .from(toolExecutions).where(eq(toolExecutions.agentRunId, runId))
     return Number(row?.total ?? 0)
@@ -875,13 +896,13 @@ async function runAgentGeneration(record: {
     maxOutputBytes: settings.maxToolOutputBytes,
     onOperationStarted: markToolStarted,
   })
-  const attachFile = async (operationId: string, path: string, name: string | undefined, signal?: AbortSignal) => {
+  const attachFile = async (workspace: AgentWorkspace, operationId: string, path: string, name: string | undefined, signal?: AbortSignal) => {
     const [existing] = await db.select().from(attachments).where(and(
       eq(attachments.sourceResponseId, responseId), eq(attachments.sourceToolCallId, operationId), eq(attachments.status, 'ready'),
     )).limit(1)
     const stored = existing
       ? { id: existing.id, name: existing.originalName, mimeType: existing.mimeType, sizeBytes: existing.sizeBytes }
-      : await manager.exportFile(path, signal, () => markToolStarted(operationId)).then((file) => storeGeneratedAttachment({
+      : await workspace.exportFile(path, signal, () => markToolStarted(operationId)).then((file) => storeGeneratedAttachment({
         responseId, toolCallId: operationId, userId: record.response.userId, chatId: record.response.chatId,
         path, requestedName: name ?? (computerDescription?.os === 'windows' ? win32.basename(path) : basename(path)), data: file.data,
       }))
@@ -895,7 +916,7 @@ async function runAgentGeneration(record: {
     return stored
   }
   // `pulpo files` commands from bash, answered with the chat's scope as it is when each arrives.
-  const filesRelay = filesAllowed ? createFilesRelay({
+  const filesRelay = manager && filesAllowed ? createFilesRelay({
     userId: record.response.userId,
     chatId: record.response.chatId,
     responseId,
@@ -934,7 +955,7 @@ async function runAgentGeneration(record: {
     },
   }) : undefined
   // `pulpo computer` commands from bash, against the folder the user shared; Files keeps the rest.
-  const computerFolderRelay = computerFolderMode && computerSession && computerSelection?.folder ? createComputerFolderRelay({
+  const computerFolderRelay = manager && computerFolderMode && computerSession && computerSelection?.folder ? createComputerFolderRelay({
     session: computerSession,
     responseId,
     mode: computerFolderMode,
@@ -949,6 +970,31 @@ async function runAgentGeneration(record: {
     },
   }) : undefined
   const relay = routeRelayRequests(computerFolderRelay, filesRelay)
+  const phoneTools = phoneSelection ? createPhoneTools({
+    userId: record.response.userId,
+    phone: phoneSelection,
+    onOperationStarted: markToolStarted,
+    async requestConfirmation(details, signal) {
+      const request = phoneConfirmationRequest({
+        ...details, responseId, ordinal: phoneConfirmationItems.length + 1, agentTurn: nextDisplayTurn() - 1,
+      })
+      const index = phoneConfirmationItems.push(request) - 1
+      await emit('pulpo.agent.phone_confirmation', request)
+      await snapshot()
+      const decision = await waitForPhoneConfirmationDecision({
+        answers: redisPhoneConfirmationAnswers(responseId, request.id),
+        expiresAt: new Date(request.expires_at),
+        signal,
+      })
+      const decided: PhoneConfirmationItem = decision === 'allow' || decision === 'deny'
+        ? { ...request, status: decision === 'allow' ? 'allowed' : 'denied', decided_at: new Date().toISOString() }
+        : expirePhoneConfirmation(request)
+      phoneConfirmationItems[index] = decided
+      await emit('pulpo.agent.phone_confirmation', decided)
+      if (decision !== 'stopped') await snapshot()
+      return { id: request.id, decision }
+    },
+  }) : []
   /** Keeps a small copy of a picture a tool showed the agent (an image file, an app's window) for the reply's timeline. */
   const storeImagePreview = async (toolCallId: string, path: string, data: string): Promise<ToolImagePreview> => {
     const existing = imagePreviews.get(toolCallId)
@@ -976,7 +1022,11 @@ async function runAgentGeneration(record: {
       systemPrompt: agentSystemPrompt,
       model: active.piModel,
       tools: toolsDisabled ? [] : [
-        ...createWorkspaceTools(manager, settings.commandTimeoutSeconds * 1000, markToolStarted, attachFile, storeImagePreview, relay, manager.kind === 'computer' ? computerDescription ?? null : undefined),
+        ...(manager ? createWorkspaceTools(
+          manager, settings.commandTimeoutSeconds * 1000, markToolStarted,
+          (operationId, path, name, signal) => attachFile(manager, operationId, path, name, signal),
+          storeImagePreview, relay, manager.kind === 'computer' ? computerDescription ?? null : undefined,
+        ) : []),
         // Other apps' windows, where the computer's app can show and control them.
         ...(manager instanceof ComputerWorkspace && computerDescription?.apps ? createAppTools(manager, computerDescription, markToolStarted, storeImagePreview) : []),
         // The windows on a cloud workspace's screen, where the instance gives workspaces one.
@@ -984,13 +1034,14 @@ async function runAgentGeneration(record: {
         ...configuredWebTools,
         ...imageTools,
         ...memoryTools,
+        ...phoneTools,
       ],
       messages: resumedMessages,
       thinkingLevel: initialParameters.reasoning,
     },
     prepareNextTurnWithContext: async ({ context }, signal) => {
       if (!await waitAtCostLimit(signal)) return undefined
-      if (manager.continuedWithoutAgent) disableAgentTools()
+      if (manager?.continuedWithoutAgent) disableAgentTools()
       if (toolsDisabled) context = withoutAgentTools(context, agentSystemPrompt)
       // pi-agent-core calls this only when another model turn is about to run.
       const compacted = await compactAgentContext({
@@ -1056,8 +1107,8 @@ async function runAgentGeneration(record: {
     },
     toolExecution: 'sequential',
     beforeToolCall: async (_context, signal) => {
-      if (manager.kind === 'computer' && manager.continuedWithoutAgent) return { block: true, reason: COMPUTER_UNAVAILABLE_MESSAGE }
-      if (toolsDisabled || manager.continuedWithoutAgent) return { block: true, reason: 'Agent tools were disabled at the user’s request' }
+      if (manager?.kind === 'computer' && manager.continuedWithoutAgent) return { block: true, reason: COMPUTER_UNAVAILABLE_MESSAGE }
+      if (toolsDisabled || manager?.continuedWithoutAgent) return { block: true, reason: 'Agent tools were disabled at the user’s request' }
       if (toolCalls >= settings.maxToolCalls) return { block: true, reason: `Tool call limit (${settings.maxToolCalls}) reached` }
       return await waitAtCostLimit(signal) ? undefined : { block: true, reason: 'Stopped at the cost limit' }
     },
@@ -1080,7 +1131,7 @@ async function runAgentGeneration(record: {
     if (!force && Date.now() - lastRunPersistAt < 500) return
     lastRunPersistAt = Date.now()
     await db.update(agentRuns).set({
-      workspaceLeaseId: manager.leaseId,
+      workspaceLeaseId: manager?.leaseId,
       context: runContext(),
       modelTurns,
       toolCalls,
@@ -1239,7 +1290,7 @@ async function runAgentGeneration(record: {
       }
       await recordReconstructedDiagnostic({ requestLogId: requestLog.id, operationId: event.toolCallId, purpose: 'tool', metadata: { toolName: event.toolName } }, item?.arguments, { output }, { durationMs: item?.durationMs, ...(event.isError ? { failureStage: 'tool' } : {}) }, event.isError ? 'failed' : 'completed')
       await db.update(toolExecutions).set({
-        workspaceLeaseId: manager.leaseId,
+        workspaceLeaseId: manager?.leaseId,
         status: event.isError ? 'failed' : 'completed',
         output: null,
         ...(event.toolName === 'generate_image' ? {} : { provider: typeof details.provider === 'string' ? details.provider : providerExecution?.provider }),
@@ -1252,7 +1303,7 @@ async function runAgentGeneration(record: {
       accruedToolCostMicros = await readToolCost()
       webProviderExecutions.delete(event.toolCallId)
       await emit('pulpo.agent.tool.completed', { id: event.toolCallId, output, isError: event.isError, durationMs: item?.durationMs, ...(imagePreview ? { imagePreview } : {}) })
-      if (manager.continuedWithoutAgent) disableAgentTools()
+      if (manager?.continuedWithoutAgent) disableAgentTools()
       await snapshotIfDue()
     }
     await persistRunContext(event.type !== 'message_update' && event.type !== 'tool_execution_update')
@@ -1273,13 +1324,15 @@ async function runAgentGeneration(record: {
     for (const item of interruptedCompactionItems(compactionItems)) await updateCompaction(item)
     // Connecting is cheap and says at once whether the computer is there: one that is not fails the
     // reply here, with the workspace step showing why, before any model turn is spent on it.
-    if (manager.kind === 'computer') {
+    if (manager?.kind === 'computer') {
       await manager.ensureLease().catch((error: unknown) => {
         // What the workspace says is written for the agent; the user gets it in their own terms.
         throw manager.continuedWithoutAgent ? new Error(COMPUTER_UNAVAILABLE_USER_MESSAGE) : error
       })
     }
-    const initialPrompt = buildAgentUserPrompt(record.response.input, attachedFiles, manager.paths.attachment) || 'How can I help?'
+    const initialPrompt = (manager
+      ? buildAgentUserPrompt(record.response.input, attachedFiles, manager.paths.attachment)
+      : responseInputText(record.response.input)) || 'How can I help?'
     const promptImages = await loadAgentPromptImages(attachedFiles, undefined, parseAuthSettings(attachmentSettingsRow?.value).maxInlineImages)
     const initialMessage: AgentMessage = {
       role: 'user',
@@ -1434,7 +1487,7 @@ async function runAgentGeneration(record: {
         costMicrosOverride: settlement.costMicrosOverride,
         additionalCostMicros: settlement.additionalCostMicros,
         inferenceReferenceCostMicros,
-        workspace: { minutes: workspaceBillableMinutes(workspaceElapsedMs), costMicros: workspaceCostMicros },
+        workspace: manager ? { minutes: workspaceBillableMinutes(workspaceElapsedMs), costMicros: workspaceCostMicros } : undefined,
       })
       : (await releaseBudget(responseId), 0)
     const totalDurationMs = Date.now() - startedAt
@@ -1478,7 +1531,7 @@ async function runAgentGeneration(record: {
         costMicrosOverride: settlement.costMicrosOverride,
         additionalCostMicros: settlement.additionalCostMicros,
         inferenceReferenceCostMicros,
-        workspace: { minutes: workspaceBillableMinutes(workspaceElapsedMs), costMicros: workspaceCostMicros },
+        workspace: manager ? { minutes: workspaceBillableMinutes(workspaceElapsedMs), costMicros: workspaceCostMicros } : undefined,
       })
       : (await releaseBudget(responseId), 0)
     const totalDurationMs = Date.now() - startedAt

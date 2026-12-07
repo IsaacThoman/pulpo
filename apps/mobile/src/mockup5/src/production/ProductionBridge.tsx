@@ -165,6 +165,7 @@ function clearProductionScopeState(): void {
     models: [],
     defaultModelId: '',
     agentAvailable: false,
+    phoneToolsAccess: false,
     workspaceScreen: false,
   })
 }
@@ -202,6 +203,7 @@ export async function hydrateProductionScope(namespace: string): Promise<void> {
         models: (catalog?.data ?? []).map((model) => mapModel(model, preferences.favoriteModelIds)),
         defaultModelId: preferences.defaultModelId ?? catalog?.data[0]?.id ?? '',
         agentAvailable: catalog?.agentAvailable ?? false,
+        phoneToolsAccess: catalog?.phoneToolsAccess ?? false,
         workspaceScreen: catalog?.workspaceScreen ?? false,
         preferences: {
           ...state.preferences,
@@ -548,6 +550,7 @@ export function ProductionBridge({ activeChatId }: { activeChatId: string | null
         models: models.data ? models.data.data.map((model) => mapModel(model, preferences.favoriteModelIds)) : state.models,
         modelCatalogReady: Boolean(models.data) || models.isError || state.modelCatalogReady,
         agentAvailable: models.data?.agentAvailable ?? state.agentAvailable,
+        phoneToolsAccess: models.data ? models.data.phoneToolsAccess === true : state.phoneToolsAccess,
         workspaceScreen: models.data ? models.data.workspaceScreen === true : state.workspaceScreen,
       }
     })

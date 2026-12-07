@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray, isNull, max, ne, sql } from 'drizzle-orm'
-import type { ComputerSelection, CreateQueuedMessageInput, QueuedMessage, ReorderQueuedMessageInput, UpdateQueuedMessageInput } from '@pulpo/contracts'
+import type { CreateQueuedMessageInput, QueuedMessage, ReorderQueuedMessageInput, UpdateQueuedMessageInput } from '@pulpo/contracts'
 import { clientPlatformSchema, parseClientFeaturesHeader } from '@pulpo/contracts'
 import type { ClientAttribution } from '../analytics/capture.js'
 import { db } from '../database/client.js'
@@ -15,6 +15,7 @@ import { canPromoteQueueHead, nextQueuePosition, reorderQueueIds } from './messa
 import { assertModelsAvailableOnPlatform } from '../catalog/model-platforms.js'
 import { assertModelsAccessibleToUser } from '../catalog/model-access.js'
 import { admitComputer } from '../computer/admission.js'
+import { admitPhone } from '../phone/admission.js'
 
 type QueueRow = typeof queuedMessages.$inferSelect
 
@@ -26,14 +27,14 @@ async function bumpQueueRevision(userId: string, chatId: string): Promise<void> 
   if (updated) await publishStateChange({ userId, revision: updated.revision, chatId })
 }
 
-/** Checks the message as the reply would, now rather than at dispatch, and returns the computer it may use. */
+/** Checks the message before enqueueing and returns the device selections it may use. */
 async function validateQueueInput(
   userId: string,
   chatId: string,
   input: CreateQueuedMessageInput,
   client?: ClientAttribution | null,
   actorUserId?: string | null,
-): Promise<ComputerSelection | null> {
+) {
   await assertAccessibleChat(userId, chatId)
 
   const generation = await resolveResponseGeneration(input.modelId, input.presetSelections)
@@ -56,18 +57,25 @@ async function validateQueueInput(
   if (!input.agentMode && attachmentsRequireAgentMode(attachmentRows)) {
     throw new AppError(400, 'attachment_requires_agent', 'Non-image attachments require Agent mode')
   }
+  if (!input.agentMode && !input.phone) return { computer: null, phone: null }
+  const [agentRow] = await db.select({ value: applicationSettings.value })
+    .from(applicationSettings).where(eq(applicationSettings.key, 'agent')).limit(1)
+  const agentSettings = parseAgentSettings(agentRow?.value)
+  const origin = actorUserId ? 'admin_chat' : 'web'
+  const phone = admitPhone({
+    phone: input.phone, origin, clientFeatures: client?.features, phoneToolsAccess: agentSettings.phoneToolsAccess, model,
+  })
   if (input.agentMode) {
     if (!model.agentEnabled) throw new AppError(400, 'model_not_agent_capable', 'The selected model is not enabled for agent mode')
-    const [agentRow] = await db.select({ value: applicationSettings.value })
-      .from(applicationSettings).where(eq(applicationSettings.key, 'agent')).limit(1)
-    const agentSettings = parseAgentSettings(agentRow?.value)
     if (!agentSettings.enabled) throw new AppError(503, 'agent_unavailable', 'Agent mode is not enabled')
-    return admitComputer({
-      computer: input.computer, agentMode: true, origin: actorUserId ? 'admin_chat' : 'web',
-      clientFeatures: client?.features, computerAccess: agentSettings.computerAccess,
-    })
   }
-  return null
+  return {
+    phone,
+    computer: admitComputer({
+      computer: input.computer, agentMode: input.agentMode, origin,
+      clientFeatures: client?.features, computerAccess: agentSettings.computerAccess,
+    }),
+  }
 }
 
 async function assertAccessibleChat(userId: string, chatId: string): Promise<void> {
@@ -105,6 +113,7 @@ export async function listQueuedMessages(chatId: string, userId: string): Promis
     presetSelections: row.presetSelections,
     agentMode: row.agentMode,
     computer: row.computer ?? null,
+    phone: row.phone ?? null,
     position: row.position,
     status: row.status as QueuedMessage['status'],
     error: row.error,
@@ -129,7 +138,7 @@ export async function createQueuedMessage(
   attribution: { billingUserId?: string; actorUserId?: string | null; requestReceivedAt?: Date | null; client?: ClientAttribution | null } = {},
 ): Promise<{ queuedMessage: QueuedMessage | null }> {
   const requestReceivedAt = attribution.requestReceivedAt ?? new Date()
-  const computer = await validateQueueInput(userId, chatId, input, attribution.client, attribution.actorUserId)
+  const devices = await validateQueueInput(userId, chatId, input, attribution.client, attribution.actorUserId)
   const id = input.clientId ?? newId()
   await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`pulpo-message-queue:${chatId}`}))`)
@@ -163,7 +172,7 @@ export async function createQueuedMessage(
       modelId: input.modelId,
       presetSelections: input.presetSelections,
       agentMode: input.agentMode,
-      computer,
+      ...devices,
       attachmentIds: [...new Set(input.attachmentIds)],
       clientPlatform: attribution.client?.platform ?? null,
       clientVersion: attribution.client?.version ?? null,
@@ -188,7 +197,7 @@ export async function updateQueuedMessage(
   attribution: { billingUserId?: string; actorUserId?: string | null; client?: ClientAttribution | null } = {},
 ): Promise<QueuedMessage | null> {
   await assertAccessibleChat(userId, chatId)
-  const computer = input.action === 'save_edit'
+  const devices = input.action === 'save_edit'
     ? await validateQueueInput(userId, chatId, {
       input: input.input,
       modelId: input.modelId,
@@ -196,6 +205,7 @@ export async function updateQueuedMessage(
       attachmentIds: input.attachmentIds,
       agentMode: input.agentMode,
       computer: input.computer,
+      phone: input.phone,
     }, attribution.client, attribution.actorUserId)
     : null
   await db.transaction(async (tx) => {
@@ -228,7 +238,7 @@ export async function updateQueuedMessage(
         modelId: input.modelId,
         presetSelections: input.presetSelections,
         agentMode: input.agentMode,
-        computer,
+        ...devices,
         attachmentIds: [...new Set(input.attachmentIds)],
         // The edited message is a new request: dispatch admits it with the editing app's features.
         ...(attribution.client ? {
@@ -352,6 +362,7 @@ export async function advanceMessageQueue(chatId: string): Promise<void> {
           attachmentIds: claim.attachmentIds,
           agentMode: claim.agentMode,
           computer: claim.computer ?? undefined,
+          phone: claim.phone ?? undefined,
           usedDictation: claim.usedDictation ?? undefined,
         },
       })

@@ -51,9 +51,9 @@ async function requestedNormalChatExpiry(userId: string, enabled: boolean, now: 
   return expiresAt
 }
 
-/** A queued message's computer names a folder on the owner's machine; admin chat access does not see it. */
+/** Device selections can contain private configuration from the owner's devices. */
 function queuedMessagesForViewer<T extends QueuedMessage | null>(request: FastifyRequest, messages: T[]): T[] {
-  return request.adminChatAccess ? messages.map((message) => message && { ...message, computer: null }) : messages
+  return request.adminChatAccess ? messages.map((message) => message && { ...message, computer: null, phone: null }) : messages
 }
 
 /** New and newly persisted chats go to the top of the unfiled chats, above any Files items there. */
@@ -319,6 +319,8 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
       const response = await createResponse({
         requestReceivedAt: request.requestReceivedAt,
         ownerUserId: user.id,
+        billingUserId: billingUserForRequest(request).id,
+        actorUserId: request.adminChatAccess?.actorUser.id,
         chatId: chat.id,
         input: input.response,
         parentResponseId: null,
@@ -451,8 +453,9 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
           userId: user.id,
           openaiResponseId: null,
           idempotencyKey: null,
-          // The session belonged to the original reply's message.
+          // Device sessions belonged to the original reply's message.
           computer: null,
+          phone: null,
           createdAt: response.createdAt,
           updatedAt: now,
         })
@@ -812,7 +815,7 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
     const response = row?.response
     if (!response) throw notFound('Response')
     const pause = findCostLimitItem(response.output as unknown[])
-    if (!response.agentMode || response.status !== 'in_progress' || pause?.status !== 'awaiting_confirmation') {
+    if ((!response.agentMode && !response.phone) || response.status !== 'in_progress' || pause?.status !== 'awaiting_confirmation') {
       throw new AppError(409, 'agent_not_paused', 'This response is not paused at your cost limit')
     }
     await requestCostLimitContinue(id, pause.limit_micros)

@@ -235,8 +235,8 @@ describe('client attribution header', () => {
     await apiRequest('/api/mobile/config', { auth: false })
     expect(new Headers(fetch.mock.calls[0]![1]!.headers).get('x-pulpo-client')).toBe('ios/1.4.2')
     expect(new Headers(fetch.mock.calls[1]![1]!.headers).get('x-pulpo-client')).toBe('ios/1.4.2')
-    expect(new Headers(fetch.mock.calls[0]![1]!.headers).get('x-pulpo-client-features')).toBe('files-permission')
-    expect(new Headers(fetch.mock.calls[1]![1]!.headers).get('x-pulpo-client-features')).toBe('files-permission')
+    expect(new Headers(fetch.mock.calls[0]![1]!.headers).get('x-pulpo-client-features')).toBe('files-permission,phone-tools')
+    expect(new Headers(fetch.mock.calls[1]![1]!.headers).get('x-pulpo-client-features')).toBe('files-permission,phone-tools')
   })
   it('omits the header until a platform is configured', async () => {
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}))

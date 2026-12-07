@@ -55,6 +55,7 @@ import { registerInviteCodeRoutes } from './invite-codes/routes.js'
 import { registerDictationRoutes } from './dictation/routes.js'
 import { registerCodexRoutes } from './codex/routes.js'
 import { redactComputerTransferToken, registerComputerRoutes } from './computer/routes.js'
+import { registerPhoneRoutes } from './phone/routes.js'
 import { registerWorkspaceScreenRoutes } from './workspace-screen/routes.js'
 import { anthropicErrorBody, isAnthropicApiRequest } from './public-api/anthropic-codec.js'
 
@@ -238,6 +239,7 @@ export async function buildApp() {
   registerSearchRoutes(app)
   await registerDictationRoutes(app)
   await registerComputerRoutes(app)
+  await registerPhoneRoutes(app)
   await registerPublicApiRoutes(app)
   await registerManagementRoutes(app)
 

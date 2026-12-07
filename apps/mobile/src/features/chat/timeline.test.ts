@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { recalledChatLabel } from './recall-label'
-import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, timelineActivityIsActive, usedWorkspaceScreen } from './timeline'
+import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, pendingPhoneConfirmation, phoneConfirmationLabel, timelineActivityIsActive, usedWorkspaceScreen, waitingPhoneConfirmation } from './timeline'
 
 describe('buildMessageTimeline', () => {
   it('ignores empty active reasoning while ordinary answer text streams', () => {
@@ -302,6 +302,49 @@ describe('Files permission requests', () => {
     expect(filesPermissionPlace({ path: '' })).toBe('My files')
     expect(filesPermissionPlace({ path: '/' })).toBe('My files')
     expect(filesPermissionPlace({ path: 'Projects/Plans/' })).toBe('“Projects/Plans”')
+  })
+})
+
+describe('phone confirmations', () => {
+  const request = (status: string, overrides: Record<string, unknown> = {}) => ({
+    id: 'response:phone-confirmation:1', type: 'pulpo_phone_confirmation', status, tool: 'alarm_set', capability: 'clock',
+    title: 'Set an alarm', summary: 'Allow Pulpo to set an alarm on your phone?', details: [{ label: 'Time', value: '7:00 AM' }],
+    requested_at: '2026-11-09T00:00:00.000Z', expires_at: '2026-11-09T00:03:00.000Z', agent_turn: 1, ...overrides,
+  })
+  const now = Date.parse('2026-11-09T00:01:00.000Z')
+  const steps = (output: unknown[]) => {
+    const activity = buildMessageTimeline(output, true)[0]
+    if (activity?.kind !== 'activity') throw new Error('missing activity')
+    return activity.steps
+  }
+
+  it('keeps the confirmation in the work block that asked, without counting toward its duration', () => {
+    const activity = steps([{ type: 'pulpo_tool', id: 'tool-1', tool: 'alarm_set', status: 'completed', output: '', durationMs: 30 }, request('allowed')])
+    expect(activity.map((step) => step.kind)).toEqual(['tool', 'phone_confirmation'])
+    expect(activityDurationMs(activity)).toBe(30)
+  })
+
+  it('finds the confirmation a reply waits on only while it can be answered', () => {
+    const output = [request('denied', { id: 'first' }), request('awaiting_decision')]
+    expect(pendingPhoneConfirmation(output, true, now)?.id).toBe('response:phone-confirmation:1')
+    expect(pendingPhoneConfirmation(output, false, now)).toBeUndefined()
+    expect(pendingPhoneConfirmation(output, true, Date.parse('2026-11-09T00:03:00.000Z'))).toBeUndefined()
+    expect(pendingPhoneConfirmation([request('allowed')], true, now)).toBeUndefined()
+    expect(waitingPhoneConfirmation(steps(output), true, now)?.id).toBe('response:phone-confirmation:1')
+    expect(waitingPhoneConfirmation(steps(output), false, now)).toBeUndefined()
+  })
+
+  it('describes each answer', () => {
+    const label = (status: string, live = false) => {
+      const step = steps([request(status)])[0]
+      if (step?.kind !== 'phone_confirmation') throw new Error('missing step')
+      return phoneConfirmationLabel(step.phoneConfirmation, live)
+    }
+    expect(label('allowed')).toBe('Allowed to set an alarm')
+    expect(label('denied')).toBe('Not allowed to set an alarm')
+    expect(label('expired')).toBe('Didn’t get an answer to “Set an alarm”')
+    expect(label('awaiting_decision')).toBe('Didn’t get an answer to “Set an alarm”')
+    expect(label('awaiting_decision', true)).toBe('Waiting for your OK to set an alarm')
   })
 })
 
