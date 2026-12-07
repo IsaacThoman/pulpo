@@ -97,6 +97,7 @@ class ScreenTimePlugin : PhoneToolPlugin {
   private fun foregroundTimes(usageStats: UsageStatsManager, start: Long, end: Long): Map<String, Long> {
     val totals = HashMap<String, Long>()
     var current: String? = null
+    var currentActivity: String? = null
     var currentStart = 0L
 
     fun close(at: Long) {
@@ -104,6 +105,7 @@ class ScreenTimePlugin : PhoneToolPlugin {
       val overlap = minOf(at, end) - maxOf(currentStart, start)
       if (overlap > 0) totals[pkg] = (totals[pkg] ?: 0L) + overlap
       current = null
+      currentActivity = null
     }
 
     val events = usageStats.queryEvents((start - LOOKBACK_MS).coerceAtLeast(0L), end)
@@ -113,12 +115,18 @@ class ScreenTimePlugin : PhoneToolPlugin {
       val pkg = event.packageName ?: continue
       val time = event.timeStamp.coerceAtMost(end)
       when (event.eventType) {
-        EVENT_RESUMED -> if (current != pkg) {
-          close(time)
-          current = pkg
-          currentStart = time
+        EVENT_RESUMED -> {
+          if (current != pkg) {
+            close(time)
+            current = pkg
+            currentStart = time
+          }
+          // Moving between screens of the same app keeps its session going.
+          currentActivity = event.className
         }
-        EVENT_PAUSED, EVENT_STOPPED -> if (current == pkg) close(time)
+        // Only the screen in front ends the session: when an app moves from screen A to B, A's
+        // pause and stop arrive around B's resume. Stops always follow a pause, so they're ignored.
+        EVENT_PAUSED -> if (current == pkg && (currentActivity == null || event.className == currentActivity)) close(time)
         EVENT_SCREEN_NON_INTERACTIVE, EVENT_DEVICE_SHUTDOWN -> close(time)
       }
     }
@@ -138,7 +146,6 @@ class ScreenTimePlugin : PhoneToolPlugin {
     private const val EVENT_RESUMED = 1
     private const val EVENT_PAUSED = 2
     private const val EVENT_SCREEN_NON_INTERACTIVE = 16
-    private const val EVENT_STOPPED = 23
     private const val EVENT_DEVICE_SHUTDOWN = 26
     private const val MIN_COUNTED_MS = 1_000L
     /** How far before the window to look for the app that was already open. */
