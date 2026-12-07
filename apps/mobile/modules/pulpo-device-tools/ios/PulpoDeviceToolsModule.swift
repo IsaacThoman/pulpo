@@ -936,6 +936,10 @@ public final class PulpoDeviceToolsModule: Module {
     }
   }
 
+  private static let urlComponentAllowed = CharacterSet(
+    charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+  )
+
   private func substitutePlaceholders(template: String, params: [String: Any]) -> String {
     guard let regex = try? NSRegularExpression(pattern: "\\{\\{\\s*([a-zA-Z0-9_.-]+)\\s*\\}\\}") else {
       return template
@@ -947,7 +951,8 @@ public final class PulpoDeviceToolsModule: Module {
       let keyRange = match.range(at: 1)
       let key = nsString.substring(with: keyRange).trimmingCharacters(in: .whitespaces)
       let rawValue = params[key].map { "\($0)" } ?? ""
-      let encoded = rawValue.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? rawValue
+      // Component-safe like Android's Uri.encode: '&', '=', '?' and '/' in a value must not split the URL.
+      let encoded = rawValue.addingPercentEncoding(withAllowedCharacters: Self.urlComponentAllowed) ?? rawValue
       if let fullRange = Range(match.range, in: result) {
         result.replaceSubrange(fullRange, with: encoded)
       }
