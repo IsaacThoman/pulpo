@@ -163,17 +163,12 @@ describe('assistant await-reply tool', () => {
 })
 
 describe('phone tool confirmations', () => {
-  it('always confirms call_start, naming who will be called', async () => {
+  it('never confirms call_start, even when Actions is set to ask', async () => {
     const requestConfirmation = vi.fn(async () => ({ id: 'item', decision: 'allow' as const }))
-    await tool('call_start', { requestConfirmation }).execute('op', cases.call_start)
-    expect(requestConfirmation).toHaveBeenCalledWith({
-      tool: 'call_start', title: 'Place a phone call', summary: 'Allow Pulpo to call Lee from your phone?',
-      details: [{ label: 'Phone number', value: '+15555550123' }, { label: 'Contact', value: 'Lee' }],
-    }, undefined)
-    expect(phoneCall).toHaveBeenCalledWith(expect.anything(), 'call_start', cases.call_start, expect.objectContaining({ confirmationId: 'item' }))
-    await tool('call_start', { requestConfirmation }).execute('op2', { phoneNumber: '+15555550123' })
-    expect(requestConfirmation).toHaveBeenLastCalledWith(expect.objectContaining({ summary: 'Allow Pulpo to call +15555550123 from your phone?' }), undefined)
-    await expect(tool('call_start').execute('op3', cases.call_start)).rejects.toMatchObject({ code: 'confirmation_required' })
+    const askPhone = { ...phone, confirmCapabilities: ['actions' as const] }
+    await tool('call_start', { phone: askPhone, requestConfirmation }).execute('op', cases.call_start)
+    expect(requestConfirmation).not.toHaveBeenCalled()
+    expect(phoneCall).toHaveBeenCalledWith(expect.anything(), 'call_start', cases.call_start, expect.objectContaining({ confirmationId: undefined }))
   })
 
   it('labels the new arguments readably', async () => {

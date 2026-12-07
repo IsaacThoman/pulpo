@@ -2,6 +2,7 @@ import {
   findPhoneConfirmationItems,
   isPhoneTool,
   PHONE_ALWAYS_CONFIRM_TOOLS,
+  PHONE_NEVER_CONFIRM_TOOLS,
   PHONE_CONFIRMATION_TIMEOUT_MS,
   PHONE_HOST_HEARTBEAT_MS,
   PHONE_LOCKSCREEN_SAFE_TOOLS,
@@ -326,8 +327,7 @@ export async function handlePhoneRequest(
 
   const requiresConfirmation =
     PHONE_ALWAYS_CONFIRM_TOOLS.has(request.tool)
-    || localPolicy === 'ask'
-    || session.confirmCapabilities.includes(capability)
+    || ((localPolicy === 'ask' || session.confirmCapabilities.includes(capability)) && !PHONE_NEVER_CONFIRM_TOOLS.has(request.tool))
     || shortcutConfirmRequired
 
   if (requiresConfirmation && !consumePhoneConfirmation(request.confirmationId, request.tool)) {

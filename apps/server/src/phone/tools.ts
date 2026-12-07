@@ -1,7 +1,7 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import { Type } from '@earendil-works/pi-ai'
 import {
-  ASSISTANT_AWAIT_REPLY_TOOL, PHONE_ALWAYS_CONFIRM_TOOLS, PHONE_MUTATING_TOOLS, PHONE_TOOL_CAPABILITY, PHONE_TOOL_NAMES, PHONE_TOOL_PLATFORMS,
+  ASSISTANT_AWAIT_REPLY_TOOL, PHONE_ALWAYS_CONFIRM_TOOLS, PHONE_MUTATING_TOOLS, PHONE_NEVER_CONFIRM_TOOLS, PHONE_TOOL_CAPABILITY, PHONE_TOOL_NAMES, PHONE_TOOL_PLATFORMS,
   type PhoneConfirmationDetail, type PhoneCustomShortcut, type PhoneSelection, type PhoneToolName,
 } from '@pulpo/contracts'
 import type { PhoneConfirmationOutcome, PhoneConfirmationRequest } from './confirmation.js'
@@ -365,7 +365,7 @@ export function createPhoneTools(input: {
         if (tool === 'custom_shortcut_run' && !shortcut) throw new PhoneRequestError('invalid_request', 'Choose an available shortcut ID')
         await input.onOperationStarted?.(operationId)
         let confirmationId: string | undefined
-        if (PHONE_ALWAYS_CONFIRM_TOOLS.has(tool) || phone.confirmCapabilities.includes(capability) || (shortcut && shortcut.confirmBeforeRun !== false)) {
+        if (PHONE_ALWAYS_CONFIRM_TOOLS.has(tool) || (phone.confirmCapabilities.includes(capability) && !PHONE_NEVER_CONFIRM_TOOLS.has(tool)) || (shortcut && shortcut.confirmBeforeRun !== false)) {
           if (!input.requestConfirmation) throw new PhoneRequestError('confirmation_required', 'This phone action requires confirmation')
           const { id, decision } = await input.requestConfirmation(confirmationFor(tool, args, shortcut), signal)
           if (decision === 'deny') throw new PhoneRequestError('user_denied', 'The user declined the phone action')

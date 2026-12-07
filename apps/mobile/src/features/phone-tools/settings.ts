@@ -242,7 +242,7 @@ export const PHONE_EXTRA_PERMISSION_META: Record<PhoneExtraPermission, PhoneExtr
     id: 'calls',
     capability: 'actions',
     label: 'Place calls directly',
-    description: 'Pulpo calls after you confirm. Without this, calls open the dialer for you to tap Call.',
+    description: 'Pulpo places calls itself, without asking first. Without this, calls open the dialer for you to tap Call.',
   },
   dnd: {
     id: 'dnd',

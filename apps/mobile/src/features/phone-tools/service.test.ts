@@ -282,15 +282,12 @@ describe('phone-tools service', () => {
     expect(bridge.executeTool).not.toHaveBeenCalled()
   })
 
-  it('always asks before placing a call', async () => {
-    beginPhoneSession(makeSelection({ confirmCapabilities: [] }))
+  it('places calls without a confirmation, even when Actions is set to ask', async () => {
+    beginPhoneSession(makeSelection({ confirmCapabilities: ['actions'] }))
     const bridge = makeBridge()
-    const settings = makeSettings({ capabilities: { ...CORE_ASSISTANT_DEFAULTS, actions: 'allow' } })
+    const settings = makeSettings({ capabilities: { ...CORE_ASSISTANT_DEFAULTS, actions: 'ask' } })
     const request = makeRequest({ tool: 'call_start', args: { phoneNumber: '+15551234567', contactName: 'Ana' } })
-    expect(await handlePhoneRequest(request, { settings, bridge })).toMatchObject({ ok: false, code: 'confirmation_required' })
-
-    approvePhoneConfirmation('confirm-call', 'call_start')
-    expect(await handlePhoneRequest({ ...request, confirmationId: 'confirm-call' }, { settings, bridge })).toMatchObject({ ok: true })
+    expect(await handlePhoneRequest(request, { settings, bridge })).toMatchObject({ ok: true })
     expect(bridge.executeTool).toHaveBeenCalledWith('call_start', { phoneNumber: '+15551234567', contactName: 'Ana' })
   })
 

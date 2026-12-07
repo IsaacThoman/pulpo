@@ -213,7 +213,14 @@ export const PHONE_MUTATING_TOOLS: ReadonlySet<PhoneToolName> = new Set<PhoneToo
 export const PHONE_ALWAYS_CONFIRM_TOOLS: ReadonlySet<PhoneToolName> = new Set<PhoneToolName>([
   'calendar_delete_event',
   'reminders_delete',
-  // Places a real call when the phone has granted CALL_PHONE.
+])
+
+/**
+ * Tools that never show a confirmation card, even when their capability is set to Ask. The user
+ * opts in on the phone instead: `call_start` only places a call when "Place calls directly"
+ * (CALL_PHONE) is granted, and opens the dialer otherwise.
+ */
+export const PHONE_NEVER_CONFIRM_TOOLS: ReadonlySet<PhoneToolName> = new Set<PhoneToolName>([
   'call_start',
 ])
 
