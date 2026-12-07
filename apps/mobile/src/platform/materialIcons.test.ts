@@ -1,6 +1,11 @@
 import { readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+
+// Metro bundles the drawables; under Node each one resolves to its own path.
+createRequire(import.meta.url).extensions['.xml'] = (module, filename) => { module.exports = filename; };
+const { materialIcon } = await import('./materialIcons');
 
 const directory = join(__dirname, '../../assets/material');
 
@@ -12,5 +17,14 @@ describe('Android vector icons', () => {
     const xml = readFileSync(join(directory, file), 'utf8');
     expect(xml).not.toMatch(/android:stroke/);
     expect(xml).not.toMatch(/fillColor="@android:color\/transparent"/);
+  });
+
+  // An unmapped SF Symbol silently renders as the info icon on Android.
+  it.each([
+    'person.2', 'person.2.badge.plus', 'person.badge.minus', 'person.crop.circle.badge.minus', 'crown', 'crown.fill',
+    'hand.raised', 'gift', 'desktopcomputer', 'shield', 'checkmark.shield.fill', 'arrow.up.arrow.down', 'printer',
+    'rectangle.on.rectangle.angled',
+  ])('%s has its own Android icon', (name) => {
+    expect(materialIcon(name)).not.toBe(materialIcon('info'));
   });
 });
