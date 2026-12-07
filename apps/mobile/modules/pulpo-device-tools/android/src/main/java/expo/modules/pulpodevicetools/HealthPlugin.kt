@@ -158,9 +158,8 @@ class HealthPlugin : PhoneToolPlugin {
   }
 
   private suspend fun readSleep(client: HealthConnectClient, range: TimeRangeFilter, period: String): PhoneToolResult {
-    val sessions = client.readRecords(
-      ReadRecordsRequest(SleepSessionRecord::class, range, ascendingOrder = true, pageSize = MAX_SESSIONS),
-    ).records
+    val all = readAllRecords(client, range, SleepSessionRecord::class)
+    val sessions = all.takeLast(MAX_SESSIONS)
     if (sessions.isEmpty()) {
       return PhoneToolResult.Success(text = "No sleep sessions ($period).", data = mapOf("metric" to "sleep", "sessions" to emptyList<Any>()))
     }
@@ -174,20 +173,19 @@ class HealthPlugin : PhoneToolPlugin {
         "source" to session.metadata.dataOrigin.packageName,
       )
     }
-    val total = items.sumOf { it["minutes"] as Long }
+    val total = all.sumOf { Duration.between(it.startTime, it.endTime).toMinutes() }
     val lines = sessions.zip(items).joinToString("\n") { (session, item) ->
       "- ${formatDateTime(session.startTime.toEpochMilli())} → ${formatDateTime(session.endTime.toEpochMilli())}: ${formatMinutes(item["minutes"] as Long)}"
     }
     return PhoneToolResult.Success(
-      text = "Sleep ($period): ${sessions.size} session(s), ${formatMinutes(total)} total, ${formatMinutes(total / sessions.size)} average.\n$lines",
+      text = "Sleep ($period): ${all.size} session(s), ${formatMinutes(total)} total, ${formatMinutes(total / all.size)} average.${shownNote(sessions.size, all.size)}\n$lines",
       data = mapOf("metric" to "sleep", "totalMinutes" to total, "sessions" to items),
     )
   }
 
   private suspend fun readExercise(client: HealthConnectClient, range: TimeRangeFilter, period: String): PhoneToolResult {
-    val sessions = client.readRecords(
-      ReadRecordsRequest(ExerciseSessionRecord::class, range, ascendingOrder = true, pageSize = MAX_SESSIONS),
-    ).records
+    val all = readAllRecords(client, range, ExerciseSessionRecord::class)
+    val sessions = all.takeLast(MAX_SESSIONS)
     if (sessions.isEmpty()) {
       return PhoneToolResult.Success(text = "No exercise sessions ($period).", data = mapOf("metric" to "exercise", "sessions" to emptyList<Any>()))
     }
@@ -201,16 +199,33 @@ class HealthPlugin : PhoneToolPlugin {
         "source" to session.metadata.dataOrigin.packageName,
       )
     }
-    val total = items.sumOf { it["minutes"] as Long }
+    val total = all.sumOf { Duration.between(it.startTime, it.endTime).toMinutes() }
     val lines = sessions.zip(items).joinToString("\n") { (session, item) ->
       val title = session.title?.takeIf { it.isNotBlank() }?.let { " \"${it.take(80)}\"" } ?: ""
       "- ${formatDateTime(session.startTime.toEpochMilli())}: ${item["type"]}$title, ${formatMinutes(item["minutes"] as Long)}"
     }
     return PhoneToolResult.Success(
-      text = "Exercise ($period): ${sessions.size} session(s), ${formatMinutes(total)} total.\n$lines",
+      text = "Exercise ($period): ${all.size} session(s), ${formatMinutes(total)} total.${shownNote(sessions.size, all.size)}\n$lines",
       data = mapOf("metric" to "exercise", "totalMinutes" to total, "sessions" to items),
     )
   }
+
+  /** Every record in the range, oldest first, following page tokens (capped so a huge history can't stall the tool). */
+  private suspend fun <T : Record> readAllRecords(client: HealthConnectClient, range: TimeRangeFilter, type: KClass<T>): List<T> {
+    val records = mutableListOf<T>()
+    var pageToken: String? = null
+    do {
+      val response = client.readRecords(
+        ReadRecordsRequest(type, range, ascendingOrder = true, pageSize = PAGE_SIZE, pageToken = pageToken),
+      )
+      records += response.records
+      pageToken = response.pageToken
+    } while (pageToken != null && records.size < MAX_RECORDS)
+    return records
+  }
+
+  private fun shownNote(shown: Int, total: Int): String =
+    if (shown < total) " Showing the latest $shown." else ""
 
   private suspend fun readWeight(client: HealthConnectClient, range: TimeRangeFilter, period: String): PhoneToolResult {
     val latest = client.readRecords(
@@ -240,6 +255,8 @@ class HealthPlugin : PhoneToolPlugin {
   companion object {
     private const val HEALTH_TIMEOUT_MS = 20_000L
     private const val MAX_SESSIONS = 60
+    private const val PAGE_SIZE = 500
+    private const val MAX_RECORDS = 5_000
     private const val PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
 
     private val METRIC_RECORDS: Map<String, KClass<out Record>> = linkedMapOf(

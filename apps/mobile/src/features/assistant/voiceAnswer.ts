@@ -2,20 +2,33 @@
 
 export type VoiceDecision = 'allow' | 'deny' | 'unclear'
 
-/** Plain agreement. */
-const YES_PHRASES = [
-  'yes', 'yeah', 'yea', 'yep', 'yup', 'ya', 'sure', 'ok', 'okay', 'alright', 'all right', 'confirm', 'confirmed',
-  'allow', 'approve', 'approved', 'of course', 'absolutely', 'definitely', 'correct', 'affirmative', 'sounds good',
-  'please do', 'that s right', 'thats right',
-]
-/** Asking for the action itself; a negation in front ("don't call her") turns these into a no. */
-const ACTION_PHRASES = ['do it', 'go ahead', 'go for it', 'proceed', 'continue', 'call', 'send', 'send it', 'open it', 'start']
-const NO_PHRASES = [
-  'no', 'nope', 'nah', 'cancel', 'stop', 'deny', 'never mind', 'nevermind', 'not now', 'no way', 'forget it', 'abort',
-  'negative', 'don t', 'dont', 'do not', 'not',
-]
-const NEGATIONS = ['don t', 'dont', 'do not', 'not', 'never']
-/** Longer utterances are probably not a plain answer ("yes but first tell me…"). */
+/**
+ * Words that say yes. An answer counts as a yes only if it is made entirely of these and the shared
+ * filler words, so questions and corrections ("can you call Alex instead", "yes but wait") stay
+ * unclear instead of approving the action.
+ */
+const YES_WORDS = new Set([
+  'yes', 'yeah', 'yea', 'yep', 'yup', 'ya', 'sure', 'ok', 'okay', 'alright', 'all', 'right', 'confirm', 'confirmed',
+  'allow', 'approve', 'approved', 'of', 'course', 'absolutely', 'definitely', 'correct', 'affirmative', 'sounds', 'good',
+  'do', 'go', 'ahead', 'for', 'proceed', 'continue', 'thats', 's', 'perfect', 'great',
+])
+/** Words that make an answer a yes on their own (the rest only fill in around them). */
+const YES_MARKERS = new Set([
+  'yes', 'yeah', 'yea', 'yep', 'yup', 'ya', 'sure', 'ok', 'okay', 'alright', 'confirm', 'confirmed', 'allow', 'approve',
+  'approved', 'absolutely', 'definitely', 'correct', 'affirmative', 'proceed', 'ahead', 'call', 'send', 'open', 'start',
+  'perfect', 'great', 'right', 'course', 'good',
+])
+const NO_WORDS = new Set([
+  'no', 'nope', 'nah', 'cancel', 'stop', 'deny', 'never', 'mind', 'nevermind', 'not', 'now', 'way', 'forget', 'abort',
+  'negative', 'don', 't', 'dont', 'do', 'wait', 'hold', 'on',
+])
+const NO_MARKERS = new Set(['no', 'nope', 'nah', 'cancel', 'stop', 'deny', 'never', 'nevermind', 'not', 'forget', 'abort', 'negative', 'don', 'dont'])
+/** Words that can surround either answer: the action, its object, and politeness. */
+const FILLER_WORDS = new Set([
+  'please', 'thanks', 'thank', 'you', 'pulpo', 'just', 'it', 'her', 'him', 'them', 'that', 'this', 'call', 'send', 'open',
+  'start', 'the', 'a', 'go', 'do',
+])
+/** Longer utterances are probably not a plain answer. */
 const MAX_WORDS = 8
 
 function words(text: string): string[] {
@@ -31,16 +44,6 @@ function words(text: string): string[] {
     .filter(Boolean)
 }
 
-function findPhrase(tokens: readonly string[], phrase: string): number {
-  const parts = phrase.split(' ')
-  for (let index = 0; index + parts.length <= tokens.length; index += 1) {
-    if (parts.every((part, offset) => tokens[index + offset] === part)) return index
-  }
-  return -1
-}
-
-const hasAny = (tokens: readonly string[], phrases: readonly string[]) => phrases.some((phrase) => findPhrase(tokens, phrase) >= 0)
-
 /**
  * Classifies a transcript as a yes (`allow`) or no (`deny`) to a pending confirmation. Mixed or
  * unrelated answers ("yes no", "what time is it") are `unclear`, so the caller can ask again.
@@ -48,10 +51,10 @@ const hasAny = (tokens: readonly string[], phrases: readonly string[]) => phrase
 export function classifyVoiceDecision(transcript: string): VoiceDecision {
   const tokens = words(transcript)
   if (tokens.length === 0 || tokens.length > MAX_WORDS) return 'unclear'
-  const negated = hasAny(tokens, NEGATIONS)
-  const yes = hasAny(tokens, YES_PHRASES) || (!negated && hasAny(tokens, ACTION_PHRASES))
-  const no = hasAny(tokens, NO_PHRASES)
-  if (yes && !no) return 'allow'
-  if (no && !yes) return 'deny'
+  const only = (allowed: ReadonlySet<string>) => tokens.every((token) => allowed.has(token) || FILLER_WORDS.has(token))
+  const saysNo = tokens.some((token) => NO_MARKERS.has(token))
+  const saysYes = tokens.some((token) => YES_MARKERS.has(token)) || /\b(do it|go for it|please do)\b/.test(tokens.join(' '))
+  if (saysNo && only(NO_WORDS)) return 'deny'
+  if (saysYes && !saysNo && only(YES_WORDS)) return 'allow'
   return 'unclear'
 }
