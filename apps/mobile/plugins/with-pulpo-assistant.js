@@ -10,6 +10,8 @@ const PLAY_STORE_SAFE_PERMISSIONS = [
   'android.permission.POST_NOTIFICATIONS',
   'android.permission.ACCESS_COARSE_LOCATION',
   'android.permission.ACCESS_FINE_LOCATION',
+  // Normal (install-time) permission; lists Pulpo under Do Not Disturb access so users can grant it.
+  'android.permission.ACCESS_NOTIFICATION_POLICY',
 ];
 
 const TARGETED_QUERY_INTENTS = [

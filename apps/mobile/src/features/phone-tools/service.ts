@@ -1,4 +1,5 @@
 import {
+  findPhoneConfirmationItems,
   isPhoneTool,
   PHONE_ALWAYS_CONFIRM_TOOLS,
   PHONE_CONFIRMATION_TIMEOUT_MS,
@@ -26,7 +27,7 @@ const TERMINAL_RESPONSE_STATUSES = new Set(['completed', 'failed', 'cancelled', 
 
 const activeSessions = new Map<string, PhoneSelection>()
 const sessionListeners = new Set<() => void>()
-const localConfirmations = new Map<string, number>()
+const localConfirmations = new Map<string, { expiresAt: number; tool?: string }>()
 const responseSessionCleanups = new Map<string, () => void>()
 
 function notifySessionListeners(): void {
@@ -103,37 +104,40 @@ export function clearPhoneSessions(): void {
 }
 
 function pruneExpiredConfirmations(now = Date.now()): void {
-  for (const [id, expiresAt] of localConfirmations.entries()) {
-    if (expiresAt <= now) localConfirmations.delete(id)
+  for (const [id, approval] of localConfirmations.entries()) {
+    if (approval.expiresAt <= now) localConfirmations.delete(id)
   }
 }
 
 /**
  * Records a local one-time approval token for a confirmation card so `handlePhoneRequest`
  * can verify that the user on this device genuinely tapped Allow (preventing forged server approvals).
+ * When `tool` is known the token only unlocks that tool, so an approval can't be reused for another action.
  */
 export function approvePhoneConfirmation(
   confirmationId: string,
+  tool?: string,
   ttlMs = DEFAULT_CONFIRMATION_TTL_MS,
 ): void {
   if (!confirmationId) return
   const now = Date.now()
   pruneExpiredConfirmations(now)
-  localConfirmations.set(confirmationId, now + Math.max(1_000, ttlMs))
+  localConfirmations.set(confirmationId, { expiresAt: now + Math.max(1_000, ttlMs), ...(tool ? { tool } : {}) })
 }
 
 /**
- * Consumes a local one-time confirmation token. Returns `true` only if the token exists and
- * has not expired, and deletes it immediately so it cannot be replayed.
+ * Consumes a local one-time confirmation token. Returns `true` only if the token exists, has not
+ * expired and was approved for `tool`, and deletes it immediately so it cannot be replayed.
  */
-export function consumePhoneConfirmation(confirmationId: string | undefined): boolean {
+export function consumePhoneConfirmation(confirmationId: string | undefined, tool?: string): boolean {
   if (!confirmationId) return false
   const now = Date.now()
   pruneExpiredConfirmations(now)
-  const expiresAt = localConfirmations.get(confirmationId)
-  if (expiresAt === undefined) return false
+  const approval = localConfirmations.get(confirmationId)
+  if (approval === undefined) return false
   localConfirmations.delete(confirmationId)
-  return expiresAt > now
+  if (approval.tool && approval.tool !== tool) return false
+  return approval.expiresAt > now
 }
 
 export function clearPhoneConfirmations(): void {
@@ -146,7 +150,9 @@ export async function answerPhoneConfirmation(
   decision: PhoneConfirmationDecision,
 ): Promise<ResponseSnapshot> {
   if (decision === 'allow') {
-    approvePhoneConfirmation(itemId)
+    const output = useRealtimeStore.getState().snapshots[responseId]?.output
+    const item = findPhoneConfirmationItems(output).find((candidate) => candidate.id === itemId)
+    approvePhoneConfirmation(itemId, item?.tool)
   }
   try {
     const snapshot = await apiRequest<ResponseSnapshot>(
@@ -308,7 +314,7 @@ export async function handlePhoneRequest(
     || session.confirmCapabilities.includes(capability)
     || shortcutConfirmRequired
 
-  if (requiresConfirmation && !consumePhoneConfirmation(request.confirmationId)) {
+  if (requiresConfirmation && !consumePhoneConfirmation(request.confirmationId, request.tool)) {
     return {
       id: request.id,
       sessionId: request.sessionId,

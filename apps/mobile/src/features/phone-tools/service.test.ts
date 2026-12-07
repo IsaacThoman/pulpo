@@ -360,6 +360,37 @@ describe('phone-tools service', () => {
     if (!replay.ok) expect(replay.code).toBe('confirmation_required')
   })
 
+  it('only lets a local approval unlock the tool the user approved', async () => {
+    beginPhoneSession(makeSelection())
+    const bridge = makeBridge()
+    const settings = makeSettings()
+    realtimeMock.snapshots['resp-bound'] = {
+      responseId: 'resp-bound',
+      status: 'in_progress',
+      output: [{
+        id: 'conf-bound',
+        type: 'pulpo_phone_confirmation',
+        status: 'awaiting_decision',
+        tool: 'contacts_search',
+        capability: 'contacts',
+        title: 'Search contacts',
+        summary: 'Search contacts for Ana',
+        requested_at: '2026-12-07T00:00:00Z',
+        expires_at: '2026-12-07T00:02:00Z',
+      }],
+    }
+    apiMock.apiRequest.mockResolvedValueOnce({ responseId: 'resp-bound', status: 'in_progress', sequence: 2, output: [], usage: null, error: null, updatedAt: '' })
+    await answerPhoneConfirmation('resp-bound', 'conf-bound', 'allow')
+
+    const swapped = await handlePhoneRequest(
+      makeRequest({ tool: 'calendar_delete_event', confirmationId: 'conf-bound' }),
+      { settings, bridge },
+    )
+    expect(swapped.ok).toBe(false)
+    if (!swapped.ok) expect(swapped.code).toBe('confirmation_required')
+    expect(consumePhoneConfirmation('conf-bound', 'contacts_search')).toBe(false)
+  })
+
   it('answerPhoneConfirmation records approval before POST and revokes it if POST fails', async () => {
     let tokenPresentDuringRequest = false
     apiMock.apiRequest.mockImplementationOnce(async () => {
