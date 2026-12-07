@@ -12,6 +12,8 @@ const PLAY_STORE_SAFE_PERMISSIONS = [
   'android.permission.ACCESS_FINE_LOCATION',
   // Normal (install-time) permission; lists Pulpo under Do Not Disturb access so users can grant it.
   'android.permission.ACCESS_NOTIFICATION_POLICY',
+  // Reschedules saved reminders after a reboot, which clears AlarmManager alarms.
+  'android.permission.RECEIVE_BOOT_COMPLETED',
 ];
 
 const TARGETED_QUERY_INTENTS = [
@@ -267,6 +269,22 @@ function applyPulpoAssistantManifest(androidManifest) {
       'android:name': 'expo.modules.pulpodevicetools.PulpoReminderReceiver',
       'android:exported': 'false',
     },
+  });
+
+  // Separate from the alarm receiver so other apps can't post reminder notifications through it.
+  upsertByName(mainApplication.receiver, {
+    $: {
+      'android:name': 'expo.modules.pulpodevicetools.PulpoReminderBootReceiver',
+      'android:exported': 'true',
+    },
+    'intent-filter': [
+      {
+        action: [
+          { $: { 'android:name': 'android.intent.action.BOOT_COMPLETED' } },
+          { $: { 'android:name': 'android.intent.action.MY_PACKAGE_REPLACED' } },
+        ],
+      },
+    ],
   });
 
   return androidManifest;

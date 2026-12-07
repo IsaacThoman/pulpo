@@ -471,6 +471,19 @@ describe('sending', () => {
     expect(harness.env.api.startChat.mock.calls[0]![0]).toMatchObject({ chat: { modelId: 'mine' } })
   })
 
+  it('sends only once when two submits race while the catalog loads', async () => {
+    const harness = createHarness({ settings: coreSettings({ assistantModelId: 'mine' }) })
+    harness.env.loadCatalog.mockImplementation(() => new Promise(() => undefined))
+    await harness.start()
+    await harness.settle(5_000)
+    harness.intent({ type: 'submit', text: 'first', voice: false })
+    harness.intent({ type: 'submit', text: 'second', voice: false })
+    await harness.settle(5_000)
+    expect(harness.env.api.startChat).toHaveBeenCalledOnce()
+    expect(harness.env.api.startChat.mock.calls[0]![0]).toMatchObject({ response: { input: 'first' } })
+    expect(harness.pushes.some((push) => push.draft === 'second' && push.notice?.tone === 'info')).toBe(true)
+  })
+
   it('swaps a non-agent app model for an agent-capable one when phone tools are on', async () => {
     const harness = createHarness({ preferences: { defaultModelId: 'plain' } })
     await harness.start()

@@ -180,6 +180,14 @@ class RemindersPlugin : PhoneToolPlugin {
     )
   }
 
+  /** Re-arms alarms for open reminders still due in the future; AlarmManager forgets them on reboot. */
+  fun rescheduleAll(context: Context) {
+    val now = System.currentTimeMillis()
+    loadReminders(context)
+      .filter { !it.completed && (it.dueAtMs ?: 0L) > now }
+      .forEach { scheduleAlarm(context, it) }
+  }
+
   private fun scheduleAlarm(context: Context, record: ReminderRecord) {
     val triggerAt = record.dueAtMs ?: return
     val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return

@@ -255,6 +255,7 @@ export function createAssistantController(
   let notice: AssistantPanelState['notice']
   let draft: string | null = null
   const busyConfirmationIds = new Set<string>()
+  let preparingSend = false
   const busyCostLimitIds = new Set<string>()
   const spokenResponseIds = new Set<string>()
   const steppedAsideResponseIds = new Set<string>()
@@ -525,14 +526,20 @@ export function createAssistantController(
   const send = async (rawText: string, voice: boolean) => {
     const text = rawText.trim()
     if (!text || account.status !== 'signed_in') return
-    if (turns.some((turn) => turn.sending) || turnInFlight(latestTurn())) {
+    if (preparingSend || turns.some((turn) => turn.sending) || turnInFlight(latestTurn())) {
       notice = { message: BUSY_NOTICE, tone: 'info' }
       draft = text
       requestPush()
       return
     }
     const generation = conversation
-    await waitForCatalog()
+    // Hold the send slot while the catalog loads so a second submit can't slip past the busy check.
+    preparingSend = true
+    try {
+      await waitForCatalog()
+    } finally {
+      preparingSend = false
+    }
     if (generation !== conversation || ending) return
     const model = resolveModel()
     if (!model) {
