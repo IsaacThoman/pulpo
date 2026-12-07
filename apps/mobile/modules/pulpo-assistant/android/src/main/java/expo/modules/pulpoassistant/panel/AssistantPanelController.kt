@@ -444,8 +444,9 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
       model.input = TextFieldValue(text, TextRange(text.length))
       return
     }
-    // Messages sent while the photo was being prepared go out now, after it's attached.
-    held.forEach { (text, voice) -> submit(text, voice, photoAttached = true) }
+    // Messages sent while the photo was being prepared go out now, as one message with the photo
+    // (the controller takes one send at a time).
+    submit(held.joinToString("\n") { it.first }, voice = held.all { it.second }, photoAttached = true)
   }
 
   override fun openExternalUrl(url: String) {
