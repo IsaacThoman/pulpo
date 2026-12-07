@@ -82,7 +82,7 @@ If the handoff fails (a server from before it answers 404, a timeout, offline) o
 
 A new chat shows a dismissible banner while the signup promo can be claimed: the administrator's message (or "Welcome! Claim $1.00 in free credits to try things out."), a **Claim** button, and a confirmation once the credits are added. While the promo budget is used up it says when to check back. Closing it hides it for that account on that device; the promo stays under **Usage & Billing**. In chat, an out-of-usage error reads "You've run out of usage and credits." and offers **Claim** while the promo can be claimed; claiming retries the response. Account deletion warns that unused credits are forfeited. The app reads `/api/billing/summary`, `/api/billing/signup-promo`, and `POST /api/billing/signup-promo/claim`, as the web does.
 
-If StoreKit has no storefront at launch (for example, offline), the app asks again each time it comes to the foreground until it gets one.
+The app listens to StoreKit’s `Storefront.updates` and also re-reads `Storefront.current` each time it comes to the foreground, so changing Apple Account storefronts (or recovering from a cold offline launch) updates credits visibility immediately.
 
 ## How purchases map to plans
 

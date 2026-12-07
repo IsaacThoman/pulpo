@@ -30,11 +30,12 @@ private final class NoWindowSceneException: Exception, @unchecked Sendable {
 /// only hands signed transactions to JavaScript, which reports them before finishing them.
 public final class PulpoStoreKitModule: Module {
   private var updates: Task<Void, Never>?
+  private var storefrontUpdates: Task<Void, Never>?
 
   public func definition() -> ModuleDefinition {
     Name("PulpoStoreKit")
 
-    Events("onTransaction")
+    Events("onTransaction", "onStorefront")
 
     // Renewals, purchases approved later (Ask to Buy), and purchases made on other devices.
     OnStartObserving("onTransaction") {
@@ -52,8 +53,24 @@ public final class PulpoStoreKitModule: Module {
       self.updates = nil
     }
 
+    // Apple Account storefront changes while the app runs (for example, changing Media & Purchases region).
+    OnStartObserving("onStorefront") {
+      self.storefrontUpdates?.cancel()
+      self.storefrontUpdates = Task { [weak self] in
+        for await storefront in Storefront.updates {
+          self?.sendEvent("onStorefront", ["countryCode": storefront.countryCode])
+        }
+      }
+    }
+
+    OnStopObserving("onStorefront") {
+      self.storefrontUpdates?.cancel()
+      self.storefrontUpdates = nil
+    }
+
     OnDestroy {
       self.updates?.cancel()
+      self.storefrontUpdates?.cancel()
     }
 
     AsyncFunction("environment") { () async -> String? in
