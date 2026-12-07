@@ -90,47 +90,35 @@ class ScreenTimePlugin : PhoneToolPlugin {
   }
 
   /**
-   * Sums foreground time per package from resume/pause events. An app already open at [start]
-   * (its first event in the window is a pause) is counted from [start]; one still open at the end
-   * is counted until [end].
+   * Sums foreground time per package from resume/pause events, counting only the overlap with
+   * [start]–[end]. Events from [LOOKBACK_MS] before [start] are read too, so an app that was
+   * already open when the window began is counted from [start]; one still open is counted until [end].
    */
   private fun foregroundTimes(usageStats: UsageStatsManager, start: Long, end: Long): Map<String, Long> {
     val totals = HashMap<String, Long>()
-    val seen = HashSet<String>()
     var current: String? = null
     var currentStart = 0L
 
     fun close(at: Long) {
       val pkg = current ?: return
-      val duration = (at - currentStart).coerceAtLeast(0L)
-      totals[pkg] = (totals[pkg] ?: 0L) + duration
+      val overlap = minOf(at, end) - maxOf(currentStart, start)
+      if (overlap > 0) totals[pkg] = (totals[pkg] ?: 0L) + overlap
       current = null
     }
 
-    val events = usageStats.queryEvents(start, end)
+    val events = usageStats.queryEvents((start - LOOKBACK_MS).coerceAtLeast(0L), end)
     val event = UsageEvents.Event()
     while (events.hasNextEvent()) {
       events.getNextEvent(event)
       val pkg = event.packageName ?: continue
-      val time = event.timeStamp.coerceIn(start, end)
+      val time = event.timeStamp.coerceAtMost(end)
       when (event.eventType) {
-        EVENT_RESUMED -> {
-          if (current != pkg) {
-            close(time)
-            current = pkg
-            currentStart = time
-          }
-          seen.add(pkg)
+        EVENT_RESUMED -> if (current != pkg) {
+          close(time)
+          current = pkg
+          currentStart = time
         }
-        EVENT_PAUSED, EVENT_STOPPED -> {
-          if (current == pkg) {
-            close(time)
-          } else if (current == null && pkg !in seen && totals.isEmpty()) {
-            // Opened before the window started.
-            totals[pkg] = (totals[pkg] ?: 0L) + (time - start)
-          }
-          seen.add(pkg)
-        }
+        EVENT_PAUSED, EVENT_STOPPED -> if (current == pkg) close(time)
         EVENT_SCREEN_NON_INTERACTIVE, EVENT_DEVICE_SHUTDOWN -> close(time)
       }
     }
@@ -153,6 +141,8 @@ class ScreenTimePlugin : PhoneToolPlugin {
     private const val EVENT_STOPPED = 23
     private const val EVENT_DEVICE_SHUTDOWN = 26
     private const val MIN_COUNTED_MS = 1_000L
+    /** How far before the window to look for the app that was already open. */
+    private const val LOOKBACK_MS = 24L * 60 * 60 * 1000
     private val SYSTEM_UI_PACKAGES = setOf("com.android.systemui", "android")
 
     /** Whether the user granted usage access (Settings → Special app access → Usage access). */

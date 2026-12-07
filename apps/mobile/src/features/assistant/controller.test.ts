@@ -1085,6 +1085,17 @@ describe('photos', () => {
       notice: { tone: 'error' },
     })
   })
+
+  it('keeps the photo when sending fails after the upload', async () => {
+    const harness = createHarness()
+    harness.env.api.startChat.mockRejectedValueOnce(new Error('offline'))
+    await harness.start()
+    harness.intent({ type: 'attach_photo', path: '/cache/photo.jpg' })
+    await harness.settle()
+    await harness.send('What is this?')
+    expect(harness.env.api.uploadPhoto).toHaveBeenCalledOnce()
+    expect(harness.latest()).toMatchObject({ turns: [], draft: 'What is this?', photo: { path: '/cache/photo.jpg' }, notice: { tone: 'error' } })
+  })
 })
 
 describe('pushes', () => {

@@ -841,6 +841,8 @@ export function createAssistantController(
       if (generation !== conversation) return
       turns = turns.filter((candidate) => candidate !== turn)
       draft = text
+      // Keep the photo for the retry, unless the user already picked another one.
+      photo ??= attachedPhoto
       notice = { message: errorMessage(error, 'Could not send your request to Pulpo.'), tone: 'error' }
     } finally {
       turn.sending = false
