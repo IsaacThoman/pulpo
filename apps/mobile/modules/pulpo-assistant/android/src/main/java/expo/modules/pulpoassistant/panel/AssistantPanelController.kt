@@ -398,7 +398,8 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   override fun pickPhoto() {
     val current = host ?: return
     val ctx = appContext ?: return
-    if (pickingPhoto) return
+    // One photo at a time: a second pick waits until the first one is attached.
+    if (pickingPhoto || importingPhoto) return
     stopSpeech()
     pickingPhoto = true
     current.setPanelObscured(true)
