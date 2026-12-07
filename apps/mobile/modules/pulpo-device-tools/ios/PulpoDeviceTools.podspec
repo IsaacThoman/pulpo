@@ -10,7 +10,7 @@ Pod::Spec.new do |s|
   s.static_framework = true
 
   s.dependency 'ExpoModulesCore'
-  s.frameworks = 'EventKit', 'Contacts', 'CoreLocation', 'AVFoundation', 'UIKit'
+  s.frameworks = 'EventKit', 'Contacts', 'ContactsUI', 'CoreLocation', 'AVFoundation', 'UIKit'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
   s.source_files = '*.swift'
 end

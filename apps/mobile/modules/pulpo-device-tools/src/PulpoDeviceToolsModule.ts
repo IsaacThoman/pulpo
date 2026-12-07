@@ -20,12 +20,35 @@ export type PhoneToolName =
   | 'message_draft'
   | 'open_url'
   | 'app_open'
+  | 'call_start'
+  | 'share_text'
+  | 'camera_open'
+  | 'contacts_add'
+  | 'settings_panel'
+  | 'media_play'
+  | 'health_read'
+  | 'screen_time_read'
+  | 'notifications_read'
   | 'reminders_list'
   | 'reminders_create'
   | 'reminders_complete'
   | 'reminders_delete'
   | 'custom_shortcut_run'
 
+/**
+ * Native permission keys (not the contract's capability packs). Besides the runtime permissions,
+ * Android has:
+ * - `calls`: CALL_PHONE, so `call_start` calls directly instead of opening the dialer.
+ * - `write_settings`: "Modify system settings", for brightness and auto-rotate. Special access:
+ *   `granted` or `denied`; requesting opens its settings screen and resolves `denied` until granted.
+ * - `health`: every Health Connect read permission Pulpo declares. `undetermined` until the first
+ *   request (a Health Connect dialog), then `denied` unless all are granted. When Health Connect
+ *   must be installed or updated it is `denied` and requesting opens the Play Store. `supported`
+ *   is false (`not_required`) below Android 9.
+ * - `screen_time`: usage access (special access, like `write_settings`).
+ * - `notification_access`: Pulpo's notification listener (special access, like `write_settings`).
+ * - `media`: needs no permission (`not_required`).
+ */
 export type PhoneCapability =
   | 'calendar'
   | 'reminders'
@@ -38,6 +61,12 @@ export type PhoneCapability =
   | 'shortcuts'
   | 'dnd'
   | 'notifications'
+  | 'calls'
+  | 'write_settings'
+  | 'health'
+  | 'screen_time'
+  | 'notification_access'
+  | 'media'
 
 export type PhonePermissionState = 'granted' | 'denied' | 'undetermined' | 'not_required'
 
@@ -50,6 +79,7 @@ export type PhoneErrorCode =
   | 'not_found'
   | 'device_locked'
   | 'unavailable'
+  | 'timeout'
   | 'cancelled'
   | 'execution_failed'
 
@@ -84,6 +114,12 @@ export const ALL_PHONE_CAPABILITIES: readonly PhoneCapability[] = [
   'shortcuts',
   'dnd',
   'notifications',
+  'calls',
+  'write_settings',
+  'health',
+  'screen_time',
+  'notification_access',
+  'media',
 ] as const
 
 let cachedNativeModule: PulpoDeviceToolsNativeModule | null | undefined
@@ -116,6 +152,12 @@ function unsupportedStatuses(): PhoneCapabilityStatuses {
     shortcuts: { supported: false, permission: 'not_required' },
     dnd: { supported: false, permission: 'not_required' },
     notifications: { supported: false, permission: 'not_required' },
+    calls: { supported: false, permission: 'not_required' },
+    write_settings: { supported: false, permission: 'not_required' },
+    health: { supported: false, permission: 'not_required' },
+    screen_time: { supported: false, permission: 'not_required' },
+    notification_access: { supported: false, permission: 'not_required' },
+    media: { supported: false, permission: 'not_required' },
   }
 }
 

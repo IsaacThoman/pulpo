@@ -1,13 +1,74 @@
 package expo.modules.pulpodevicetools
 
 import android.Manifest
+import android.content.Intent
 import android.net.Uri
 import android.provider.ContactsContract
 
 class ContactsPlugin : PhoneToolPlugin {
-  override val supportedTools: Set<String> = setOf("contacts_search")
+  override val supportedTools: Set<String> = setOf("contacts_search", "contacts_add")
 
   override fun execute(tool: String, args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    return when (tool) {
+      "contacts_search" -> searchContacts(args, toolContext)
+      "contacts_add" -> addContact(args, toolContext)
+      else -> PhoneToolResult.Failure("unsupported", "Unsupported contacts tool: $tool")
+    }
+  }
+
+  /**
+   * Opens the system "add to contact" flow prefilled with these details: the user picks an
+   * existing contact or creates a new one and saves it themselves, so no WRITE_CONTACTS.
+   */
+  private fun addContact(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    val name = ToolArgs.string(args, "name")
+    val phone = ToolArgs.string(args, "phoneNumber", "phone")
+    val email = ToolArgs.string(args, "email")
+    val company = ToolArgs.string(args, "company")
+    val notes = ToolArgs.string(args, "notes")
+    if (listOf(name, phone, email, company, notes).all { it == null }) {
+      return PhoneToolResult.Failure(
+        "invalid_arguments",
+        "Provide at least one of name, phoneNumber, email, company, or notes.",
+      )
+    }
+
+    val intent = Intent(Intent.ACTION_INSERT_OR_EDIT).apply {
+      type = ContactsContract.Contacts.CONTENT_ITEM_TYPE
+      if (name != null) putExtra(ContactsContract.Intents.Insert.NAME, name)
+      if (phone != null) putExtra(ContactsContract.Intents.Insert.PHONE, phone)
+      if (email != null) putExtra(ContactsContract.Intents.Insert.EMAIL, email)
+      if (company != null) putExtra(ContactsContract.Intents.Insert.COMPANY, company)
+      if (notes != null) putExtra(ContactsContract.Intents.Insert.NOTES, notes)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val opened = runCatching {
+      toolContext.context.startActivity(intent)
+      true
+    }.getOrDefault(false)
+    if (!opened) {
+      return PhoneToolResult.Failure("unavailable", "No contacts app is available on this device.")
+    }
+
+    val details = listOfNotNull(
+      name,
+      phone?.let { "phone $it" },
+      email?.let { "email $it" },
+      company?.let { "company $it" },
+    ).joinToString(", ").ifEmpty { "the notes" }
+    return PhoneToolResult.Success(
+      text = "Opened the contacts app prefilled with $details. The user picks an existing contact or creates a new one, then saves it.",
+      data = buildMap {
+        if (name != null) put("name", name)
+        if (phone != null) put("phoneNumber", phone)
+        if (email != null) put("email", email)
+        if (company != null) put("company", company)
+        put("saved", false)
+      },
+    )
+  }
+
+  private fun searchContacts(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
     if (!toolContext.hasPermission(Manifest.permission.READ_CONTACTS)) {
       return PhoneToolResult.Failure("permission_denied", "Contacts permission is required to search contacts.")
     }
