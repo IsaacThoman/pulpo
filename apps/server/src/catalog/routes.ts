@@ -247,7 +247,7 @@ export async function registerCatalogRoutes(app: FastifyInstance): Promise<void>
     const computerAccess = agentAvailable && agentSettings.computerAccess
     // Whether cloud workspaces have a screen the chat's owner can open from a reply.
     const workspaceScreen = agentAvailable && agentSettings.workspaceDesktop
-    return { codexEnabled: codexAvailable, agentAvailable, computerAccess, workspaceScreen, data: await Promise.all(rows.map(async ({ model, pricing, lab, provider }) => ({
+    return { codexEnabled: codexAvailable, agentAvailable, computerAccess, phoneToolsAccess: agentSettings.phoneToolsAccess, workspaceScreen, data: await Promise.all(rows.map(async ({ model, pricing, lab, provider }) => ({
       id: model.id,
       upstreamModelId: model.upstreamModelId,
       name: model.name,

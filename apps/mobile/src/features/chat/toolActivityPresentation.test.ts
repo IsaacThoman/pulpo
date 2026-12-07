@@ -2,12 +2,24 @@ import { describe, expect, it, vi } from 'vitest';
 import { toolActivityPresentation } from './toolActivityPresentation';
 
 const icons = vi.hoisted(() => ({
+  AlarmClock: Symbol('AlarmClock'),
   AppWindow: Symbol('AppWindow'),
+  Bell: Symbol('Bell'),
+  Calendar: Symbol('Calendar'),
+  Clipboard: Symbol('Clipboard'),
+  Contact: Symbol('Contact'),
+  ExternalLink: Symbol('ExternalLink'),
   Keyboard: Symbol('Keyboard'),
+  MapPin: Symbol('MapPin'),
+  MessageSquare: Symbol('MessageSquare'),
   Mouse: Symbol('Mouse'),
   MousePointerClick: Symbol('MousePointerClick'),
   Move: Symbol('Move'),
+  Navigation: Symbol('Navigation'),
+  Phone: Symbol('Phone'),
+  Smartphone: Symbol('Smartphone'),
   TextCursorInput: Symbol('TextCursorInput'),
+  Timer: Symbol('Timer'),
   FileDiff: Symbol('FileDiff'),
   FolderDown: Symbol('FolderDown'),
   FolderInput: Symbol('FolderInput'),
@@ -26,6 +38,7 @@ const icons = vi.hoisted(() => ({
   Search: Symbol('Search'),
   Terminal: Symbol('Terminal'),
   Wrench: Symbol('Wrench'),
+  Zap: Symbol('Zap'),
 }));
 
 vi.mock('lucide-react-native', () => icons);
@@ -51,6 +64,13 @@ describe('toolActivityPresentation', () => {
     ['files_write', 'Writing a document…', icons.FilePlus],
     ['files_edit', 'Editing a document…', icons.FilePenLine],
     ['files_create_folder', 'Creating a folder…', icons.FolderPlus],
+    ['calendar_list_events', 'Checking your calendar…', icons.Calendar],
+    ['alarm_set', 'Setting an alarm…', icons.AlarmClock],
+    ['timer_set', 'Setting a timer…', icons.Timer],
+    ['contacts_search', 'Searching contacts…', icons.Contact],
+    ['maps_navigate', 'Starting navigation…', icons.Navigation],
+    ['reminders_create', 'Creating a reminder…', icons.Bell],
+    ['custom_shortcut_run', 'Running a shortcut…', icons.Zap],
   ])('maps %s to a friendly label and icon', (name, label, icon) => {
     expect(toolActivityPresentation(name)).toEqual({ label, icon });
   });

@@ -9,7 +9,8 @@ configureClientPlatform(mobileClientPlatform())
 export default function RootLayout() {
   const pathname = usePathname()
   const shareToken = pathname.match(/^\/share\/([^/]+)/)?.[1]
-  return <AppProviders>{shareToken
+  const isAssistant = pathname === '/assistant' || pathname.startsWith('/assistant/')
+  return <AppProviders>{shareToken || isAssistant
     ? <Slot />
     : <Mockup5App />}
   </AppProviders>

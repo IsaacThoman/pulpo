@@ -1,6 +1,6 @@
 import { protectTranscriptRequest } from '../data/transcriptResidency'
 import { nativeUsageErrorMessage } from '../features/usage-limits/errors'
-import { billingHandoffResponseSchema, CLIENT_FEATURES_HEADER, CLIENT_FEATURES_HEADER_VALUE, CLIENT_PLATFORM_HEADER, creditSummarySchema, type BillingHandoffDestination, signupPromoResponseSchema, usageLimitsSchema } from '@pulpo/contracts'
+import { billingHandoffResponseSchema, CLIENT_FEATURES_HEADER, clientFeaturesHeaderValue, CLIENT_PLATFORM_HEADER, creditSummarySchema, type BillingHandoffDestination, signupPromoResponseSchema, usageLimitsSchema } from '@pulpo/contracts'
 import type { NativeDevice, DeviceSessionList, MobileConfig, NativeAuthResponse, PasskeyAuthenticationResponse, PasskeyCeremony, PasskeyList, PasskeyRegistrationResponse, PasskeySummary, TwoFactorEnrollment, TwoFactorRecoveryCodes, TwoFactorStatus, UsageVisibility, User } from '@pulpo/contracts'
 import type { MobileModel, ServerChat, ServerDeletedChat, ServerFolder } from '../types'
 
@@ -77,8 +77,8 @@ async function performApiRequest<T>(path: string, options: RequestOptions): Prom
   if (options.auth !== false && sessionToken) headers.set('authorization', `Bearer ${sessionToken}`)
   if (clientPlatform) {
     headers.set(CLIENT_PLATFORM_HEADER, clientPlatform)
-    // Lets the server ask this app before an Agent reply browses Files.
-    headers.set(CLIENT_FEATURES_HEADER, CLIENT_FEATURES_HEADER_VALUE)
+    // Lets the server ask this app before browsing Files and lend Play Store–safe native phone tools.
+    headers.set(CLIENT_FEATURES_HEADER, clientFeaturesHeaderValue(['phone-tools']))
   }
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000)

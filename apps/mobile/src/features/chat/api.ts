@@ -6,7 +6,7 @@ import { Directory, File, Paths } from 'expo-file-system'
 import * as Crypto from 'expo-crypto'
 import * as Sharing from 'expo-sharing'
 import { attachmentValidationError, createUploadQueue, retryBusyUpload } from '@pulpo/client-core'
-import { MESSAGE_REPORT_CONTEXT_MAX_LENGTH, type FileAccessMode, type FilesPermissionDecision, type ResponseSnapshot } from '@pulpo/contracts'
+import { MESSAGE_REPORT_CONTEXT_MAX_LENGTH, type FileAccessMode, type FilesPermissionDecision, type PhoneSelection, type ResponseSnapshot } from '@pulpo/contracts'
 import { apiOrigin, apiRequest, apiUrl, isNetworkError, nativeAuthorizationHeaders } from '../../api/client'
 import { cacheNamespace, cachedAttachmentUri, recordCachedAttachment, removeCachedAttachment } from '../../data/database'
 import { queueOfflineMutation } from '../../data/mutations'
@@ -91,6 +91,7 @@ export async function sendMessage(input: {
   presetSelections?: Record<string, string>
   attachmentIds?: string[]
   agentMode?: boolean
+  phone?: PhoneSelection | null
   temporary?: boolean
   /** Dictation produced some of the message text (analytics only). */
   usedDictation?: boolean
@@ -114,6 +115,7 @@ export async function sendMessage(input: {
     presetSelections: input.presetSelections ?? {},
     attachmentIds: input.attachmentIds ?? [],
     agentMode: input.agentMode ?? false,
+    ...(input.phone ? { phone: input.phone } : {}),
     ...(input.usedDictation ? { usedDictation: true } : {}),
   }
   try {
@@ -151,6 +153,7 @@ export async function startChat(input: {
   presetSelections?: Record<string, string>
   attachmentIds?: string[]
   agentMode?: boolean
+  phone?: PhoneSelection | null
   usedDictation?: boolean
   /** "Changes to Files" as the composer showed it; the account preference it may have just changed syncs later. */
   fileChangeMode?: FileAccessMode
@@ -186,6 +189,7 @@ export async function startChat(input: {
       presetSelections: input.presetSelections ?? {},
       attachmentIds: input.attachmentIds ?? [],
       agentMode: input.agentMode ?? false,
+      ...(input.phone ? { phone: input.phone } : {}),
       ...(input.usedDictation ? { usedDictation: true } : {}),
     },
   }
@@ -264,6 +268,7 @@ export async function editMessage(input: {
   presetSelections?: Record<string, string>
   attachmentIds?: string[]
   agentMode?: boolean
+  phone?: PhoneSelection | null
   clientId?: string
 }): Promise<ResponseSnapshot> {
   const responseId = input.clientId ?? Crypto.randomUUID()
@@ -277,6 +282,7 @@ export async function editMessage(input: {
       presetSelections: input.presetSelections,
       attachmentIds: input.attachmentIds,
       agentMode: input.agentMode,
+      ...(input.phone ? { phone: input.phone } : {}),
     },
   })
   useRealtimeStore.getState().receiveSnapshot(result.response)

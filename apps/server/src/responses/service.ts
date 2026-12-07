@@ -32,6 +32,7 @@ import { discardRequestAnalytics, recordRequestAdmission, type ClientAttribution
 import { assertModelsAvailableOnPlatform } from '../catalog/model-platforms.js'
 import { assertModelsAccessibleToUser } from '../catalog/model-access.js'
 import { admitComputer } from '../computer/admission.js'
+import { admitPhone } from '../phone/admission.js'
 
 export interface CreateResponseOptions {
   requestReceivedAt?: Date | null
@@ -174,18 +175,27 @@ export async function createResponse(options: CreateResponseOptions) {
     }
   }
   const origin = options.actorUserId ? 'admin_chat' : options.apiKeyId ? 'api' : 'web'
-  // Only a fresh client request carries a computer: replies made from an older one would name a stale session.
+  // Each device selection comes from the current client request.
   let computer: ReturnType<typeof admitComputer> = null
-  if (options.input.agentMode) {
-    if (options.apiKeyId) throw new AppError(400, 'agent_web_only', 'Agent mode is only available in Pulpo web chat')
+  let phone: ReturnType<typeof admitPhone> = null
+  if (options.apiKeyId && options.input.agentMode && !options.input.phone) {
+    throw new AppError(400, 'agent_web_only', 'Agent mode is only available in Pulpo web chat')
+  }
+  if (options.input.agentMode || options.input.phone) {
     const [agentRow] = await db.select().from(applicationSettings).where(eq(applicationSettings.key, 'agent')).limit(1)
     const agentSettings = parseAgentSettings(agentRow?.value)
-    if (!agentSettings.enabled) throw new AppError(503, 'agent_unavailable', 'Agent mode is not enabled')
-    if (!model.agentEnabled) throw new AppError(400, 'model_not_agent_capable', 'The selected model is not enabled for agent mode')
-    computer = admitComputer({
-      computer: options.input.computer, agentMode: true, origin,
-      clientFeatures: options.client?.features, computerAccess: agentSettings.computerAccess,
+    phone = admitPhone({
+      phone: options.input.phone, origin, clientFeatures: options.client?.features,
+      phoneToolsAccess: agentSettings.phoneToolsAccess, model,
     })
+    if (options.input.agentMode) {
+      if (!agentSettings.enabled) throw new AppError(503, 'agent_unavailable', 'Agent mode is not enabled')
+      if (!model.agentEnabled) throw new AppError(400, 'model_not_agent_capable', 'The selected model is not enabled for agent mode')
+      computer = admitComputer({
+        computer: options.input.computer, agentMode: true, origin,
+        clientFeatures: options.client?.features, computerAccess: agentSettings.computerAccess,
+      })
+    }
   }
   const parameters: Record<string, unknown> = { ...(admittedParameters ?? {}), ...resolved.parameters }
   const maxOutputTokens = publicOutputTokenLimit(model.maxOutputTokens, {
@@ -291,6 +301,7 @@ export async function createResponse(options: CreateResponseOptions) {
       origin,
       clientFeatures: origin === 'web' ? options.client?.features ?? [] : [],
       computer,
+      phone,
     }).onConflictDoNothing().returning({ id: responses.id })
     if (!inserted) {
       const [existing] = await tx.select().from(responses).where(or(

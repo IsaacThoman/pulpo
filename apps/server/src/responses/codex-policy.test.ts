@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getTableName } from 'drizzle-orm'
+import type { PhoneSelection } from '@pulpo/contracts'
 
 const state = vi.hoisted(() => ({
   enabled: false,
@@ -8,13 +9,14 @@ const state = vi.hoisted(() => ({
   effectiveModelId: 'codex:test',
   status: 'queued',
   agentMode: false,
+  phone: null as PhoneSelection | null,
   responseError: undefined as unknown,
   writes: [] as Array<{ table: string; value: Record<string, unknown> }>,
   pricing: vi.fn(), release: vi.fn(), snapshot: vi.fn(), usage: vi.fn(), agent: vi.fn(), queue: vi.fn(),
 }))
 vi.mock('../database/client.js', () => {
   const model = () => ({ id: state.modelId, providerConnectionId: state.provider, enabled: true })
-  const response = () => ({ id: 'response', userId: 'user', chatId: 'chat', agentMode: state.agentMode, status: state.status, error: state.responseError, updatedAt: new Date(), output: [], lastSequence: 0 })
+  const response = () => ({ id: 'response', userId: 'user', chatId: 'chat', agentMode: state.agentMode, phone: state.phone, status: state.status, error: state.responseError, updatedAt: new Date(), output: [], lastSequence: 0 })
   const db = {
     select: (projection?: Record<string, unknown>) => ({ from: (table: Parameters<typeof getTableName>[0]) => {
       const name = getTableName(table)
@@ -69,7 +71,7 @@ describe('Codex generation enforcement', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     state.enabled = false; state.provider = CODEX_PROVIDER_ID; state.modelId = 'codex:test'; state.effectiveModelId = 'codex:test'
-    state.agentMode = false; state.status = 'queued'; state.responseError = undefined; state.writes = []
+    state.agentMode = false; state.phone = null; state.status = 'queued'; state.responseError = undefined; state.writes = []
     state.pricing.mockRejectedValue(new Error('Reached ordinary pricing'))
   })
 
@@ -97,6 +99,14 @@ describe('Codex generation enforcement', () => {
     expect(state.agent).toHaveBeenCalledWith('response', true)
     expect(state.release).not.toHaveBeenCalled()
     expect(state.writes).toEqual([])
+  })
+
+  it('dispatches a phone-only response through the agent worker even with Codex disabled', async () => {
+    state.provider = 'ordinary-provider'
+    state.phone = { sessionId: '00000000-0000-4000-8000-000000000001', platform: 'android', capabilities: ['clock'], confirmCapabilities: [] }
+    await processGeneration('response')
+    expect(state.agent).toHaveBeenCalledWith('response', false)
+    expect(state.pricing).not.toHaveBeenCalled()
   })
 
   it('terminally fails queued Codex work, releases its budget, and publishes its snapshot without retries', async () => {

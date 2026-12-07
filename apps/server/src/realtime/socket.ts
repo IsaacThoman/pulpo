@@ -1,6 +1,6 @@
 import { resolveClientIp } from '../lib/client-ip.js'
 import { accessComposer } from '../composer/service.js'
-import { composerDraftIdSchema, composerWriteSchema, computerHostSchema, computerResponseSchema, type ComposerAck, type ComposerSnapshot } from '@pulpo/contracts'
+import { composerDraftIdSchema, composerWriteSchema, computerHostSchema, computerResponseSchema, phoneHostSchema, phoneResponseSchema, type ComposerAck, type ComposerSnapshot } from '@pulpo/contracts'
 import type { Server as HttpServer } from 'node:http'
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { Server } from 'socket.io'
@@ -26,8 +26,9 @@ import { accessibleChatCondition } from '../chats/temporary.js'
 import { DOC_CLOSED_CHANNEL, DOC_UPDATE_CHANNEL } from '../files/doc-events.js'
 import { bindDocSocket, closeDocsLocally, relayDocUpdateLocally } from '../files/doc-socket.js'
 import { MAX_DOC_UPDATE_BYTES } from '../files/doc-store.js'
-import { COMPUTER_REQUESTS_CHANNEL } from '../redis-keys.js'
+import { COMPUTER_REQUESTS_CHANNEL, PHONE_REQUESTS_CHANNEL } from '../redis-keys.js'
 import { computerRequestMessageSchema, computerRoom, publishComputerResponse, refreshComputerHost, releaseComputerHost } from '../computer/host.js'
+import { phoneRequestMessageSchema, phoneRoom, publishPhoneResponse, refreshPhoneHost, releasePhoneHost } from '../phone/host.js'
 
 export interface SocketData {
   composerSyncEnabled: boolean
@@ -327,9 +328,39 @@ export async function createSocketServer(httpServer: HttpServer) {
       if (!input.success || !socket.rooms.has(computerRoom(user.id, input.data.sessionId))) return
       runSocketTask('computer.response', () => publishComputerResponse(user.id, input.data).then(() => undefined))
     })
+    // A recovered socket must announce its phone sessions again using its current authentication.
+    if (socket.recovered) {
+      for (const room of socket.rooms) {
+        if (room.startsWith('phone:')) void socket.leave(room)
+      }
+    }
+    const phoneSessions = new Set<string>()
+    socket.on('phone.host', (raw) => {
+      if (adminChatAccess) return
+      const input = phoneHostSchema.safeParse(raw)
+      if (!input.success) return
+      const listed = new Set(input.data.sessionIds)
+      const removed = [...phoneSessions].filter((sessionId) => !listed.has(sessionId))
+      for (const sessionId of removed) {
+        phoneSessions.delete(sessionId)
+        void socket.leave(phoneRoom(user.id, sessionId))
+      }
+      for (const sessionId of listed) {
+        phoneSessions.add(sessionId)
+        void socket.join(phoneRoom(user.id, sessionId))
+      }
+      runSocketTask('phone.host', () => refreshPhoneHost(user.id, socket.id, [...listed], removed))
+    })
+    socket.on('phone.response', (raw) => {
+      if (adminChatAccess) return
+      const input = phoneResponseSchema.safeParse(raw)
+      if (!input.success || !phoneSessions.has(input.data.sessionId) || !socket.rooms.has(phoneRoom(user.id, input.data.sessionId))) return
+      runSocketTask('phone.response', () => publishPhoneResponse(user.id, input.data).then(() => undefined))
+    })
     socket.on('disconnect', () => {
       // Only this socket's claim goes; another socket may still host the session.
       if (computerSessions.size) runSocketTask('computer.release', () => releaseComputerHost(user.id, socket.id, [...computerSessions]))
+      if (phoneSessions.size) runSocketTask('phone.release', () => releasePhoneHost(user.id, socket.id, [...phoneSessions]))
     })
     bindDocSocket(socket)
   })
@@ -339,7 +370,7 @@ export async function createSocketServer(httpServer: HttpServer) {
       .from(responses).where(eq(responses.id, responseId)).limit(1)
       .then((rows) => rows[0]))
 
-  await subscriber.subscribe('pulpo:chat-started', 'pulpo:composer-changes', 'pulpo:response-events', 'pulpo:response-snapshots', 'pulpo:state-changes', 'pulpo:session-revocations', 'pulpo:admin-usage', DOC_CLOSED_CHANNEL, DOC_UPDATE_CHANNEL, COMPUTER_REQUESTS_CHANNEL)
+  await subscriber.subscribe('pulpo:chat-started', 'pulpo:composer-changes', 'pulpo:response-events', 'pulpo:response-snapshots', 'pulpo:state-changes', 'pulpo:session-revocations', 'pulpo:admin-usage', DOC_CLOSED_CHANNEL, DOC_UPDATE_CHANNEL, COMPUTER_REQUESTS_CHANNEL, PHONE_REQUESTS_CHANNEL)
   subscriber.on('message', (channel: string, message: string) => {
     if (channel === 'pulpo:composer-changes') {
       const change = JSON.parse(message)
@@ -361,6 +392,10 @@ export async function createSocketServer(httpServer: HttpServer) {
       const parsed = computerRequestMessageSchema.safeParse(JSON.parse(message))
       // Every instance subscribes; each delivers to its own sockets in the session's room.
       if (parsed.success) io.to(computerRoom(parsed.data.userId, parsed.data.request.sessionId)).local.emit('computer.request', parsed.data.request)
+    } else if (channel === PHONE_REQUESTS_CHANNEL) {
+      const parsed = phoneRequestMessageSchema.safeParse(JSON.parse(message))
+      // Local delivery bypasses the durable stream and connection recovery replay.
+      if (parsed.success) io.to(phoneRoom(parsed.data.userId, parsed.data.request.sessionId)).local.emit('phone.request', parsed.data.request)
     } else if (channel === 'pulpo:admin-usage') {
       io.to('admin:usage').emit('admin.usage.upsert', JSON.parse(message))
     } else if (channel === 'pulpo:response-events') {

@@ -1,4 +1,4 @@
-import { filesPermissionItemSchema, type CompactionItem, type CostLimitItem, type FilesPermissionItem, type RecallItem, type ToolImagePreview } from '@pulpo/contracts'
+import { filesPermissionItemSchema, phoneConfirmationItemSchema, type CompactionItem, type CostLimitItem, type FilesPermissionItem, type PhoneConfirmationItem, type RecallItem, type ToolImagePreview } from '@pulpo/contracts'
 import { recalledChatLabel } from './recall-label'
 
 export type ToolItem = {
@@ -34,6 +34,7 @@ export type TimelineStep =
   | { kind: 'recall'; recall: RecallItem }
   | { kind: 'cost_limit'; costLimit: CostLimitItem }
   | { kind: 'files_permission'; filesPermission: FilesPermissionItem }
+  | { kind: 'phone_confirmation'; phoneConfirmation: PhoneConfirmationItem }
   | { kind: 'message'; text: string }
 
 export type TimelineSegment =
@@ -190,6 +191,13 @@ export function buildMessageTimeline(output: unknown[], showReasoning: boolean):
       activity.steps.push({ kind: 'files_permission', filesPermission: parsed.data })
       continue
     }
+    if (value.type === 'pulpo_phone_confirmation') {
+      const parsed = phoneConfirmationItemSchema.safeParse(item)
+      if (!parsed.success) continue
+      activity ??= { kind: 'activity', steps: [], active: false }
+      activity.steps.push({ kind: 'phone_confirmation', phoneConfirmation: parsed.data })
+      continue
+    }
     if (value.type === 'pulpo_compaction') {
       flush()
       const compaction = item as CompactionItem
@@ -246,7 +254,7 @@ export function buildMessageTimeline(output: unknown[], showReasoning: boolean):
 
 export function activityDurationMs(steps: TimelineStep[]): number | undefined {
   const durations = steps.flatMap((step) => {
-    if (step.kind === 'recall' || step.kind === 'cost_limit' || step.kind === 'files_permission' || step.kind === 'message') return []
+    if (step.kind === 'recall' || step.kind === 'cost_limit' || step.kind === 'files_permission' || step.kind === 'phone_confirmation' || step.kind === 'message') return []
     if (step.kind === 'reasoning') return step.durationMs === undefined ? [] : [step.durationMs]
     const duration = step.kind === 'tool'
       ? step.tool.durationMs
@@ -287,4 +295,25 @@ export function pendingFilesPermission(output: readonly unknown[] | undefined, i
 export function filesPermissionPlace(item: Pick<FilesPermissionItem, 'path'>): string {
   const path = item.path.replace(/^\/+|\/+$/g, '')
   return path ? `“${path}”` : 'My files'
+}
+
+/** Label for a phone tool confirmation step inside an activity disclosure. */
+export function phoneConfirmationLabel(item: PhoneConfirmationItem, live: boolean): string {
+  switch (item.status) {
+    case 'allowed': return `Allowed: ${item.title}`
+    case 'denied': return `Cancelled: ${item.title}`
+    case 'expired': return `Timed out: ${item.title}`
+    case 'awaiting_decision': return live ? `Waiting to confirm: ${item.title}` : `Timed out: ${item.title}`
+  }
+}
+
+/** The phone tool confirmation a reply is waiting on, while the user can still answer it. */
+export function pendingPhoneConfirmation(output: readonly unknown[] | undefined, inProgress: boolean, now = Date.now()): PhoneConfirmationItem | undefined {
+  if (!inProgress) return undefined
+  for (const item of [...output ?? []].reverse()) {
+    if ((item as { type?: unknown } | null)?.type !== 'pulpo_phone_confirmation') continue
+    const parsed = phoneConfirmationItemSchema.safeParse(item)
+    if (parsed.success && parsed.data.status === 'awaiting_decision' && Date.parse(parsed.data.expires_at) > now) return parsed.data
+  }
+  return undefined
 }

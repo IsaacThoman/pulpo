@@ -550,6 +550,8 @@ export const responses = pgTable('responses', {
   clientFeatures: jsonb('client_features').$type<string[]>().notNull().default([]),
   // The sender's computer, when its desktop app lends it to the agent for this reply ("This computer").
   computer: jsonb('computer').$type<import('@pulpo/contracts').ComputerSelection>(),
+  // The phone session and capabilities lent by the sender for this reply.
+  phone: jsonb('phone').$type<import('@pulpo/contracts').PhoneSelection | null>(),
   pricingVersionId: uuid('pricing_version_id').references(() => modelPricingVersions.id),
   openaiResponseId: text('openai_response_id'),
   previousResponseId: uuid('previous_response_id'),
@@ -604,6 +606,7 @@ export const queuedMessages = pgTable('queued_messages', {
   clientFeatures: jsonb('client_features').$type<string[]>().notNull().default([]),
   // Carried to the reply when the message dispatches; see responses.computer.
   computer: jsonb('computer').$type<import('@pulpo/contracts').ComputerSelection>(),
+  phone: jsonb('phone').$type<import('@pulpo/contracts').PhoneSelection | null>(),
   usedDictation: boolean('used_dictation'),
   position: integer('position').notNull(),
   status: text('status').notNull().default('pending'),

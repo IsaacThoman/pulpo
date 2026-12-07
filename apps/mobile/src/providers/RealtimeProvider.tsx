@@ -3,6 +3,8 @@ import { createOutboxScheduler } from '../data/outboxScheduler'
 import { subscribeToOutboxChanges } from '../data/outboxNotifications'
 import { bindMobileComposerSocket } from '../features/chat/composerSync'
 import { bindMobileFilesSocket } from '../features/files/realtime'
+import { bindMobilePhoneToolsSocket } from '../features/phone-tools/service'
+import { usePhoneToolsStore } from '../features/phone-tools/store'
 import { useEffect, useRef } from 'react'
 import { AppState } from 'react-native'
 import * as Crypto from 'expo-crypto'
@@ -103,6 +105,8 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     const unbindShelf = bindMobileShelfSocket(namespace, socket)
     const unbindComposer = bindMobileComposerSocket(namespace, socket)
     const unbindFiles = bindMobileFilesSocket(namespace, socket, queryClient)
+    const unbindPhoneTools = bindMobilePhoneToolsSocket(socket)
+    void usePhoneToolsStore.getState().hydrate(namespace)
     const unregisterSocket = registerRealtimeSocket(socket)
 
     let disposed = false
@@ -378,6 +382,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
       unbindShelf()
       unbindComposer()
       unbindFiles()
+      unbindPhoneTools()
       unregisterSocket()
       useRealtimeStore.getState().setConnectionPhase('idle')
       useRealtimeStore.getState().setSyncError(null)

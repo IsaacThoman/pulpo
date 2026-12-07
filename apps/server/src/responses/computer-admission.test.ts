@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getTableName } from 'drizzle-orm'
-import type { ComputerSelection } from '@pulpo/contracts'
+import type { ComputerSelection, PhoneSelection } from '@pulpo/contracts'
 
 const state = vi.hoisted(() => ({
   agent: { enabled: true, computerAccess: true } as Record<string, unknown>,
@@ -72,6 +72,32 @@ describe('createResponse with a computer', () => {
     state.agent = { enabled: true, computerAccess: true }
     await expect(create({ client: { ...desktop, features: [] as never[] } })).rejects.toMatchObject({ code: 'computer_unavailable' })
     await expect(create({ actorUserId: 'admin' })).rejects.toMatchObject({ code: 'computer_unavailable' })
+    expect(state.inserted).toBeNull()
+  })
+})
+
+describe('createResponse with a phone', () => {
+  const phone: PhoneSelection = { sessionId: computer.sessionId, platform: 'android', capabilities: ['clock'], confirmCapabilities: [] }
+  const send = (options: { apiKeyId?: string; actorUserId?: string } = {}) => createResponse({
+    ownerUserId: 'user', chatId: 'chat', parentResponseId: null,
+    client: { platform: 'android', version: '1.0.0', features: ['phone-tools'] },
+    input: { modelId: 'model', input: 'Start a timer', attachmentIds: [], presetSelections: {}, agentMode: false, phone },
+    ...options,
+  })
+
+  beforeEach(() => {
+    state.agent = { enabled: false, phoneToolsAccess: true }
+    state.inserted = null
+  })
+
+  it('persists a phone-only selection while Agent mode is disabled', async () => {
+    await expect(send()).rejects.toThrow('inserted')
+    expect(state.inserted).toMatchObject({ agentMode: false, origin: 'web', phone })
+  })
+
+  it('rejects a phone selection in API and admin contexts', async () => {
+    await expect(send({ apiKeyId: 'key' })).rejects.toMatchObject({ statusCode: 400, code: 'phone_tools_unavailable' })
+    await expect(send({ actorUserId: 'admin' })).rejects.toMatchObject({ statusCode: 400, code: 'phone_tools_unavailable' })
     expect(state.inserted).toBeNull()
   })
 })

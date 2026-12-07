@@ -1,0 +1,244 @@
+package expo.modules.pulpodevicetools
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import androidx.core.app.NotificationManagerCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+class RemindersPlugin : PhoneToolPlugin {
+  override val supportedTools: Set<String> = setOf(
+    "reminders_list",
+    "reminders_create",
+    "reminders_complete",
+    "reminders_delete",
+  )
+
+  private data class ReminderRecord(
+    val id: String,
+    val title: String,
+    val notes: String?,
+    val dueAtMs: Long?,
+    val completed: Boolean,
+    val createdAtMs: Long,
+  ) {
+    fun toJson(): JSONObject = JSONObject().apply {
+      put("id", id)
+      put("title", title)
+      if (notes != null) put("notes", notes)
+      if (dueAtMs != null) put("dueAtMs", dueAtMs)
+      put("completed", completed)
+      put("createdAtMs", createdAtMs)
+    }
+
+    fun toMap(): Map<String, Any?> = buildMap {
+      put("id", id)
+      put("title", title)
+      if (notes != null) put("notes", notes)
+      if (dueAtMs != null) put("dueAt", ToolArgs.formatIso(dueAtMs))
+      put("completed", completed)
+      put("createdAt", ToolArgs.formatIso(createdAtMs))
+    }
+
+    companion object {
+      fun fromJson(obj: JSONObject): ReminderRecord? {
+        val id = obj.optString("id").takeIf { it.isNotBlank() } ?: return null
+        val title = obj.optString("title").takeIf { it.isNotBlank() } ?: return null
+        val notes = obj.optString("notes").takeIf { it.isNotBlank() }
+        val dueAtMs = if (obj.has("dueAtMs") && !obj.isNull("dueAtMs")) obj.optLong("dueAtMs") else null
+        val completed = obj.optBoolean("completed", false)
+        val createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis())
+        return ReminderRecord(id, title, notes, dueAtMs, completed, createdAtMs)
+      }
+    }
+  }
+
+  override fun execute(tool: String, args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    return when (tool) {
+      "reminders_list" -> listReminders(args, toolContext)
+      "reminders_create" -> createReminder(args, toolContext)
+      "reminders_complete" -> completeReminder(args, toolContext)
+      "reminders_delete" -> deleteReminder(args, toolContext)
+      else -> PhoneToolResult.Failure("unsupported", "Unsupported reminder tool: $tool")
+    }
+  }
+
+  @Synchronized
+  private fun listReminders(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    val includeCompleted = ToolArgs.bool(args, "includeCompleted") ?: false
+    val limit = (ToolArgs.int(args, "limit") ?: 50).coerceIn(1, 100)
+
+    val all = loadReminders(toolContext.context)
+    val filtered = all
+      .filter { includeCompleted || !it.completed }
+      .sortedWith(compareBy<ReminderRecord> { it.completed }.thenBy { it.dueAtMs ?: Long.MAX_VALUE }.thenBy { it.createdAtMs })
+      .take(limit)
+
+    val items = filtered.map { it.toMap() }
+    val summary = if (items.isEmpty()) {
+      "No reminders found."
+    } else {
+      val lines = filtered.map { r ->
+        val status = if (r.completed) "[done] " else ""
+        val due = r.dueAtMs?.let { " (due ${ToolArgs.formatIso(it)})" }.orEmpty()
+        "- $status${r.title}$due [id=${r.id}]"
+      }
+      "Found ${items.size} reminder(s):\n${lines.joinToString("\n")}"
+    }
+
+    return PhoneToolResult.Success(
+      text = summary,
+      data = mapOf("reminders" to items, "count" to items.size),
+    )
+  }
+
+  @Synchronized
+  private fun createReminder(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    val title = ToolArgs.string(args, "title", "text")
+      ?: return PhoneToolResult.Failure("invalid_arguments", "Missing required argument: title.")
+    val notes = ToolArgs.string(args, "notes", "description")
+    val rawDue = args["dueIso"] ?: args["dueAt"] ?: args["dueDate"] ?: args["due"]
+    val dueAtMs = if (rawDue != null) {
+      ToolArgs.parseIsoTimestamp(rawDue)
+        ?: return PhoneToolResult.Failure("invalid_arguments", "Invalid ISO-8601 due date.")
+    } else {
+      null
+    }
+
+    val record = ReminderRecord(
+      id = UUID.randomUUID().toString(),
+      title = title,
+      notes = notes,
+      dueAtMs = dueAtMs,
+      completed = false,
+      createdAtMs = System.currentTimeMillis(),
+    )
+
+    val reminders = loadReminders(toolContext.context).toMutableList()
+    reminders.add(record)
+    saveReminders(toolContext.context, reminders)
+
+    if (dueAtMs != null && dueAtMs > System.currentTimeMillis()) {
+      PulpoReminderReceiver.ensureNotificationChannel(toolContext.context)
+      scheduleAlarm(toolContext.context, record)
+    }
+
+    val dueSuffix = dueAtMs?.let { " for ${ToolArgs.formatIso(it)}" }.orEmpty()
+    return PhoneToolResult.Success(
+      text = "Created reminder \"$title\"$dueSuffix.",
+      data = record.toMap(),
+    )
+  }
+
+  @Synchronized
+  private fun completeReminder(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    val id = ToolArgs.string(args, "reminderId", "id")
+      ?: return PhoneToolResult.Failure("invalid_arguments", "Missing required argument: reminderId.")
+    val completed = ToolArgs.bool(args, "completed") ?: true
+
+    val reminders = loadReminders(toolContext.context).toMutableList()
+    val index = reminders.indexOfFirst { it.id == id }
+    if (index < 0) {
+      return PhoneToolResult.Failure("not_found", "Reminder $id was not found.")
+    }
+
+    val updated = reminders[index].copy(completed = completed)
+    reminders[index] = updated
+    saveReminders(toolContext.context, reminders)
+
+    if (completed) {
+      cancelAlarmAndNotification(toolContext.context, id)
+    } else if (updated.dueAtMs != null && updated.dueAtMs > System.currentTimeMillis()) {
+      scheduleAlarm(toolContext.context, updated)
+    }
+
+    return PhoneToolResult.Success(
+      text = "Marked reminder \"${updated.title}\" as ${if (completed) "completed" else "incomplete"}.",
+      data = updated.toMap(),
+    )
+  }
+
+  @Synchronized
+  private fun deleteReminder(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    val id = ToolArgs.string(args, "reminderId", "id")
+      ?: return PhoneToolResult.Failure("invalid_arguments", "Missing required argument: reminderId.")
+
+    val reminders = loadReminders(toolContext.context).toMutableList()
+    val removed = reminders.firstOrNull { it.id == id }
+      ?: return PhoneToolResult.Failure("not_found", "Reminder $id was not found.")
+
+    reminders.removeAll { it.id == id }
+    saveReminders(toolContext.context, reminders)
+    cancelAlarmAndNotification(toolContext.context, id)
+
+    return PhoneToolResult.Success(
+      text = "Deleted reminder \"${removed.title}\".",
+      data = mapOf("id" to id, "deleted" to true),
+    )
+  }
+
+  private fun scheduleAlarm(context: Context, record: ReminderRecord) {
+    val triggerAt = record.dueAtMs ?: return
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+    val pendingIntent = buildAlarmPendingIntent(context, record.id, record.title, record.notes)
+    // Play Store safe: setAndAllowWhileIdle does not require SCHEDULE_EXACT_ALARM.
+    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+  }
+
+  private fun cancelAlarmAndNotification(context: Context, reminderId: String) {
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+    val pendingIntent = buildAlarmPendingIntent(context, reminderId, null, null)
+    alarmManager?.cancel(pendingIntent)
+    runCatching { NotificationManagerCompat.from(context).cancel(reminderId.hashCode()) }
+  }
+
+  private fun buildAlarmPendingIntent(
+    context: Context,
+    reminderId: String,
+    title: String?,
+    notes: String?,
+  ): PendingIntent {
+    val intent = Intent(context, PulpoReminderReceiver::class.java).apply {
+      putExtra(PulpoReminderReceiver.EXTRA_REMINDER_ID, reminderId)
+      if (title != null) putExtra(PulpoReminderReceiver.EXTRA_TITLE, title)
+      if (notes != null) putExtra(PulpoReminderReceiver.EXTRA_NOTES, notes)
+    }
+    return PendingIntent.getBroadcast(
+      context,
+      reminderId.hashCode(),
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+  }
+
+  private fun loadReminders(context: Context): List<ReminderRecord> {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val raw = prefs.getString(KEY_REMINDERS, null) ?: return emptyList()
+    return runCatching {
+      val array = JSONArray(raw)
+      buildList {
+        for (i in 0 until array.length()) {
+          val obj = array.optJSONObject(i) ?: continue
+          ReminderRecord.fromJson(obj)?.let(::add)
+        }
+      }
+    }.getOrDefault(emptyList())
+  }
+
+  private fun saveReminders(context: Context, reminders: List<ReminderRecord>) {
+    val array = JSONArray()
+    reminders.forEach { array.put(it.toJson()) }
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_REMINDERS, array.toString())
+      .apply()
+  }
+
+  companion object {
+    private const val PREFS_NAME = "pulpo_device_reminders"
+    private const val KEY_REMINDERS = "reminders_json"
+  }
+}

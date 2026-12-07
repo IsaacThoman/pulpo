@@ -20,6 +20,12 @@ export const computerHostKey = (userId: string, sessionId: string) => `pulpo:com
 export const COMPUTER_REQUESTS_CHANNEL = 'pulpo:computer-requests'
 /** API process → every worker: `{ userId, response }`. */
 export const COMPUTER_RESPONSES_CHANNEL = 'pulpo:computer-responses'
+
+// "This phone" uses the same per-socket presence and worker/API request routing.
+export const phoneHostKey = (userId: string, sessionId: string) => `pulpo:phone:host:${userId}:${sessionId}`
+export const PHONE_REQUESTS_CHANNEL = 'pulpo:phone-requests'
+export const PHONE_RESPONSES_CHANNEL = 'pulpo:phone-responses'
+
 export const computerTransferKey = (id: string) => `pulpo:computer:transfer:${id}`
 /** Single-use guard for a transfer URL. */
 export const computerTransferClaimKey = (id: string) => `pulpo:computer:transfer:${id}:claim`

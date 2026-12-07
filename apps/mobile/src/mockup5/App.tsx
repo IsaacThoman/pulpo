@@ -174,6 +174,7 @@ import {
   Monitor,
   Pause,
   Server,
+  Smartphone,
   StepForward,
   Wrench,
   XCircle,
@@ -336,7 +337,8 @@ import {
   type HistoryChatExpiryMenuAction,
   type HistoryChatSummary,
 } from '../features/chat/history';
-import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, timelineActivityIsActive, usedWorkspaceScreen, workspaceIsActive, type TimelineSegment, type TimelineStep } from '../features/chat/timeline';
+import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, pendingPhoneConfirmation, phoneConfirmationLabel, timelineActivityIsActive, usedWorkspaceScreen, workspaceIsActive, type TimelineSegment, type TimelineStep } from '../features/chat/timeline';
+import { beginPhoneSession, buildPhoneSelection, endPhoneSession, PhoneConfirmationCard, usePhoneToolsStore } from '../features/phone-tools';
 import { WorkspaceScreenHost } from '../features/workspace-screen/WorkspaceScreenViewer';
 import { useWorkspaceScreenViewer } from '../features/workspace-screen/store';
 import { toolActivityPresentation } from '../features/chat/toolActivityPresentation';
@@ -2873,50 +2875,66 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         });
       }
       let serverChatId = startsChat ? undefined : activeChat?.id;
+      const phoneSettings = usePhoneToolsStore.getState().settings;
+      const phoneSelection = phoneSettings.enabledInChats && selectedPrototypeModel?.agentEnabled
+        ? buildPhoneSelection(phoneSettings, Platform.OS === 'ios' ? 'ios' : 'android', {
+            sessionId: Crypto.randomUUID(),
+            assistantMode: false,
+            voiceReply: false,
+          })
+        : null;
+      if (phoneSelection) beginPhoneSession(phoneSelection);
       let response: Awaited<ReturnType<typeof sendServerMessage>>;
-      if (!serverChatId) {
-        const startPromise = startServerChat({
-          chatId: key,
-          responseId,
-          content: trimmed,
-          modelId,
-          temporary: options?.temporary ?? false,
-          autoExpire: options?.autoExpire ?? false,
-          title,
-          presetSelections: selections,
-          attachmentIds: prepared.map((attachment) => attachment.serverId),
-          agentMode,
-          usedDictation: options?.usedDictation,
-          // "Changes to Files" as the composer shows it (see useChatFilesAccess). A change made just
-          // before sending is saved as the account preference, which reaches the server later.
-          fileChangeMode: activePrototypeChat?.fileChangeMode
-            ?? usePrototypeStore.getState().preferences.agentFileChangeMode
-            ?? DEFAULT_FILE_ACCESS_MODE,
-        });
-        if (options?.temporary) pendingTemporaryStart.current = { chatId: key, promise: startPromise };
-        let started: Awaited<typeof startPromise>;
-        try {
-          started = await startPromise;
-        } finally {
-          if (pendingTemporaryStart.current?.promise === startPromise) pendingTemporaryStart.current = null;
+      try {
+        if (!serverChatId) {
+          const startPromise = startServerChat({
+            chatId: key,
+            responseId,
+            content: trimmed,
+            modelId,
+            temporary: options?.temporary ?? false,
+            autoExpire: options?.autoExpire ?? false,
+            title,
+            presetSelections: selections,
+            attachmentIds: prepared.map((attachment) => attachment.serverId),
+            agentMode,
+            phone: phoneSelection,
+            usedDictation: options?.usedDictation,
+            // "Changes to Files" as the composer shows it (see useChatFilesAccess). A change made just
+            // before sending is saved as the account preference, which reaches the server later.
+            fileChangeMode: activePrototypeChat?.fileChangeMode
+              ?? usePrototypeStore.getState().preferences.agentFileChangeMode
+              ?? DEFAULT_FILE_ACCESS_MODE,
+          });
+          if (options?.temporary) pendingTemporaryStart.current = { chatId: key, promise: startPromise };
+          let started: Awaited<typeof startPromise>;
+          try {
+            started = await startPromise;
+          } finally {
+            if (pendingTemporaryStart.current?.promise === startPromise) pendingTemporaryStart.current = null;
+          }
+          serverChatId = started.chat.id;
+          response = started.response;
+          serverChatCreated = true;
+          setActiveChatId(serverChatId);
+        } else {
+          response = await sendServerMessage({
+            clientId: responseId,
+            chatId: serverChatId,
+            content: trimmed,
+            modelId,
+            parentResponseId,
+            presetSelections: selections,
+            attachmentIds: prepared.map((attachment) => attachment.serverId),
+            agentMode,
+            phone: phoneSelection,
+            temporary: activePrototypeChat?.temporary ?? false,
+            usedDictation: options?.usedDictation,
+          });
         }
-        serverChatId = started.chat.id;
-        response = started.response;
-        serverChatCreated = true;
-        setActiveChatId(serverChatId);
-      } else {
-        response = await sendServerMessage({
-          clientId: responseId,
-          chatId: serverChatId,
-          content: trimmed,
-          modelId,
-          parentResponseId,
-          presetSelections: selections,
-          attachmentIds: prepared.map((attachment) => attachment.serverId),
-          agentMode,
-          temporary: activePrototypeChat?.temporary ?? false,
-          usedDictation: options?.usedDictation,
-        });
+      } catch (sendError) {
+        if (phoneSelection) endPhoneSession(phoneSelection.sessionId);
+        throw sendError;
       }
       updateStoredMessage(serverChatId, response.responseId, {
         modelId,
@@ -3822,6 +3840,8 @@ function WorkTriggerIcon({ steps, active }: { steps: TimelineStep[]; active: boo
   if (pausedCostLimit(steps, active)) return <Pause color={COLORS.muted} size={14} />;
   const filesPermission = waitingFilesPermission(steps, active);
   if (filesPermission) return <FilesPermissionIcon item={filesPermission} live size={14} />;
+  const phoneConfirmationStep = steps.findLast((candidate) => candidate.kind === 'phone_confirmation' && active && candidate.phoneConfirmation.status === 'awaiting_decision' && Date.parse(candidate.phoneConfirmation.expires_at) > Date.now());
+  if (phoneConfirmationStep) return <Smartphone color={COLORS.muted} size={14} />;
   const tools = steps.filter((step) => step.kind === 'tool');
   const runningTool = tools.find((step) => step.tool.status === 'running');
   if (runningTool?.kind === 'tool') {
@@ -3889,6 +3909,8 @@ function workLabel(steps: TimelineStep[], active: boolean, durationMs?: number):
   if (paused) return costLimitLabel(paused, true);
   const filesPermission = waitingFilesPermission(steps, active);
   if (filesPermission) return filesPermissionLabel(filesPermission, true);
+  const phoneConfirmationStep = steps.findLast((candidate) => candidate.kind === 'phone_confirmation' && active && candidate.phoneConfirmation.status === 'awaiting_decision' && Date.parse(candidate.phoneConfirmation.expires_at) > Date.now());
+  if (phoneConfirmationStep?.kind === 'phone_confirmation') return phoneConfirmationLabel(phoneConfirmationStep.phoneConfirmation, true);
   const runningTool = steps.find((step) => step.kind === 'tool' && step.tool.status === 'running');
   if (runningTool?.kind === 'tool') return toolActivityPresentation(runningTool.tool.tool, runningTool.tool.arguments).label;
   if (active) return steps.some((step) => step.kind === 'tool') ? 'Working…' : 'Thinking…';
@@ -4068,6 +4090,10 @@ function WorkBlock({ steps, active, durationMs, initialWork, onOpenChat }: {
               const live = filesPermissionIsLive(step.filesPermission, active);
               return <View key={step.filesPermission.id} style={styles.workRow}><FilesPermissionIcon item={step.filesPermission} live={live} size={13} /><Text style={styles.costLimitRowText}>{filesPermissionLabel(step.filesPermission, live)}</Text></View>;
             }
+            if (step.kind === 'phone_confirmation') {
+              const live = active && step.phoneConfirmation.status === 'awaiting_decision' && Date.parse(step.phoneConfirmation.expires_at) > Date.now();
+              return <View key={step.phoneConfirmation.id} style={styles.workRow}><Smartphone color={COLORS.muted} size={13} /><Text style={styles.costLimitRowText}>{phoneConfirmationLabel(step.phoneConfirmation, live)}</Text></View>;
+            }
             return <ToolStepRow key={step.tool.id ?? `tool:${index}`} step={step} />;
           })}
         </View>
@@ -4138,7 +4164,7 @@ function FilesPermissionPrompt({ responseId, item }: { responseId: string; item:
 }
 
 function otherOutputItems(outputItems?: unknown[]): Array<Record<string, unknown>> {
-  const known = new Set(['message', 'reasoning', 'pulpo_tool', 'pulpo_workspace', 'pulpo_attachment', 'pulpo_compaction', 'pulpo_recall', 'pulpo_cost_limit', 'pulpo_files_permission', 'pulpo_file_changes', 'pulpo_computer_changes']);
+  const known = new Set(['message', 'reasoning', 'pulpo_tool', 'pulpo_workspace', 'pulpo_attachment', 'pulpo_compaction', 'pulpo_recall', 'pulpo_cost_limit', 'pulpo_files_permission', 'pulpo_phone_confirmation', 'pulpo_file_changes', 'pulpo_computer_changes']);
   return (outputItems ?? []).filter((item): item is Record<string, unknown> => {
     const type = (item as { type?: unknown }).type;
     return typeof type === 'string' && !known.has(type);
@@ -4297,6 +4323,8 @@ const MessageRow = memo(function MessageRow({
   // An Agent reply waiting to look through the user's Files asks under the reply until it expires.
   const filesPermission = useMemo(() => pendingFilesPermission(message.outputItems, streaming), [message.outputItems, streaming]);
   const filesPermissionExpired = useDeadlineReached(filesPermission ? Date.parse(filesPermission.expires_at) : undefined, Boolean(filesPermission));
+  const phoneConfirmation = useMemo(() => pendingPhoneConfirmation(message.outputItems, streaming), [message.outputItems, streaming]);
+  const phoneConfirmationExpired = useDeadlineReached(phoneConfirmation ? Date.parse(phoneConfirmation.expires_at) : undefined, Boolean(phoneConfirmation));
   const capacityWorkspace = useMemo(() => (message.outputItems ?? []).find((item) => (
     (item as { type?: string }).type === 'pulpo_workspace'
   )) as { state?: string; startedAt?: string; continueWithoutAgentAvailableAt?: string } | undefined, [message.outputItems]);
@@ -4505,6 +4533,7 @@ const MessageRow = memo(function MessageRow({
               </View>
             )}
             {filesPermission && !filesPermissionExpired ? <FilesPermissionPrompt key={filesPermission.id} responseId={message.id} item={filesPermission} /> : null}
+            {phoneConfirmation && !phoneConfirmationExpired ? <PhoneConfirmationCard key={phoneConfirmation.id} responseId={message.id} item={phoneConfirmation} /> : null}
             {message.error && timeline.length > 0 && <ResponseErrorNotice message={message} onRetry={onRegenerate} />}
             {!message.error && message.status === 'stopped' && <MessageContextMenu message={message} model={model} onEdit={onEdit} onRegenerate={onRegenerate}><View style={styles.responseError}><Icon name="stop.circle" size={15} color={COLORS.muted} /><Text style={styles.responseErrorText}>Response stopped before completion.</Text><Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} onPress={() => onRegenerate(message)}><Text style={styles.tryAgainText}>Try again</Text></Pressable></View></MessageContextMenu>}
             {message.agentMode && streaming && capacityWorkspace?.state === 'waiting' && canContinueWithoutAgent && (
