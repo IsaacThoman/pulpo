@@ -2181,6 +2181,8 @@ const esUi: Record<string, string> = {
   "This file changed on your computer since the suggestion.": "Este archivo cambió en tu ordenador después de la sugerencia.",
   "Let desktop apps use the user's computer": "Permitir que las apps de escritorio usen el ordenador del usuario",
   "Shows This computer in the Pulpo Agent menu of the desktop app.": "Muestra Este ordenador en el menú de Pulpo Agent de la app de escritorio.",
+  "Let mobile apps use native phone tools": "Permitir que las apps móviles usen herramientas nativas del teléfono",
+  "Allows mobile apps and the system assistant to run phone tools without a cloud workspace.": "Permite que las apps móviles y el asistente del sistema ejecuten herramientas del teléfono sin un espacio de trabajo en la nube.",
   "Give agent workspaces a screen": "Dar una pantalla a los espacios de trabajo del agente",
   "Adds a browser and the app tools to cloud workspaces, and lets a chat's owner watch the screen and take it over. Needs a workspace image that includes the desktop.": "Añade un navegador y las herramientas de apps a los espacios de trabajo en la nube, y permite al propietario de un chat ver la pantalla y tomar el control. Necesita una imagen de espacio de trabajo que incluya el escritorio.",
   "1 suggested change to review": "1 cambio sugerido por revisar",

@@ -28,6 +28,7 @@ const defaults: AgentSettings = {
   responseTimeoutSeconds: 1800, commandTimeoutSeconds: 600, maxToolOutputBytes: 100000,
   billWorkspaces: false, workspacePricePerMinuteMicros: 10_000,
   computerAccess: true,
+  phoneToolsAccess: true,
   workspaceDesktop: false,
 }
 
@@ -174,6 +175,7 @@ export function AgentSection() {
       <Toggle label={ui("Bill users for agent workspaces")} hint="Charges from lease ready until the response ends. Queue wait is free." checked={value.billWorkspaces} onChange={(billWorkspaces) => setValue({ ...value, billWorkspaces })} />
       {value.billWorkspaces && <NumField label={ui("Price per workspace minute")} value={value.workspacePricePerMinuteMicros / 1_000_000} onChange={(usd) => setValue({ ...value, workspacePricePerMinuteMicros: Math.round(usd * 1_000_000) })} min={0} step={0.001} decimals={4} suffix="USD" />}
       <Toggle label={ui("Let desktop apps use the user's computer")} hint={ui("Shows This computer in the Pulpo Agent menu of the desktop app.")} checked={value.computerAccess} onChange={(computerAccess) => setValue({ ...value, computerAccess })} />
+      <Toggle label={ui("Let mobile apps use native phone tools")} hint={ui("Allows mobile apps and the system assistant to run phone tools without a cloud workspace.")} checked={value.phoneToolsAccess} onChange={(phoneToolsAccess) => setValue({ ...value, phoneToolsAccess })} />
       <Toggle label={ui("Give agent workspaces a screen")} hint={ui("Adds a browser and the app tools to cloud workspaces, and lets a chat's owner watch the screen and take it over. Needs a workspace image that includes the desktop.")} checked={value.workspaceDesktop} onChange={(workspaceDesktop) => setValue({ ...value, workspaceDesktop })} />
       <div className="flex items-center gap-2 text-sm">
         {health.healthy ? <CheckCircle2 className="size-4 text-emerald-600" /> : <AlertCircle className="size-4 text-amber-600" />}
