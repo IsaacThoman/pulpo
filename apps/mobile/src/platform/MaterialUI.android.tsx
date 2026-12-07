@@ -17,15 +17,17 @@ import { materialIcon } from './materialIcons';
 import type { Action, ButtonProps, CardProps, SearchFieldProps, SuggestionButtonProps, NavigationRowProps, ContextMenuProps, FieldProps, IconButtonProps, PromptOptions, RowProps, DialogProps, MenuProps, MenuSection } from './MaterialUI.types';
 export type { Action } from './MaterialUI.types';
 
-export function MaterialButton({ label, icon, onPress, disabled, loading, variant = 'primary', compact }: ButtonProps) {
+export function MaterialButton({ label, icon, onPress, disabled, loading, variant = 'primary', compact: compactProp, dense }: ButtonProps) {
   const colors = useMaterialColors();
+  const compact = compactProp || dense;
   const Component = variant === 'plain' ? TextButton : variant === 'secondary' ? FilledTonalButton : Button;
-  return <Host matchContents={{ vertical: true }} style={compact ? { minWidth: 124 } : { width: '100%' }} ignoreSafeAreaKeyboardInsets>
-    <Component enabled={!disabled && !loading} onClick={onPress} modifiers={[fillMaxWidth(), defaultMinSize({ minHeight: 52 })]}
+  return <Host matchContents={dense ? true : { vertical: true }} style={dense ? undefined : compact ? { minWidth: 124 } : { width: '100%' }} ignoreSafeAreaKeyboardInsets>
+    <Component enabled={!disabled && !loading} onClick={onPress} modifiers={dense ? [defaultMinSize({ minWidth: 72, minHeight: 40 })] : [fillMaxWidth(), defaultMinSize({ minHeight: 52 })]}
+      contentPadding={dense ? { start: 16, end: 16, top: 8, bottom: 8 } : undefined}
       colors={variant === 'destructive' ? { containerColor: colors.errorContainer, contentColor: colors.onErrorContainer } : undefined}>
-      {loading ? <LoadingIndicator modifiers={[size(24, 24)]} /> : icon ? <Icon source={materialIcon(icon)} size={24} /> : null}
+      {loading ? <LoadingIndicator modifiers={[size(dense ? 20 : 24, dense ? 20 : 24)]} /> : icon ? <Icon source={materialIcon(icon)} size={dense ? 18 : 24} /> : null}
       {loading || icon ? <Spacer modifiers={[width(8)]} /> : null}
-      <Text style={{ fontSize: 16, fontWeight: '600', textAlign: 'center' }} modifiers={compact ? [] : [weight(1)]}>{label}</Text>
+      <Text style={{ fontSize: dense ? 14 : 16, fontWeight: '600', textAlign: 'center' }} maxLines={dense ? 1 : undefined} modifiers={compact ? [] : [weight(1)]}>{label}</Text>
     </Component>
   </Host>;
 }
@@ -167,7 +169,7 @@ export function MaterialDialog({ visible, title, onClose, children, contentHeigh
   </Modal>;
   const dialogWidth = Math.min(screenWidth - 48, 560);
   return <Host style={{ position: 'absolute', width: 1, height: 1 }}><AlertDialog onDismissRequest={onClose} properties={{ usePlatformDefaultWidth: false }} modifiers={[width(dialogWidth)]}>
-    <AlertDialog.Title><Text>{title}</Text></AlertDialog.Title>
+    <AlertDialog.Title><Text style={{ typography: 'headlineSmall' }}>{title}</Text></AlertDialog.Title>
     <AlertDialog.Text><RNHostView matchContents><View style={{ width: dialogWidth - 48, height: androidDialogBodyHeight(Math.min(screenHeight, keyboardTop ?? screenHeight), contentHeight * Math.min(fontScale, 1.5), fontScale) }}>{children}</View></RNHostView></AlertDialog.Text>
     <AlertDialog.ConfirmButton><TextButton onClick={onClose}><Text>Done</Text></TextButton></AlertDialog.ConfirmButton>
   </AlertDialog></Host>;
@@ -205,7 +207,7 @@ function Prompt({ options }: {options: PromptOptions}) {
   const value = useNativeState(options.value ?? '');
   const submit = () => { const next = text.trim(); if (next || options.optional) { update(null); options.onSubmit(next); } };
   return <AlertDialog onDismissRequest={() => update(null)}>
-    <AlertDialog.Title><Text>{options.title}</Text></AlertDialog.Title>
+    <AlertDialog.Title><Text style={{ typography: 'headlineSmall' }}>{options.title}</Text></AlertDialog.Title>
     <AlertDialog.Text><Column>{options.message ? <Text>{options.message}</Text> : null}<OutlinedTextField value={value} onValueChange={setText} keyboardOptions={options.keyboardType === 'url' ? { keyboardType: 'uri', capitalization: 'none', autoCorrectEnabled: false } : undefined} singleLine={!options.multiline} minLines={options.multiline ? 4 : 1} maxLines={options.multiline ? 10 : 1} modifiers={[fillMaxWidth()]}><OutlinedTextField.Label><Text>{options.fieldLabel ?? (options.multiline ? 'Message' : 'Name')}</Text></OutlinedTextField.Label></OutlinedTextField></Column></AlertDialog.Text>
     <AlertDialog.DismissButton><TextButton onClick={() => update(null)}><Text>Cancel</Text></TextButton></AlertDialog.DismissButton>
     <AlertDialog.ConfirmButton><TextButton enabled={Boolean(text.trim()) || Boolean(options.optional)} onClick={submit}><Text>{options.confirmLabel ?? 'Save'}</Text></TextButton></AlertDialog.ConfirmButton>
@@ -226,7 +228,7 @@ export function MaterialOverlays() {
   // Separate host identities prevent Compose props from being reset to null when
   // React batches dismissal of an anchored menu with opening its prompt.
   return <Host key={state.kind} style={{ position: 'absolute', width: 1, height: 1 }} ignoreSafeAreaKeyboardInsets>{state.kind === 'prompt' ? <Prompt options={state.options} /> : <AlertDialog onDismissRequest={dismiss}>
-    <AlertDialog.Title><Text>{state.title}</Text></AlertDialog.Title>
+    <AlertDialog.Title><Text style={{ typography: 'headlineSmall' }}>{state.title}</Text></AlertDialog.Title>
     <AlertDialog.Text><Column modifiers={[fillMaxWidth(), verticalScroll()]}>
       {state.actions.map((action) => <ListItem key={action.label} modifiers={action.disabled ? [] : [clickable(() => { dismiss(); action.onPress(); })]} colors={{ containerColor: colors.surfaceContainerHigh, contentColor: action.disabled ? colors.outline : action.destructive ? colors.error : colors.onSurface }}>
         <ListItem.HeadlineContent><Text style={{ typography: 'bodyLarge' }}>{action.label}</Text></ListItem.HeadlineContent>
@@ -308,8 +310,8 @@ export function MaterialToggleRow({ title, detail, value, onChange }: { title: s
   const colors = useMaterialColors();
   return <Host matchContents={{ vertical: true }} style={{ width: '100%' }} ignoreSafeAreaKeyboardInsets>
     <ListItem colors={{ containerColor: colors.surfaceContainerLow }} modifiers={[toggleable(value, () => onChange(!value), { role: 'switch' })]}>
-        <ListItem.HeadlineContent><Text>{title}</Text></ListItem.HeadlineContent>
-        {detail ? <ListItem.SupportingContent><Text>{detail}</Text></ListItem.SupportingContent> : null}
+        <ListItem.HeadlineContent><Text style={{ typography: 'bodyLarge' }}>{title}</Text></ListItem.HeadlineContent>
+        {detail ? <ListItem.SupportingContent><Text color={colors.onSurfaceVariant} style={{ typography: 'bodyMedium' }}>{detail}</Text></ListItem.SupportingContent> : null}
         <ListItem.TrailingContent><Switch value={value} onCheckedChange={onChange} /></ListItem.TrailingContent>
     </ListItem>
   </Host>;
