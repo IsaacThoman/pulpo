@@ -1922,7 +1922,10 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   const sidebarWidth = persistentSidebarWidth(fold, width);
   // Half open, the sidebar and the chat each keep their side of the fold clear.
   const foldMargin = persistentSidebar && fold && sidebarWidth === fold.center ? fold.end - fold.center : 0;
-  const compactDrawerCorners = height <= COMPACT_DRAWER_HEIGHT;
+  // A resting 38pt radius matches the iPhone display's own corners, so it is
+  // invisible there. Android displays don't share that shape (and screenshots
+  // are square), so the chat panel only rounds while the drawer is opening.
+  const compactDrawerCorners = Platform.OS === 'android' || height <= COMPACT_DRAWER_HEIGHT;
   const drawerWidth = Math.min(Math.max(width - DRAWER_TRAILING_PEEK, 0), DRAWER_MAX_WIDTH);
   const openOffset = drawerWidth;
 
