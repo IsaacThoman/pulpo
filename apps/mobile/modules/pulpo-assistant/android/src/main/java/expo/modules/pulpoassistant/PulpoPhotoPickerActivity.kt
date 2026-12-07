@@ -56,6 +56,8 @@ class PulpoPhotoPickerActivity : ComponentActivity() {
     }
     val app = applicationContext
     val main = Handler(Looper.getMainLooper())
+    // Anything sent before the photo is ready waits for it, so the photo goes with that message.
+    AssistantPanelController.onPhotoImportStarted()
     Thread({
       // Copy while this activity still holds the grant (a document fallback grant ends with it).
       val raw = runCatching { PhotoImport.copyToCache(app, uri) }

@@ -135,6 +135,10 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   var pickingPhoto = false
     private set
 
+  /** A picked photo is still being prepared; messages sent meanwhile wait for it. */
+  private var importingPhoto = false
+  private val heldSubmits = mutableListOf<Pair<String, Boolean>>()
+
   private val bootTimeout = Runnable {
     if (sessionActive && !isAttached) {
       Log.w(TAG, "JS assistant controller did not attach within ${BOOT_TIMEOUT_MS}ms")
@@ -220,6 +224,8 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     sessionActive = false
     stopSpeech()
     pickingPhoto = false
+    importingPhoto = false
+    heldSubmits.clear()
     pendingReplyRequest = null
     main.removeCallbacks(bootTimeout)
     main.removeCallbacks(releaseHold)
@@ -408,18 +414,30 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     host?.setPanelObscured(false)
   }
 
+  /** A photo was chosen and is being prepared; [onPhotoImported] follows. */
+  fun onPhotoImportStarted() {
+    if (sessionActive) importingPhoto = true
+  }
+
   /** The chosen photo was prepared at [path] (a downscaled JPEG in the cache), or failed (null). */
   fun onPhotoImported(path: String?) {
+    val wasImporting = importingPhoto
+    importingPhoto = false
     if (!sessionActive) {
       path?.let { runCatching { File(it).delete() } }
       return
     }
     if (path == null) {
       model.localNotice = PanelNotice(PHOTO_FAILED_MESSAGE, PanelNotice.TONE_INFO)
-      return
+    } else {
+      model.localNotice = null
+      enqueue(PanelIntents.attachPhoto(path))
     }
-    model.localNotice = null
-    enqueue(PanelIntents.attachPhoto(path))
+    if (!wasImporting) return
+    // Messages sent while the photo was being prepared go out now, after it's attached.
+    val held = heldSubmits.toList()
+    heldSubmits.clear()
+    held.forEach { (text, voice) -> submit(text, voice, photoAttached = path != null) }
   }
 
   override fun openExternalUrl(url: String) {
@@ -497,6 +515,8 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     stopSpeech()
     pendingReplyRequest = null
     pickingPhoto = false
+    importingPhoto = false
+    heldSubmits.clear()
     lastRevision = -1L
     lastDraftRevision = Long.MIN_VALUE
     model.panel = AssistantPanelState(config = persistedConfig ?: PanelConfig())
@@ -524,7 +544,11 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     startListening()
   }
 
-  private fun submit(text: String, voice: Boolean) {
+  private fun submit(text: String, voice: Boolean, photoAttached: Boolean = false) {
+    if (importingPhoto) {
+      heldSubmits += text to voice
+      return
+    }
     model.localNotice = null
     // A spoken answer to a confirmation card ("yes") is a decision, not a new message: no echo.
     val answersConfirmation = voice && model.panel.turns.lastOrNull()?.confirmation != null
@@ -533,7 +557,7 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
       model.echoes = model.echoes + PendingEcho(
         text = text,
         withScreen = model.panel.screenContext.available && model.panel.screenContext.included,
-        withPhoto = model.panel.photo != null,
+        withPhoto = photoAttached || model.panel.photo != null,
         baseline = baseline,
         createdAt = SystemClock.elapsedRealtime(),
       )
