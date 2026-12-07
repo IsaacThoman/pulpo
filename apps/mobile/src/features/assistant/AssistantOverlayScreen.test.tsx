@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   ],
   apiRequest: vi.fn(),
   persistChat: vi.fn(),
+  uploadAttachment: vi.fn(),
+  phoneToolsAccess: true,
   readAloud: vi.fn(async () => undefined),
   speechStop: vi.fn(),
   speechSnapshot: { key: null as string | null, phase: 'idle' as 'idle' | 'loading' | 'playing' | 'paused' | 'ended' },
@@ -92,6 +94,13 @@ vi.mock('react-native', () => {
 
 vi.mock('expo-crypto', () => ({
   randomUUID: () => `550e8400-e29b-41d4-a716-44665544000${++mocks.uuidCounter}`,
+}))
+
+vi.mock('expo-file-system', () => ({
+  File: class {
+    exists = true
+    size = 4096
+  },
 }))
 
 vi.mock('expo-modules-core', () => ({
@@ -215,12 +224,13 @@ vi.mock('../../store/preferences', () => ({
 }))
 
 vi.mock('../../mockup5/src/store/prototypeStore', () => ({
-  usePrototypeStore: (selector: (s: { models: typeof mocks.prototypeModels }) => unknown) =>
-    selector({ models: mocks.prototypeModels }),
+  usePrototypeStore: (selector: (s: { models: typeof mocks.prototypeModels; phoneToolsAccess: boolean }) => unknown) =>
+    selector({ models: mocks.prototypeModels, phoneToolsAccess: mocks.phoneToolsAccess }),
 }))
 
 vi.mock('../chat/api', () => ({
   persistChat: mocks.persistChat,
+  uploadAttachment: mocks.uploadAttachment,
 }))
 
 vi.mock('../chat/useDictation', () => ({
@@ -305,6 +315,8 @@ beforeEach(async () => {
   mocks.uuidCounter = 0
   mocks.apiRequest.mockReset()
   mocks.persistChat.mockReset()
+  mocks.uploadAttachment.mockReset()
+  mocks.phoneToolsAccess = true
   mocks.readAloud.mockClear()
   mocks.speechStop.mockClear()
   mocks.routerReplace.mockClear()
@@ -498,5 +510,52 @@ describe('AssistantOverlayScreen', () => {
     const openBtn = container.querySelector<HTMLButtonElement>('[aria-label="Open in Pulpo"]')!
     await act(async () => openBtn.click())
     expect(onOpenInApp).toHaveBeenCalledWith(createdChatId)
+  })
+
+  it('uploads captured screenshots before clearing context and omits phone tools when disabled by the server', async () => {
+    mocks.phoneToolsAccess = false
+    pendingContext = {
+      title: 'Photos',
+      packageName: 'com.google.android.apps.photos',
+      screenshotPath: '/cache/pulpo-assist-screen.jpg',
+      capturedAt: Date.now(),
+    }
+    mocks.uploadAttachment.mockResolvedValue({
+      id: 'att-screen-1',
+      originalName: 'screen.jpg',
+      mimeType: 'image/jpeg',
+      sizeBytes: 4096,
+      status: 'ready',
+    })
+    mocks.apiRequest.mockImplementation(async (_path: string, opts: { body: { chat: { clientId: string; temporary: boolean }; response: { clientId: string } } }) => ({
+      chat: { id: opts.body.chat.clientId, temporary: opts.body.chat.temporary },
+      response: {
+        responseId: opts.body.response.clientId,
+        status: 'in_progress',
+        sequence: 1,
+        output: [],
+        usage: null,
+        error: null,
+        updatedAt: new Date().toISOString(),
+      },
+    }))
+
+    await act(async () => root.render(<AssistantOverlayScreen platformOverride="android" />))
+
+    const screenToggle = container.querySelector<HTMLButtonElement>('[aria-label="Ask about this screen"]')!
+    await act(async () => screenToggle.click())
+
+    const input = container.querySelector<HTMLInputElement>('[aria-label="Ask Pulpo"]')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(input, 'What is in this image?')
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click())
+
+    expect(mocks.uploadAttachment).toHaveBeenCalledTimes(1)
+    const startBody = mocks.apiRequest.mock.calls[0]![1].body
+    expect(startBody.response.attachmentIds).toEqual(['att-screen-1'])
+    expect(startBody.response.phone).toBeUndefined()
   })
 })

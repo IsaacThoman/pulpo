@@ -79,7 +79,7 @@ class PulpoDeviceToolsModule : Module() {
   private fun permissionsForCapability(capability: String): Array<String> = when (capability) {
     "calendar" -> arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
     "contacts" -> arrayOf(Manifest.permission.READ_CONTACTS)
-    "location" -> arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+    "location", "device" -> arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
     "notifications", "reminders" -> {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         arrayOf(Manifest.permission.POST_NOTIFICATIONS)
@@ -100,7 +100,7 @@ class PulpoDeviceToolsModule : Module() {
     val notificationManager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
     val dndGranted = notificationManager?.isNotificationPolicyAccessGranted == true
 
-    val runtimeCapabilities = listOf("calendar", "contacts", "location", "notifications", "reminders")
+    val runtimeCapabilities = listOf("calendar", "contacts", "location", "device", "notifications", "reminders")
     val allRuntimePerms = runtimeCapabilities
       .flatMap { permissionsForCapability(it).toList() }
       .distinct()
@@ -110,7 +110,7 @@ class PulpoDeviceToolsModule : Module() {
       fun aggregatePermission(capability: String): String {
         val required = permissionsForCapability(capability)
         if (required.isEmpty()) return "not_required"
-        if (capability == "location") {
+        if (capability == "location" || capability == "device") {
           val states = required.map { permMap[it] ?: fallbackPermissionState(ctx, it) }
           return when {
             states.any { it == "granted" } -> "granted"
@@ -132,7 +132,7 @@ class PulpoDeviceToolsModule : Module() {
         "clock" to mapOf("supported" to true, "permission" to "not_required"),
         "contacts" to mapOf("supported" to true, "permission" to aggregatePermission("contacts")),
         "location" to mapOf("supported" to true, "permission" to aggregatePermission("location")),
-        "device" to mapOf("supported" to true, "permission" to "not_required"),
+        "device" to mapOf("supported" to true, "permission" to aggregatePermission("device")),
         "clipboard" to mapOf("supported" to true, "permission" to "not_required"),
         "actions" to mapOf("supported" to true, "permission" to "not_required"),
         "shortcuts" to mapOf("supported" to true, "permission" to "not_required"),

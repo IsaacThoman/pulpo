@@ -178,7 +178,7 @@ public final class PulpoDeviceToolsModule: Module {
       "clock": ["supported": false, "permission": "not_required"],
       "contacts": ["supported": true, "permission": contactsPerm],
       "location": ["supported": true, "permission": locationPerm],
-      "device": ["supported": true, "permission": "not_required"],
+      "device": ["supported": true, "permission": locationPerm],
       "clipboard": ["supported": true, "permission": "not_required"],
       "actions": ["supported": true, "permission": "not_required"],
       "shortcuts": ["supported": true, "permission": "not_required"],
@@ -210,13 +210,13 @@ public final class PulpoDeviceToolsModule: Module {
       } catch {
         return "denied"
       }
-    case "location":
+    case "location", "device":
       let status = await MainActor.run { () -> OneShotLocationBridge in
         OneShotLocationBridge()
       }
       let result = await status.requestWhenInUseAuthorization()
       return Self.mapLocationStatus(result) == "granted" ? "granted" : "denied"
-    case "device", "clipboard", "actions", "shortcuts":
+    case "clipboard", "actions", "shortcuts":
       return "not_required"
     default:
       return "denied"

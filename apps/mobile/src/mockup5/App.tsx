@@ -338,7 +338,7 @@ import {
   type HistoryChatSummary,
 } from '../features/chat/history';
 import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, pendingPhoneConfirmation, phoneConfirmationLabel, timelineActivityIsActive, usedWorkspaceScreen, workspaceIsActive, type TimelineSegment, type TimelineStep } from '../features/chat/timeline';
-import { beginPhoneSession, buildPhoneSelection, endPhoneSession, PhoneConfirmationCard, usePhoneToolsStore } from '../features/phone-tools';
+import { beginPhoneSession, buildPhoneSelection, endPhoneSession, PhoneConfirmationCard, trackPhoneSessionForResponse, usePhoneToolsStore } from '../features/phone-tools';
 import { WorkspaceScreenHost } from '../features/workspace-screen/WorkspaceScreenViewer';
 import { useWorkspaceScreenViewer } from '../features/workspace-screen/store';
 import { toolActivityPresentation } from '../features/chat/toolActivityPresentation';
@@ -2876,7 +2876,8 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       }
       let serverChatId = startsChat ? undefined : activeChat?.id;
       const phoneSettings = usePhoneToolsStore.getState().settings;
-      const phoneSelection = phoneSettings.enabledInChats && selectedPrototypeModel?.agentEnabled
+      const phoneToolsAvailable = usePrototypeStore.getState().phoneToolsAccess;
+      const phoneSelection = phoneToolsAvailable && phoneSettings.enabledInChats && selectedPrototypeModel?.agentEnabled
         ? buildPhoneSelection(phoneSettings, Platform.OS === 'ios' ? 'ios' : 'android', {
             sessionId: Crypto.randomUUID(),
             assistantMode: false,
@@ -2946,6 +2947,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         error: responseErrorMessage(response.error),
       });
       const responseActive = trackActiveResponse(response);
+      if (phoneSelection) trackPhoneSessionForResponse(response.responseId, phoneSelection.sessionId);
       setAssistantStatus(responseActive ? 'streaming' : 'idle');
       if (productionNamespace) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.chats(productionNamespace) });

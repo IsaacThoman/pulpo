@@ -21,10 +21,13 @@ import type { PhoneToolsSettings } from './settings'
 import { usePhoneToolsStore } from './store'
 
 const DEFAULT_CONFIRMATION_TTL_MS = PHONE_CONFIRMATION_TIMEOUT_MS + 60_000
+const MAX_ACTIVE_PHONE_SESSIONS = 64
+const TERMINAL_RESPONSE_STATUSES = new Set(['completed', 'failed', 'cancelled', 'incomplete'])
 
 const activeSessions = new Map<string, PhoneSelection>()
 const sessionListeners = new Set<() => void>()
 const localConfirmations = new Map<string, number>()
+const responseSessionCleanups = new Map<string, () => void>()
 
 function notifySessionListeners(): void {
   for (const listener of sessionListeners) {
@@ -37,6 +40,12 @@ function notifySessionListeners(): void {
 }
 
 export function beginPhoneSession(selection: PhoneSelection): void {
+  activeSessions.delete(selection.sessionId)
+  while (activeSessions.size >= MAX_ACTIVE_PHONE_SESSIONS) {
+    const oldest = activeSessions.keys().next().value
+    if (!oldest) break
+    activeSessions.delete(oldest)
+  }
   activeSessions.set(selection.sessionId, selection)
   notifySessionListeners()
 }
@@ -44,6 +53,35 @@ export function beginPhoneSession(selection: PhoneSelection): void {
 export function endPhoneSession(sessionId: string): void {
   if (!activeSessions.delete(sessionId)) return
   notifySessionListeners()
+}
+
+/**
+ * Unregisters `sessionId` automatically once `responseId` reaches a terminal status in
+ * `useRealtimeStore`, preventing phone sessions from accumulating across long app lifetimes.
+ */
+export function trackPhoneSessionForResponse(responseId: string, sessionId: string): void {
+  responseSessionCleanups.get(responseId)?.()
+  const isTerminal = (status?: string) => Boolean(status && TERMINAL_RESPONSE_STATUSES.has(status))
+  const current = useRealtimeStore.getState().snapshots[responseId]
+  if (isTerminal(current?.status)) {
+    endPhoneSession(sessionId)
+    return
+  }
+  const cleanup = () => {
+    unsubscribe()
+    responseSessionCleanups.delete(responseId)
+    endPhoneSession(sessionId)
+  }
+  const unsubscribe = useRealtimeStore.subscribe((state) => {
+    const snapshot = state.snapshots[responseId]
+    if (isTerminal(snapshot?.status)) {
+      cleanup()
+    }
+  })
+  responseSessionCleanups.set(responseId, () => {
+    unsubscribe()
+    responseSessionCleanups.delete(responseId)
+  })
 }
 
 export function activePhoneSessionIds(): string[] {
@@ -55,6 +93,10 @@ export function getActivePhoneSession(sessionId: string): PhoneSelection | undef
 }
 
 export function clearPhoneSessions(): void {
+  for (const cleanup of [...responseSessionCleanups.values()]) {
+    cleanup()
+  }
+  responseSessionCleanups.clear()
   if (activeSessions.size === 0) return
   activeSessions.clear()
   notifySessionListeners()

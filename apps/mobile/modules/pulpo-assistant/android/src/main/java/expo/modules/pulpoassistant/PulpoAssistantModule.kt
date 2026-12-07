@@ -154,9 +154,7 @@ class PulpoAssistantModule : Module() {
           override fun onRmsChanged(rmsdB: Float) = Unit
           override fun onBufferReceived(buffer: ByteArray?) = Unit
 
-          override fun onEndOfSpeech() {
-            emitEvent("onSpeechEnd", emptyMap())
-          }
+          override fun onEndOfSpeech() = Unit
 
           override fun onError(error: Int) {
             emitEvent(

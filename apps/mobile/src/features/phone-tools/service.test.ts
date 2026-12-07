@@ -9,9 +9,37 @@ const apiMock = vi.hoisted(() => ({
   apiRequest: vi.fn(),
 }))
 
-const realtimeMock = vi.hoisted(() => ({
-  receiveSnapshot: vi.fn(),
-}))
+const realtimeMock = vi.hoisted(() => {
+  type Snapshot = { responseId: string; status: string; [key: string]: unknown }
+  const snapshots: Record<string, Snapshot> = {}
+  const listeners = new Set<(state: { snapshots: Record<string, Snapshot> }) => void>()
+  const receiveSnapshot = vi.fn((snapshot: Snapshot) => {
+    snapshots[snapshot.responseId] = snapshot
+    for (const listener of [...listeners]) {
+      listener({ snapshots })
+    }
+  })
+  const subscribe = vi.fn(
+    (listener: (state: { snapshots: Record<string, Snapshot> }) => void) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  )
+  return {
+    snapshots,
+    listeners,
+    receiveSnapshot,
+    subscribe,
+    reset() {
+      for (const key of Object.keys(snapshots)) delete snapshots[key]
+      listeners.clear()
+      receiveSnapshot.mockClear()
+      subscribe.mockClear()
+    },
+  }
+})
 
 vi.mock('react-native', () => ({
   Linking: { openSettings: vi.fn(async () => undefined) },
@@ -27,7 +55,11 @@ vi.mock('../../api/client', () => ({
 
 vi.mock('../../providers/realtimeStore', () => ({
   useRealtimeStore: {
-    getState: () => ({ receiveSnapshot: realtimeMock.receiveSnapshot }),
+    getState: () => ({
+      snapshots: realtimeMock.snapshots,
+      receiveSnapshot: realtimeMock.receiveSnapshot,
+    }),
+    subscribe: realtimeMock.subscribe,
   },
 }))
 
@@ -36,6 +68,7 @@ vi.mock('../../data/database', () => ({
   setValue: vi.fn(async () => undefined),
 }))
 
+import { useRealtimeStore } from '../../providers/realtimeStore'
 import {
   setPulpoDeviceToolsBridgeForTesting,
   type PulpoDeviceToolsBridge,
@@ -56,6 +89,7 @@ import {
   consumePhoneConfirmation,
   endPhoneSession,
   handlePhoneRequest,
+  trackPhoneSessionForResponse,
 } from './service'
 import { usePhoneToolsStore } from './store'
 
@@ -135,7 +169,7 @@ describe('phone-tools service', () => {
     clearPhoneSessions()
     clearPhoneConfirmations()
     apiMock.apiRequest.mockReset()
-    realtimeMock.receiveSnapshot.mockReset()
+    realtimeMock.reset()
     usePhoneToolsStore.getState().reset()
     setPulpoDeviceToolsBridgeForTesting(null)
   })
@@ -405,5 +439,33 @@ describe('phone-tools service', () => {
     emit.mockClear()
     vi.advanceTimersByTime(PHONE_HOST_HEARTBEAT_MS * 2)
     expect(emit).not.toHaveBeenCalled()
+  })
+
+  it('ends tracked phone sessions automatically when their response becomes terminal', () => {
+    beginPhoneSession(makeSelection())
+    expect(activePhoneSessionIds()).toEqual([SESSION_ID])
+
+    trackPhoneSessionForResponse('resp-terminal-1', SESSION_ID)
+    useRealtimeStore.getState().receiveSnapshot({
+      responseId: 'resp-terminal-1',
+      status: 'in_progress',
+      sequence: 1,
+      output: [],
+      usage: null,
+      error: null,
+      updatedAt: new Date().toISOString(),
+    })
+    expect(activePhoneSessionIds()).toEqual([SESSION_ID])
+
+    useRealtimeStore.getState().receiveSnapshot({
+      responseId: 'resp-terminal-1',
+      status: 'completed',
+      sequence: 2,
+      output: [],
+      usage: null,
+      error: null,
+      updatedAt: new Date().toISOString(),
+    })
+    expect(activePhoneSessionIds()).toEqual([])
   })
 })

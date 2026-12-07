@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native'
 import * as Crypto from 'expo-crypto'
+import { File } from 'expo-file-system'
 import * as Haptics from 'expo-haptics'
 import { router } from 'expo-router'
 import {
@@ -50,7 +51,7 @@ import { useSessionStore } from '../../store/session'
 import { useAppTheme } from '../../theme'
 import type { ServerChat } from '../../types'
 import { usePrototypeStore } from '../../mockup5/src/store/prototypeStore'
-import { persistChat } from '../chat/api'
+import { persistChat, uploadAttachment } from '../chat/api'
 import { toolActivityPresentation } from '../chat/toolActivityPresentation'
 import { useDictation } from '../chat/useDictation'
 import { readAloud, speechPlayback } from '../speech/playback'
@@ -133,17 +134,45 @@ function extractToolPills(output: readonly unknown[] | undefined): ToolPillItem[
   })
 }
 
-function formatScreenContextPrompt(query: string, context: AssistContext): string {
+function formatScreenContextPrompt(query: string, context: AssistContext, screenshotAttached: boolean): string {
   const sourceLabel = context.title || context.packageName || 'Current screen'
   const lines = [`[Screen context from ${sourceLabel}]`]
   if (context.text?.trim()) {
     lines.push(context.text.trim().slice(0, 8_000))
   }
-  if (context.screenshotPath) {
-    lines.push('(Screenshot captured on device)')
+  if (screenshotAttached) {
+    lines.push('A screenshot of the screen is attached to this message.')
   }
   lines.push('[/Screen context]', '', query)
   return lines.join('\n')
+}
+
+async function uploadAssistScreenshot(screenshotPath: string, chatId: string | null): Promise<string | null> {
+  try {
+    const uri = screenshotPath.startsWith('file://') ? screenshotPath : `file://${screenshotPath}`
+    let sizeBytes = 1
+    try {
+      const file = new File(uri)
+      if (!file.exists || file.size <= 0) return null
+      sizeBytes = file.size
+    } catch {
+      // Fall back to direct upload if expo-file-system File stat is mocked/unavailable.
+    }
+    const uploaded = await uploadAttachment(
+      {
+        localId: Crypto.randomUUID(),
+        name: 'screen.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes,
+        uri,
+        state: 'local',
+      },
+      chatId,
+    )
+    return uploaded.id
+  } catch {
+    return null
+  }
 }
 
 export function AssistantOverlayScreen({
@@ -170,10 +199,12 @@ export function AssistantOverlayScreen({
   const dictationEnabled = useSessionStore((state) => state.config?.capabilities.dictation ?? true)
 
   const storeModels = usePrototypeStore((state) => state.models)
+  const storePhoneToolsAccess = usePrototypeStore((state) => state.phoneToolsAccess)
   const snapshots = useRealtimeStore((state) => state.snapshots)
   const speechState = useSyncExternalStore(speechPlayback.subscribe, speechPlayback.getSnapshot)
 
   const [fallbackModelId, setFallbackModelId] = useState<string | null>(null)
+  const [catalogPhoneToolsAccess, setCatalogPhoneToolsAccess] = useState<boolean | null>(null)
   const [inputText, setInputText] = useState('')
   const [turns, setTurns] = useState<OverlayTurn[]>([])
   const [chatId, setChatId] = useState<string | null>(null)
@@ -233,19 +264,26 @@ export function AssistantOverlayScreen({
     }
   }, [activeNamespace, hydratePhoneTools, phoneNamespace])
 
-  // Cold-launch model lookup if prototype store hasn't loaded models yet
+  // Cold-launch catalog lookup if prototype store hasn't loaded models/capabilities yet
   useEffect(() => {
-    if (!isAuthenticated || storeModels.length > 0 || settings.assistantModelId || defaultModelId) return
+    if (!isAuthenticated || (storeModels.length > 0 && storePhoneToolsAccess)) return
     let cancelled = false
     void mobileApi.models()
       .then((catalog) => {
         if (cancelled) return
-        const first = catalog.data.find((model) => model.agentEnabled) ?? catalog.data[0]
-        if (first) setFallbackModelId(first.id)
+        setCatalogPhoneToolsAccess(catalog.phoneToolsAccess ?? true)
+        if (!settings.assistantModelId && !defaultModelId && storeModels.length === 0) {
+          const first = catalog.data.find((model) => model.agentEnabled) ?? catalog.data[0]
+          if (first) setFallbackModelId(first.id)
+        }
       })
       .catch(() => undefined)
     return () => { cancelled = true }
-  }, [defaultModelId, isAuthenticated, settings.assistantModelId, storeModels.length])
+  }, [defaultModelId, isAuthenticated, settings.assistantModelId, storeModels.length, storePhoneToolsAccess])
+
+  const serverPhoneToolsAccess = storeModels.length > 0
+    ? storePhoneToolsAccess
+    : (catalogPhoneToolsAccess ?? true)
 
   // Check pending opt-in screen assist context
   useEffect(() => {
@@ -322,8 +360,15 @@ export function AssistantOverlayScreen({
     latestTranscriptRef.current = ''
 
     const shouldAttachScreen = Boolean(assistContext && includeScreenContext)
-    const promptContent = shouldAttachScreen && assistContext
-      ? formatScreenContextPrompt(trimmed, assistContext)
+    const activeContext = shouldAttachScreen ? assistContext : null
+    const existingChatId = chatId
+    const attachmentIds: string[] = []
+    if (activeContext?.screenshotPath) {
+      const uploadedId = await uploadAssistScreenshot(activeContext.screenshotPath, existingChatId)
+      if (uploadedId) attachmentIds.push(uploadedId)
+    }
+    const promptContent = activeContext
+      ? formatScreenContextPrompt(trimmed, activeContext, attachmentIds.length > 0)
       : trimmed
 
     if (shouldAttachScreen) {
@@ -334,17 +379,18 @@ export function AssistantOverlayScreen({
 
     const sessionId = phoneSessionIdRef.current ?? Crypto.randomUUID()
     phoneSessionIdRef.current = sessionId
-    const phoneSelection = buildPhoneSelection(settings, platform, {
-      sessionId,
-      assistantMode: true,
-      voiceReply: voiceTriggered && settings.assistantAutoSpeak,
-    })
+    const phoneSelection = serverPhoneToolsAccess
+      ? buildPhoneSelection(settings, platform, {
+          sessionId,
+          assistantMode: true,
+          voiceReply: voiceTriggered && settings.assistantAutoSpeak,
+        })
+      : null
     if (phoneSelection) {
       beginPhoneSession(phoneSelection)
     }
 
     const responseId = Crypto.randomUUID()
-    const existingChatId = chatId
     const targetChatId = existingChatId ?? Crypto.randomUUID()
     const parentResponseId = turns.length > 0 ? turns[turns.length - 1]!.responseId : null
 
@@ -396,7 +442,7 @@ export function AssistantOverlayScreen({
                 input: promptContent,
                 modelId,
                 presetSelections: {},
-                attachmentIds: [],
+                attachmentIds,
                 agentMode: false,
                 ...(phoneSelection ? { phone: phoneSelection } : {}),
                 ...(voiceTriggered ? { usedDictation: true } : {}),
@@ -425,7 +471,7 @@ export function AssistantOverlayScreen({
               input: promptContent,
               modelId,
               presetSelections: {},
-              attachmentIds: [],
+              attachmentIds,
               agentMode: false,
               ...(phoneSelection ? { phone: phoneSelection } : {}),
               ...(voiceTriggered ? { usedDictation: true } : {}),
@@ -452,6 +498,7 @@ export function AssistantOverlayScreen({
     newChatAutoExpire,
     platform,
     resolvedModelId,
+    serverPhoneToolsAccess,
     settings,
     submitting,
     turns,
