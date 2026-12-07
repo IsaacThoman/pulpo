@@ -55,7 +55,7 @@ vi.mock('./optimisticBranches', () => ({
   clearOptimisticBranchSelections: vi.fn(), reconcileOptimisticBranchSelection: vi.fn((_namespace, chat) => chat),
 }))
 
-import { hydrateProductionChatPreview, hydrateProductionScope, mergeProductionChatDetail } from './ProductionBridge'
+import { hydrateProductionChatPreview, hydrateProductionScope, mergeProductionChatDetail, usageMeta } from './ProductionBridge'
 import { mergeServerFolders } from './folderMetadata'
 import { createInitialState } from '../initialState'
 import { usePrototypeStore } from '../store/prototypeStore'
@@ -243,5 +243,13 @@ describe('chat preview hydration', () => {
     await hydrateProductionChatPreview({ fetchQuery, getQueryData: () => ({ ...summary, responses: [], attachments: [] }), getQueryCache: () => ({ subscribe: () => () => {} }) } as never, 'instance|user-a', 'chat-a', 25)
 
     expect(fetchQuery).not.toHaveBeenCalled()
+  })
+})
+
+describe('message usage footer', () => {
+  it('shows token counts only when both counts are present', () => {
+    expect(usageMeta({ inputTokens: 1200, outputTokens: 34 })).toBe(`${(1200).toLocaleString()}→34 tok`)
+    expect(usageMeta(null)).toBeUndefined()
+    expect(usageMeta({ input_tokens: 10, output_tokens: 4 } as never)).toBeUndefined()
   })
 })
