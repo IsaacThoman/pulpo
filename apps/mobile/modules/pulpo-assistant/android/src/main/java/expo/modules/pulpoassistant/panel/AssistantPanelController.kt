@@ -386,6 +386,8 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
       "new_chat" -> {
         model.echoes = emptyList()
         model.localNotice = null
+        // Messages waiting for a photo belonged to the old conversation.
+        heldSubmits.clear()
       }
       // A tap answered the confirmation the panel may be listening for.
       "confirm" -> if (model.listening) stopSpeech()
@@ -433,11 +435,17 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
       model.localNotice = null
       enqueue(PanelIntents.attachPhoto(path))
     }
-    if (!wasImporting) return
-    // Messages sent while the photo was being prepared go out now, after it's attached.
+    if (!wasImporting || heldSubmits.isEmpty()) return
     val held = heldSubmits.toList()
     heldSubmits.clear()
-    held.forEach { (text, voice) -> submit(text, voice, photoAttached = path != null) }
+    if (path == null) {
+      // The user meant to send these with the photo: give the text back instead of sending without it.
+      val text = (held.map { it.first } + model.input.text.trim()).filter { it.isNotEmpty() }.joinToString("\n")
+      model.input = TextFieldValue(text, TextRange(text.length))
+      return
+    }
+    // Messages sent while the photo was being prepared go out now, after it's attached.
+    held.forEach { (text, voice) -> submit(text, voice, photoAttached = true) }
   }
 
   override fun openExternalUrl(url: String) {
