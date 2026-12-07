@@ -210,8 +210,8 @@ function createHarness(setup: {
       await harness.settle()
     },
     notifyAccount() { for (const listener of [...accountListeners]) listener() },
-    setSpeech(phase: AssistantSpeechState['phase']) {
-      state.speech = { phase }
+    setSpeech(phase: AssistantSpeechState['phase'], key?: string) {
+      state.speech = { phase, key }
       for (const listener of [...speechListeners]) listener()
     },
     hasIntentListener: () => intentListener !== null,
@@ -834,6 +834,25 @@ function deferredSpeech() {
 }
 
 describe('ask and listen', () => {
+  it('reopens the microphone when retained read-aloud ends without settling', async () => {
+    const harness = createHarness()
+    // Retained playback (replay stays available) never settles `readAloud`; it just reaches `ended`.
+    harness.env.speech.readAloud.mockImplementationOnce(() => new Promise<undefined>(() => undefined))
+    await harness.start()
+    await harness.send('Call Alex', true)
+    await harness.respond(snap(uuid(1), 'completed', [awaitReplyItem(), message('Alex Rivera or Alex Chen?')]))
+    harness.setSpeech('playing', `assistant:${uuid(1)}`)
+    await harness.settle()
+    expect(harness.latest().replyRequest).toBeUndefined()
+    // A different speech ending doesn't count.
+    harness.setSpeech('ended', 'something-else')
+    await harness.settle()
+    expect(harness.latest().replyRequest).toBeUndefined()
+    harness.setSpeech('ended', `assistant:${uuid(1)}`)
+    await harness.settle()
+    expect(harness.latest().replyRequest).toEqual({ id: expect.any(String), mode: 'voice' })
+  })
+
   it('reopens the microphone once, after the voice reply that asks a question was read aloud', async () => {
     const harness = createHarness()
     const speech = deferredSpeech()

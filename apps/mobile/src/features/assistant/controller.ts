@@ -61,6 +61,8 @@ export interface AssistantPreferences {
 
 export interface AssistantSpeechState {
   phase: 'idle' | 'loading' | 'playing' | 'ended'
+  /** What is being read aloud; `readAloud`'s key. Retained playback stays `ended` with its key. */
+  key?: string | null
 }
 
 export interface AssistantStartChatResult {
@@ -198,6 +200,8 @@ interface PendingListen {
   generation: number
   /** The speech it waits for has settled (or there was none). */
   speechSettled: boolean
+  /** Key of that speech: retained playback finishes in `ended` without settling its promise. */
+  speechKey?: string
   /** Checked again right before asking native; false drops the request. */
   stillWanted: () => boolean
 }
@@ -291,7 +295,7 @@ export function createAssistantController(
   const awaitedResponseIds = new Set<string>()
   const promptedConfirmationIds = new Set<string>()
   /** The read-aloud of the latest voice reply, so a follow-up listen waits for it. */
-  let replySpeech: { turnId: string; done: Promise<void> } | null = null
+  let replySpeech: { turnId: string; key: string; done: Promise<void> } | null = null
   let pendingListen: PendingListen | null = null
   let replyRequest: AssistantPanelState['replyRequest']
   let replyRequestCount = 0
@@ -434,7 +438,8 @@ export function createAssistantController(
     const text = assistantReplyText(snapshot.output).trim()
     if (!text) return
     spokenResponseIds.add(latest.id)
-    replySpeech = { turnId: latest.id, done: speak(`assistant:${latest.responseId}`, text) }
+    const key = `assistant:${latest.responseId}`
+    replySpeech = { turnId: latest.id, key, done: speak(key, text) }
   }
 
   const speak = (key: string, text: string): Promise<void> => env.speech.readAloud(key, text).catch(() => undefined)
@@ -453,13 +458,13 @@ export function createAssistantController(
   const queueListen = (
     turnId: string,
     mode: PendingListen['mode'],
-    speech: Promise<void> | undefined,
+    speech: { key: string; done: Promise<void> } | undefined,
     stillWanted: () => boolean = () => true,
   ) => {
-    const entry: PendingListen = { turnId, mode, generation: conversation, speechSettled: !speech, stillWanted }
+    const entry: PendingListen = { turnId, mode, generation: conversation, speechSettled: !speech, speechKey: speech?.key, stillWanted }
     pendingListen = entry
     if (speech) {
-      void speech.then(() => {
+      void speech.done.then(() => {
         entry.speechSettled = true
         flushListen()
       })
@@ -476,7 +481,13 @@ export function createAssistantController(
       return
     }
     // `readAloud` may settle as playback starts; then this runs again when the speech state changes.
-    if (!entry.speechSettled || speechActive()) return
+    if (!entry.speechSettled) {
+      // Retained playback (replay stays available) ends in `ended` and never settles its promise.
+      const state = env.speech.getState()
+      if (state.phase !== 'ended' || !entry.speechKey || state.key !== entry.speechKey) return
+      entry.speechSettled = true
+    }
+    if (speechActive()) return
     pendingListen = null
     replyRequestCount += 1
     replyRequest = { id: `${entry.turnId}:${replyRequestCount}`, mode: entry.mode }
@@ -489,7 +500,7 @@ export function createAssistantController(
     const snapshot = snapshotFor(latest)
     if (snapshot?.status !== 'completed' || !awaitsReply(snapshot.output)) return
     awaitedResponseIds.add(latest.id)
-    const speech = latest.voice && replySpeech?.turnId === latest.id ? replySpeech.done : undefined
+    const speech = latest.voice && replySpeech?.turnId === latest.id ? replySpeech : undefined
     queueListen(latest.id, latest.voice ? 'voice' : 'keyboard', speech)
   }
 
@@ -518,7 +529,7 @@ export function createAssistantController(
     voiceConfirmation = pending
     const item = findPhoneConfirmationItems(snapshotFor(latest)?.output ?? []).find((candidate) => candidate.id === card.id)
     const speech = item && env.settings().assistantAutoSpeak
-      ? speak(`assistant-confirm:${card.id}`, confirmationVoicePrompt(item))
+      ? { key: `assistant-confirm:${card.id}`, done: speak(`assistant-confirm:${card.id}`, confirmationVoicePrompt(item)) }
       : undefined
     queueListen(latest.id, 'voice', speech, () => voiceConfirmation === pending && voiceConfirmationLive(pending))
   }
