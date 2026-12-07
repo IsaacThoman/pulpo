@@ -18,7 +18,7 @@ type DeviceButtonProps = { title: string; onPress: () => void; disabled?: boolea
 // Material button the rest of the Android app uses. iOS keeps its native text button.
 function DeviceButton({ title, onPress, disabled, accessibilityLabel, variant = 'primary' }: DeviceButtonProps) {
   const theme = useAppTheme()
-  if (Platform.OS === 'android') return <MaterialButton label={title} onPress={onPress} disabled={disabled} variant={variant} />
+  if (Platform.OS === 'android') return <MaterialButton label={title} accessibilityLabel={accessibilityLabel} onPress={onPress} disabled={disabled} variant={variant} />
   return <Button title={title} accessibilityLabel={accessibilityLabel} color={variant === 'destructive' ? theme.red : undefined} disabled={disabled} onPress={onPress} />
 }
 

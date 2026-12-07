@@ -17,11 +17,12 @@ import { materialIcon } from './materialIcons';
 import type { Action, ButtonProps, CardProps, SearchFieldProps, SuggestionButtonProps, NavigationRowProps, ContextMenuProps, FieldProps, IconButtonProps, PromptOptions, RowProps, DialogProps, MenuProps, MenuSection } from './MaterialUI.types';
 export type { Action } from './MaterialUI.types';
 
-export function MaterialButton({ label, icon, onPress, disabled, loading, variant = 'primary', compact: compactProp, dense }: ButtonProps) {
+export function MaterialButton({ label, icon, onPress, disabled, loading, variant = 'primary', compact: compactProp, dense, accessibilityLabel }: ButtonProps) {
   const colors = useMaterialColors();
   const compact = compactProp || dense;
   const Component = variant === 'plain' ? TextButton : variant === 'secondary' ? FilledTonalButton : Button;
-  return <Host matchContents={dense ? true : { vertical: true }} style={dense ? undefined : compact ? { minWidth: 124 } : { width: '100%' }} ignoreSafeAreaKeyboardInsets>
+  const hostStyle = dense ? undefined : compact ? { minWidth: 124 } : { width: '100%' as const };
+  const button = <Host matchContents={dense ? true : { vertical: true }} style={hostStyle} ignoreSafeAreaKeyboardInsets>
     <Component enabled={!disabled && !loading} onClick={onPress} modifiers={dense ? [defaultMinSize({ minWidth: 72, minHeight: 40 })] : [fillMaxWidth(), defaultMinSize({ minHeight: 52 })]}
       contentPadding={dense ? { start: 16, end: 16, top: 8, bottom: 8 } : undefined}
       colors={variant === 'destructive' ? { containerColor: colors.errorContainer, contentColor: colors.onErrorContainer } : undefined}>
@@ -30,6 +31,14 @@ export function MaterialButton({ label, icon, onPress, disabled, loading, varian
       <Text style={{ fontSize: dense ? 14 : 16, fontWeight: '600', textAlign: 'center' }} maxLines={dense ? 1 : undefined} modifiers={compact ? [] : [weight(1)]}>{label}</Text>
     </Component>
   </Host>;
+  if (!accessibilityLabel) return button;
+  // The Compose semantics modifier can't set a content description, so a more
+  // specific screen-reader label lives on an RN wrapper that hides the native button.
+  const inactive = Boolean(disabled || loading);
+  return <View style={hostStyle} accessible accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled: inactive }}
+    accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === 'activate' && !inactive) onPress(); }}>
+    <View importantForAccessibility="no-hide-descendants">{button}</View>
+  </View>;
 }
 
 export function MaterialIconButton({ label, icon, onPress, disabled, selected, prominent, size: requestedSize = 48, color, containerColor }: IconButtonProps) {
