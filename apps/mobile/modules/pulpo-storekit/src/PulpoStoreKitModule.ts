@@ -25,6 +25,7 @@ export type StoreKitPurchaseResult =
 
 type PulpoStoreKitEvents = {
   onTransaction(transaction: StoreKitTransaction): void
+  onStorefront(event: { countryCode: string }): void
 }
 
 declare class PulpoStoreKitModule extends NativeModule<PulpoStoreKitEvents> {
