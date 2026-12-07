@@ -16,4 +16,8 @@ android {
 
 dependencies {
   implementation "androidx.core:core-ktx:1.15.0"
+  // Health Connect (health_read). Its minSdk is 26: the app manifest overrides it (see
+  // plugins/with-pulpo-assistant.js) and HealthPlugin only touches it on API 28+, where
+  // Health Connect can run.
+  implementation "androidx.health.connect:connect-client:1.1.0"
 }

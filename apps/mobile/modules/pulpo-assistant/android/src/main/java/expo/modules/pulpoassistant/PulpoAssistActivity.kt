@@ -54,14 +54,21 @@ class PulpoAssistActivity : ComponentActivity(), AssistantPanelHost {
 
   override fun onStop() {
     super.onStop()
-    // The panel is transient: leaving it (home, another app, screen off) dismisses it.
-    if (!isChangingConfigurations && !isFinishing) finish()
+    // The panel is transient: leaving it (home, another app, screen off) dismisses it. The photo
+    // picker it opened is the exception.
+    if (!isChangingConfigurations && !isFinishing && !AssistantPanelController.pickingPhoto) finish()
   }
 
   override fun onDestroy() {
     if (!isChangingConfigurations) AssistantPanelController.onHostHidden(this)
     super.onDestroy()
   }
+
+  override fun startActivityAbovePanel(intent: Intent): Boolean = runCatching {
+    // Same task, so the picker shows above this translucent activity and returns to it.
+    startActivity(intent)
+    true
+  }.getOrDefault(false)
 
   override fun dismissPanel() {
     if (!isFinishing) finish()

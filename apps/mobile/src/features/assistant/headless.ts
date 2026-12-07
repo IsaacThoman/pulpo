@@ -62,8 +62,9 @@ async function hydrateForAssistant(): Promise<void> {
   if (namespace && (phoneTools.namespace !== namespace || !phoneTools.hydrated)) await phoneTools.hydrate(namespace)
 }
 
-async function uploadScreenshot(screenshotPath: string, chatId: string | null): Promise<string | null> {
-  const uri = screenshotPath.startsWith('file://') ? screenshotPath : `file://${screenshotPath}`
+/** Uploads a local JPEG the panel prepared (screenshot or picked photo); its attachment ID, or null. */
+async function uploadImage(path: string, chatId: string | null, name: string): Promise<string | null> {
+  const uri = path.startsWith('file://') ? path : `file://${path}`
   let sizeBytes = 1
   try {
     const file = new File(uri)
@@ -74,7 +75,7 @@ async function uploadScreenshot(screenshotPath: string, chatId: string | null): 
   }
   const uploaded = await uploadAttachment({
     localId: Crypto.randomUUID(),
-    name: 'screen.jpg',
+    name,
     mimeType: 'image/jpeg',
     sizeBytes,
     uri,
@@ -164,7 +165,8 @@ export function createAssistantEnvironment(): AssistantEnvironment {
         `/api/chats/${encodeURIComponent(chatId)}/responses`,
         { method: 'POST', idempotencyKey, body },
       ),
-      uploadScreenshot,
+      uploadScreenshot: (path, chatId) => uploadImage(path, chatId, 'screen.jpg'),
+      uploadPhoto: (path, chatId) => uploadImage(path, chatId, 'photo.jpg'),
       answerPhoneConfirmation,
       continuePastCostLimit,
       cancelResponse,

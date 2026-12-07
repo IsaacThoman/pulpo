@@ -2,6 +2,7 @@ import {
   ASSISTANT_CHAT_MODES,
   PHONE_CAPABILITIES,
   PHONE_CAPABILITY_POLICIES,
+  phoneCapabilitiesFor,
   phoneCustomShortcutSchema,
   type AssistantChatMode,
   type PhoneCapability,
@@ -11,6 +12,7 @@ import {
   type PhoneSelection,
 } from '@pulpo/contracts'
 import type { AutomaticChatExpirationPreference } from '../../store/preferenceMapping'
+import type { PhoneExtraPermission } from './nativeBridge'
 
 export type AutomaticChatExpiration = AutomaticChatExpirationPreference
 
@@ -33,7 +35,17 @@ export const DEFAULT_CAPABILITY_POLICIES: Record<PhoneCapability, PhoneCapabilit
   actions: 'off',
   reminders: 'off',
   custom_shortcuts: 'off',
+  media: 'off',
+  health: 'off',
+  screen_time: 'off',
+  notification_access: 'off',
 }
+
+/**
+ * Packs that read personal data from other apps. They stay off until the user turns each one on,
+ * and "Use recommended settings" never changes them.
+ */
+export const OPT_IN_CAPABILITIES: readonly PhoneCapability[] = ['health', 'screen_time', 'notification_access']
 
 export const CORE_ASSISTANT_DEFAULTS: Record<PhoneCapability, PhoneCapabilityPolicy> = {
   calendar: 'allow',
@@ -43,6 +55,27 @@ export const CORE_ASSISTANT_DEFAULTS: Record<PhoneCapability, PhoneCapabilityPol
   actions: 'ask',
   reminders: 'allow',
   custom_shortcuts: 'ask',
+  media: 'ask',
+  health: 'off',
+  screen_time: 'off',
+  notification_access: 'off',
+}
+
+/**
+ * The recommended policies for `platform`: the core defaults for what it supports, `off` for the
+ * rest, and the opt-in packs left as the user set them.
+ */
+export function recommendedCapabilityPolicies(
+  current: Record<PhoneCapability, PhoneCapabilityPolicy>,
+  platform: PhonePlatform,
+): Record<PhoneCapability, PhoneCapabilityPolicy> {
+  const supported = new Set(phoneCapabilitiesFor(platform))
+  return Object.fromEntries(PHONE_CAPABILITIES.map((capability) => [
+    capability,
+    !supported.has(capability) ? 'off'
+      : OPT_IN_CAPABILITIES.includes(capability) ? current[capability]
+        : CORE_ASSISTANT_DEFAULTS[capability],
+  ])) as Record<PhoneCapability, PhoneCapabilityPolicy>
 }
 
 export const DEFAULT_PHONE_TOOLS_SETTINGS: PhoneToolsSettings = {
@@ -99,10 +132,8 @@ export function enabledCapabilities(
   settings: Pick<PhoneToolsSettings, 'capabilities'>,
   platform: PhonePlatform,
 ): PhoneCapability[] {
-  return PHONE_CAPABILITIES.filter((capability) => {
-    if (platform === 'ios' && capability === 'clock') return false
-    return settings.capabilities[capability] !== 'off'
-  })
+  // Packs this platform can't run are never sent, even if a synced setting left them on.
+  return phoneCapabilitiesFor(platform).filter((capability) => settings.capabilities[capability] !== 'off')
 }
 
 export function buildPhoneSelection(
@@ -191,7 +222,40 @@ export interface PhoneCapabilityMeta {
   id: PhoneCapability
   label: string
   description: string
-  androidOnly?: boolean
+  /** Shown under the description of packs that read personal data from other apps. */
+  privacyNote?: string
+}
+
+const PRIVACY_NOTE = 'Only read when you ask Pulpo, never in the background.'
+
+export interface PhoneExtraPermissionMeta {
+  id: PhoneExtraPermission
+  /** The capability whose row this permission sits under. */
+  capability: PhoneCapability
+  label: string
+  /** What granting it does, or what happens without it. */
+  description: string
+}
+
+export const PHONE_EXTRA_PERMISSION_META: Record<PhoneExtraPermission, PhoneExtraPermissionMeta> = {
+  calls: {
+    id: 'calls',
+    capability: 'actions',
+    label: 'Place calls directly',
+    description: 'Pulpo places calls itself, without asking first. Without this, calls open the dialer for you to tap Call.',
+  },
+  dnd: {
+    id: 'dnd',
+    capability: 'device',
+    label: 'Do Not Disturb access',
+    description: 'Lets Pulpo turn Do Not Disturb on or off.',
+  },
+  write_settings: {
+    id: 'write_settings',
+    capability: 'device',
+    label: 'Change system settings',
+    description: 'Lets Pulpo change screen brightness and auto-rotate.',
+  },
 }
 
 export const PHONE_CAPABILITY_META: Record<PhoneCapability, PhoneCapabilityMeta> = {
@@ -204,22 +268,21 @@ export const PHONE_CAPABILITY_META: Record<PhoneCapability, PhoneCapabilityMeta>
     id: 'clock',
     label: 'Alarms & Timers',
     description: 'Set alarms and timers using Android Clock.',
-    androidOnly: true,
   },
   contacts: {
     id: 'contacts',
     label: 'Contacts',
-    description: 'Search names, phone numbers, and email addresses.',
+    description: 'Search names, phone numbers, and email addresses, and fill in new contacts.',
   },
   device: {
     id: 'device',
     label: 'Device & Controls',
-    description: 'Battery, connectivity, flashlight, media controls, location, and clipboard.',
+    description: 'Battery, connectivity, volume, flashlight, media controls, location, and clipboard.',
   },
   actions: {
     id: 'actions',
     label: 'Apps & Actions',
-    description: 'Navigate with Maps, prepare calls, draft messages, and open URLs or apps.',
+    description: 'Navigate with Maps, make calls, draft and share messages, and open URLs or apps.',
   },
   reminders: {
     id: 'reminders',
@@ -230,5 +293,28 @@ export const PHONE_CAPABILITY_META: Record<PhoneCapability, PhoneCapabilityMeta>
     id: 'custom_shortcuts',
     label: 'Custom Shortcuts',
     description: 'Run your own URL and intent templates with parameters.',
+  },
+  media: {
+    id: 'media',
+    label: 'Media',
+    description: 'Play songs, albums, playlists, and podcasts in your music apps.',
+  },
+  health: {
+    id: 'health',
+    label: 'Health',
+    description: 'Read steps, sleep, heart rate, workouts, and weight from Health Connect.',
+    privacyNote: PRIVACY_NOTE,
+  },
+  screen_time: {
+    id: 'screen_time',
+    label: 'Screen time',
+    description: 'See how long you used each app.',
+    privacyNote: PRIVACY_NOTE,
+  },
+  notification_access: {
+    id: 'notification_access',
+    label: 'Notifications',
+    description: 'Read the notifications on your phone.',
+    privacyNote: PRIVACY_NOTE,
   },
 }

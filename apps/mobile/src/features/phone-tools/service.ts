@@ -2,11 +2,13 @@ import {
   findPhoneConfirmationItems,
   isPhoneTool,
   PHONE_ALWAYS_CONFIRM_TOOLS,
+  PHONE_NEVER_CONFIRM_TOOLS,
   PHONE_CONFIRMATION_TIMEOUT_MS,
   PHONE_HOST_HEARTBEAT_MS,
   PHONE_LOCKSCREEN_SAFE_TOOLS,
   PHONE_RESULT_TEXT_MAX_CHARACTERS,
   PHONE_TOOL_CAPABILITY,
+  PHONE_TOOL_PLATFORMS,
   type PhoneConfirmationDecision,
   type PhoneCustomShortcut,
   type PhoneRequest,
@@ -203,6 +205,8 @@ export function prepareNativeToolArgs(
     case 'calendar_list_events':
     case 'calendar_create_event':
     case 'calendar_update_event':
+    case 'health_read':
+    case 'screen_time_read':
       return {
         ...args,
         ...(args.startIso !== undefined && args.start === undefined ? { start: args.startIso } : {}),
@@ -231,6 +235,8 @@ export function prepareNativeToolArgs(
           ? args.params
           : {},
       }
+    // The remaining tools (call_start, share_text, camera_open, contacts_add, settings_panel,
+    // media_play, notifications_read, …) take the server's argument names as they are.
     default:
       return args
   }
@@ -278,8 +284,19 @@ export async function handlePhoneRequest(
     }
   }
 
+  if (!PHONE_TOOL_PLATFORMS[request.tool].includes(session.platform)) {
+    return {
+      id: request.id,
+      sessionId: request.sessionId,
+      ok: false,
+      code: 'unsupported',
+      message: 'This tool isn’t available on this phone.',
+    }
+  }
+
   const bridge = options?.bridge ?? getPulpoDeviceToolsBridge()
 
+  // Health, screen time, notifications and other personal reads are never lock-screen safe.
   const locked = await bridge.isDeviceLocked().catch(() => false)
   if (locked && (!settings.allowWhileLocked || !PHONE_LOCKSCREEN_SAFE_TOOLS.has(request.tool))) {
     return {
@@ -310,8 +327,7 @@ export async function handlePhoneRequest(
 
   const requiresConfirmation =
     PHONE_ALWAYS_CONFIRM_TOOLS.has(request.tool)
-    || localPolicy === 'ask'
-    || session.confirmCapabilities.includes(capability)
+    || ((localPolicy === 'ask' || session.confirmCapabilities.includes(capability)) && !PHONE_NEVER_CONFIRM_TOOLS.has(request.tool))
     || shortcutConfirmRequired
 
   if (requiresConfirmation && !consumePhoneConfirmation(request.confirmationId, request.tool)) {

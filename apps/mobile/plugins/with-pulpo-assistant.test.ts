@@ -7,20 +7,34 @@ import { afterEach, describe, expect, it } from 'vitest'
 const require = createRequire(import.meta.url)
 const {
   ASSISTANT_STYLES_XML,
+  OPT_IN_PERMISSIONS,
+  OVERRIDDEN_LIBRARIES,
   PLAY_STORE_SAFE_PERMISSIONS,
   VOICE_INTERACTION_SERVICE_XML,
   applyPulpoAssistantManifest,
   writeAssistantResources,
 } = require('./with-pulpo-assistant.js')
 
+// CALL_PHONE and the notification listener are used deliberately behind opt-in capabilities.
 const BANNED_PLAY_STORE_PERMISSIONS = [
   'android.permission.QUERY_ALL_PACKAGES',
   'android.permission.SEND_SMS',
-  'android.permission.CALL_PHONE',
-  'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE',
+  'android.permission.READ_SMS',
+  'android.permission.RECEIVE_SMS',
+  'android.permission.READ_CALL_LOG',
+  'android.permission.WRITE_CALL_LOG',
+  'android.permission.PROCESS_OUTGOING_CALLS',
   'android.permission.BIND_ACCESSIBILITY_SERVICE',
+  'android.permission.ACCESS_BACKGROUND_LOCATION',
   'android.permission.SCHEDULE_EXACT_ALARM',
 ]
+
+const DEVICE_TOOLS_LIBRARY_MANIFEST = path.join(
+  path.dirname(new URL(import.meta.url).pathname),
+  '../modules/pulpo-device-tools/android/src/main/AndroidManifest.xml',
+)
+
+type ManifestEntry = { $: Record<string, string> }
 
 function createBaseManifest() {
   return {
@@ -71,6 +85,82 @@ describe('with-pulpo-assistant config plugin', () => {
     for (const banned of BANNED_PLAY_STORE_PERMISSIONS) {
       expect(serialized).not.toContain(banned)
     }
+  })
+
+  it('adds the opt-in permissions, marking special-access ones as deliberately protected', () => {
+    const manifest = applyPulpoAssistantManifest(createBaseManifest())
+    const entries = manifest.manifest['uses-permission'] as ManifestEntry[]
+    const byName = new Map(entries.map((entry) => [entry.$['android:name'], entry]))
+
+    for (const permission of OPT_IN_PERMISSIONS as Array<{ name: string; protected?: boolean }>) {
+      const entry = byName.get(permission.name)
+      expect(entry).toBeDefined()
+      expect(entry?.$['tools:ignore']).toBe(permission.protected ? 'ProtectedPermissions' : undefined)
+    }
+    expect(byName.has('android.permission.CALL_PHONE')).toBe(true)
+    expect(byName.get('android.permission.WRITE_SETTINGS')?.$['tools:ignore']).toBe('ProtectedPermissions')
+    expect(byName.get('android.permission.PACKAGE_USAGE_STATS')?.$['tools:ignore']).toBe('ProtectedPermissions')
+
+    // Health Connect: only reads, never writes or background/history access.
+    const health = [...byName.keys()].filter((name) => name.startsWith('android.permission.health.'))
+    expect(health.length).toBeGreaterThan(0)
+    for (const name of health) {
+      expect(name).toMatch(/^android\.permission\.health\.READ_[A-Z_]+$/)
+      expect(name).not.toMatch(/BACKGROUND|HISTORY/)
+    }
+
+    expect(manifest.manifest.$['xmlns:tools']).toBe('http://schemas.android.com/tools')
+  })
+
+  it('overrides the Health Connect minSdk without dropping other overridden libraries', () => {
+    const base = createBaseManifest() as ReturnType<typeof createBaseManifest> & {
+      manifest: { 'uses-sdk'?: ManifestEntry[] }
+    }
+    base.manifest['uses-sdk'] = [{ $: { 'tools:overrideLibrary': 'com.example.lib' } }]
+    const manifest = applyPulpoAssistantManifest(base)
+    const libraries = manifest.manifest['uses-sdk'][0].$['tools:overrideLibrary'].split(',')
+    expect(libraries).toContain('com.example.lib')
+    for (const library of OVERRIDDEN_LIBRARIES) {
+      expect(libraries).toContain(library)
+    }
+
+    const again = applyPulpoAssistantManifest(structuredClone(manifest))
+    expect(again.manifest['uses-sdk'][0].$['tools:overrideLibrary']).toBe(
+      manifest.manifest['uses-sdk'][0].$['tools:overrideLibrary'],
+    )
+  })
+
+  it('declares the device-tools components and targeted <queries> in the module manifest', async () => {
+    const xml = await fs.readFile(DEVICE_TOOLS_LIBRARY_MANIFEST, 'utf8')
+
+    // Components only: uses-permissions stay in this plugin, and no broad package visibility.
+    expect(xml).not.toContain('<uses-permission')
+    expect(xml).not.toContain('QUERY_ALL_PACKAGES')
+
+    expect(xml).toMatch(
+      /<service[^>]*android:name="expo\.modules\.pulpodevicetools\.PulpoNotificationListener"[^>]*android:permission="android\.permission\.BIND_NOTIFICATION_LISTENER_SERVICE"/,
+    )
+    expect(xml).toContain('android.service.notification.NotificationListenerService')
+
+    expect(xml).toContain('androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE')
+    expect(xml).toMatch(
+      /<activity-alias[^>]*android:permission="android\.permission\.START_VIEW_PERMISSION_USAGE"[^>]*android:targetActivity="expo\.modules\.pulpodevicetools\.PulpoHealthPermissionsRationaleActivity"/,
+    )
+    expect(xml).toContain('android.intent.action.VIEW_PERMISSION_USAGE')
+    expect(xml).toContain('android.intent.category.HEALTH_PERMISSIONS')
+
+    for (const pkg of [
+      'com.whatsapp',
+      'org.telegram.messenger',
+      'org.thoughtcrime.securesms',
+      'com.facebook.orca',
+      'com.spotify.music',
+      'com.google.android.apps.youtube.music',
+      'com.google.android.apps.healthdata',
+    ]) {
+      expect(xml).toContain(`<package android:name="${pkg}" />`)
+    }
+    expect(xml).toContain('android.media.action.MEDIA_PLAY_FROM_SEARCH')
   })
 
   it('adds targeted <queries> intents without QUERY_ALL_PACKAGES', () => {

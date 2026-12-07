@@ -1,5 +1,15 @@
-import { filesPermissionItemSchema, phoneConfirmationItemSchema, type CompactionItem, type CostLimitItem, type FilesPermissionItem, type PhoneConfirmationItem, type RecallItem, type ToolImagePreview } from '@pulpo/contracts'
+import { ASSISTANT_AWAIT_REPLY_TOOL, filesPermissionItemSchema, phoneConfirmationItemSchema, type CompactionItem, type CostLimitItem, type FilesPermissionItem, type PhoneConfirmationItem, type RecallItem, type ToolImagePreview } from '@pulpo/contracts'
 import { recalledChatLabel } from './recall-label'
+
+/**
+ * Tool calls that aren't work to show, like the assistant's signal to listen for a reply. Chat
+ * leaves them out of the activity disclosure entirely.
+ */
+const HIDDEN_TOOLS: ReadonlySet<string> = new Set([ASSISTANT_AWAIT_REPLY_TOOL])
+
+export function isHiddenToolActivity(name?: string): boolean {
+  return name !== undefined && HIDDEN_TOOLS.has(name)
+}
 
 export type ToolItem = {
   type: 'pulpo_tool'
@@ -222,8 +232,9 @@ export function buildMessageTimeline(output: unknown[], showReasoning: boolean):
       continue
     }
     if (value.type === 'pulpo_tool') {
-      activity ??= { kind: 'activity', steps: [], active: false }
       const tool = item as ToolItem
+      if (isHiddenToolActivity(tool.tool)) continue
+      activity ??= { kind: 'activity', steps: [], active: false }
       activity.steps.push({ kind: 'tool', tool })
       if (tool.status === 'running') activity.active = true
       continue

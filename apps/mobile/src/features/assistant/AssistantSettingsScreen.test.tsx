@@ -42,6 +42,7 @@ vi.mock('../../../modules/pulpo-assistant', () => ({
   openDefaultAssistantSettings: mocks.openDefaultAssistantSettings,
 }))
 vi.mock('../phone-tools/nativeBridge', () => ({
+  PHONE_EXTRA_PERMISSIONS: ['calls', 'dnd', 'write_settings'],
   getPulpoDeviceToolsBridge: () => ({
     isAvailable: () => true,
     getCapabilityStatuses: async () => mocks.statuses,
@@ -60,7 +61,7 @@ vi.mock('../../mockup5/src/components/PrototypeUI', () => ({
 }))
 vi.mock('../../mockup5/src/components/NativeSettingsRows', () => ({
   NativeToggleRow: ({ title, value, onChange }: { title: string; value: boolean; onChange: (value: boolean) => void }) => createElement('input', { type: 'checkbox', 'aria-label': title, checked: value, onChange: () => onChange(!value) }),
-  NativeSettingsLink: ({ title, onPress }: { title: string; onPress: () => void }) => createElement('button', { onClick: onPress }, title),
+  NativeSettingsLink: ({ title, value, onPress }: { title: string; value?: string; onPress: () => void }) => createElement('div', null, createElement('button', { onClick: onPress }, title), value ? createElement('em', null, value) : null),
 }))
 vi.mock('../../platform/MaterialUI', () => ({
   MaterialToggleRow: ({ title, value, onChange }: { title: string; value: boolean; onChange: (value: boolean) => void }) => createElement('input', { type: 'checkbox', 'aria-label': title, checked: value, onChange: () => onChange(!value) }),
@@ -170,4 +171,87 @@ it('shows phone tools and shortcuts without the assistant on iOS', async () => {
   expect(onEditShortcut).toHaveBeenLastCalledWith('lights')
   fireEvent.click(screen.getByText('Add Shortcut'))
   expect(onEditShortcut).toHaveBeenLastCalledWith()
+})
+
+it('keeps personal data packs in their own section and opens the system screen to turn one on', async () => {
+  mocks.statuses = {
+    health: { supported: true, permission: 'undetermined' },
+    screen_time: { supported: true, permission: 'denied' },
+    notification_access: { supported: false, permission: 'denied' },
+  }
+  await mount()
+  expect(screen.getByText('Personal data')).toBeTruthy()
+  expect(screen.getAllByText(/Only read when you ask Pulpo, never in the background/)).toHaveLength(2)
+  // This build can't read notifications.
+  expect(screen.queryByText('Notifications')).toBeNull()
+
+  fireEvent.click(screen.getByText('Screen time'))
+  choose('Allow')
+  await act(async () => undefined)
+  expect(usePhoneToolsStore.getState().settings.capabilities.screen_time).toBe('allow')
+  // Usage access is never "undetermined": turning it on opens its settings screen.
+  expect(mocks.requestPermission).toHaveBeenCalledWith('screen_time')
+
+  mocks.requestPermission.mockClear()
+  fireEvent.click(screen.getByText('Screen time'))
+  choose('Ask first')
+  await act(async () => undefined)
+  expect(mocks.requestPermission).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByText('Health'))
+  choose('Ask first')
+  await act(async () => undefined)
+  expect(mocks.requestPermission).toHaveBeenCalledWith('health')
+
+  // Recommended settings leave them alone.
+  fireEvent.click(screen.getByText('Use recommended settings'))
+  await act(async () => undefined)
+  expect(usePhoneToolsStore.getState().settings.capabilities).toMatchObject({ health: 'ask', screen_time: 'ask', notification_access: 'off', media: 'ask' })
+})
+
+it('shows direct calling, Do Not Disturb, and system settings access under their packs', async () => {
+  mocks.statuses = {
+    calls: { supported: true, permission: 'undetermined' },
+    dnd: { supported: true, permission: 'granted' },
+    write_settings: { supported: true, permission: 'denied' },
+  }
+  await mount()
+  // Hidden while their pack is off.
+  expect(screen.queryByText('Place calls directly')).toBeNull()
+  expect(screen.queryByText('Change system settings')).toBeNull()
+
+  await act(async () => {
+    await usePhoneToolsStore.getState().setCapabilityPolicy('actions', 'ask')
+    await usePhoneToolsStore.getState().setCapabilityPolicy('device', 'allow')
+  })
+  expect(screen.getByText(/Without this, calls open the dialer/)).toBeTruthy()
+  fireEvent.click(screen.getByText('Place calls directly'))
+  await act(async () => undefined)
+  expect(mocks.requestPermission).toHaveBeenCalledWith('calls')
+
+  // Write-settings access is granted on a system screen, which asking opens.
+  fireEvent.click(screen.getByText('Change system settings'))
+  await act(async () => undefined)
+  expect(mocks.requestPermission).toHaveBeenCalledWith('write_settings')
+
+  // Granted access is turned off in system settings.
+  expect(screen.getByText('Allowed')).toBeTruthy()
+  fireEvent.click(screen.getByText('Do Not Disturb access'))
+  expect(mocks.openPermissionSettings).toHaveBeenCalledWith('dnd')
+})
+
+it('hides Android-only packs and permissions on iOS', async () => {
+  mocks.platform = 'ios'
+  mocks.statuses = {
+    health: { supported: true, permission: 'denied' },
+    media: { supported: true, permission: 'not_required' },
+    calls: { supported: true, permission: 'not_required' },
+  }
+  await usePhoneToolsStore.getState().setCapabilityPolicy('actions', 'allow')
+  await mount()
+  expect(screen.queryByText('Personal data')).toBeNull()
+  expect(screen.queryByLabelText('Health')).toBeNull()
+  expect(screen.getByLabelText('Media')).toBeTruthy()
+  // iOS always confirms calls itself, so there's nothing to grant.
+  expect(screen.queryByText('Place calls directly')).toBeNull()
 })

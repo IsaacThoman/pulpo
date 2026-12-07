@@ -3,6 +3,7 @@ import { hydrateEmbeddedResponseSnapshot, lineageFromLeaf } from '@pulpo/client-
 import { mergeResponseSnapshots, type ResponseSnapshot } from '@pulpo/contracts'
 import type { ServerAttachment, ServerChat, ServerResponse } from '../../types'
 import { recalledChatLabel } from './recall-label'
+import { isHiddenToolActivity } from './timeline'
 import { responseErrorMessage } from '../usage-limits/errors'
 import { responseCostMicros } from './responseCost'
 
@@ -106,7 +107,7 @@ function activities(output: unknown[]): ActivityItem[] {
       id?: string; type?: string; tool?: string; output?: string; status?: string; state?: string;
       durationMs?: number; error?: string; capacity?: string;
     }
-    if (value.type === 'pulpo_tool') return [{
+    if (value.type === 'pulpo_tool') return isHiddenToolActivity(value.tool) ? [] : [{
       id: value.id ?? `tool-${index}`, kind: 'tool' as const, title: value.tool ?? 'Tool',
       detail: value.output ?? '', status: value.status ?? 'running', durationMs: value.durationMs,
     }]

@@ -7,12 +7,19 @@ const mocks = vi.hoisted(() => ({
   models: vi.fn(),
   readAloud: vi.fn(async () => undefined),
   phoneHydrate: vi.fn(async () => undefined),
+  uploadAttachment: vi.fn(async () => ({ id: 'attachment-1' })),
   controllers: [] as Array<{ start: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn>; finish: () => void; done: Promise<void> }>,
 }))
 
 vi.mock('react-native', () => ({ Platform: { OS: 'android' } }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'uuid' }))
-vi.mock('expo-file-system', () => ({ File: class {} }))
+vi.mock('expo-file-system', () => ({
+  File: class {
+    exists = true
+    size = 2048
+    constructor(readonly uri: string) {}
+  },
+}))
 vi.mock('../../api/client', () => ({ apiRequest: vi.fn(), mobileApi: { models: mocks.models } }))
 vi.mock('../../data/database', () => ({ cacheNamespace: (origin: string, id: string) => `${origin}|${id}` }))
 vi.mock('../../mockup5/src/store/prototypeStore', () => ({ usePrototypeStore: prototype }))
@@ -22,7 +29,7 @@ vi.mock('../../providers/realtimeConnectionManager', () => ({ acquireRealtimeCon
 vi.mock('../../providers/realtimeStore', () => ({ subscribeToChat: vi.fn(), subscribeToResponse: vi.fn(), useRealtimeStore: create(() => ({ snapshots: {} })) }))
 vi.mock('../../store/preferences', () => ({ usePreferencesStore: create(() => ({ automaticChatExpiration: '24h', newChatAutoExpire: false, defaultModelId: null, theme: 'system' })) }))
 vi.mock('../../store/session', () => ({ useSessionStore: session }))
-vi.mock('../chat/api', () => ({ cancelResponse: vi.fn(), continuePastCostLimit: vi.fn(), persistChat: vi.fn(), uploadAttachment: vi.fn() }))
+vi.mock('../chat/api', () => ({ cancelResponse: vi.fn(), continuePastCostLimit: vi.fn(), persistChat: vi.fn(), uploadAttachment: mocks.uploadAttachment }))
 vi.mock('../chat/toolActivityPresentation', () => ({ toolActivityPresentation: (tool: string) => ({ label: `Using ${tool}…` }) }))
 vi.mock('../phone-tools/service', () => ({ answerPhoneConfirmation: vi.fn(), beginPhoneSession: vi.fn(), endPhoneSession: vi.fn() }))
 vi.mock('../phone-tools/store', () => ({ usePhoneToolsStore: phoneTools }))
@@ -105,6 +112,19 @@ describe('assistant environment', () => {
       phoneToolsAccess: false,
     })
     expect(mocks.models).toHaveBeenCalledOnce()
+  })
+
+  it('uploads a picked photo like the screenshot, as a JPEG attachment', async () => {
+    const env = createAssistantEnvironment()
+    await expect(env.api.uploadPhoto('/cache/pulpo-assistant/photo.jpg', 'chat-1')).resolves.toBe('attachment-1')
+    expect(mocks.uploadAttachment).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'photo.jpg',
+      mimeType: 'image/jpeg',
+      sizeBytes: 2048,
+      uri: 'file:///cache/pulpo-assistant/photo.jpg',
+    }), 'chat-1')
+    await env.api.uploadScreenshot('file:///cache/screen.jpg', null)
+    expect(mocks.uploadAttachment).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'screen.jpg', uri: 'file:///cache/screen.jpg' }), null)
   })
 
   it('reads aloud from the panel window even though the app is in the background', async () => {

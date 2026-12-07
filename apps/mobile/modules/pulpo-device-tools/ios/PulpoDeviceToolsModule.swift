@@ -1,5 +1,6 @@
 import AVFoundation
 import Contacts
+import ContactsUI
 import CoreLocation
 import EventKit
 import ExpoModulesCore
@@ -77,6 +78,54 @@ private final class OneShotLocationBridge: NSObject, CLLocationManagerDelegate {
   }
 }
 
+/// Presents native sheets (share sheet, new-contact editor) over whatever Pulpo is showing.
+@MainActor
+private enum PulpoPresenter {
+  /// Kept alive while the new-contact editor is on screen (the controller holds its delegate weakly).
+  static var contactEditorDelegate: ContactEditorDelegate?
+
+  static func foregroundScene() -> UIWindowScene? {
+    UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .first { $0.activationState == .foregroundActive }
+  }
+
+  static func topViewController() -> UIViewController? {
+    guard let scene = foregroundScene() else { return nil }
+    let window = scene.windows.first { $0.isKeyWindow } ?? scene.windows.first
+    var controller = window?.rootViewController
+    while let presented = controller?.presentedViewController, !presented.isBeingDismissed {
+      controller = presented
+    }
+    return controller
+  }
+
+  /// Returns false when Pulpo is not in the foreground or UIKit refused the presentation.
+  static func present(_ controller: UIViewController) -> Bool {
+    guard let top = topViewController() else { return false }
+    if let popover = controller.popoverPresentationController {
+      popover.sourceView = top.view
+      popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
+      popover.permittedArrowDirections = []
+    }
+    top.present(controller, animated: true)
+    // UIKit links the controllers synchronously; nothing is linked when it refuses (e.g. mid-transition).
+    return top.presentedViewController === controller || controller.presentingViewController != nil || controller.isBeingPresented
+  }
+}
+
+@MainActor
+private final class ContactEditorDelegate: NSObject, CNContactViewControllerDelegate {
+  // Called on the main thread when the user taps Done or Cancel; the editor doesn't dismiss itself.
+  nonisolated func contactViewController(_ viewController: CNContactViewController, didCompleteWith contact: CNContact?) {
+    MainActor.assumeIsolated {
+      let presented: UIViewController = viewController.navigationController ?? viewController
+      presented.dismiss(animated: true)
+      PulpoPresenter.contactEditorDelegate = nil
+    }
+  }
+}
+
 public final class PulpoDeviceToolsModule: Module {
   private let eventStore = EKEventStore()
   private let contactStore = CNContactStore()
@@ -135,7 +184,7 @@ public final class PulpoDeviceToolsModule: Module {
     case "device_status":
       return await getDeviceStatus()
     case "device_control":
-      return controlDevice(args: args)
+      return await controlDevice(args: args)
     case "location_get":
       return await getLocation(args: args)
     case "clipboard_read":
@@ -154,8 +203,18 @@ public final class PulpoDeviceToolsModule: Module {
       return await openApp(args: args)
     case "custom_shortcut_run":
       return await runCustomShortcut(args: args)
+    case "call_start":
+      return await callStart(args: args)
+    case "share_text":
+      return await shareText(args: args)
+    case "contacts_add":
+      return await addContact(args: args)
+    case "media_play":
+      return await mediaPlay(args: args)
     case "alarm_set", "timer_set", "alarms_open", "timers_open":
       return fail(code: "unsupported", message: "Clock alarms and timers are not exposed via public APIs on iOS.")
+    case "camera_open", "settings_panel", "health_read", "screen_time_read", "notifications_read":
+      return fail(code: "unsupported", message: "\(tool) is only available on Android.")
     default:
       return fail(code: "unsupported", message: "Unknown or unsupported phone tool: \(tool)")
     }
@@ -184,6 +243,13 @@ public final class PulpoDeviceToolsModule: Module {
       "shortcuts": ["supported": true, "permission": "not_required"],
       "dnd": ["supported": false, "permission": "not_required"],
       "notifications": ["supported": false, "permission": "not_required"],
+      // iOS always asks the user before a call starts, so placing one needs no permission.
+      "calls": ["supported": true, "permission": "not_required"],
+      "media": ["supported": true, "permission": "not_required"],
+      "write_settings": ["supported": false, "permission": "not_required"],
+      "health": ["supported": false, "permission": "not_required"],
+      "screen_time": ["supported": false, "permission": "not_required"],
+      "notification_access": ["supported": false, "permission": "not_required"],
     ]
   }
 
@@ -216,7 +282,7 @@ public final class PulpoDeviceToolsModule: Module {
       }
       let result = await status.requestWhenInUseAuthorization()
       return Self.mapLocationStatus(result) == "granted" ? "granted" : "denied"
-    case "clipboard", "actions", "shortcuts":
+    case "clipboard", "actions", "shortcuts", "calls", "media":
       return "not_required"
     default:
       return "denied"
@@ -687,9 +753,26 @@ public final class PulpoDeviceToolsModule: Module {
     return ok(text: summary, data: data)
   }
 
-  private func controlDevice(args: [String: Any]) -> [String: Any] {
+  private func controlDevice(args: [String: Any]) async -> [String: Any] {
     guard let action = stringArg(args, keys: ["action", "control"])?.lowercased() else {
       return fail(code: "invalid_arguments", message: "Missing required argument: action.")
+    }
+
+    switch action {
+    case "brightness":
+      return await setBrightness(args: args)
+    case "ringer":
+      return fail(
+        code: "unsupported",
+        message: "iOS has no public API to change the ringer or silent mode. The user can switch it with the Action Button or Control Center."
+      )
+    case "auto_rotate":
+      return fail(
+        code: "unsupported",
+        message: "iOS has no public API to change rotation lock. The user can toggle Orientation Lock in Control Center."
+      )
+    default:
+      break
     }
 
     if action == "flashlight" || action == "torch" {
@@ -710,6 +793,25 @@ public final class PulpoDeviceToolsModule: Module {
     }
 
     return fail(code: "unsupported", message: "Device control action \"\(action)\" is not supported on iOS.")
+  }
+
+  private func setBrightness(args: [String: Any]) async -> [String: Any] {
+    guard let rawLevel = doubleArg(args, keys: ["levelPercent", "percent", "level", "brightness"]) else {
+      return fail(code: "invalid_arguments", message: "Missing required argument: levelPercent (0-100).")
+    }
+    let percent = Int(min(max(rawLevel, 0), 100).rounded())
+    let applied = await MainActor.run { () -> Bool in
+      guard let screen = PulpoPresenter.foregroundScene()?.screen else { return false }
+      screen.brightness = CGFloat(percent) / 100
+      return true
+    }
+    guard applied else {
+      return fail(code: "unavailable", message: "Pulpo must be open on screen to change the brightness.")
+    }
+    return ok(
+      text: "Set screen brightness to \(percent)%. iOS may change it again when the phone locks or Auto-Brightness adjusts.",
+      data: ["levelPercent": percent]
+    )
   }
 
   private func getLocation(args: [String: Any]) async -> [String: Any] {
@@ -924,16 +1026,194 @@ public final class PulpoDeviceToolsModule: Module {
       : fail(code: "unavailable", message: "No app on this device can open \"\(scheme):\" links.")
   }
 
-  // MARK: - Helpers
+  private func callStart(args: [String: Any]) async -> [String: Any] {
+    guard let rawPhone = stringArg(args, keys: ["phoneNumber", "phone", "number"]) else {
+      return fail(code: "invalid_arguments", message: "Missing required argument: phoneNumber.")
+    }
+    let allowed = CharacterSet(charactersIn: "0123456789+*#,")
+    let sanitized = String(rawPhone.unicodeScalars.filter { allowed.contains($0) })
+    guard !sanitized.isEmpty, let url = URL(string: "tel:\(sanitized)") else {
+      return fail(code: "invalid_arguments", message: "Phone number contains no dialable digits.")
+    }
+    let contactName = stringArg(args, keys: ["contactName", "name"])
+    let target = contactName.map { "\($0) (\(sanitized))" } ?? sanitized
 
-  private func openExternalURL(_ url: URL) async -> Bool {
-    await MainActor.run { () async -> Bool in
-      await withCheckedContinuation { continuation in
-        UIApplication.shared.open(url, options: [:]) { success in
-          continuation.resume(returning: success)
+    guard await openExternalURL(url) else {
+      return fail(code: "unavailable", message: "Phone calls are unavailable on this device.")
+    }
+    var data: [String: Any] = ["phoneNumber": sanitized, "placed": false, "requiresUserConfirmation": true]
+    if let contactName { data["contactName"] = contactName }
+    return ok(
+      text: "iOS is asking the user to confirm the call to \(target) (\"Call …?\"). The call starts only if they tap Call.",
+      data: data
+    )
+  }
+
+  private func shareText(args: [String: Any]) async -> [String: Any] {
+    guard let text = (args["text"] ?? args["message"] ?? args["body"]) as? String,
+          !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return fail(code: "invalid_arguments", message: "Missing required argument: text.")
+    }
+    let app = stringArg(args, keys: ["app"])?.lowercased() ?? "any"
+    let digits = stringArg(args, keys: ["phoneNumber", "phone"])
+      .map { String($0.unicodeScalars.filter { CharacterSet.decimalDigits.contains($0) }) }
+      .flatMap { $0.isEmpty ? nil : $0 }
+    let encoded = encodeComponent(text)
+
+    var directUrl: URL?
+    var appName = ""
+    switch app {
+    case "whatsapp":
+      appName = "WhatsApp"
+      directUrl = digits.map { URL(string: "https://wa.me/\($0)?text=\(encoded)") }
+        ?? URL(string: "whatsapp://send?text=\(encoded)")
+    case "telegram":
+      appName = "Telegram"
+      directUrl = URL(string: "tg://msg?text=\(encoded)")
+    case "signal":
+      appName = "Signal"
+    case "messenger":
+      appName = "Messenger"
+    default:
+      break
+    }
+
+    if let directUrl, await openExternalURL(directUrl) {
+      let recipient = (app == "whatsapp" && digits != nil) ? " addressed to \(digits!)" : ""
+      return ok(
+        text: "Opened \(appName) with the message prefilled\(recipient). The user still needs to pick the chat if asked and tap Send.",
+        data: ["app": app, "method": "app_link"]
+      )
+    }
+
+    let presented = await MainActor.run { () -> Bool in
+      PulpoPresenter.present(UIActivityViewController(activityItems: [text], applicationActivities: nil))
+    }
+    guard presented else {
+      return fail(code: "unavailable", message: "Pulpo must be open on screen to show the share sheet.")
+    }
+
+    let reason: String
+    if directUrl != nil {
+      reason = "\(appName) could not be opened directly (it may not be installed), so the share sheet opened instead."
+    } else if !appName.isEmpty {
+      reason = "\(appName) can't be prefilled directly on iOS, so the share sheet opened; the user picks \(appName) there."
+    } else {
+      reason = "Opened the share sheet with the text; the user picks the app to share to."
+    }
+    return ok(
+      text: reason + " Nothing is sent until the user sends it.",
+      data: ["app": app, "method": "share_sheet"]
+    )
+  }
+
+  private func addContact(args: [String: Any]) async -> [String: Any] {
+    let name = stringArg(args, keys: ["name", "displayName"])
+    let phone = stringArg(args, keys: ["phoneNumber", "phone"])
+    let email = stringArg(args, keys: ["email"])
+    let company = stringArg(args, keys: ["company", "organization"])
+    let notes = stringArg(args, keys: ["notes", "note"])
+    guard name != nil || phone != nil || email != nil || company != nil else {
+      return fail(code: "invalid_arguments", message: "Provide at least one of name, phoneNumber, email, or company.")
+    }
+
+    let presented = await MainActor.run { () -> Bool in
+      let contact = CNMutableContact()
+      if let name {
+        if let parts = PersonNameComponentsFormatter().personNameComponents(from: name),
+           parts.givenName != nil || parts.familyName != nil {
+          contact.namePrefix = parts.namePrefix ?? ""
+          contact.givenName = parts.givenName ?? ""
+          contact.middleName = parts.middleName ?? ""
+          contact.familyName = parts.familyName ?? ""
+          contact.nameSuffix = parts.nameSuffix ?? ""
+        } else {
+          contact.givenName = name
         }
       }
+      if let phone {
+        contact.phoneNumbers = [CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: phone))]
+      }
+      if let email {
+        contact.emailAddresses = [CNLabeledValue(label: CNLabelOther, value: email as NSString)]
+      }
+      if let company { contact.organizationName = company }
+      // Notes are left out: writing them requires Apple's restricted contacts-notes entitlement.
+
+      let editor = CNContactViewController(forNewContact: contact)
+      let delegate = ContactEditorDelegate()
+      editor.delegate = delegate
+      let navigation = UINavigationController(rootViewController: editor)
+      guard PulpoPresenter.present(navigation) else { return false }
+      PulpoPresenter.contactEditorDelegate = delegate
+      return true
     }
+    guard presented else {
+      return fail(code: "unavailable", message: "Pulpo must be open on screen to show the new contact form.")
+    }
+
+    let label = name ?? company ?? phone ?? email ?? "the contact"
+    var text = "Opened a prefilled new contact form for \(label). It is not saved yet: the user needs to review it and tap Done."
+    if let notes { text += " iOS can't prefill notes, so the user would add them by hand: \(notes)" }
+    var data: [String: Any] = ["saved": false, "requiresUserConfirmation": true]
+    if let name { data["name"] = name }
+    if let phone { data["phoneNumber"] = phone }
+    if let email { data["email"] = email }
+    if let company { data["company"] = company }
+    return ok(text: text, data: data)
+  }
+
+  private func mediaPlay(args: [String: Any]) async -> [String: Any] {
+    guard let query = stringArg(args, keys: ["query", "search", "title"]) else {
+      return fail(code: "invalid_arguments", message: "Missing required argument: query.")
+    }
+    let app = stringArg(args, keys: ["app"])?.lowercased() ?? ""
+    let kind = stringArg(args, keys: ["kind", "type"])?.lowercased()
+    let encoded = encodeComponent(query)
+
+    let appName: String
+    let candidates: [String]
+    if app.contains("spotify") {
+      appName = "Spotify"
+      candidates = ["spotify:search:\(encoded)", "https://open.spotify.com/search/\(encoded)"]
+    } else if app.contains("youtube") {
+      appName = "YouTube Music"
+      candidates = ["https://music.youtube.com/search?q=\(encoded)"]
+    } else if kind == "podcast" {
+      appName = "Apple Podcasts"
+      candidates = ["podcasts://podcasts.apple.com/search?term=\(encoded)", "https://podcasts.apple.com/search?term=\(encoded)"]
+    } else {
+      appName = "Apple Music"
+      candidates = ["music://music.apple.com/search?term=\(encoded)", "https://music.apple.com/search?term=\(encoded)"]
+    }
+
+    for candidate in candidates {
+      guard let url = URL(string: candidate) else { continue }
+      if await openExternalURL(url) {
+        var data: [String: Any] = ["app": appName, "query": query, "url": candidate, "playing": false]
+        if let kind { data["kind"] = kind }
+        return ok(
+          text: "Opened a \(appName) search for \"\(query)\". iOS doesn't let Pulpo start playback in another app, so the user may need to tap play.",
+          data: data
+        )
+      }
+    }
+    return fail(code: "unavailable", message: "Unable to open \(appName) on this device.")
+  }
+
+  // MARK: - Helpers
+
+  private func encodeComponent(_ value: String) -> String {
+    value.addingPercentEncoding(withAllowedCharacters: Self.urlComponentAllowed) ?? value
+  }
+
+  private func openExternalURL(_ url: URL) async -> Bool {
+    await Self.openOnMain(url)
+  }
+
+  @MainActor
+  private static func openOnMain(_ url: URL) async -> Bool {
+    await UIApplication.shared.open(url, options: [:])
   }
 
   private static let urlComponentAllowed = CharacterSet(

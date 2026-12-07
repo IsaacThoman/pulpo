@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { AppState, Platform, Text } from 'react-native'
 import { Button, Section, Text as NativeText } from '@expo/ui/swift-ui'
 import { foregroundStyle } from '@expo/ui/swift-ui/modifiers'
-import { PHONE_CAPABILITIES, type AssistantChatMode, type PhoneCapability, type PhoneCapabilityPolicy, type PhonePlatform } from '@pulpo/contracts'
+import { phoneCapabilitiesFor, type AssistantChatMode, type PhoneCapability, type PhoneCapabilityPolicy, type PhonePlatform } from '@pulpo/contracts'
 import { isDefaultAssistant, isPulpoAssistantAvailable, openDefaultAssistantSettings } from '../../../modules/pulpo-assistant'
 import { usePrototypeStore } from '../../mockup5/src/store/prototypeStore'
 import { useAppTheme } from '../../mockup5/src/theme'
@@ -12,10 +12,10 @@ import { MaterialButton, MaterialToggleRow } from '../../platform/MaterialUI'
 import { NativeChoiceRow } from '../../platform/NativeChoiceRow'
 import { showActions } from '../../platform/materialActions'
 import { SpeechPicker as ModelPicker } from '../speech/SpeechPicker'
-import { getPulpoDeviceToolsBridge, type CapabilityStatus } from '../phone-tools/nativeBridge'
-import { PHONE_CAPABILITY_META, resolveAssistantChatOptions } from '../phone-tools/settings'
+import { getPulpoDeviceToolsBridge, PHONE_EXTRA_PERMISSIONS, type CapabilityStatus, type PhoneExtraPermission, type PhonePermissionKey } from '../phone-tools/nativeBridge'
+import { OPT_IN_CAPABILITIES, PHONE_CAPABILITY_META, PHONE_EXTRA_PERMISSION_META, resolveAssistantChatOptions } from '../phone-tools/settings'
 import { usePhoneToolsStore } from '../phone-tools/store'
-import { PHONE_CAPABILITY_SYMBOLS } from '../phone-tools/icons'
+import { PHONE_CAPABILITY_SYMBOLS, PHONE_EXTRA_PERMISSION_SYMBOLS } from '../phone-tools/icons'
 
 const POLICY_OPTIONS: readonly { value: PhoneCapabilityPolicy; label: string; detail: string }[] = [
   { value: 'off', label: 'Off', detail: 'Pulpo can’t use it.' },
@@ -35,11 +35,15 @@ const CHAT_DEFAULT_MODEL = ''
 const MAX_SHORTCUTS = 20
 
 const IN_CHATS_DETAIL = 'Let Pulpo use the tools below in chats with agent models.'
-const LOCKED_DETAIL = 'Timers, alarms, media, and the flashlight only. Personal data always needs you to unlock.'
+const LOCKED_DETAIL = 'Timers, alarms, media, and device controls only. Personal data always needs you to unlock.'
 const PHONE_TOOLS_FOOTER = 'These settings stay on this phone. Pulpo only uses a tool after you allow it here and in system settings.'
 const PHONE_TOOLS_OFF = 'Phone tools are turned off on this Pulpo instance.'
 const RECOMMENDED_FOOTER = 'Recommended settings allow the everyday tools and ask first before opening apps or running shortcuts.'
 const SHORTCUTS_FOOTER = 'A shortcut opens a link or app, filling in values Pulpo chooses, like a smart-home webhook or a Shortcuts automation.'
+const PERSONAL_DATA_FOOTER = 'These stay off until you turn them on. Recommended settings don’t change them.'
+
+/** Access Android grants on a system settings screen, not in a prompt: asking opens that screen. */
+const SETTINGS_SCREEN_PERMISSIONS: ReadonlySet<PhonePermissionKey> = new Set<PhonePermissionKey>(['health', 'screen_time', 'notification_access', 'dnd', 'write_settings'])
 
 function phonePlatform(): PhonePlatform {
   return Platform.OS === 'ios' ? 'ios' : 'android'
@@ -48,7 +52,7 @@ function phonePlatform(): PhonePlatform {
 /** Whether Pulpo is the default assistant, and which phone permissions it has. Refreshes on return from system settings. */
 function usePhoneStatus(assistantAvailable: boolean) {
   const [defaultAssistant, setDefaultAssistant] = useState(false)
-  const [statuses, setStatuses] = useState<Partial<Record<PhoneCapability, CapabilityStatus>>>({})
+  const [statuses, setStatuses] = useState<Partial<Record<PhonePermissionKey, CapabilityStatus>>>({})
   const refresh = useCallback(async () => {
     const [isDefault, next] = await Promise.all([
       assistantAvailable ? isDefaultAssistant().catch(() => false) : false,
@@ -69,17 +73,45 @@ function usePhoneStatus(assistantAvailable: boolean) {
 function capabilityDetail(capability: PhoneCapability, policy: PhoneCapabilityPolicy, status: CapabilityStatus | undefined): string {
   if (policy !== 'off' && status?.permission === 'denied') return 'Allow access in system settings to use this.'
   if (policy !== 'off' && status?.permission === 'undetermined') return 'Needs access on this phone.'
-  return PHONE_CAPABILITY_META[capability].description
+  const meta = PHONE_CAPABILITY_META[capability]
+  return meta.privacyNote ? `${meta.description} ${meta.privacyNote}` : meta.description
+}
+
+/** Asks for a permission, or opens the system screen where the user grants it. */
+function requestAccess(key: PhonePermissionKey, status: CapabilityStatus | undefined, refresh: () => Promise<void>): void {
+  const bridge = getPulpoDeviceToolsBridge()
+  if (status?.permission === 'denied' && !SETTINGS_SCREEN_PERMISSIONS.has(key)) {
+    void bridge.openSystemPermissionSettings(key)
+    return
+  }
+  void bridge.requestCapabilityPermission(key).catch(() => undefined).then(refresh)
 }
 
 /** The permission action a capability row offers, when it is on but the OS hasn’t granted access. */
 function permissionAction(capability: PhoneCapability, policy: PhoneCapabilityPolicy, status: CapabilityStatus | undefined, refresh: () => Promise<void>) {
   if (policy === 'off') return null
-  const bridge = getPulpoDeviceToolsBridge()
-  if (status?.permission === 'denied') return { label: 'Open system settings', onPress: () => void bridge.openSystemPermissionSettings(capability) }
-  if (status?.permission === 'undetermined') return { label: 'Allow access', onPress: () => void bridge.requestCapabilityPermission(capability).catch(() => undefined).then(refresh) }
+  if (status?.permission === 'denied') return { label: 'Open system settings', onPress: () => requestAccess(capability, status, refresh) }
+  if (status?.permission === 'undetermined') return { label: 'Allow access', onPress: () => requestAccess(capability, status, refresh) }
   return null
 }
+
+/** The extra permissions shown under `capability`'s row: ones this phone reports and that need granting. */
+function extraPermissionsFor(capability: PhoneCapability, policy: PhoneCapabilityPolicy, statuses: Partial<Record<PhonePermissionKey, CapabilityStatus>>): PhoneExtraPermission[] {
+  if (policy === 'off') return []
+  return PHONE_EXTRA_PERMISSIONS.filter((permission) => PHONE_EXTRA_PERMISSION_META[permission].capability === capability
+    && statuses[permission]?.supported === true && statuses[permission]?.permission !== 'not_required')
+}
+
+/** Granted access is turned off in system settings; otherwise the row asks for it. */
+function extraPermissionPress(permission: PhoneExtraPermission, status: CapabilityStatus | undefined, refresh: () => Promise<void>): void {
+  if (status?.permission === 'granted') {
+    void getPulpoDeviceToolsBridge().openSystemPermissionSettings(permission)
+    return
+  }
+  requestAccess(permission, status, refresh)
+}
+
+const extraPermissionValue = (status: CapabilityStatus | undefined) => status?.permission === 'granted' ? 'Allowed' : 'Off'
 
 /**
  * Settings → Assistant & Phone: the Android system assistant and the phone tools Pulpo can use.
@@ -98,9 +130,11 @@ export function AssistantSettings({ onOpenDataControls, onEditShortcut }: { onOp
   const phoneToolsAccess = usePrototypeStore((state) => state.phoneToolsAccess)
 
   const bridgeAvailable = getPulpoDeviceToolsBridge().isAvailable()
-  const capabilities = PHONE_CAPABILITIES.filter((capability) => capability !== 'custom_shortcuts'
-    && (platform === 'android' || !PHONE_CAPABILITY_META[capability].androidOnly)
+  // Only packs this platform runs, and that this build's native module supports.
+  const available = phoneCapabilitiesFor(platform).filter((capability) => capability !== 'custom_shortcuts'
     && (!bridgeAvailable || statuses[capability]?.supported !== false))
+  const capabilities = available.filter((capability) => !OPT_IN_CAPABILITIES.includes(capability))
+  const personalCapabilities = available.filter((capability) => OPT_IN_CAPABILITIES.includes(capability))
   const modelOptions = [{ id: CHAT_DEFAULT_MODEL, label: 'Chat default' }, ...models.filter((model) => model.enabled && model.agentEnabled).map((model) => ({ id: model.id, label: model.name }))]
   const chatMode = CHAT_MODES.find((mode) => mode.value === settings.assistantChatMode) ?? CHAT_MODES[0]
   const expirationMissing = resolveAssistantChatOptions({ mode: settings.assistantChatMode, automaticChatExpiration, defaultNewChatAutoExpire: newChatAutoExpire }).missingExpirationPeriod
@@ -109,8 +143,13 @@ export function AssistantSettings({ onOpenDataControls, onEditShortcut }: { onOp
   const expirationValue = EXPIRATION_LABELS[automaticChatExpiration]
 
   const changePolicy = async (capability: PhoneCapability, policy: PhoneCapabilityPolicy) => {
+    const wasOff = store().settings.capabilities[capability] === 'off'
     await store().setCapabilityPolicy(capability, policy)
-    if (policy === 'off' || statuses[capability]?.permission !== 'undetermined') return
+    if (policy === 'off') return
+    const permission = statuses[capability]?.permission
+    // Access granted on a system screen is never "undetermined", so turning the pack on opens that screen.
+    const opensSettings = wasOff && permission === 'denied' && SETTINGS_SCREEN_PERMISSIONS.has(capability)
+    if (permission !== 'undetermined' && !opensSettings) return
     await getPulpoDeviceToolsBridge().requestCapabilityPermission(capability).catch(() => undefined)
     await refresh()
   }
@@ -131,28 +170,50 @@ export function AssistantSettings({ onOpenDataControls, onEditShortcut }: { onOp
   const shortcutsPolicy = settings.capabilities.custom_shortcuts
   const canAddShortcut = settings.customShortcuts.length < MAX_SHORTCUTS
 
-  if (Platform.OS === 'ios') return <>
-    <Section title="Phone tools" footer={<NativeText modifiers={[foregroundStyle('secondary')]}>{phoneToolsAccess ? PHONE_TOOLS_FOOTER : PHONE_TOOLS_OFF}</NativeText>}>
-      <NativeToggleRow icon="bubble.left.and.bubble.right" title="Use in chats" detail={IN_CHATS_DETAIL} value={settings.enabledInChats} onChange={(value) => void store().setEnabledInChats(value)} />
-      {capabilities.map((capability) => {
-        const policy = settings.capabilities[capability]
-        const action = permissionAction(capability, policy, statuses[capability], refresh)
-        return <NativeChoiceRow key={capability} icon={PHONE_CAPABILITY_SYMBOLS[capability]} title={PHONE_CAPABILITY_META[capability].label} detail={capabilityDetail(capability, policy, statuses[capability])} value={policy} options={POLICY_OPTIONS} onChange={(next) => void changePolicy(capability, next)}>
+  if (Platform.OS === 'ios') {
+    const capabilityRows = (list: PhoneCapability[]) => list.flatMap((capability) => {
+      const policy = settings.capabilities[capability]
+      const action = permissionAction(capability, policy, statuses[capability], refresh)
+      return [
+        <NativeChoiceRow key={capability} icon={PHONE_CAPABILITY_SYMBOLS[capability]} title={PHONE_CAPABILITY_META[capability].label} detail={capabilityDetail(capability, policy, statuses[capability])} value={policy} options={POLICY_OPTIONS} onChange={(next) => void changePolicy(capability, next)}>
           {action ? <Button label={action.label} systemImage="gearshape" onPress={action.onPress} /> : null}
-        </NativeChoiceRow>
-      })}
-    </Section>
-    <Section footer={<NativeText modifiers={[foregroundStyle('secondary')]}>{RECOMMENDED_FOOTER}</NativeText>}>
-      <Button label="Use Recommended Settings" systemImage="checkmark.shield" onPress={() => void applyRecommended()} />
-    </Section>
-    <Section title="Custom shortcuts" footer={<NativeText modifiers={[foregroundStyle('secondary')]}>{SHORTCUTS_FOOTER}</NativeText>}>
-      <NativeChoiceRow icon={PHONE_CAPABILITY_SYMBOLS.custom_shortcuts} title="Shortcuts" value={shortcutsPolicy} options={POLICY_OPTIONS} onChange={(next) => void changePolicy('custom_shortcuts', next)} />
-      {settings.customShortcuts.map((shortcut) => <NativeSettingsLink key={shortcut.id} icon="link" title={shortcut.name} detail={shortcut.description} onPress={() => onEditShortcut(shortcut.id)} />)}
-      {canAddShortcut ? <Button label="Add Shortcut" systemImage="plus" onPress={() => onEditShortcut()} /> : null}
-    </Section>
-  </>
+        </NativeChoiceRow>,
+        ...extraPermissionsFor(capability, policy, statuses).map((permission) => <NativeSettingsLink key={permission} icon={PHONE_EXTRA_PERMISSION_SYMBOLS[permission]} title={PHONE_EXTRA_PERMISSION_META[permission].label} detail={PHONE_EXTRA_PERMISSION_META[permission].description} value={extraPermissionValue(statuses[permission])} onPress={() => extraPermissionPress(permission, statuses[permission], refresh)} />),
+      ]
+    })
+    return <>
+      <Section title="Phone tools" footer={<NativeText modifiers={[foregroundStyle('secondary')]}>{phoneToolsAccess ? PHONE_TOOLS_FOOTER : PHONE_TOOLS_OFF}</NativeText>}>
+        <NativeToggleRow icon="bubble.left.and.bubble.right" title="Use in chats" detail={IN_CHATS_DETAIL} value={settings.enabledInChats} onChange={(value) => void store().setEnabledInChats(value)} />
+        {capabilityRows(capabilities)}
+      </Section>
+      <Section footer={<NativeText modifiers={[foregroundStyle('secondary')]}>{RECOMMENDED_FOOTER}</NativeText>}>
+        <Button label="Use Recommended Settings" systemImage="checkmark.shield" onPress={() => void applyRecommended()} />
+      </Section>
+      {personalCapabilities.length > 0 ? <Section title="Personal data" footer={<NativeText modifiers={[foregroundStyle('secondary')]}>{PERSONAL_DATA_FOOTER}</NativeText>}>
+        {capabilityRows(personalCapabilities)}
+      </Section> : null}
+      <Section title="Custom shortcuts" footer={<NativeText modifiers={[foregroundStyle('secondary')]}>{SHORTCUTS_FOOTER}</NativeText>}>
+        <NativeChoiceRow icon={PHONE_CAPABILITY_SYMBOLS.custom_shortcuts} title="Shortcuts" value={shortcutsPolicy} options={POLICY_OPTIONS} onChange={(next) => void changePolicy('custom_shortcuts', next)} />
+        {settings.customShortcuts.map((shortcut) => <NativeSettingsLink key={shortcut.id} icon="link" title={shortcut.name} detail={shortcut.description} onPress={() => onEditShortcut(shortcut.id)} />)}
+        {canAddShortcut ? <Button label="Add Shortcut" systemImage="plus" onPress={() => onEditShortcut()} /> : null}
+      </Section>
+    </>
+  }
 
   const footnote = (text: string) => <Text style={{ color: theme.secondary, paddingHorizontal: 16 }}>{text}</Text>
+  const capabilityRows = (list: PhoneCapability[]) => list.flatMap((capability, index) => {
+    const policy = settings.capabilities[capability]
+    const meta = PHONE_CAPABILITY_META[capability]
+    const action = permissionAction(capability, policy, statuses[capability], refresh)
+    const extras = extraPermissionsFor(capability, policy, statuses)
+    return [
+      <ListRow key={capability} icon={PHONE_CAPABILITY_SYMBOLS[capability]} title={meta.label} detail={capabilityDetail(capability, policy, statuses[capability])} value={POLICY_OPTIONS.find((option) => option.value === policy)?.label} last={list === personalCapabilities && index === list.length - 1 && extras.length === 0} onPress={() => showActions(meta.label, [
+        ...POLICY_OPTIONS.map((option) => ({ label: option.label, detail: option.detail, selected: option.value === policy, onPress: () => void changePolicy(capability, option.value) })),
+        ...(action ? [{ label: action.label, icon: 'gearshape', onPress: action.onPress }] : []),
+      ])} />,
+      ...extras.map((permission) => <ListRow key={permission} icon={PHONE_EXTRA_PERMISSION_SYMBOLS[permission]} title={PHONE_EXTRA_PERMISSION_META[permission].label} detail={PHONE_EXTRA_PERMISSION_META[permission].description} value={extraPermissionValue(statuses[permission])} onPress={() => extraPermissionPress(permission, statuses[permission], refresh)} />),
+    ]
+  })
   return <>
     {assistantAvailable ? <>
       <SectionTitle>Default assistant</SectionTitle>
@@ -172,18 +233,15 @@ export function AssistantSettings({ onOpenDataControls, onEditShortcut }: { onOp
     <SectionTitle>Phone tools</SectionTitle>
     <Card>
       <MaterialToggleRow title="Use in chats" detail={IN_CHATS_DETAIL} value={settings.enabledInChats} onChange={(value) => void store().setEnabledInChats(value)} />
-      {capabilities.map((capability) => {
-        const policy = settings.capabilities[capability]
-        const meta = PHONE_CAPABILITY_META[capability]
-        const action = permissionAction(capability, policy, statuses[capability], refresh)
-        return <ListRow key={capability} icon={PHONE_CAPABILITY_SYMBOLS[capability]} title={meta.label} detail={capabilityDetail(capability, policy, statuses[capability])} value={POLICY_OPTIONS.find((option) => option.value === policy)?.label} onPress={() => showActions(meta.label, [
-          ...POLICY_OPTIONS.map((option) => ({ label: option.label, detail: option.detail, selected: option.value === policy, onPress: () => void changePolicy(capability, option.value) })),
-          ...(action ? [{ label: action.label, icon: 'gearshape', onPress: action.onPress }] : []),
-        ])} />
-      })}
+      {capabilityRows(capabilities)}
       <MaterialButton label="Use recommended settings" variant="secondary" onPress={() => void applyRecommended()} />
     </Card>
     {footnote(phoneToolsAccess ? `${PHONE_TOOLS_FOOTER} ${RECOMMENDED_FOOTER}` : PHONE_TOOLS_OFF)}
+    {personalCapabilities.length > 0 ? <>
+      <SectionTitle>Personal data</SectionTitle>
+      <Card>{capabilityRows(personalCapabilities)}</Card>
+      {footnote(PERSONAL_DATA_FOOTER)}
+    </> : null}
     <SectionTitle>Custom shortcuts</SectionTitle>
     <Card>
       <ListRow icon={PHONE_CAPABILITY_SYMBOLS.custom_shortcuts} title="Shortcuts" value={POLICY_OPTIONS.find((option) => option.value === shortcutsPolicy)?.label} onPress={() => showActions('Shortcuts', POLICY_OPTIONS.map((option) => ({ label: option.label, detail: option.detail, selected: option.value === shortcutsPolicy, onPress: () => void changePolicy('custom_shortcuts', option.value) })))} />

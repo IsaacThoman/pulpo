@@ -3,6 +3,7 @@ package expo.modules.pulpoassistant
 import android.app.assist.AssistContent
 import android.app.assist.AssistStructure
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -40,6 +41,32 @@ class PulpoVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
 
   override fun dismissPanel() {
     hide()
+  }
+
+  override fun startActivityAbovePanel(intent: Intent): Boolean = runCatching {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      // Shown in the assistant layer above the current app, without ending this session.
+      startAssistantActivity(intent)
+    } else {
+      context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+    true
+  }.getOrDefault(false)
+
+  override fun setPanelObscured(obscured: Boolean) {
+    // The voice interaction window sits above every activity, so it steps out of the way while the
+    // photo picker is in front, then comes back with the session intact.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      setUiEnabled(!obscured)
+      return
+    }
+    val window = window?.window ?: return
+    window.decorView.visibility = if (obscured) View.INVISIBLE else View.VISIBLE
+    if (obscured) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+    }
   }
 
   override fun onCreate() {
@@ -87,6 +114,8 @@ class PulpoVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
 
   override fun onShow(args: Bundle?, showFlags: Int) {
     super.onShow(args, showFlags)
+    // A session hidden while the photo picker was open comes back visible.
+    setPanelObscured(false)
     composeOwner.resume()
     waitingForAssist = showFlags and SHOW_WITH_ASSIST != 0 && !assistReceived
     waitingForScreenshot = showFlags and SHOW_WITH_SCREENSHOT != 0 && !screenshotReceived

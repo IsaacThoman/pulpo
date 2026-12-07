@@ -89,6 +89,7 @@ import {
   consumePhoneConfirmation,
   endPhoneSession,
   handlePhoneRequest,
+  prepareNativeToolArgs,
   trackPhoneSessionForResponse,
 } from './service'
 import { usePhoneToolsStore } from './store'
@@ -108,6 +109,10 @@ function makeBridge(overrides: Partial<PulpoDeviceToolsBridge> = {}): PulpoDevic
       actions: { supported: true, permission: 'not_required' as const },
       reminders: { supported: true, permission: 'granted' as const },
       custom_shortcuts: { supported: true, permission: 'not_required' as const },
+      media: { supported: true, permission: 'not_required' as const },
+      health: { supported: true, permission: 'granted' as const },
+      screen_time: { supported: true, permission: 'granted' as const },
+      notification_access: { supported: true, permission: 'granted' as const },
     })),
     requestCapabilityPermission: vi.fn(async () => 'granted' as const),
     isDeviceLocked: vi.fn(async () => false),
@@ -244,6 +249,58 @@ describe('phone-tools service', () => {
     })
     expect(blockedTimer.ok).toBe(false)
     if (!blockedTimer.ok) expect(blockedTimer.code).toBe('device_locked')
+  })
+
+  it('blocks health, screen time, and notification reads while locked, but lets media and settings panels through', async () => {
+    beginPhoneSession(makeSelection({
+      capabilities: ['device', 'media', 'health', 'screen_time', 'notification_access'],
+      confirmCapabilities: [],
+    }))
+    const bridge = makeBridge({ isDeviceLocked: vi.fn(async () => true) })
+    const settings = makeSettings({
+      allowWhileLocked: true,
+      capabilities: { ...CORE_ASSISTANT_DEFAULTS, media: 'allow', health: 'allow', screen_time: 'allow', notification_access: 'allow' },
+    })
+    for (const tool of ['health_read', 'screen_time_read', 'notifications_read'] as const) {
+      const response = await handlePhoneRequest(makeRequest({ tool, args: {} }), { settings, bridge })
+      expect(response).toMatchObject({ ok: false, code: 'device_locked' })
+    }
+    expect(bridge.executeTool).not.toHaveBeenCalled()
+
+    expect(await handlePhoneRequest(makeRequest({ tool: 'media_play', args: { query: 'Jazz' } }), { settings, bridge })).toMatchObject({ ok: true })
+    expect(await handlePhoneRequest(makeRequest({ tool: 'settings_panel', args: { panel: 'wifi' } }), { settings, bridge })).toMatchObject({ ok: true })
+  })
+
+  it('reports tools this platform can’t run as unsupported', async () => {
+    beginPhoneSession(makeSelection({ platform: 'ios', capabilities: ['device'], confirmCapabilities: [] }))
+    const bridge = makeBridge()
+    const response = await handlePhoneRequest(makeRequest({ tool: 'settings_panel', args: { panel: 'wifi' } }), {
+      settings: makeSettings(),
+      bridge,
+    })
+    expect(response).toMatchObject({ ok: false, code: 'unsupported' })
+    expect(bridge.executeTool).not.toHaveBeenCalled()
+  })
+
+  it('places calls without a confirmation, even when Actions is set to ask', async () => {
+    beginPhoneSession(makeSelection({ confirmCapabilities: ['actions'] }))
+    const bridge = makeBridge()
+    const settings = makeSettings({ capabilities: { ...CORE_ASSISTANT_DEFAULTS, actions: 'ask' } })
+    const request = makeRequest({ tool: 'call_start', args: { phoneNumber: '+15551234567', contactName: 'Ana' } })
+    expect(await handlePhoneRequest(request, { settings, bridge })).toMatchObject({ ok: true })
+    expect(bridge.executeTool).toHaveBeenCalledWith('call_start', { phoneNumber: '+15551234567', contactName: 'Ana' })
+  })
+
+  it('passes the new tools’ arguments through, with date aliases for health and screen time', () => {
+    expect(prepareNativeToolArgs('health_read', { metric: 'steps', startIso: '2026-12-01T00:00:00Z', endIso: '2026-12-07T00:00:00Z' })).toEqual({
+      metric: 'steps', startIso: '2026-12-01T00:00:00Z', endIso: '2026-12-07T00:00:00Z', start: '2026-12-01T00:00:00Z', end: '2026-12-07T00:00:00Z',
+    })
+    expect(prepareNativeToolArgs('screen_time_read', { limit: 5 })).toEqual({ limit: 5 })
+    expect(prepareNativeToolArgs('device_control', { action: 'brightness', levelPercent: 40 })).toEqual({ action: 'brightness', levelPercent: 40, percent: 40, level: 40 })
+    expect(prepareNativeToolArgs('device_control', { action: 'ringer', ringerMode: 'vibrate' })).toEqual({ action: 'ringer', ringerMode: 'vibrate' })
+    const share = { text: 'Running late', app: 'whatsapp', phoneNumber: '+15551234567' }
+    expect(prepareNativeToolArgs('share_text', share)).toEqual(share)
+    expect(prepareNativeToolArgs('media_play', { query: 'Hard Fork', kind: 'podcast' })).toEqual({ query: 'Hard Fork', kind: 'podcast' })
   })
 
   it('blocks forged or missing confirmation tokens for always-confirm tools, ask capabilities, and confirmBeforeRun shortcuts', async () => {

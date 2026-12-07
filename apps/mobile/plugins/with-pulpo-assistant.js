@@ -16,6 +16,32 @@ const PLAY_STORE_SAFE_PERMISSIONS = [
   'android.permission.RECEIVE_BOOT_COMPLETED',
 ];
 
+/**
+ * Permissions behind opt-in capabilities that are off by default. Each is used deliberately and
+ * needs its Play Console declaration: CALL_PHONE (`call_start` calls directly instead of opening
+ * the dialer), WRITE_SETTINGS (brightness, auto-rotate), PACKAGE_USAGE_STATS (screen time), and
+ * only the Health Connect reads `health_read` makes. Special-access permissions are granted in
+ * system settings, so they carry tools:ignore="ProtectedPermissions".
+ */
+const OPT_IN_PERMISSIONS = [
+  { name: 'android.permission.CALL_PHONE' },
+  { name: 'android.permission.WRITE_SETTINGS', protected: true },
+  { name: 'android.permission.PACKAGE_USAGE_STATS', protected: true },
+  { name: 'android.permission.health.READ_STEPS' },
+  { name: 'android.permission.health.READ_SLEEP' },
+  { name: 'android.permission.health.READ_HEART_RATE' },
+  { name: 'android.permission.health.READ_DISTANCE' },
+  { name: 'android.permission.health.READ_ACTIVE_CALORIES_BURNED' },
+  { name: 'android.permission.health.READ_EXERCISE' },
+  { name: 'android.permission.health.READ_WEIGHT' },
+];
+
+/**
+ * Health Connect's client library has minSdk 26 while the app supports older Android versions;
+ * the device-tools module only calls it on Android 9+, where Health Connect can run.
+ */
+const OVERRIDDEN_LIBRARIES = ['androidx.health.connect.client'];
+
 const TARGETED_QUERY_INTENTS = [
   {
     action: [{ $: { 'android:name': 'android.intent.action.VIEW' } }],
@@ -109,15 +135,38 @@ const ASSISTANT_STYLES_XML = `<?xml version="1.0" encoding="utf-8"?>
 </resources>
 `;
 
-function ensurePermission(androidManifest, permissionName) {
+function ensurePermission(androidManifest, permissionName, extraAttributes = {}) {
   if (!Array.isArray(androidManifest.manifest['uses-permission'])) {
     androidManifest.manifest['uses-permission'] = [];
   }
   const list = androidManifest.manifest['uses-permission'];
-  const exists = list.some((entry) => entry?.$?.['android:name'] === permissionName);
-  if (!exists) {
-    list.push({ $: { 'android:name': permissionName } });
+  const existing = list.find((entry) => entry?.$?.['android:name'] === permissionName);
+  if (existing) {
+    Object.assign(existing.$, extraAttributes);
+  } else {
+    list.push({ $: { 'android:name': permissionName, ...extraAttributes } });
   }
+}
+
+function ensureToolsNamespace(androidManifest) {
+  androidManifest.manifest.$ = androidManifest.manifest.$ ?? {};
+  androidManifest.manifest.$['xmlns:tools'] = 'http://schemas.android.com/tools';
+}
+
+function ensureOverriddenLibraries(androidManifest, libraries) {
+  if (!Array.isArray(androidManifest.manifest['uses-sdk']) || androidManifest.manifest['uses-sdk'].length === 0) {
+    androidManifest.manifest['uses-sdk'] = [{ $: {} }];
+  }
+  const usesSdk = androidManifest.manifest['uses-sdk'][0];
+  usesSdk.$ = usesSdk.$ ?? {};
+  const current = (usesSdk.$['tools:overrideLibrary'] ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+  for (const library of libraries) {
+    if (!current.includes(library)) current.push(library);
+  }
+  usesSdk.$['tools:overrideLibrary'] = current.join(',');
 }
 
 function queryIntentKey(intent) {
@@ -156,9 +205,18 @@ function upsertByName(list, entry) {
 }
 
 function applyPulpoAssistantManifest(androidManifest) {
+  ensureToolsNamespace(androidManifest);
   for (const permission of PLAY_STORE_SAFE_PERMISSIONS) {
     ensurePermission(androidManifest, permission);
   }
+  for (const permission of OPT_IN_PERMISSIONS) {
+    ensurePermission(
+      androidManifest,
+      permission.name,
+      permission.protected ? { 'tools:ignore': 'ProtectedPermissions' } : {},
+    );
+  }
+  ensureOverriddenLibraries(androidManifest, OVERRIDDEN_LIBRARIES);
 
   ensureQueryIntents(androidManifest, TARGETED_QUERY_INTENTS);
 
@@ -330,6 +388,8 @@ module.exports = function withPulpoAssistant(config) {
 module.exports.applyPulpoAssistantManifest = applyPulpoAssistantManifest;
 module.exports.writeAssistantResources = writeAssistantResources;
 module.exports.PLAY_STORE_SAFE_PERMISSIONS = PLAY_STORE_SAFE_PERMISSIONS;
+module.exports.OPT_IN_PERMISSIONS = OPT_IN_PERMISSIONS;
+module.exports.OVERRIDDEN_LIBRARIES = OVERRIDDEN_LIBRARIES;
 module.exports.TARGETED_QUERY_INTENTS = TARGETED_QUERY_INTENTS;
 module.exports.VOICE_INTERACTION_SERVICE_XML = VOICE_INTERACTION_SERVICE_XML;
 module.exports.ASSISTANT_STYLES_XML = ASSISTANT_STYLES_XML;

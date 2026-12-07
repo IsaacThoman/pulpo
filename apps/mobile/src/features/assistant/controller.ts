@@ -1,4 +1,5 @@
 import {
+  findPhoneConfirmationItems,
   truncateChatTitle,
   type PhoneConfirmationDecision,
   type PhonePlatform,
@@ -21,7 +22,8 @@ import {
   type PhoneToolsSettings,
 } from '../phone-tools/settings'
 import { ASSISTANT_SETTINGS_URL, PULPO_APP_URL, assistantChatUrl } from './links'
-import { assistantReplyText, isInFlightStatus, presentTurn } from './panelPresentation'
+import { assistantReplyText, awaitsReply, confirmationVoicePrompt, isInFlightStatus, presentTurn } from './panelPresentation'
+import { classifyVoiceDecision } from './voiceAnswer'
 
 /**
  * The JS "brain" of the Android assistant panel. It runs in the `PulpoAssistantSession` headless
@@ -59,6 +61,8 @@ export interface AssistantPreferences {
 
 export interface AssistantSpeechState {
   phase: 'idle' | 'loading' | 'playing' | 'ended'
+  /** What is being read aloud; `readAloud`'s key. Retained playback stays `ended` with its key. */
+  key?: string | null
 }
 
 export interface AssistantStartChatResult {
@@ -102,6 +106,8 @@ export interface AssistantEnvironment {
     createResponse(chatId: string, body: Record<string, unknown>, idempotencyKey: string): Promise<{ response: ResponseSnapshot }>
     /** Uploads the captured screenshot; resolves with the attachment ID, or null when it can't. */
     uploadScreenshot(path: string, chatId: string | null): Promise<string | null>
+    /** Uploads a photo the user picked in the panel (a local JPEG); the attachment ID, or null. */
+    uploadPhoto(path: string, chatId: string | null): Promise<string | null>
     answerPhoneConfirmation(responseId: string, itemId: string, decision: PhoneConfirmationDecision): Promise<unknown>
     continuePastCostLimit(responseId: string): Promise<ResponseSnapshot>
     cancelResponse(responseId: string): Promise<unknown>
@@ -124,7 +130,7 @@ export interface AssistantEnvironment {
 }
 
 /** Phone tools that leave the user in another app (they finish the action there). */
-const HANDOFF_TOOLS = new Set(['call_prepare', 'message_draft', 'maps_navigate', 'open_url', 'app_open', 'alarms_open', 'timers_open', 'custom_shortcut_run'])
+const HANDOFF_TOOLS = new Set(['call_prepare', 'call_start', 'share_text', 'camera_open', 'contacts_add', 'settings_panel', 'media_play', 'message_draft', 'maps_navigate', 'open_url', 'app_open', 'alarms_open', 'timers_open', 'custom_shortcut_run'])
 const STEP_ASIDE_DELAY_MS = 1_500
 
 export function handedOffToAnotherApp(output: readonly unknown[] | undefined): boolean {
@@ -170,6 +176,10 @@ export const SIGNED_OUT_NOTICE = 'Sign in to Pulpo to use the assistant.'
 export const PENDING_NOTICE = 'Your Pulpo account is waiting for approval.'
 const NO_MODEL_NOTICE = 'No model is available yet. Open Pulpo to choose a model.'
 const BUSY_NOTICE = 'Wait for this reply to finish, or stop it first.'
+const PHOTO_UPLOAD_NOTICE = 'Couldn’t upload your photo. Try again.'
+export const VOICE_CONFIRM_RETRY_NOTICE = 'Say yes or no, or tap a button.'
+/** A spoken answer that was neither yes nor no is asked for once more, then the buttons remain. */
+const VOICE_CONFIRM_RETRIES = 1
 
 interface Turn {
   /** The client response ID, stable for the panel. */
@@ -178,8 +188,29 @@ interface Turn {
   responseId: string
   userText: string
   withScreen: boolean
+  withPhoto: boolean
   voice: boolean
   sending: boolean
+}
+
+/** A request for the user's answer, waiting for read-aloud to finish before native gets it. */
+interface PendingListen {
+  turnId: string
+  mode: 'voice' | 'keyboard'
+  generation: number
+  /** The speech it waits for has settled (or there was none). */
+  speechSettled: boolean
+  /** Key of that speech: retained playback finishes in `ended` without settling its promise. */
+  speechKey?: string
+  /** Checked again right before asking native; false drops the request. */
+  stillWanted: () => boolean
+}
+
+/** A phone confirmation on a voice turn that the user may answer by saying yes or no. */
+interface VoiceConfirmation {
+  id: string
+  turnId: string
+  retries: number
 }
 
 /**
@@ -252,6 +283,7 @@ export function createAssistantController(
   let chat = { id: null as string | null, temporary: false, saved: false, saving: false }
   let screenContext: AssistContext | null = null
   let includeScreen = false
+  let photo: { path: string } | null = null
   let notice: AssistantPanelState['notice']
   let draft: string | null = null
   const busyConfirmationIds = new Set<string>()
@@ -259,6 +291,15 @@ export function createAssistantController(
   const busyCostLimitIds = new Set<string>()
   const spokenResponseIds = new Set<string>()
   const steppedAsideResponseIds = new Set<string>()
+  /** Client response IDs whose await-reply was acted on: the mic reopens at most once per reply. */
+  const awaitedResponseIds = new Set<string>()
+  const promptedConfirmationIds = new Set<string>()
+  /** The read-aloud of the latest voice reply, so a follow-up listen waits for it. */
+  let replySpeech: { turnId: string; key: string; done: Promise<void> } | null = null
+  let pendingListen: PendingListen | null = null
+  let replyRequest: AssistantPanelState['replyRequest']
+  let replyRequestCount = 0
+  let voiceConfirmation: VoiceConfirmation | null = null
   let stepAsideTimer: ReturnType<typeof setTimeout> | undefined
   let phoneSessionId: string | null = null
   let conversation = 0
@@ -312,7 +353,7 @@ export function createAssistantController(
     const preferences = env.preferences()
     const now = env.now()
     const panelTurns = turns.map((turn): AssistantPanelTurn => {
-      const base = { id: turn.id, userText: turn.userText, withScreen: turn.withScreen }
+      const base = { id: turn.id, userText: turn.userText, withScreen: turn.withScreen, ...(turn.withPhoto ? { withPhoto: true } : {}) }
       if (turn.sending) return { ...base, status: 'sending', text: '', activities: [] }
       return {
         ...base,
@@ -348,6 +389,8 @@ export function createAssistantController(
       chat: { ...chat },
       ...(modelName ? { modelName } : {}),
       speaking: speechPhase === 'loading' || speechPhase === 'playing',
+      ...(photo ? { photo: { path: photo.path } } : {}),
+      ...(replyRequest ? { replyRequest: { ...replyRequest } } : {}),
       ...(shownNotice ? { notice: shownNotice } : {}),
       config: {
         autoListen: settings.assistantAutoListen,
@@ -368,6 +411,8 @@ export function createAssistantController(
     draft = null
     env.panel.setState(JSON.stringify(state))
     maybeSpeakLatest()
+    maybeAwaitReply()
+    maybePromptConfirmation()
     maybeStepAside()
   }
 
@@ -393,7 +438,126 @@ export function createAssistantController(
     const text = assistantReplyText(snapshot.output).trim()
     if (!text) return
     spokenResponseIds.add(latest.id)
-    void env.speech.readAloud(`assistant:${latest.responseId}`, text).catch(() => undefined)
+    const key = `assistant:${latest.responseId}`
+    replySpeech = { turnId: latest.id, key, done: speak(key, text) }
+  }
+
+  const speak = (key: string, text: string): Promise<void> => env.speech.readAloud(key, text).catch(() => undefined)
+
+  const speechActive = () => {
+    const speechPhase = env.speech.getState().phase
+    return speechPhase === 'loading' || speechPhase === 'playing'
+  }
+
+  // ---- taking the user's answer -----------------------------------------------------------------
+  // After a reply that ends with a question (or while a phone confirmation waits on a voice turn),
+  // the panel takes the user's answer: native reopens the microphone (voice turns) or focuses the
+  // input (typed turns). Native gets the request only once read-aloud has finished or was stopped,
+  // so the microphone never hears the reply itself.
+
+  const queueListen = (
+    turnId: string,
+    mode: PendingListen['mode'],
+    speech: { key: string; done: Promise<void> } | undefined,
+    stillWanted: () => boolean = () => true,
+  ) => {
+    const entry: PendingListen = { turnId, mode, generation: conversation, speechSettled: !speech, speechKey: speech?.key, stillWanted }
+    pendingListen = entry
+    if (speech) {
+      void speech.done.then(() => {
+        entry.speechSettled = true
+        flushListen()
+      })
+    } else {
+      flushListen()
+    }
+  }
+
+  const flushListen = () => {
+    const entry = pendingListen
+    if (!entry || ending) return
+    if (entry.generation !== conversation || latestTurn()?.id !== entry.turnId || !entry.stillWanted()) {
+      pendingListen = null
+      return
+    }
+    // `readAloud` may settle as playback starts; then this runs again when the speech state changes.
+    if (!entry.speechSettled) {
+      // Retained playback (replay stays available) ends in `ended` and never settles its promise.
+      const state = env.speech.getState()
+      if (state.phase !== 'ended' || !entry.speechKey || state.key !== entry.speechKey) return
+      entry.speechSettled = true
+    }
+    if (speechActive()) return
+    pendingListen = null
+    replyRequestCount += 1
+    replyRequest = { id: `${entry.turnId}:${replyRequestCount}`, mode: entry.mode }
+    requestPush()
+  }
+
+  const maybeAwaitReply = () => {
+    const latest = latestTurn()
+    if (!latest || latest.sending || awaitedResponseIds.has(latest.id)) return
+    const snapshot = snapshotFor(latest)
+    if (snapshot?.status !== 'completed' || !awaitsReply(snapshot.output)) return
+    awaitedResponseIds.add(latest.id)
+    const speech = latest.voice && replySpeech?.turnId === latest.id ? replySpeech : undefined
+    queueListen(latest.id, latest.voice ? 'voice' : 'keyboard', speech)
+  }
+
+  /** The confirmation card the turn shows right now (live and waiting for a decision). */
+  const liveConfirmation = (turn: Turn) => turn.sending
+    ? undefined
+    : presentTurn({ snapshot: snapshotFor(turn), now: env.now(), toolLabel: env.toolLabel, busyConfirmationIds, busyCostLimitIds }).confirmation
+
+  const voiceConfirmationLive = (pending: VoiceConfirmation) => {
+    const latest = latestTurn()
+    if (!latest || latest.id !== pending.turnId) return false
+    const card = liveConfirmation(latest)
+    return card?.id === pending.id && !card.busy
+  }
+
+  // A phone confirmation on a voice turn is asked out loud ("Allow Pulpo to call Mom from your
+  // phone? Say yes or no."), then the microphone opens for the answer. The buttons keep working.
+  const maybePromptConfirmation = () => {
+    if (voiceConfirmation && !voiceConfirmationLive(voiceConfirmation)) voiceConfirmation = null
+    const latest = latestTurn()
+    if (!latest?.voice || latest.sending) return
+    const card = liveConfirmation(latest)
+    if (!card || card.busy || promptedConfirmationIds.has(card.id)) return
+    promptedConfirmationIds.add(card.id)
+    const pending: VoiceConfirmation = { id: card.id, turnId: latest.id, retries: 0 }
+    voiceConfirmation = pending
+    const item = findPhoneConfirmationItems(snapshotFor(latest)?.output ?? []).find((candidate) => candidate.id === card.id)
+    const speech = item && env.settings().assistantAutoSpeak
+      ? { key: `assistant-confirm:${card.id}`, done: speak(`assistant-confirm:${card.id}`, confirmationVoicePrompt(item)) }
+      : undefined
+    queueListen(latest.id, 'voice', speech, () => voiceConfirmation === pending && voiceConfirmationLive(pending))
+  }
+
+  /** Handles a spoken answer while a confirmation waits for one; false when it is a normal message. */
+  const answerConfirmationByVoice = (text: string): boolean => {
+    const pending = voiceConfirmation
+    if (!pending) return false
+    if (!voiceConfirmationLive(pending)) {
+      voiceConfirmation = null
+      return false
+    }
+    const decision = classifyVoiceDecision(text)
+    if (decision !== 'unclear') {
+      voiceConfirmation = null
+      notice = undefined
+      void confirm(pending.id, decision)
+      return true
+    }
+    notice = { message: VOICE_CONFIRM_RETRY_NOTICE, tone: 'info' }
+    if (pending.retries < VOICE_CONFIRM_RETRIES) {
+      pending.retries += 1
+      queueListen(pending.turnId, 'voice', undefined, () => voiceConfirmation === pending && voiceConfirmationLive(pending))
+    }
+    // Otherwise the mic stays closed: the buttons remain, and tapping the mic to say yes or no
+    // still answers.
+    requestPush()
+    return true
   }
 
   // After a reply that opened another app for the user (the dialer, Maps, a link), the panel gets
@@ -403,6 +567,8 @@ export function createAssistantController(
     if (!latest || latest.sending || steppedAsideResponseIds.has(latest.id)) return
     const snapshot = snapshotFor(latest)
     if (snapshot?.status !== 'completed' || !handedOffToAnotherApp(snapshot.output)) return
+    // A reply that asks the user something stays up to hear the answer.
+    if (awaitsReply(snapshot.output)) return
     steppedAsideResponseIds.add(latest.id)
     if (stepAsideTimer) clearTimeout(stepAsideTimer)
     stepAsideTimer = setTimeout(() => {
@@ -511,6 +677,11 @@ export function createAssistantController(
     busyConfirmationIds.clear()
     busyCostLimitIds.clear()
     notice = undefined
+    photo = null
+    replySpeech = null
+    pendingListen = null
+    replyRequest = undefined
+    voiceConfirmation = null
   }
 
   const waitForCatalog = async () => {
@@ -555,9 +726,23 @@ export function createAssistantController(
     const preferences = env.preferences()
     const clientId = env.randomId()
     const context = includeScreen ? screenContext : null
-    const turn: Turn = { id: clientId, responseId: clientId, userText: text, withScreen: Boolean(context), voice, sending: true }
+    const attachedPhoto = photo
+    const turn: Turn = {
+      id: clientId,
+      responseId: clientId,
+      userText: text,
+      withScreen: Boolean(context),
+      withPhoto: Boolean(attachedPhoto),
+      voice,
+      sending: true,
+    }
     turns = [...turns, turn]
     draft = ''
+    // Whatever was waiting for an answer has one now.
+    pendingListen = null
+    replyRequest = undefined
+    voiceConfirmation = null
+    photo = null
     if (context) {
       // The captured screen is used once, then forgotten.
       screenContext = null
@@ -568,12 +753,35 @@ export function createAssistantController(
 
     const existingChatId = chat.id
     const attachmentIds: string[] = []
+    if (attachedPhoto) {
+      const uploadedId = await env.api.uploadPhoto(attachedPhoto.path, existingChatId).catch(() => null)
+      if (generation !== conversation) return
+      if (!uploadedId) {
+        // The user chose this photo, so don't send without it: put everything back.
+        turns = turns.filter((candidate) => candidate !== turn)
+        turn.sending = false
+        draft = text
+        photo ??= attachedPhoto
+        if (context && !screenContext) {
+          screenContext = context
+          includeScreen = true
+        }
+        notice = { message: PHOTO_UPLOAD_NOTICE, tone: 'error' }
+        requestPush()
+        return
+      }
+      attachmentIds.push(uploadedId)
+    }
+    let screenshotAttached = false
     if (context?.screenshotPath) {
       const uploadedId = await env.api.uploadScreenshot(context.screenshotPath, existingChatId).catch(() => null)
-      if (uploadedId) attachmentIds.push(uploadedId)
+      if (uploadedId) {
+        attachmentIds.push(uploadedId)
+        screenshotAttached = true
+      }
     }
     if (generation !== conversation) return
-    const input = context ? formatScreenContextPrompt(text, context, attachmentIds.length > 0) : text
+    const input = context ? formatScreenContextPrompt(text, context, screenshotAttached) : text
 
     phoneSessionId ??= env.randomId()
     const phoneSelection = phoneToolsAccess() && model.agentEnabled !== false
@@ -648,6 +856,8 @@ export function createAssistantController(
       if (generation !== conversation) return
       turns = turns.filter((candidate) => candidate !== turn)
       draft = text
+      // Keep the photo for the retry, unless the user already picked another one.
+      photo ??= attachedPhoto
       notice = { message: errorMessage(error, 'Could not send your request to Pulpo.'), tone: 'error' }
     } finally {
       turn.sending = false
@@ -666,6 +876,7 @@ export function createAssistantController(
   const confirm = async (id: string, decision: PhoneConfirmationDecision) => {
     const turn = findTurnByConfirmation(id)
     if (!turn || busyConfirmationIds.has(id)) return
+    if (voiceConfirmation?.id === id) voiceConfirmation = null
     busyConfirmationIds.add(id)
     requestPush()
     try {
@@ -749,6 +960,7 @@ export function createAssistantController(
         void finish()
         return
       case 'submit': {
+        if (intent.voice && answerConfirmationByVoice(intent.text)) return
         const sending = send(intent.text, Boolean(intent.voice)).catch(() => undefined)
         pendingSends.add(sending)
         void sending.finally(() => pendingSends.delete(sending))
@@ -756,7 +968,16 @@ export function createAssistantController(
       }
       case 'listening_started':
         env.speech.stop()
-        notice = undefined
+        // The user is answering already (or native is serving the request it was sent).
+        pendingListen = null
+        // Keep "say yes or no" up while the panel listens for the retry.
+        if (!voiceConfirmation || voiceConfirmation.retries === 0) notice = undefined
+        break
+      case 'attach_photo':
+        if (typeof intent.path === 'string' && intent.path) photo = { path: intent.path }
+        break
+      case 'remove_photo':
+        photo = null
         break
       case 'listening_failed':
         notice = { message: intent.message || 'Could not hear you. Try again or type instead.', tone: 'error' }
@@ -861,7 +1082,10 @@ export function createAssistantController(
     syncRealtime()
     cleanups.push(env.subscribeAccount(onAccountChange))
     cleanups.push(env.realtime.subscribe(onRealtimeChange))
-    cleanups.push(env.speech.subscribe(requestPush))
+    cleanups.push(env.speech.subscribe(() => {
+      flushListen()
+      requestPush()
+    }))
     const contextLoad = loadScreenContext()
     let timer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([

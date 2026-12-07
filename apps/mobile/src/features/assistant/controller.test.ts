@@ -10,6 +10,7 @@ import {
   PENDING_NOTICE,
   resolveAssistantModel,
   SIGNED_OUT_NOTICE,
+  VOICE_CONFIRM_RETRY_NOTICE,
   type AssistantAccount,
   type AssistantCatalog,
   type AssistantController,
@@ -154,6 +155,7 @@ function createHarness(setup: {
         response: snap(key, 'in_progress', [], { sequence: 2 }),
       })),
       uploadScreenshot: vi.fn(async () => 'attachment-1' as string | null),
+      uploadPhoto: vi.fn(async () => 'photo-1' as string | null),
       answerPhoneConfirmation: vi.fn(async () => ({})),
       continuePastCostLimit: vi.fn(async (id: string) => snap(id, 'in_progress', [message('More')], { sequence: 9 })),
       cancelResponse: vi.fn(async () => ({})),
@@ -208,8 +210,8 @@ function createHarness(setup: {
       await harness.settle()
     },
     notifyAccount() { for (const listener of [...accountListeners]) listener() },
-    setSpeech(phase: AssistantSpeechState['phase']) {
-      state.speech = { phase }
+    setSpeech(phase: AssistantSpeechState['phase'], key?: string) {
+      state.speech = { phase, key }
       for (const listener of [...speechListeners]) listener()
     },
     hasIntentListener: () => intentListener !== null,
@@ -817,6 +819,315 @@ describe('voice', () => {
     await harness.settle()
     expect(harness.env.speech.stop).toHaveBeenCalledTimes(2)
     expect(harness.latest().notice).toBeUndefined()
+  })
+})
+
+function awaitReplyItem(status = 'completed') {
+  return { type: 'pulpo_tool', id: 'await-1', tool: 'assistant_await_reply', status, arguments: { expects: 'answer' } }
+}
+
+/** A `readAloud` the test finishes by hand. */
+function deferredSpeech() {
+  let finish!: () => void
+  const done = new Promise<undefined>((resolve) => { finish = () => resolve(undefined) })
+  return { done, finish }
+}
+
+describe('ask and listen', () => {
+  it('reopens the microphone when retained read-aloud ends without settling', async () => {
+    const harness = createHarness()
+    // Retained playback (replay stays available) never settles `readAloud`; it just reaches `ended`.
+    harness.env.speech.readAloud.mockImplementationOnce(() => new Promise<undefined>(() => undefined))
+    await harness.start()
+    await harness.send('Call Alex', true)
+    await harness.respond(snap(uuid(1), 'completed', [awaitReplyItem(), message('Alex Rivera or Alex Chen?')]))
+    harness.setSpeech('playing', `assistant:${uuid(1)}`)
+    await harness.settle()
+    expect(harness.latest().replyRequest).toBeUndefined()
+    // A different speech ending doesn't count.
+    harness.setSpeech('ended', 'something-else')
+    await harness.settle()
+    expect(harness.latest().replyRequest).toBeUndefined()
+    harness.setSpeech('ended', `assistant:${uuid(1)}`)
+    await harness.settle()
+    expect(harness.latest().replyRequest).toEqual({ id: expect.any(String), mode: 'voice' })
+  })
+
+  it('reopens the microphone once, after the voice reply that asks a question was read aloud', async () => {
+    const harness = createHarness()
+    const speech = deferredSpeech()
+    harness.env.speech.readAloud.mockImplementationOnce(() => speech.done)
+    await harness.start()
+    await harness.send('Call Alex', true)
+    await harness.respond(snap(uuid(1), 'completed', [
+      awaitReplyItem(),
+      { type: 'pulpo_tool', id: 'tool-1', tool: 'call_prepare', status: 'completed' },
+      message('Alex Rivera or Alex Chen?'),
+    ]))
+    harness.setSpeech('playing')
+    await harness.settle()
+    expect(harness.env.speech.readAloud).toHaveBeenCalledWith(`assistant:${uuid(1)}`, 'Alex Rivera or Alex Chen?')
+    // The await-reply signal is not a step the panel lists.
+    expect(harness.latest().turns[0]!.activities.map((activity) => activity.id)).toEqual(['tool-1'])
+    expect(harness.latest().replyRequest).toBeUndefined()
+
+    speech.finish()
+    await harness.settle()
+    // Still playing: wait for the speech to end, not just for `readAloud` to settle.
+    expect(harness.latest().replyRequest).toBeUndefined()
+    harness.setSpeech('ended')
+    await harness.settle()
+    const request = harness.latest().replyRequest
+    expect(request).toEqual({ id: expect.any(String), mode: 'voice' })
+
+    // Later snapshots keep the same request; a reply only ever asks once.
+    await harness.respond(snap(uuid(1), 'completed', [awaitReplyItem(), message('Alex Rivera or Alex Chen?')], { sequence: 5 }))
+    expect(harness.latest().replyRequest).toEqual(request)
+    // It never steps aside while waiting for the answer, even after opening another app.
+    await harness.settle(2_000)
+    expect(harness.env.panel.dismiss).not.toHaveBeenCalled()
+
+    // The answer continues the same chat.
+    await harness.send('Alex Chen', true)
+    expect(harness.env.api.createResponse).toHaveBeenCalledWith(uuid(3), expect.objectContaining({ input: 'Alex Chen', parentResponseId: uuid(1) }), uuid(4))
+    expect(harness.latest().replyRequest).toBeUndefined()
+  })
+
+  it('opens the microphone right away when the reply is not read aloud', async () => {
+    const harness = createHarness({ settings: coreSettings({ assistantAutoSpeak: false }) })
+    await harness.start()
+    await harness.send('Set a timer', true)
+    await harness.respond(snap(uuid(1), 'completed', [awaitReplyItem(), message('For how long?')]))
+    expect(harness.env.speech.readAloud).not.toHaveBeenCalled()
+    expect(harness.latest().replyRequest).toMatchObject({ mode: 'voice' })
+  })
+
+  it('still opens the microphone when the user stops the read-aloud', async () => {
+    const harness = createHarness()
+    const speech = deferredSpeech()
+    harness.env.speech.readAloud.mockImplementationOnce(() => speech.done)
+    await harness.start()
+    await harness.send('Text Sam', true)
+    await harness.respond(snap(uuid(1), 'completed', [awaitReplyItem(), message('What should it say?')]))
+    harness.setSpeech('playing')
+    await harness.settle()
+    expect(harness.latest().replyRequest).toBeUndefined()
+    harness.env.speech.stop.mockImplementation(() => {
+      harness.setSpeech('idle')
+      speech.finish()
+    })
+    harness.intent({ type: 'stop_speaking' })
+    await harness.settle()
+    expect(harness.latest().replyRequest).toMatchObject({ mode: 'voice' })
+  })
+
+  it('does not ask when the user already started listening', async () => {
+    const harness = createHarness()
+    const speech = deferredSpeech()
+    harness.env.speech.readAloud.mockImplementationOnce(() => speech.done)
+    await harness.start()
+    await harness.send('Text Sam', true)
+    await harness.respond(snap(uuid(1), 'completed', [awaitReplyItem(), message('What should it say?')]))
+    harness.setSpeech('playing')
+    await harness.settle()
+    expect(harness.latest().replyRequest).toBeUndefined()
+    harness.env.speech.stop.mockImplementation(() => {
+      harness.setSpeech('idle')
+      speech.finish()
+    })
+    harness.intent({ type: 'listening_started' })
+    await harness.settle()
+    expect(harness.latest().replyRequest).toBeUndefined()
+  })
+
+  it('focuses the keyboard instead after a typed question', async () => {
+    const harness = createHarness()
+    await harness.start()
+    await harness.send('Remind me')
+    await harness.respond(snap(uuid(1), 'completed', [awaitReplyItem(), message('What about?')]))
+    expect(harness.env.speech.readAloud).not.toHaveBeenCalled()
+    expect(harness.latest().replyRequest).toMatchObject({ mode: 'keyboard' })
+  })
+
+  it('does not ask after replies without the signal, or while the reply is still running', async () => {
+    const harness = createHarness()
+    await harness.start()
+    await harness.send('weather?', true)
+    await harness.respond(snap(uuid(1), 'in_progress', [awaitReplyItem('running'), message('Where')]))
+    expect(harness.latest().replyRequest).toBeUndefined()
+    await harness.respond(snap(uuid(1), 'completed', [awaitReplyItem('failed'), message('Sunny.')]))
+    expect(harness.latest().replyRequest).toBeUndefined()
+  })
+})
+
+describe('answering confirmations by voice', () => {
+  const callItem = () => confirmationItem({ title: 'Start a phone call', summary: 'Allow Pulpo to call Alex Rivera from your phone?' })
+
+  async function voiceConfirmation(setup: Parameters<typeof createHarness>[0] = {}) {
+    const harness = createHarness(setup)
+    await harness.start()
+    await harness.send('Call Alex', true)
+    await harness.respond(snap(uuid(1), 'in_progress', [callItem()]))
+    return harness
+  }
+
+  it('asks out loud, then listens for the answer', async () => {
+    const harness = createHarness()
+    const speech = deferredSpeech()
+    harness.env.speech.readAloud.mockImplementationOnce(() => speech.done)
+    await harness.start()
+    await harness.send('Call Alex', true)
+    await harness.respond(snap(uuid(1), 'in_progress', [callItem()]))
+    expect(harness.env.speech.readAloud).toHaveBeenCalledWith('assistant-confirm:confirm-1', 'Allow Pulpo to call Alex Rivera from your phone? Say yes or no.')
+    expect(harness.latest().replyRequest).toBeUndefined()
+    speech.finish()
+    await harness.settle()
+    expect(harness.latest().replyRequest).toMatchObject({ mode: 'voice' })
+    // Asked once per card.
+    await harness.respond(snap(uuid(1), 'in_progress', [callItem()], { sequence: 4 }))
+    expect(harness.env.speech.readAloud).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['Yes please.', 'allow'],
+    ['okay, call her', 'allow'],
+    ['No thanks', 'deny'],
+    ['never mind', 'deny'],
+  ] as const)('answers “%s” with %s', async (text, decision) => {
+    const harness = await voiceConfirmation()
+    await harness.send(text, true)
+    expect(harness.env.api.answerPhoneConfirmation).toHaveBeenCalledWith(uuid(1), 'confirm-1', decision)
+    // The answer is not sent as a message.
+    expect(harness.env.api.createResponse).not.toHaveBeenCalled()
+    expect(harness.latest().notice).toBeUndefined()
+  })
+
+  it('asks again once when the answer is unclear, then leaves the buttons', async () => {
+    const harness = await voiceConfirmation()
+    const firstRequest = harness.latest().replyRequest
+    await harness.send('what time is it', true)
+    expect(harness.env.api.answerPhoneConfirmation).not.toHaveBeenCalled()
+    expect(harness.latest().notice).toEqual({ message: VOICE_CONFIRM_RETRY_NOTICE, tone: 'info' })
+    const retry = harness.latest().replyRequest
+    expect(retry).toMatchObject({ mode: 'voice' })
+    expect(retry!.id).not.toBe(firstRequest!.id)
+    // Listening for the retry keeps the hint up.
+    harness.intent({ type: 'listening_started' })
+    await harness.settle()
+    expect(harness.latest().notice).toEqual({ message: VOICE_CONFIRM_RETRY_NOTICE, tone: 'info' })
+
+    await harness.send('yes no', true)
+    expect(harness.env.api.answerPhoneConfirmation).not.toHaveBeenCalled()
+    expect(harness.latest().replyRequest).toEqual(retry)
+    expect(harness.latest().turns[0]!.confirmation?.id).toBe('confirm-1')
+
+    // The mic stays closed now, but saying yes after tapping it still answers.
+    await harness.send('yes', true)
+    expect(harness.env.api.answerPhoneConfirmation).toHaveBeenCalledWith(uuid(1), 'confirm-1', 'allow')
+    expect(harness.env.api.createResponse).not.toHaveBeenCalled()
+  })
+
+  it('keeps the buttons working, and does not listen after a tap', async () => {
+    const harness = createHarness()
+    const speech = deferredSpeech()
+    harness.env.speech.readAloud.mockImplementationOnce(() => speech.done)
+    await harness.start()
+    await harness.send('Call Alex', true)
+    await harness.respond(snap(uuid(1), 'in_progress', [callItem()]))
+    harness.intent({ type: 'confirm', id: 'confirm-1', decision: 'deny' })
+    await harness.settle()
+    expect(harness.env.api.answerPhoneConfirmation).toHaveBeenCalledWith(uuid(1), 'confirm-1', 'deny')
+    speech.finish()
+    await harness.settle()
+    expect(harness.latest().replyRequest).toBeUndefined()
+  })
+
+  it('does not speak the question, only listens, when auto-speak is off', async () => {
+    const harness = await voiceConfirmation({ settings: coreSettings({ assistantAutoSpeak: false }) })
+    expect(harness.env.speech.readAloud).not.toHaveBeenCalled()
+    expect(harness.latest().replyRequest).toMatchObject({ mode: 'voice' })
+  })
+
+  it('leaves typed turns to the buttons', async () => {
+    const harness = createHarness()
+    await harness.start()
+    await harness.send('Call Alex')
+    await harness.respond(snap(uuid(1), 'in_progress', [callItem()]))
+    expect(harness.env.speech.readAloud).not.toHaveBeenCalled()
+    expect(harness.latest().replyRequest).toBeUndefined()
+  })
+})
+
+describe('photos', () => {
+  it('uploads the attached photo and sends it with the next message', async () => {
+    const harness = createHarness()
+    await harness.start()
+    harness.intent({ type: 'attach_photo', path: '/cache/pulpo-assistant/photo-1.jpg' })
+    await harness.settle()
+    expect(harness.latest().photo).toEqual({ path: '/cache/pulpo-assistant/photo-1.jpg' })
+
+    await harness.send('What plant is this?', true)
+    expect(harness.env.api.uploadPhoto).toHaveBeenCalledWith('/cache/pulpo-assistant/photo-1.jpg', null)
+    expect(harness.env.api.startChat.mock.calls[0]![0]).toMatchObject({ response: { input: 'What plant is this?', attachmentIds: ['photo-1'] } })
+    expect(harness.latest().photo).toBeUndefined()
+    expect(harness.latest().turns[0]).toMatchObject({ userText: 'What plant is this?', withPhoto: true })
+
+    await harness.respond(snap(uuid(1), 'completed', [message('A monstera.')]))
+    await harness.send('Does it need sun?')
+    expect(harness.env.api.uploadPhoto).toHaveBeenCalledOnce()
+    expect(harness.env.api.createResponse.mock.calls[0]![1]).toMatchObject({ attachmentIds: [] })
+    expect(harness.latest().turns[1]).not.toHaveProperty('withPhoto')
+  })
+
+  it('does not call a picked photo a screenshot when the screen capture is text only', async () => {
+    const context: AssistContext = { text: 'Flight UA 123 departs 9:40', title: 'Boarding pass', capturedAt: 1 }
+    const harness = createHarness({ context })
+    await harness.start()
+    harness.intent({ type: 'toggle_screen_context' })
+    harness.intent({ type: 'attach_photo', path: '/cache/photo.jpg' })
+    await harness.settle()
+    await harness.send('Is this the same gate?')
+    const response = harness.env.api.startChat.mock.calls[0]![0].response as { input: string; attachmentIds: string[] }
+    expect(response.attachmentIds).toEqual(['photo-1'])
+    expect(response.input).toBe(formatScreenContextPrompt('Is this the same gate?', context, false))
+    expect(response.input).not.toContain('screenshot')
+  })
+
+  it('can be removed before sending', async () => {
+    const harness = createHarness()
+    await harness.start()
+    harness.intent({ type: 'attach_photo', path: '/cache/photo.jpg' })
+    harness.intent({ type: 'remove_photo' })
+    await harness.settle()
+    expect(harness.latest().photo).toBeUndefined()
+    await harness.send('hello')
+    expect(harness.env.api.uploadPhoto).not.toHaveBeenCalled()
+  })
+
+  it('keeps the photo and the text when the upload fails', async () => {
+    const harness = createHarness()
+    harness.env.api.uploadPhoto.mockResolvedValueOnce(null)
+    await harness.start()
+    harness.intent({ type: 'attach_photo', path: '/cache/photo.jpg' })
+    await harness.settle()
+    await harness.send('What is this?')
+    expect(harness.env.api.startChat).not.toHaveBeenCalled()
+    expect(harness.pushes.find((push) => push.draft === 'What is this?')).toMatchObject({
+      turns: [],
+      photo: { path: '/cache/photo.jpg' },
+      notice: { tone: 'error' },
+    })
+  })
+
+  it('keeps the photo when sending fails after the upload', async () => {
+    const harness = createHarness()
+    harness.env.api.startChat.mockRejectedValueOnce(new Error('offline'))
+    await harness.start()
+    harness.intent({ type: 'attach_photo', path: '/cache/photo.jpg' })
+    await harness.settle()
+    await harness.send('What is this?')
+    expect(harness.env.api.uploadPhoto).toHaveBeenCalledOnce()
+    expect(harness.latest()).toMatchObject({ turns: [], draft: 'What is this?', photo: { path: '/cache/photo.jpg' }, notice: { tone: 'error' } })
   })
 })
 

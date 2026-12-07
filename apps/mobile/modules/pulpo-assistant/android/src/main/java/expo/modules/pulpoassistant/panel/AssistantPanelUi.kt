@@ -1,5 +1,6 @@
 package expo.modules.pulpoassistant.panel
 
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.annotation.DrawableRes
@@ -87,6 +88,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -95,8 +97,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -118,10 +124,13 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.Image
 import expo.modules.pulpoassistant.R
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // region Theme
 
@@ -411,7 +420,7 @@ private fun Conversation(model: PanelUiModel, actions: AssistantPanelActions, mo
     }
     itemsIndexed(echoes, key = { index, echo -> "echo:$index:${echo.createdAt}" }) { index, echo ->
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        UserBubble(echo.text, echo.withScreen)
+        UserBubble(echo.text, echo.withScreen, echo.withPhoto)
         if (index == echoes.lastIndex) TypingIndicator()
       }
     }
@@ -430,7 +439,7 @@ private fun uniqueKeys(ids: List<String>): List<String> {
 private fun TurnItem(turn: PanelTurn, actions: AssistantPanelActions) {
   Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     if (turn.userText.isNotBlank()) {
-      UserBubble(turn.userText, turn.withScreen)
+      UserBubble(turn.userText, turn.withScreen, turn.withPhoto)
     }
     if (turn.activities.isNotEmpty()) {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -455,7 +464,7 @@ private fun TurnItem(turn: PanelTurn, actions: AssistantPanelActions) {
 }
 
 @Composable
-private fun UserBubble(text: String, withScreen: Boolean) {
+private fun UserBubble(text: String, withScreen: Boolean, withPhoto: Boolean = false) {
   val colors = MaterialTheme.colorScheme
   Box(
     Modifier
@@ -476,6 +485,14 @@ private fun UserBubble(text: String, withScreen: Boolean) {
           Icon(
             painter = painterResource(R.drawable.pulpo_assistant_ic_phone),
             contentDescription = "Asked about the screen",
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(Modifier.width(8.dp))
+        }
+        if (withPhoto) {
+          Icon(
+            painter = painterResource(R.drawable.pulpo_assistant_ic_image),
+            contentDescription = "Sent with a photo",
             modifier = Modifier.size(16.dp),
           )
           Spacer(Modifier.width(8.dp))
@@ -554,6 +571,15 @@ internal fun activityIcon(key: String): Int = when (key) {
   "shortcut" -> R.drawable.pulpo_assistant_ic_shortcut
   "search" -> R.drawable.pulpo_assistant_ic_search
   "phone" -> R.drawable.pulpo_assistant_ic_phone
+  "camera" -> R.drawable.pulpo_assistant_ic_camera
+  "health" -> R.drawable.pulpo_assistant_ic_health
+  "notifications" -> R.drawable.pulpo_assistant_ic_notifications
+  "settings" -> R.drawable.pulpo_assistant_ic_settings
+  "screen_time" -> R.drawable.pulpo_assistant_ic_screen_time
+  "share" -> R.drawable.pulpo_assistant_ic_share
+  "music" -> R.drawable.pulpo_assistant_ic_music
+  "contact_add" -> R.drawable.pulpo_assistant_ic_contact_add
+  "brightness" -> R.drawable.pulpo_assistant_ic_brightness
   else -> R.drawable.pulpo_assistant_ic_tool
 }
 
@@ -854,6 +880,7 @@ private fun BottomBar(model: PanelUiModel, actions: AssistantPanelActions) {
   val screen = panel.screenContext
   val chat = panel.chat
   val showSave = chat.temporary && chat.id != null
+  val photo = panel.photo
   Column(
     Modifier
       .fillMaxWidth()
@@ -861,11 +888,26 @@ private fun BottomBar(model: PanelUiModel, actions: AssistantPanelActions) {
       .padding(top = 4.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    if (screen.available || showSave) {
+    if (screen.available || showSave || photo != null) {
       Row(
         Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
+        if (photo != null) {
+          FilterChip(
+            selected = true,
+            onClick = { actions.sendIntent(PanelIntents.removePhoto()) },
+            label = { Text("Photo attached", maxLines = 1) },
+            leadingIcon = { PhotoThumbnail(photo.path, Modifier.size(FilterChipDefaults.IconSize)) },
+            trailingIcon = {
+              Icon(
+                painter = painterResource(R.drawable.pulpo_assistant_ic_close),
+                contentDescription = "Remove photo",
+                modifier = Modifier.size(FilterChipDefaults.IconSize),
+              )
+            },
+          )
+        }
         if (screen.available) {
           FilterChip(
             selected = screen.included,
@@ -946,9 +988,14 @@ private fun InputPill(model: PanelUiModel, actions: AssistantPanelActions) {
       .heightIn(min = 56.dp),
   ) {
     Row(
-      Modifier.padding(start = 20.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+      Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
+      PanelIconButton(
+        icon = R.drawable.pulpo_assistant_ic_add_photo,
+        description = if (panel.photo != null) "Replace photo" else "Add photo",
+        onClick = actions::pickPhoto,
+      )
       Box(
         Modifier
           .weight(1f)
@@ -1010,6 +1057,33 @@ private fun InputPill(model: PanelUiModel, actions: AssistantPanelActions) {
         }
       }
     }
+  }
+}
+
+/** A small preview of the attached photo, falling back to the image icon while it loads. */
+@Composable
+private fun PhotoThumbnail(path: String, modifier: Modifier) {
+  val thumbnail by produceState<ImageBitmap?>(initialValue = null, path) {
+    value = withContext(Dispatchers.IO) {
+      runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 96) sample *= 2
+        BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+      }.getOrNull()
+    }
+  }
+  val image = thumbnail
+  if (image != null) {
+    Image(
+      bitmap = image,
+      contentDescription = null,
+      contentScale = ContentScale.Crop,
+      modifier = modifier.clip(RoundedCornerShape(4.dp)),
+    )
+  } else {
+    Icon(painter = painterResource(R.drawable.pulpo_assistant_ic_image), contentDescription = null, modifier = modifier)
   }
 }
 

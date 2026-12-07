@@ -1,1 +1,12 @@
-<manifest />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- Invisible trampoline that runs the system Photo Picker for the assistant panel. -->
+    <activity
+      android:name="expo.modules.pulpoassistant.PulpoPhotoPickerActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:taskAffinity=""
+      android:theme="@android:style/Theme.Translucent.NoTitleBar"
+      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|locale" />
+  </application>
+</manifest>

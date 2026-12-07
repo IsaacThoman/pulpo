@@ -23,7 +23,7 @@ describe('Android vector icons', () => {
   it.each([
     'person.2', 'person.2.badge.plus', 'person.badge.minus', 'person.crop.circle.badge.minus', 'crown', 'crown.fill',
     'hand.raised', 'gift', 'desktopcomputer', 'shield', 'checkmark.shield.fill', 'arrow.up.arrow.down', 'printer',
-    'rectangle.on.rectangle.angled',
+    'rectangle.on.rectangle.angled', 'music.note', 'heart', 'hourglass', 'bell.badge', 'phone', 'moon', 'sun.max',
   ])('%s has its own Android icon', (name) => {
     expect(materialIcon(name)).not.toBe(materialIcon('info'));
   });

@@ -24,6 +24,11 @@ export const PHONE_CAPABILITIES = [
   'actions',
   'reminders',
   'custom_shortcuts',
+  // Opt-in packs with closer Play review; all default to off.
+  'media',
+  'health',
+  'screen_time',
+  'notification_access',
 ] as const
 export const phoneCapabilitySchema = z.enum(PHONE_CAPABILITIES)
 export type PhoneCapability = z.infer<typeof phoneCapabilitySchema>
@@ -114,6 +119,19 @@ export const PHONE_TOOL_NAMES = [
   'message_draft',
   'open_url',
   'app_open',
+  'call_start',
+  'share_text',
+  'camera_open',
+  'contacts_add',
+  'settings_panel',
+  // Media
+  'media_play',
+  // Health Connect (Android)
+  'health_read',
+  // Screen time (Android usage access)
+  'screen_time_read',
+  // Notifications (Android notification listener)
+  'notifications_read',
   // Reminders (iOS EventKit Reminders; Android local scheduled Pulpo reminders)
   'reminders_list',
   'reminders_create',
@@ -145,6 +163,15 @@ export const PHONE_TOOL_CAPABILITY: Record<PhoneToolName, PhoneCapability> = {
   message_draft: 'actions',
   open_url: 'actions',
   app_open: 'actions',
+  call_start: 'actions',
+  share_text: 'actions',
+  camera_open: 'actions',
+  contacts_add: 'contacts',
+  settings_panel: 'device',
+  media_play: 'media',
+  health_read: 'health',
+  screen_time_read: 'screen_time',
+  notifications_read: 'notification_access',
   reminders_list: 'reminders',
   reminders_create: 'reminders',
   reminders_complete: 'reminders',
@@ -170,6 +197,12 @@ export const PHONE_MUTATING_TOOLS: ReadonlySet<PhoneToolName> = new Set<PhoneToo
   'message_draft',
   'open_url',
   'app_open',
+  'call_start',
+  'share_text',
+  'camera_open',
+  'contacts_add',
+  'settings_panel',
+  'media_play',
   'reminders_create',
   'reminders_complete',
   'reminders_delete',
@@ -183,6 +216,15 @@ export const PHONE_ALWAYS_CONFIRM_TOOLS: ReadonlySet<PhoneToolName> = new Set<Ph
 ])
 
 /**
+ * Tools that never show a confirmation card, even when their capability is set to Ask. The user
+ * opts in on the phone instead: `call_start` only places a call when "Place calls directly"
+ * (CALL_PHONE) is granted, and opens the dialer otherwise.
+ */
+export const PHONE_NEVER_CONFIRM_TOOLS: ReadonlySet<PhoneToolName> = new Set<PhoneToolName>([
+  'call_start',
+])
+
+/**
  * Safe non-personal tools allowed while the phone is locked (when the user enabled
  * "Allow basic actions while locked"). Personal data reads (calendar, contacts, clipboard,
  * location, reminders) are ALWAYS blocked while locked.
@@ -192,7 +234,63 @@ export const PHONE_LOCKSCREEN_SAFE_TOOLS: ReadonlySet<PhoneToolName> = new Set<P
   'timer_set',
   'device_status',
   'device_control',
+  'settings_panel',
+  'media_play',
 ])
+
+/**
+ * Platforms each tool is implemented on. The server mounts a tool only for these platforms, and
+ * the phone reports `unsupported` for anything else.
+ */
+const BOTH: readonly PhonePlatform[] = ['android', 'ios']
+const ANDROID: readonly PhonePlatform[] = ['android']
+export const PHONE_TOOL_PLATFORMS: Record<PhoneToolName, readonly PhonePlatform[]> = {
+  calendar_list_events: BOTH,
+  calendar_create_event: BOTH,
+  calendar_update_event: BOTH,
+  calendar_delete_event: BOTH,
+  alarm_set: ANDROID,
+  timer_set: ANDROID,
+  alarms_open: ANDROID,
+  timers_open: ANDROID,
+  contacts_search: BOTH,
+  contacts_add: BOTH,
+  device_status: BOTH,
+  device_control: BOTH,
+  settings_panel: ANDROID,
+  location_get: BOTH,
+  clipboard_read: BOTH,
+  clipboard_write: BOTH,
+  maps_navigate: BOTH,
+  call_prepare: BOTH,
+  call_start: BOTH,
+  message_draft: BOTH,
+  share_text: BOTH,
+  open_url: BOTH,
+  app_open: BOTH,
+  camera_open: ANDROID,
+  media_play: BOTH,
+  health_read: ANDROID,
+  screen_time_read: ANDROID,
+  notifications_read: ANDROID,
+  reminders_list: BOTH,
+  reminders_create: BOTH,
+  reminders_complete: BOTH,
+  reminders_delete: BOTH,
+  custom_shortcut_run: BOTH,
+}
+
+/** Capabilities with at least one tool on `platform`. */
+export function phoneCapabilitiesFor(platform: PhonePlatform): PhoneCapability[] {
+  return PHONE_CAPABILITIES.filter((capability) => (PHONE_TOOL_NAMES as readonly PhoneToolName[])
+    .some((tool) => PHONE_TOOL_CAPABILITY[tool] === capability && PHONE_TOOL_PLATFORMS[tool].includes(platform)))
+}
+
+/**
+ * Server-side tool mounted in assistant mode: the model calls it when it ends its reply with a
+ * question, so the assistant reopens the microphone (or keyboard) for the user's answer.
+ */
+export const ASSISTANT_AWAIT_REPLY_TOOL = 'assistant_await_reply'
 
 export function isPhoneTool(name: string | undefined): name is PhoneToolName {
   return (PHONE_TOOL_NAMES as readonly string[]).includes(name ?? '')

@@ -22,6 +22,7 @@ import android.os.Build
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.KeyEvent
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
@@ -154,13 +155,16 @@ class DevicePlugin(private val appContext: Context) : PhoneToolPlugin {
 
   private fun controlDevice(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
     val action = ToolArgs.string(args, "action", "control")?.lowercase()
-      ?: return PhoneToolResult.Failure("invalid_arguments", "Missing required argument: action (set_volume, flashlight, dnd, media).")
+      ?: return PhoneToolResult.Failure("invalid_arguments", "Missing required argument: action (set_volume, flashlight, dnd, media, ringer, brightness, auto_rotate).")
 
     return when (action) {
       "set_volume", "volume" -> setVolume(args, toolContext)
       "flashlight", "torch" -> setFlashlight(args, toolContext)
       "dnd", "do_not_disturb" -> setDnd(args, toolContext)
       "media" -> controlMedia(args, toolContext)
+      "ringer", "ringer_mode" -> setRingerMode(args, toolContext)
+      "brightness" -> setBrightness(args, toolContext)
+      "auto_rotate", "rotation" -> setAutoRotate(args, toolContext)
       else -> PhoneToolResult.Failure("invalid_arguments", "Unknown device control action: $action.")
     }
   }
@@ -251,6 +255,90 @@ class DevicePlugin(private val appContext: Context) : PhoneToolPlugin {
       text = "Set Do Not Disturb to $label.",
       data = mapOf("mode" to label, "enabled" to (filter != NotificationManager.INTERRUPTION_FILTER_ALL)),
     )
+  }
+
+  private fun setRingerMode(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    val audioManager = toolContext.context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+      ?: return PhoneToolResult.Failure("unavailable", "Audio manager is unavailable.")
+    val modeName = ToolArgs.string(args, "ringerMode", "mode")?.lowercase()
+      ?: return PhoneToolResult.Failure("invalid_arguments", "Missing required argument: ringerMode (normal, vibrate, silent).")
+    val mode = when (modeName) {
+      "normal", "ring", "sound" -> AudioManager.RINGER_MODE_NORMAL
+      "vibrate" -> AudioManager.RINGER_MODE_VIBRATE
+      "silent", "mute" -> AudioManager.RINGER_MODE_SILENT
+      else -> return PhoneToolResult.Failure("invalid_arguments", "Unsupported ringerMode: $modeName. Use normal, vibrate, or silent.")
+    }
+    val label = when (mode) {
+      AudioManager.RINGER_MODE_SILENT -> "silent"
+      AudioManager.RINGER_MODE_VIBRATE -> "vibrate"
+      else -> "normal"
+    }
+
+    // Android treats silent as Do Not Disturb, so entering or leaving it needs DND access.
+    val notificationManager = toolContext.context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    val policyGranted = notificationManager?.isNotificationPolicyAccessGranted == true
+    val touchesSilent = mode == AudioManager.RINGER_MODE_SILENT || audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT
+    val ringerDenied = PhoneToolResult.Failure(
+      "permission_denied",
+      "Changing the ringer to or from silent needs Do Not Disturb access. Allow Pulpo under Do Not Disturb access in system settings.",
+    )
+    if (touchesSilent && !policyGranted) return ringerDenied
+
+    try {
+      audioManager.ringerMode = mode
+    } catch (_: SecurityException) {
+      return ringerDenied
+    }
+    val actual = when (audioManager.ringerMode) {
+      AudioManager.RINGER_MODE_SILENT -> "silent"
+      AudioManager.RINGER_MODE_VIBRATE -> "vibrate"
+      else -> "normal"
+    }
+    return PhoneToolResult.Success(
+      text = if (actual == label) "Set the ringer to $label." else "Asked for $label, but the ringer is now $actual.",
+      data = mapOf("ringerMode" to actual),
+    )
+  }
+
+  private fun writeSettingsDenied(what: String) = PhoneToolResult.Failure(
+    "permission_denied",
+    "Changing $what needs the \"Modify system settings\" permission. Allow it for Pulpo in system settings.",
+  )
+
+  private fun setBrightness(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    val context = toolContext.context
+    if (!Settings.System.canWrite(context)) return writeSettingsDenied("screen brightness")
+    val percent = ToolArgs.double(args, "levelPercent", "percent", "level")?.roundToInt()?.coerceIn(0, 100)
+      ?: return PhoneToolResult.Failure("invalid_arguments", "Missing required argument: levelPercent (0-100).")
+
+    val resolver = context.contentResolver
+    val value = ((percent / 100.0) * 255).roundToInt().coerceIn(0, 255)
+    return try {
+      Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+      Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, value)
+      PhoneToolResult.Success(
+        text = "Set screen brightness to $percent% and turned off adaptive brightness.",
+        data = mapOf("levelPercent" to percent, "value" to value, "adaptive" to false),
+      )
+    } catch (_: SecurityException) {
+      writeSettingsDenied("screen brightness")
+    }
+  }
+
+  private fun setAutoRotate(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    val context = toolContext.context
+    if (!Settings.System.canWrite(context)) return writeSettingsDenied("auto-rotate")
+    val enabled = ToolArgs.bool(args, "enabled", "on", "value")
+      ?: return PhoneToolResult.Failure("invalid_arguments", "Missing required boolean argument: enabled.")
+    return try {
+      Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (enabled) 1 else 0)
+      PhoneToolResult.Success(
+        text = "Turned auto-rotate ${if (enabled) "on" else "off"}.",
+        data = mapOf("enabled" to enabled),
+      )
+    } catch (_: SecurityException) {
+      writeSettingsDenied("auto-rotate")
+    }
   }
 
   private fun controlMedia(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
