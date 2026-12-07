@@ -18,6 +18,7 @@ import {
   DEFAULT_PHONE_TOOLS_SETTINGS,
   enabledCapabilities,
   normalizePhoneToolsSettings,
+  OPT_IN_CAPABILITIES,
   resolveAssistantChatOptions,
 } from './settings'
 import { PHONE_TOOLS_SETTINGS_STORAGE_KEY, usePhoneToolsStore } from './store'
@@ -118,6 +119,7 @@ describe('enabledCapabilities and buildPhoneSelection', () => {
       'actions',
       'reminders',
       'custom_shortcuts',
+      'media',
     ])
     expect(enabledCapabilities(settings, 'ios')).toEqual([
       'calendar',
@@ -126,7 +128,33 @@ describe('enabledCapabilities and buildPhoneSelection', () => {
       'actions',
       'reminders',
       'custom_shortcuts',
+      'media',
     ])
+  })
+
+  it('never sends Android-only packs from iOS, even when a synced setting left them on', () => {
+    const settings = {
+      ...DEFAULT_PHONE_TOOLS_SETTINGS,
+      capabilities: {
+        ...DEFAULT_PHONE_TOOLS_SETTINGS.capabilities,
+        clock: 'allow' as const,
+        health: 'allow' as const,
+        screen_time: 'ask' as const,
+        notification_access: 'allow' as const,
+      },
+    }
+    expect(enabledCapabilities(settings, 'android')).toEqual(['clock', 'health', 'screen_time', 'notification_access'])
+    expect(enabledCapabilities(settings, 'ios')).toEqual([])
+    expect(buildPhoneSelection(settings, 'ios', { sessionId: SESSION_ID, assistantMode: true })).toBeNull()
+  })
+
+  it('keeps the opt-in packs off by default and in recommended settings', () => {
+    for (const capability of OPT_IN_CAPABILITIES) {
+      expect(DEFAULT_PHONE_TOOLS_SETTINGS.capabilities[capability]).toBe('off')
+      expect(CORE_ASSISTANT_DEFAULTS[capability]).toBe('off')
+    }
+    expect(DEFAULT_PHONE_TOOLS_SETTINGS.capabilities.media).toBe('off')
+    expect(CORE_ASSISTANT_DEFAULTS.media).toBe('ask')
   })
 
   it('returns null when no capabilities are enabled', () => {
@@ -211,6 +239,20 @@ describe('enabledCapabilities and buildPhoneSelection', () => {
     expect(normalized.customShortcuts).toHaveLength(1)
     expect(normalized.customShortcuts[0]?.id).toBe('good')
   })
+
+  it('gives settings saved before the new packs existed their defaults', () => {
+    const normalized = normalizePhoneToolsSettings({
+      capabilities: { calendar: 'allow', clock: 'allow', contacts: 'ask', device: 'allow', actions: 'ask', reminders: 'allow', custom_shortcuts: 'off' },
+    })
+    expect(normalized.capabilities).toMatchObject({
+      calendar: 'allow',
+      actions: 'ask',
+      media: 'off',
+      health: 'off',
+      screen_time: 'off',
+      notification_access: 'off',
+    })
+  })
 })
 
 describe('usePhoneToolsStore', () => {
@@ -261,5 +303,17 @@ describe('usePhoneToolsStore', () => {
 
     await usePhoneToolsStore.getState().enableCoreAssistant('android')
     expect(usePhoneToolsStore.getState().settings.capabilities.clock).toBe('allow')
+    expect(usePhoneToolsStore.getState().settings.capabilities.media).toBe('ask')
+  })
+
+  it('leaves the opt-in packs as the user set them when applying recommended settings', async () => {
+    await usePhoneToolsStore.getState().hydrate('https://pulpo.baby|user-android')
+    await usePhoneToolsStore.getState().setCapabilityPolicy('health', 'allow')
+    await usePhoneToolsStore.getState().enableCoreAssistant('android')
+    expect(usePhoneToolsStore.getState().settings.capabilities).toMatchObject({ health: 'allow', screen_time: 'off', notification_access: 'off' })
+
+    // iOS can't run them, so recommended settings there turn them off.
+    await usePhoneToolsStore.getState().enableCoreAssistant('ios')
+    expect(usePhoneToolsStore.getState().settings.capabilities.health).toBe('off')
   })
 })

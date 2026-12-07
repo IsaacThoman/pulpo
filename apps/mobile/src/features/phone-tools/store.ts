@@ -10,10 +10,10 @@ import { create } from 'zustand'
 import { getValue, setValue } from '../../data/database'
 import { registerAccountCleanup } from '../../store/accountCleanup'
 import {
-  CORE_ASSISTANT_DEFAULTS,
   DEFAULT_CAPABILITY_POLICIES,
   DEFAULT_PHONE_TOOLS_SETTINGS,
   normalizePhoneToolsSettings,
+  recommendedCapabilityPolicies,
   type PhoneToolsSettings,
 } from './settings'
 
@@ -118,10 +118,7 @@ export const usePhoneToolsStore = create<PhoneToolsStoreState>((set, get) => {
       updateSettings((current) => ({
         ...current,
         enabledInChats: true,
-        capabilities: {
-          ...CORE_ASSISTANT_DEFAULTS,
-          clock: platform === 'ios' ? 'off' : CORE_ASSISTANT_DEFAULTS.clock,
-        },
+        capabilities: recommendedCapabilityPolicies(current.capabilities, platform),
       })),
 
     setEnabledInChats: (enabledInChats) =>

@@ -14,6 +14,19 @@ export interface CapabilityStatus {
   permission: CapabilityPermissionStatus
 }
 
+/**
+ * Native permissions that sit under a capability rather than gating all of it: direct calling
+ * (`call_start` without the dialer), Do Not Disturb access and changing system settings
+ * (brightness, auto-rotate). Each is requested on its own from Settings.
+ */
+export const PHONE_EXTRA_PERMISSIONS = ['calls', 'dnd', 'write_settings'] as const
+export type PhoneExtraPermission = typeof PHONE_EXTRA_PERMISSIONS[number]
+export type PhonePermissionKey = PhoneCapability | PhoneExtraPermission
+
+/** Capability statuses, plus the extra permissions the native module reports on this platform. */
+export type PhoneCapabilityStatuses = Record<PhoneCapability, CapabilityStatus>
+  & Partial<Record<PhoneExtraPermission, CapabilityStatus>>
+
 export type DeviceToolExecuteResult =
   | { ok: true; text: string; data?: Record<string, unknown> }
   | { ok: false; code: PhoneErrorCode; message: string }
@@ -21,10 +34,10 @@ export type DeviceToolExecuteResult =
 export interface PulpoDeviceToolsBridge {
   isAvailable(): boolean
   executeTool(tool: PhoneToolName, args: Record<string, unknown>): Promise<DeviceToolExecuteResult>
-  getCapabilityStatuses(): Promise<Record<PhoneCapability, CapabilityStatus>>
-  requestCapabilityPermission(capability: PhoneCapability): Promise<'granted' | 'denied' | 'not_required'>
+  getCapabilityStatuses(): Promise<PhoneCapabilityStatuses>
+  requestCapabilityPermission(capability: PhonePermissionKey): Promise<'granted' | 'denied' | 'not_required'>
   isDeviceLocked(): Promise<boolean>
-  openSystemPermissionSettings(capability?: PhoneCapability): Promise<void>
+  openSystemPermissionSettings(capability?: PhonePermissionKey): Promise<void>
 }
 
 interface NativePulpoDeviceToolsModule {
@@ -54,17 +67,25 @@ function normalizeNativeErrorCode(code: string): PhoneErrorCode {
   }
 }
 
-function toNativeCapabilityKey(capability: PhoneCapability): string {
+/** Capabilities that never need an OS permission. */
+const NO_PERMISSION_CAPABILITIES: ReadonlySet<PhonePermissionKey> = new Set<PhonePermissionKey>(['custom_shortcuts', 'media'])
+
+function toNativeCapabilityKey(capability: PhonePermissionKey): string {
   return capability === 'custom_shortcuts' ? 'shortcuts' : capability
 }
 
-function defaultCapabilityStatuses(): Record<PhoneCapability, CapabilityStatus> {
+function isCapabilityStatus(entry: unknown): entry is CapabilityStatus {
+  return Boolean(entry) && typeof (entry as CapabilityStatus).supported === 'boolean'
+    && typeof (entry as CapabilityStatus).permission === 'string'
+}
+
+function defaultCapabilityStatuses(): PhoneCapabilityStatuses {
   return Object.fromEntries(
     PHONE_CAPABILITIES.map((capability) => [
       capability,
       {
         supported: false,
-        permission: capability === 'custom_shortcuts' ? 'not_required' : 'undetermined',
+        permission: NO_PERMISSION_CAPABILITIES.has(capability) ? 'not_required' : 'undetermined',
       },
     ]),
   ) as Record<PhoneCapability, CapabilityStatus>
@@ -109,9 +130,14 @@ function createDefaultBridge(): PulpoDeviceToolsBridge {
         const merged = { ...defaults }
         for (const capability of PHONE_CAPABILITIES) {
           const entry = raw?.[capability] ?? raw?.[toNativeCapabilityKey(capability)]
-          if (entry && typeof entry.supported === 'boolean') {
+          if (isCapabilityStatus(entry)) {
             merged[capability] = entry
           }
+        }
+        // Builds without a key leave it out, so Settings hides its row.
+        for (const permission of PHONE_EXTRA_PERMISSIONS) {
+          const entry = raw?.[permission]
+          if (isCapabilityStatus(entry)) merged[permission] = entry
         }
         return merged
       } catch {
@@ -121,7 +147,7 @@ function createDefaultBridge(): PulpoDeviceToolsBridge {
     requestCapabilityPermission: async (capability) => {
       const mod = loadNativeModule()
       if (!mod?.requestCapabilityPermission) {
-        return capability === 'custom_shortcuts' ? 'not_required' : 'denied'
+        return NO_PERMISSION_CAPABILITIES.has(capability) ? 'not_required' : 'denied'
       }
       return mod.requestCapabilityPermission(toNativeCapabilityKey(capability))
     },

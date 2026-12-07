@@ -208,5 +208,11 @@ export const materialSymbolNames: Record<string, string> = {
   "shield": "shield",
   "checkmark.shield.fill": "verified_user",
   "arrow.up.arrow.down": "swap_vert",
-  "rectangle.on.rectangle.angled": "slideshow"
+  "rectangle.on.rectangle.angled": "slideshow",
+  // Phone tools
+  "heart": "favorite",
+  "bell.badge": "notifications_active",
+  "phone": "call",
+  "moon": "bedtime",
+  "sun.max": "light_mode"
 };

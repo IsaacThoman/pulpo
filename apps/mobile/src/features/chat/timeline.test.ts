@@ -88,6 +88,17 @@ describe('buildMessageTimeline', () => {
     ])
   })
 
+  it('leaves the assistant’s listen-for-a-reply signal out of the work disclosure', () => {
+    expect(buildMessageTimeline([
+      { type: 'message', content: [{ text: 'Which one?' }] },
+      { type: 'pulpo_tool', id: 'await-1', tool: 'assistant_await_reply', status: 'completed' },
+    ], true)).toEqual([{ kind: 'text', text: 'Which one?' }])
+    expect(buildMessageTimeline([
+      { type: 'pulpo_tool', id: 'tool-1', tool: 'read', status: 'completed' },
+      { type: 'pulpo_tool', id: 'await-1', tool: 'assistant_await_reply', status: 'running' },
+    ], true)).toMatchObject([{ kind: 'activity', active: false, steps: [{ kind: 'tool', tool: { id: 'tool-1' } }] }])
+  })
+
   it('groups recalled sources with subsequent work and labels the disclosure', () => {
     const timeline = buildMessageTimeline([{
       id: 'response-1:recall', type: 'pulpo_recall', status: 'completed',
