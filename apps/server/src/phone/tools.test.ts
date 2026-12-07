@@ -1,7 +1,7 @@
 import { validateToolArguments } from '@earendil-works/pi-ai'
 import {
-  PHONE_CAPABILITIES, PHONE_CONFIRMATION_TIMEOUT_MS, PHONE_TOOL_NAMES, phoneConfirmationItemSchema, phoneSelectionSchema,
-  type PhoneToolName,
+  ASSISTANT_AWAIT_REPLY_TOOL, PHONE_CAPABILITIES, PHONE_CONFIRMATION_TIMEOUT_MS, PHONE_TOOL_NAMES, PHONE_TOOL_PLATFORMS,
+  phoneConfirmationItemSchema, phoneSelectionSchema, type PhoneToolName,
 } from '@pulpo/contracts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -56,6 +56,15 @@ const cases = {
   message_draft: { recipient: 'lee@example.com', channel: 'email', subject: 'Hello', body: 'See you soon' },
   open_url: { url: 'https://example.com' },
   app_open: { app: 'clock' },
+  call_start: { phoneNumber: '+15555550123', contactName: 'Lee' },
+  share_text: { text: 'On my way', app: 'whatsapp', phoneNumber: '+15555550123' },
+  camera_open: { mode: 'video' },
+  contacts_add: { name: 'Lee Park', phoneNumber: '+15555550123', email: 'lee@example.com', company: 'Example', notes: 'Met at the conference' },
+  settings_panel: { panel: 'airplane_mode' },
+  media_play: { query: 'Blue in Green Miles Davis', kind: 'song', app: 'Spotify' },
+  health_read: { metric: 'heart_rate', startIso: start, endIso: end },
+  screen_time_read: { startIso: start, endIso: end, limit: 5 },
+  notifications_read: { app: 'Slack', limit: 10 },
   reminders_list: { includeCompleted: true, limit: 12 },
   reminders_create: { title: 'Send invoice', dueIso: start, notes: 'Include tax' },
   reminders_complete: { reminderId: '1' },
@@ -75,6 +84,22 @@ describe('tool availability and schemas', () => {
     expect(tools({ phone: { ...phone, platform: 'ios', capabilities: ['device', 'clock'] } }).map(({ name }) => name))
       .toEqual(['device_status', 'device_control', 'location_get', 'clipboard_read', 'clipboard_write'])
     expect(tools({ phone: { ...phone, customShortcuts: [], capabilities: ['custom_shortcuts'] } })).toEqual([])
+  })
+
+  it('mounts only the tools each platform implements', () => {
+    const ios = tools({ phone: { ...phone, platform: 'ios' } }).map(({ name }) => name)
+    expect(ios).toEqual(PHONE_TOOL_NAMES.filter((name) => PHONE_TOOL_PLATFORMS[name].includes('ios')))
+    expect(ios).toEqual(expect.arrayContaining(['call_start', 'share_text', 'contacts_add', 'media_play']))
+    for (const name of ['health_read', 'screen_time_read', 'notifications_read', 'settings_panel', 'camera_open', 'alarm_set']) {
+      expect(ios).not.toContain(name)
+    }
+    expect(tools({ phone: { ...phone, capabilities: ['actions'] } }).map(({ name }) => name)).toContain('call_start')
+    expect(tools({ phone: { ...phone, platform: 'ios', capabilities: ['health', 'screen_time', 'notification_access'] } })).toEqual([])
+  })
+
+  it('points calls at call_start and keeps call_prepare for a number ready in the dialer', () => {
+    expect(tool('call_prepare').description).toContain('use call_start')
+    expect(tool('call_start').description).toMatch(/places the call directly .* otherwise it opens the dialer/)
   })
 
   it('describes actual shortcuts without exposing their URL templates to the model', () => {
@@ -97,6 +122,13 @@ describe('tool availability and schemas', () => {
     ['timer_set', { durationSeconds: 0 }],
     ['device_control', { action: 'set_volume', levelPercent: 101 }],
     ['device_control', { action: 'factory_reset' }],
+    ['device_control', { action: 'ringer', ringerMode: 'loud' }],
+    ['settings_panel', { panel: 'developer_options' }],
+    ['settings_panel', {}],
+    ['share_text', { text: 'Hi', app: 'sms' }],
+    ['health_read', { metric: 'blood_pressure', startIso: start, endIso: end }],
+    ['health_read', { metric: 'steps' }],
+    ['call_start', { contactName: 'Lee' }],
     ['calendar_create_event', { title: 'Missing end time', startIso: start }],
     ['device_status', { unexpected: true }],
   ]
@@ -105,7 +137,58 @@ describe('tool availability and schemas', () => {
   })
 })
 
+describe('assistant await-reply tool', () => {
+  const assistantPhone = { ...phone, assistantMode: true }
+
+  it('is mounted only in assistant mode, even with no phone tools', () => {
+    expect(tools().map(({ name }) => name)).not.toContain(ASSISTANT_AWAIT_REPLY_TOOL)
+    expect(tools({ phone: assistantPhone }).map(({ name }) => name)).toEqual([...PHONE_TOOL_NAMES, ASSISTANT_AWAIT_REPLY_TOOL])
+    expect(tools({ phone: { ...assistantPhone, customShortcuts: [], capabilities: ['custom_shortcuts'] } }).map(({ name }) => name))
+      .toEqual([ASSISTANT_AWAIT_REPLY_TOOL])
+  })
+
+  it('answers on the server without calling the phone and is safe to replay', async () => {
+    const onOperationStarted = vi.fn(async () => {})
+    const awaitReply = tools({ phone: assistantPhone, onOperationStarted }).find(({ name }) => name === ASSISTANT_AWAIT_REPLY_TOOL)!
+    expect(awaitReply.replay).toBe('safe')
+    expect(validateToolArguments(awaitReply, { id: 'call', type: 'toolCall', name: ASSISTANT_AWAIT_REPLY_TOOL, arguments: { expects: 'yes_no' } }))
+      .toEqual({ expects: 'yes_no' })
+    expect(() => validateToolArguments(awaitReply, { id: 'call', type: 'toolCall', name: ASSISTANT_AWAIT_REPLY_TOOL, arguments: { expects: 'maybe' } }))
+      .toThrow('Validation failed')
+    const result = await awaitReply.execute('op', {})
+    expect(result.content).toEqual([{ type: 'text', text: expect.stringMatching(/microphone will reopen after your reply.+End your reply with your question and stop/) }])
+    expect(onOperationStarted).toHaveBeenCalledWith('op')
+    expect(phoneCall).not.toHaveBeenCalled()
+  })
+})
+
 describe('phone tool confirmations', () => {
+  it('always confirms call_start, naming who will be called', async () => {
+    const requestConfirmation = vi.fn(async () => ({ id: 'item', decision: 'allow' as const }))
+    await tool('call_start', { requestConfirmation }).execute('op', cases.call_start)
+    expect(requestConfirmation).toHaveBeenCalledWith({
+      tool: 'call_start', title: 'Place a phone call', summary: 'Allow Pulpo to call Lee from your phone?',
+      details: [{ label: 'Phone number', value: '+15555550123' }, { label: 'Contact', value: 'Lee' }],
+    }, undefined)
+    expect(phoneCall).toHaveBeenCalledWith(expect.anything(), 'call_start', cases.call_start, expect.objectContaining({ confirmationId: 'item' }))
+    await tool('call_start', { requestConfirmation }).execute('op2', { phoneNumber: '+15555550123' })
+    expect(requestConfirmation).toHaveBeenLastCalledWith(expect.objectContaining({ summary: 'Allow Pulpo to call +15555550123 from your phone?' }), undefined)
+    await expect(tool('call_start').execute('op3', cases.call_start)).rejects.toMatchObject({ code: 'confirmation_required' })
+  })
+
+  it('labels the new arguments readably', async () => {
+    const requestConfirmation = vi.fn(async () => ({ id: 'item', decision: 'allow' as const }))
+    const askPhone = { ...phone, confirmCapabilities: ['device' as const] }
+    await tool('device_control', { phone: askPhone, requestConfirmation }).execute('op', { action: 'ringer', ringerMode: 'vibrate' })
+    expect(requestConfirmation).toHaveBeenLastCalledWith(expect.objectContaining({
+      details: [{ label: 'Action', value: 'ringer' }, { label: 'Ringer', value: 'vibrate' }],
+    }), undefined)
+    await tool('settings_panel', { phone: askPhone, requestConfirmation }).execute('op', cases.settings_panel)
+    expect(requestConfirmation).toHaveBeenLastCalledWith(expect.objectContaining({
+      details: [{ label: 'Settings panel', value: 'airplane mode' }],
+    }), undefined)
+  })
+
   it('hands the approval ID to the phone only after a valid response is recorded', async () => {
     let emitConfirmation!: (item: ReturnType<typeof phoneConfirmationRequest>) => void
     const emitted = new Promise<ReturnType<typeof phoneConfirmationRequest>>((resolve) => { emitConfirmation = resolve })
