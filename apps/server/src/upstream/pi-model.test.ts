@@ -112,10 +112,16 @@ describe('explicitReasoningEffort', () => {
 })
 
 describe('googleAgentReasoning and googleAgentPayload', () => {
-  it('turns off thinking for effort none (including mirrored reasoning_effort)', () => {
+  it('resolves top-level reasoning_effort and turns off thinking for effort none', () => {
     expect(googleAgentReasoning({ reasoning: { effort: 'none' } }, 'medium')).toBeUndefined()
     expect(googleAgentReasoning({ reasoning_effort: 'none' }, 'medium')).toBeUndefined()
+    expect(googleAgentReasoning({ reasoning_effort: 'high' }, 'medium')).toBe('high')
     expect(googleAgentReasoning({ reasoning: { effort: 'high' } }, 'high')).toBe('high')
+  })
+
+  it('applies top-level reasoning_effort when computing Gemini thinkingConfig', () => {
+    expect(googleAgentPayload({ model: 'gemini-2.5-pro', contents: [], config: {} }, 'gemini-2.5-pro', { reasoning_effort: 'high' }, 'medium').config)
+      .toEqual({ thinkingConfig: { thinkingBudget: 32_768, includeThoughts: true } })
   })
 
   it('applies sampling, capability-based thinkingConfig, and Gemini 3+ tool-call placeholder', () => {

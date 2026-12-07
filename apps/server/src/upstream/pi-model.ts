@@ -120,9 +120,17 @@ export function mistralAgentPayload(payload: unknown, parameters: Record<string,
   return { ...payload, ...sampling, ...(effort !== undefined ? { reasoningEffort: effort } : {}) }
 }
 
+const GOOGLE_THINKING_LEVELS = new Set<ThinkingLevel>(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+
 /** Pi reasoning level for a native Google Gemini Agent turn; `none` disables thinking where supported. */
 export function googleAgentReasoning(parameters: Record<string, unknown>, level: ThinkingLevel): ThinkingLevel | undefined {
-  return reasoningDisabled(withMirroredReasoningEffort(parameters)) ? undefined : level
+  const mirrored = withMirroredReasoningEffort(parameters)
+  if (reasoningDisabled(mirrored)) return undefined
+  const effort = reasoningEffort(mirrored.reasoning)
+  if (reasoningEffort(parameters.reasoning) === undefined && effort && GOOGLE_THINKING_LEVELS.has(effort as ThinkingLevel)) {
+    return effort as ThinkingLevel
+  }
+  return level
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -152,9 +160,12 @@ export function googleAgentPayload(
   const nextConfig: Record<string, unknown> = { ...passthroughGeneration, ...baseConfig }
   delete nextConfig.thinkingConfig
 
+  const effectiveEffort = reasoning === undefined
+    ? 'none'
+    : (reasoningEffort(parameters.reasoning) === undefined && explicitEffort ? explicitEffort : reasoning)
   const thinkingConfig = !explicitEffort && passthroughThinking
     ? passthroughThinking
-    : geminiThinkingConfig(upstreamModelId, reasoning === undefined ? 'none' : reasoning)
+    : geminiThinkingConfig(upstreamModelId, effectiveEffort)
   if (thinkingConfig) nextConfig.thinkingConfig = thinkingConfig
   if (typeof mirrored.temperature === 'number') nextConfig.temperature = mirrored.temperature
   if (typeof mirrored.top_p === 'number') nextConfig.topP = mirrored.top_p

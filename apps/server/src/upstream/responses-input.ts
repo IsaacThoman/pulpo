@@ -267,6 +267,11 @@ export function withoutInlineMedia(value: unknown): { value: unknown; mediaItems
     if (Array.isArray(entry)) return entry.map(walk)
     const item = record(entry)
     if (!item) return entry
+    // Gemini `inlineData` carries raw base64 alongside `mimeType` without a `data:` URL prefix.
+    if (typeof item.mimeType === 'string' && typeof item.data === 'string' && item.data.length > 256) {
+      mediaItems += 1
+      return { ...item, data: '[inline media]' }
+    }
     return Object.fromEntries(Object.entries(item).map(([key, field]) => [key, walk(field)]))
   }
   return { value: walk(value), mediaItems }
