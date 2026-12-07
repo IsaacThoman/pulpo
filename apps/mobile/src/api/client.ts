@@ -1,6 +1,6 @@
 import { protectTranscriptRequest } from '../data/transcriptResidency'
 import { nativeUsageErrorMessage } from '../features/usage-limits/errors'
-import { billingHandoffResponseSchema, CLIENT_FEATURES_HEADER, CLIENT_FEATURES_HEADER_VALUE, CLIENT_PLATFORM_HEADER, creditSummarySchema, type BillingHandoffDestination, signupPromoResponseSchema, usageLimitsSchema } from '@pulpo/contracts'
+import { billingHandoffResponseSchema, CLIENT_FEATURES_HEADER, clientFeaturesHeaderValue, CLIENT_PLATFORM_HEADER, creditSummarySchema, type BillingHandoffDestination, signupPromoResponseSchema, usageLimitsSchema } from '@pulpo/contracts'
 import type { NativeDevice, DeviceSessionList, MobileConfig, NativeAuthResponse, PasskeyAuthenticationResponse, PasskeyCeremony, PasskeyList, PasskeyRegistrationResponse, PasskeySummary, TwoFactorEnrollment, TwoFactorRecoveryCodes, TwoFactorStatus, UsageVisibility, User } from '@pulpo/contracts'
 import type { MobileModel, ServerChat, ServerDeletedChat, ServerFolder } from '../types'
 
@@ -77,8 +77,8 @@ async function performApiRequest<T>(path: string, options: RequestOptions): Prom
   if (options.auth !== false && sessionToken) headers.set('authorization', `Bearer ${sessionToken}`)
   if (clientPlatform) {
     headers.set(CLIENT_PLATFORM_HEADER, clientPlatform)
-    // Lets the server ask this app before an Agent reply browses Files.
-    headers.set(CLIENT_FEATURES_HEADER, CLIENT_FEATURES_HEADER_VALUE)
+    // Lets the server ask this app before browsing Files and lend Play Store–safe native phone tools.
+    headers.set(CLIENT_FEATURES_HEADER, clientFeaturesHeaderValue(['phone-tools']))
   }
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000)
@@ -191,7 +191,7 @@ export const mobileApi = {
   }),
   /** Plan usage limits as percentages, without balances or prices. */
   usageLimits: () => apiRequest<unknown>('/api/billing/limits').then((value) => usageLimitsSchema.parse(value)),
-  /** Credit balances and recent payments; shown only where `capabilities.credits` allows (features/credits). */
+  /** Credit balances and auto top-up state; shown only where `capabilities.credits` allows (features/credits). */
   creditSummary: () => apiRequest<unknown>('/api/billing/summary').then((value) => creditSummarySchema.parse(value)),
   signupPromo: () => apiRequest<unknown>('/api/billing/signup-promo').then((value) => signupPromoResponseSchema.parse(value).offer),
   claimSignupPromo: () => apiRequest<{ amountMicros: number; balanceMicros: number }>('/api/billing/signup-promo/claim', { method: 'POST', body: {} }),
@@ -232,7 +232,7 @@ export const mobileApi = {
   deletedChats: () => apiRequest<{ data: ServerDeletedChat[] }>('/api/chats/deleted'),
   emptyTrash: () => apiRequest<void>('/api/chats/deleted', { method: 'DELETE' }),
   chat: (id: string, signal?: AbortSignal, beforeDecode?: () => Promise<void>) => apiRequest<ServerChat>(`/api/chats/${id}?format=compact&scope=active`, { signal, beforeDecode }),
-  models: () => apiRequest<{ agentAvailable: boolean; workspaceScreen?: boolean; data: MobileModel[] }>('/api/models'),
+  models: () => apiRequest<{ agentAvailable: boolean; phoneToolsAccess?: boolean; workspaceScreen?: boolean; data: MobileModel[] }>('/api/models'),
   folders: () => apiRequest<{ data: ServerFolder[] }>('/api/folders'),
   settings: () => apiRequest<{ values: Record<string, unknown>; updatedAt: string | null }>('/api/settings'),
   updateSettings: (patch: Record<string, unknown>) => apiRequest<{ values: Record<string, unknown>; updatedAt: string }>('/api/settings', { method: 'PATCH', body: patch }),

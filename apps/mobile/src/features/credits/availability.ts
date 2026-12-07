@@ -4,7 +4,7 @@ import { appStoreHostAllowed } from '../app-store/availability'
 export const US_STOREFRONT = 'USA'
 
 /**
- * Whether the app may show credits: the balance, the signup promo, payment history, and links to
+ * Whether the app may show credits: the balance, the signup promo, and links to
  * Billing on the web to add credits. iOS on hosted Pulpo only, with the server's `credits`
  * capability on, and only on the US App Store storefront. App Review allows links to other ways to
  * pay there (guideline 3.1.1(a)); other storefronts would need credits sold as in-app purchases.

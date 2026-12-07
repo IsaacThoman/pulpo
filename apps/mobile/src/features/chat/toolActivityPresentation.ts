@@ -1,6 +1,14 @@
 import { agentPathName, pulpoFilesCommand } from '@pulpo/client-core/files';
 import {
+  AlarmClock,
   AppWindow,
+  Bell,
+  BellRing,
+  Calendar,
+  Camera,
+  Clipboard,
+  Contact,
+  ExternalLink,
   FileDiff,
   FilePenLine,
   FilePlus,
@@ -12,18 +20,33 @@ import {
   FolderSearch,
   FolderUp,
   Globe,
+  HeartPulse,
+  Hourglass,
   Image,
   Keyboard,
   List,
+  MapPin,
+  MessageSquare,
   Mouse,
   MousePointerClick,
   Move,
+  Music,
+  Navigation,
   Paperclip,
+  Phone,
+  PhoneCall,
+  Podcast,
   Search,
+  Settings,
+  Share2,
+  Smartphone,
   Terminal,
   TextCursorInput,
+  Timer,
   Trash2,
+  UserPlus,
   Wrench,
+  Zap,
   type LucideIcon,
 } from 'lucide-react-native';
 
@@ -53,7 +76,54 @@ const presentations: Record<string, ToolActivityPresentation> = {
   files_write: { icon: FilePlus, label: 'Writing a document…' },
   files_edit: { icon: FilePenLine, label: 'Editing a document…' },
   files_create_folder: { icon: FolderPlus, label: 'Creating a folder…' },
+  // Phone tools: the app runs these on the user's phone (features/phone-tools).
+  calendar_list_events: { icon: Calendar, label: 'Checking your calendar…' },
+  calendar_create_event: { icon: Calendar, label: 'Creating a calendar event…' },
+  calendar_update_event: { icon: Calendar, label: 'Updating a calendar event…' },
+  calendar_delete_event: { icon: Calendar, label: 'Deleting a calendar event…' },
+  alarm_set: { icon: AlarmClock, label: 'Setting an alarm…' },
+  timer_set: { icon: Timer, label: 'Setting a timer…' },
+  alarms_open: { icon: AlarmClock, label: 'Opening alarms…' },
+  timers_open: { icon: Timer, label: 'Opening timers…' },
+  contacts_search: { icon: Contact, label: 'Searching your contacts…' },
+  device_status: { icon: Smartphone, label: 'Checking device status…' },
+  device_control: { icon: Smartphone, label: 'Changing a device setting…' },
+  location_get: { icon: MapPin, label: 'Checking your location…' },
+  clipboard_read: { icon: Clipboard, label: 'Reading your clipboard…' },
+  clipboard_write: { icon: Clipboard, label: 'Copying to your clipboard…' },
+  maps_navigate: { icon: Navigation, label: 'Opening directions…' },
+  call_prepare: { icon: Phone, label: 'Preparing a call…' },
+  message_draft: { icon: MessageSquare, label: 'Drafting a message…' },
+  open_url: { icon: ExternalLink, label: 'Opening a link…' },
+  app_open: { icon: Smartphone, label: 'Opening an app…' },
+  call_start: { icon: PhoneCall, label: 'Calling…' },
+  share_text: { icon: Share2, label: 'Sharing a message…' },
+  camera_open: { icon: Camera, label: 'Opening the camera…' },
+  contacts_add: { icon: UserPlus, label: 'Adding a contact…' },
+  settings_panel: { icon: Settings, label: 'Opening settings…' },
+  media_play: { icon: Music, label: 'Playing music…' },
+  health_read: { icon: HeartPulse, label: 'Reading health data…' },
+  screen_time_read: { icon: Hourglass, label: 'Checking screen time…' },
+  notifications_read: { icon: BellRing, label: 'Reading notifications…' },
+  reminders_list: { icon: Bell, label: 'Checking your reminders…' },
+  reminders_create: { icon: Bell, label: 'Creating a reminder…' },
+  reminders_complete: { icon: Bell, label: 'Completing a reminder…' },
+  reminders_delete: { icon: Bell, label: 'Deleting a reminder…' },
+  custom_shortcut_run: { icon: Zap, label: 'Running a shortcut…' },
 };
+
+const SHARE_APPS: Record<string, string> = { whatsapp: 'WhatsApp', telegram: 'Telegram', signal: 'Signal', messenger: 'Messenger' };
+
+/** Phone tools whose label names the app or kind of media they open. */
+function phoneToolPresentation(tool: string, args: unknown): ToolActivityPresentation | null {
+  const record = args && typeof args === 'object' ? args as Record<string, unknown> : {};
+  if (tool === 'share_text') {
+    const app = typeof record.app === 'string' ? SHARE_APPS[record.app] : undefined;
+    return app ? { icon: Share2, label: `Opening ${app}…` } : null;
+  }
+  if (tool === 'media_play' && record.kind === 'podcast') return { icon: Podcast, label: 'Playing a podcast…' };
+  return null;
+}
 
 /** What a `pulpo files` command in the agent's bash does, as the web labels it. */
 function filesCommandPresentation(command: string): ToolActivityPresentation | null {
@@ -99,6 +169,8 @@ export function toolActivityPresentation(name?: string, args?: unknown): ToolAct
   if (files) return files;
   const app = name?.startsWith('app_') ? appToolPresentation(name, args) : null;
   if (app) return app;
+  const phone = name === 'share_text' || name === 'media_play' ? phoneToolPresentation(name, args) : null;
+  if (phone) return phone;
   return name && presentations[name]
     ? presentations[name]
     : { icon: Wrench, label: 'Working…' };

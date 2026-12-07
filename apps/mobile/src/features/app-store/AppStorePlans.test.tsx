@@ -60,7 +60,6 @@ vi.mock('../credits/CreditsSettings', () => ({
     mocks.creditsCardProps.push(props)
     return createElement('div', null, 'Credits card')
   },
-  PaymentHistoryCard: () => createElement('div', null, 'Payment history card'),
 }))
 import { AppStorePlans } from './AppStorePlans'
 
@@ -192,13 +191,12 @@ describe('App Store plan cards', () => {
       const text = document.body.textContent ?? ''
       expect(text.indexOf('Credits card')).toBeLessThan(text.indexOf('Plans'))
       expect(text.indexOf('Plans')).toBeLessThan(text.indexOf('Choose Eight'))
-      expect(text.indexOf('Restore Purchases')).toBeLessThan(text.indexOf('Payment history card'))
       expect(text.match(/Credits card/g)).toHaveLength(1)
       cleanup()
     }
   })
 
-  it('puts credits after the plans, before payment history, with nothing to spend or claim, and while loading', async () => {
+  it('puts credits after the plans with nothing to spend or claim, and while loading', async () => {
     mocks.credits.mockReturnValue(true)
     for (const summary of [{ availableBalanceMicros: 0, onHold: false }, undefined]) {
       mocks.creditSummary.mockReturnValue({ data: summary })
@@ -208,7 +206,6 @@ describe('App Store plan cards', () => {
       const text = document.body.textContent ?? ''
       expect(text.indexOf('Plans')).toBeLessThan(text.indexOf('Choose Eight'))
       expect(text.indexOf('Restore Purchases')).toBeLessThan(text.indexOf('Credits card'))
-      expect(text.indexOf('Credits card')).toBeLessThan(text.indexOf('Payment history card'))
       cleanup()
     }
   })

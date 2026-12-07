@@ -8,7 +8,6 @@ const mocks = vi.hoisted(() => ({
   openURL: vi.fn(),
   api: { creditSummary: vi.fn(), signupPromo: vi.fn(), claimSignupPromo: vi.fn(), billingHandoff: vi.fn() },
 }))
-const { passthrough } = vi.hoisted(() => ({ passthrough: ({ children }: { children?: unknown }) => children }))
 vi.mock('react-native', () => {
   type Props = { children?: ReactNode; onPress?: () => void; disabled?: boolean; accessibilityLabel?: string }
   return {
@@ -27,16 +26,15 @@ vi.mock('@expo/ui/swift-ui', () => ({
   LabeledContent: ({ label, children }: { label: string; children: ReactNode }) => createElement('div', null, createElement('span', null, label), children),
   Text: ({ children }: { children: ReactNode }) => createElement('span', null, children),
   Button: ({ label, onPress }: { label: string; onPress: () => void }) => createElement('button', { onClick: onPress }, label),
-  HStack: passthrough, VStack: passthrough, Spacer: () => null,
 }))
-vi.mock('@expo/ui/swift-ui/modifiers', () => Object.fromEntries(['accessibilityElement', 'disabled', 'font', 'foregroundStyle', 'monospacedDigit'].map((name) => [name, vi.fn()])))
+vi.mock('@expo/ui/swift-ui/modifiers', () => Object.fromEntries(['disabled', 'font', 'foregroundStyle', 'monospacedDigit'].map((name) => [name, vi.fn()])))
 vi.mock('../../api/client', () => ({ mobileApi: mocks.api, ApiError: class extends Error { code = '' } }))
 vi.mock('../app-store/storeKit', () => ({ storeKit: null }))
 vi.mock('../../store/session', () => ({ useSessionStore: (selector: (state: unknown) => unknown) => selector({ instanceUrl: 'https://pulpo.baby', user: { id: 'user' } }) }))
 vi.mock('../../mockup5/src/theme', () => ({
   useAppTheme: () => ({ isDark: false, red: 'red', green: 'green', orange: 'orange', blue: 'blue', text: 'black', secondary: 'gray', separator: 'gray' }),
 }))
-import { CreditsCard, NativeCreditsSections, PaymentHistoryCard } from './CreditsSettings'
+import { CreditsCard, NativeCreditsSections } from './CreditsSettings'
 
 const summary: CreditSummary = {
   balanceMicros: 4_250_000,
@@ -66,16 +64,16 @@ afterEach(() => { cleanup(); vi.resetAllMocks() })
 
 describe.each([
   ['the Usage form', () => <NativeCreditsSections />],
-  ['the plans screen', () => <><CreditsCard surface="white" subscribed /><PaymentHistoryCard surface="white" /></>],
+  ['the plans screen', () => <CreditsCard surface="white" subscribed />],
 ])('credits in %s', (_name, view) => {
-  it('shows the available balance like the web, what is reserved, and recent payments', async () => {
+  it('shows the available balance like the web and what is reserved, without payment history', async () => {
     mount(view())
     expect(await screen.findByText('$4.13')).toBeTruthy()
     expect(screen.queryByText('$4.25')).toBeNull()
     expect(screen.getByText('$0.12')).toBeTruthy()
-    expect(screen.getByText('$25.00 credit top-up')).toBeTruthy()
-    expect(screen.getByText('Pulpo Eight subscription · App Store')).toBeTruthy()
-    expect(screen.getByText('$26.88')).toBeTruthy()
+    expect(screen.queryByText('Payment history')).toBeNull()
+    expect(screen.queryByText('$25.00 credit top-up')).toBeNull()
+    expect(screen.queryByText('Pulpo Eight subscription · App Store')).toBeNull()
   })
 
   it('adds credits on the web through a sign-in handoff, in Safari', async () => {

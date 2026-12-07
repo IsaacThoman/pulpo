@@ -22,6 +22,7 @@ import { chatFolderId } from '../files/chat-items.js'
 import { topChatOrder, topSortOrder } from '../files/order.js'
 import { recoverChats, trashChats } from './trash-service.js'
 import { responseAttachmentIds } from '../messages/input.js'
+import { parseResponseUsage } from '../responses/usage.js'
 import {
   accessibleChatCondition,
   scheduleTemporaryChatExpiry,
@@ -50,9 +51,9 @@ async function requestedNormalChatExpiry(userId: string, enabled: boolean, now: 
   return expiresAt
 }
 
-/** A queued message's computer names a folder on the owner's machine; admin chat access does not see it. */
+/** Device selections can contain private configuration from the owner's devices. */
 function queuedMessagesForViewer<T extends QueuedMessage | null>(request: FastifyRequest, messages: T[]): T[] {
-  return request.adminChatAccess ? messages.map((message) => message && { ...message, computer: null }) : messages
+  return request.adminChatAccess ? messages.map((message) => message && { ...message, computer: null, phone: null }) : messages
 }
 
 /** New and newly persisted chats go to the top of the unfiled chats, above any Files items there. */
@@ -192,7 +193,7 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
           const { modelId: responseModel, metadata } = importedModelIdentity(sourceResponseModel, enabledIds, sourceMetadata)
           const sourceUserMessageId = String(response.userMessageId ?? response.user_message_id ?? response.id)
           const userMessageId = userVariantIds.get(sourceUserMessageId) ?? newId(); userVariantIds.set(sourceUserMessageId, userMessageId)
-          await tx.insert(responses).values({ id: ids.get(String(response.id))!, chatId, userId: user.id, modelId: responseModel, actualModelId: responseModel, parentResponseId: ids.get(String(response.parentResponseId ?? response.parent_response_id ?? '')) ?? null, previousResponseId: ids.get(String(response.previousResponseId ?? response.previous_response_id ?? '')) ?? null, userMessageId, branchReason: String(response.branchReason ?? response.branch_reason ?? 'message'), status: (['queued', 'in_progress', 'completed', 'failed', 'cancelled', 'incomplete'].includes(String(response.status)) ? response.status : 'completed') as typeof responses.$inferInsert.status, input: response.input ?? [], instructions: typeof response.instructions === 'string' ? response.instructions : null, parameters: response.parameters ?? {}, output: response.output ?? [], usage: response.usage, error: response.error, metadata, createdAt: response.createdAt ? new Date(String(response.createdAt)) : new Date(), completedAt: response.completedAt ? new Date(String(response.completedAt)) : null })
+          await tx.insert(responses).values({ id: ids.get(String(response.id))!, chatId, userId: user.id, modelId: responseModel, actualModelId: responseModel, parentResponseId: ids.get(String(response.parentResponseId ?? response.parent_response_id ?? '')) ?? null, previousResponseId: ids.get(String(response.previousResponseId ?? response.previous_response_id ?? '')) ?? null, userMessageId, branchReason: String(response.branchReason ?? response.branch_reason ?? 'message'), status: (['queued', 'in_progress', 'completed', 'failed', 'cancelled', 'incomplete'].includes(String(response.status)) ? response.status : 'completed') as typeof responses.$inferInsert.status, input: response.input ?? [], instructions: typeof response.instructions === 'string' ? response.instructions : null, parameters: response.parameters ?? {}, output: response.output ?? [], usage: parseResponseUsage(response.usage), error: response.error, metadata, createdAt: response.createdAt ? new Date(String(response.createdAt)) : new Date(), completedAt: response.completedAt ? new Date(String(response.completedAt)) : null })
         }
         const active = ids.get(String(source.activeResponseId ?? source.active_response_id ?? '')) ?? [...ids.values()].at(-1)
         if (active) await tx.update(chats).set({ activeResponseId: active, activeBranchLeafId: active }).where(eq(chats.id, chatId))
@@ -318,6 +319,8 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
       const response = await createResponse({
         requestReceivedAt: request.requestReceivedAt,
         ownerUserId: user.id,
+        billingUserId: billingUserForRequest(request).id,
+        actorUserId: request.adminChatAccess?.actorUser.id,
         chatId: chat.id,
         input: input.response,
         parentResponseId: null,
@@ -450,8 +453,9 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
           userId: user.id,
           openaiResponseId: null,
           idempotencyKey: null,
-          // The session belonged to the original reply's message.
+          // Device sessions belonged to the original reply's message.
           computer: null,
+          phone: null,
           createdAt: response.createdAt,
           updatedAt: now,
         })
@@ -811,7 +815,7 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
     const response = row?.response
     if (!response) throw notFound('Response')
     const pause = findCostLimitItem(response.output as unknown[])
-    if (!response.agentMode || response.status !== 'in_progress' || pause?.status !== 'awaiting_confirmation') {
+    if ((!response.agentMode && !response.phone) || response.status !== 'in_progress' || pause?.status !== 'awaiting_confirmation') {
       throw new AppError(409, 'agent_not_paused', 'This response is not paused at your cost limit')
     }
     await requestCostLimitContinue(id, pause.limit_micros)

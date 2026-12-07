@@ -107,6 +107,7 @@ export const materialSymbolNames: Record<string, string> = {
   "circle.lefthalf.filled": "contrast",
   "brain.head.profile": "psychology",
   "iphone.radiowaves.left.and.right": "vibration",
+  "iphone": "smartphone",
   "rectangle.3.group": "dashboard",
   "bubble.left": "chat_bubble_outline",
   "bubble.left.and.bubble.right": "forum",
@@ -193,5 +194,25 @@ export const materialSymbolNames: Record<string, string> = {
   "curlybraces.square": "data_object",
   "tablecells": "table_chart",
   "minus": "horizontal_rule",
-  "keyboard.chevron.compact.down": "keyboard_hide"
+  "keyboard.chevron.compact.down": "keyboard_hide",
+  // Friends, account, settings and attachments
+  "person.2": "group",
+  "person.2.badge.plus": "group_add",
+  "person.badge.minus": "person_remove",
+  "person.crop.circle.badge.minus": "person_remove",
+  "crown": "crown",
+  "crown.fill": "crown",
+  "hand.raised": "back_hand",
+  "gift": "redeem",
+  "desktopcomputer": "desktop_windows",
+  "shield": "shield",
+  "checkmark.shield.fill": "verified_user",
+  "arrow.up.arrow.down": "swap_vert",
+  "rectangle.on.rectangle.angled": "slideshow",
+  // Phone tools
+  "heart": "favorite",
+  "bell.badge": "notifications_active",
+  "phone": "call",
+  "moon": "bedtime",
+  "sun.max": "light_mode"
 };

@@ -35,8 +35,8 @@ export function providerCacheRequestOptions(
   provider: Pick<Provider, 'apiFormat' | 'cacheAffinityMode' | 'cacheAffinityScope' | 'cacheIsolationMode' | 'cacheIsolationScope'>,
   identity: ProviderCacheIdentity,
 ): ProviderCacheRequestOptions {
-  // Anthropic caches by request prefix, so the OpenAI and Fireworks routing keys have no effect there.
-  if (provider.apiFormat === 'anthropic_messages') return {}
+  // Anthropic and Google Gemini cache by request prefix, so OpenAI and Fireworks routing keys do not apply.
+  if (provider.apiFormat === 'anthropic_messages' || provider.apiFormat === 'google_gemini') return {}
   const headers: Record<string, string> = {}
   let promptCacheKey: string | undefined
   let sessionId: string | undefined

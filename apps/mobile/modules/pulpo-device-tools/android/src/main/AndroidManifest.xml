@@ -1,0 +1,89 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!--
+    Uses-permissions live in the app's config plugin (plugins/with-pulpo-assistant.js) so the Play
+    Store permission audit stays in one place. This manifest holds the components and the targeted
+    package-visibility <queries> the device tools need.
+  -->
+  <queries>
+    <!-- share_text: known messaging apps only; Pulpo never asks to see every installed app. -->
+    <package android:name="com.whatsapp" />
+    <package android:name="com.whatsapp.w4b" />
+    <package android:name="org.telegram.messenger" />
+    <package android:name="org.thoughtcrime.securesms" />
+    <package android:name="com.facebook.orca" />
+    <!-- media_play: known media apps for setPackage, plus whatever handles play-from-search. -->
+    <package android:name="com.spotify.music" />
+    <package android:name="com.google.android.apps.youtube.music" />
+    <package android:name="com.apple.android.music" />
+    <package android:name="com.amazon.mp3" />
+    <package android:name="deezer.android.app" />
+    <package android:name="com.soundcloud.android" />
+    <!-- health_read: Health Connect provider on Android 13 and lower. -->
+    <package android:name="com.google.android.apps.healthdata" />
+    <intent>
+      <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.SEND" />
+      <data android:mimeType="text/plain" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.CALL" />
+      <data android:scheme="tel" />
+    </intent>
+    <intent>
+      <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
+    </intent>
+    <intent>
+      <action android:name="android.media.action.VIDEO_CAMERA" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.INSERT_OR_EDIT" />
+      <data android:mimeType="vnd.android.cursor.item/contact" />
+    </intent>
+    <!-- screen_time_read / notifications_read: app labels for launcher apps; home app is excluded from screen time. -->
+    <intent>
+      <action android:name="android.intent.action.MAIN" />
+      <category android:name="android.intent.category.LAUNCHER" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.MAIN" />
+      <category android:name="android.intent.category.HOME" />
+    </intent>
+  </queries>
+
+  <application>
+    <!-- notifications_read: only reads while the user has enabled notification access for Pulpo. -->
+    <service
+      android:name="expo.modules.pulpodevicetools.PulpoNotificationListener"
+      android:exported="true"
+      android:label="Pulpo"
+      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+      <intent-filter>
+        <action android:name="android.service.notification.NotificationListenerService" />
+      </intent-filter>
+    </service>
+
+    <!-- Health Connect privacy-policy entry points (rationale on Android 13-, permission usage on 14+). -->
+    <activity
+      android:name="expo.modules.pulpodevicetools.PulpoHealthPermissionsRationaleActivity"
+      android:exported="true"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter>
+        <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+      </intent-filter>
+    </activity>
+    <activity-alias
+      android:name="expo.modules.pulpodevicetools.PulpoHealthPermissionUsageActivity"
+      android:exported="true"
+      android:permission="android.permission.START_VIEW_PERMISSION_USAGE"
+      android:targetActivity="expo.modules.pulpodevicetools.PulpoHealthPermissionsRationaleActivity">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+        <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+      </intent-filter>
+    </activity-alias>
+  </application>
+</manifest>

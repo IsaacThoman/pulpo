@@ -8,10 +8,12 @@ vi.mock('react-native', () => ({
   ActivityIndicator: () => createElement('span', null, 'Loading'),
   AppState: { addEventListener: (_event: string, callback: (state: string) => void) => { mocks.onState = callback; return { remove() {} } } },
   Alert: { alert: mocks.alert },
+  Platform: { OS: 'ios' },
   Button: ({ title, onPress, disabled, accessibilityLabel }: { title: string; onPress: () => void; disabled?: boolean; accessibilityLabel?: string }) => createElement('button', { onClick: onPress, disabled, 'aria-label': accessibilityLabel }, title),
   Text: ({ children }: { children: import('react').ReactNode }) => createElement('span', null, children),
   View: ({ children }: { children: import('react').ReactNode }) => createElement('div', null, children),
 }))
+vi.mock('../platform/MaterialUI', () => ({ MaterialButton: () => null }))
 vi.mock('@react-navigation/native', () => ({ useFocusEffect: (effect: () => void) => useEffect(effect, [effect]) }))
 vi.mock('../mockup5/src/components/PrototypeUI', () => ({
   Screen: ({ children }: { children: import('react').ReactNode }) => createElement('div', null, children),

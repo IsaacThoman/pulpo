@@ -2,17 +2,37 @@ import { describe, expect, it, vi } from 'vitest';
 import { toolActivityPresentation } from './toolActivityPresentation';
 
 const icons = vi.hoisted(() => ({
+  AlarmClock: Symbol('AlarmClock'),
   AppWindow: Symbol('AppWindow'),
+  Bell: Symbol('Bell'),
+  BellRing: Symbol('BellRing'),
+  Calendar: Symbol('Calendar'),
+  Camera: Symbol('Camera'),
+  Clipboard: Symbol('Clipboard'),
+  Contact: Symbol('Contact'),
+  ExternalLink: Symbol('ExternalLink'),
   Keyboard: Symbol('Keyboard'),
+  MapPin: Symbol('MapPin'),
+  MessageSquare: Symbol('MessageSquare'),
   Mouse: Symbol('Mouse'),
   MousePointerClick: Symbol('MousePointerClick'),
   Move: Symbol('Move'),
+  Music: Symbol('Music'),
+  Navigation: Symbol('Navigation'),
+  Phone: Symbol('Phone'),
+  PhoneCall: Symbol('PhoneCall'),
+  Podcast: Symbol('Podcast'),
+  Settings: Symbol('Settings'),
+  Share2: Symbol('Share2'),
+  Smartphone: Symbol('Smartphone'),
   TextCursorInput: Symbol('TextCursorInput'),
+  Timer: Symbol('Timer'),
   FileDiff: Symbol('FileDiff'),
   FolderDown: Symbol('FolderDown'),
   FolderInput: Symbol('FolderInput'),
   FolderUp: Symbol('FolderUp'),
   Trash2: Symbol('Trash2'),
+  UserPlus: Symbol('UserPlus'),
   FilePenLine: Symbol('FilePenLine'),
   FilePlus: Symbol('FilePlus'),
   FileText: Symbol('FileText'),
@@ -20,12 +40,15 @@ const icons = vi.hoisted(() => ({
   FolderPlus: Symbol('FolderPlus'),
   FolderSearch: Symbol('FolderSearch'),
   Globe: Symbol('Globe'),
+  HeartPulse: Symbol('HeartPulse'),
+  Hourglass: Symbol('Hourglass'),
   Image: Symbol('Image'),
   List: Symbol('List'),
   Paperclip: Symbol('Paperclip'),
   Search: Symbol('Search'),
   Terminal: Symbol('Terminal'),
   Wrench: Symbol('Wrench'),
+  Zap: Symbol('Zap'),
 }));
 
 vi.mock('lucide-react-native', () => icons);
@@ -51,6 +74,24 @@ describe('toolActivityPresentation', () => {
     ['files_write', 'Writing a document…', icons.FilePlus],
     ['files_edit', 'Editing a document…', icons.FilePenLine],
     ['files_create_folder', 'Creating a folder…', icons.FolderPlus],
+    ['calendar_list_events', 'Checking your calendar…', icons.Calendar],
+    ['alarm_set', 'Setting an alarm…', icons.AlarmClock],
+    ['timer_set', 'Setting a timer…', icons.Timer],
+    ['contacts_search', 'Searching your contacts…', icons.Contact],
+    ['maps_navigate', 'Opening directions…', icons.Navigation],
+    ['call_prepare', 'Preparing a call…', icons.Phone],
+    ['device_control', 'Changing a device setting…', icons.Smartphone],
+    ['reminders_create', 'Creating a reminder…', icons.Bell],
+    ['custom_shortcut_run', 'Running a shortcut…', icons.Zap],
+    ['call_start', 'Calling…', icons.PhoneCall],
+    ['share_text', 'Sharing a message…', icons.Share2],
+    ['camera_open', 'Opening the camera…', icons.Camera],
+    ['contacts_add', 'Adding a contact…', icons.UserPlus],
+    ['settings_panel', 'Opening settings…', icons.Settings],
+    ['media_play', 'Playing music…', icons.Music],
+    ['health_read', 'Reading health data…', icons.HeartPulse],
+    ['screen_time_read', 'Checking screen time…', icons.Hourglass],
+    ['notifications_read', 'Reading notifications…', icons.BellRing],
   ])('maps %s to a friendly label and icon', (name, label, icon) => {
     expect(toolActivityPresentation(name)).toEqual({ label, icon });
   });
@@ -65,6 +106,16 @@ describe('toolActivityPresentation', () => {
     ['app_drag', { app: 'Preview' }, 'Dragging in Preview…', icons.Move],
     ['app_set_value', { app: 'Mail' }, 'Filling in a field in Mail…', icons.TextCursorInput],
   ])('names the app %s works in', (name, args, label, icon) => {
+    expect(toolActivityPresentation(name, args)).toEqual({ label, icon });
+  });
+
+  it.each([
+    ['share_text', { text: 'On my way', app: 'whatsapp' }, 'Opening WhatsApp…', icons.Share2],
+    ['share_text', { text: 'On my way', app: 'telegram' }, 'Opening Telegram…', icons.Share2],
+    ['share_text', { text: 'On my way', app: 'any' }, 'Sharing a message…', icons.Share2],
+    ['media_play', { query: 'Hard Fork', kind: 'podcast' }, 'Playing a podcast…', icons.Podcast],
+    ['media_play', { query: 'Blue in Green', kind: 'song' }, 'Playing music…', icons.Music],
+  ])('names what the phone tool %s opens', (name, args, label, icon) => {
     expect(toolActivityPresentation(name, args)).toEqual({ label, icon });
   });
 

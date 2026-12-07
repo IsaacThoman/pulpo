@@ -1,14 +1,11 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
-import { Button, HStack, LabeledContent, Section, Spacer, Text as NativeText, VStack } from '@expo/ui/swift-ui'
-import { accessibilityElement, disabled, font, foregroundStyle, monospacedDigit } from '@expo/ui/swift-ui/modifiers'
+import { Button, LabeledContent, Section, Text as NativeText } from '@expo/ui/swift-ui'
+import { disabled, font, foregroundStyle, monospacedDigit } from '@expo/ui/swift-ui/modifiers'
 import type { CreditSummary, SignupPromoOffer } from '@pulpo/contracts'
 import { useSessionStore } from '../../store/session'
 import { useAppTheme, type AppTheme } from '../../mockup5/src/theme'
-import { autoTopUpLabel, autoTopUpMonthLabel, autoTopUpNotice, formatUsdMicros, paymentDetail, paymentTitle, promoResetLabel } from './format'
+import { autoTopUpLabel, autoTopUpMonthLabel, autoTopUpNotice, formatUsdMicros, promoResetLabel } from './format'
 import { useCreditSummary, useOpenWebBilling, useSignupPromoClaim, useSignupPromoOffer } from './useCredits'
-
-/** Payments listed in the app; the rest are on the web. */
-const PAYMENT_ROWS = 10
 
 const ON_HOLD_MESSAGE = 'Billing usage is on hold. Contact support so the payment reversal can be reviewed before starting more billable work.'
 
@@ -71,38 +68,24 @@ function useCreditsScreen() {
   }
 }
 
-/** Credits and payment history in the iOS Usage form, for accounts whose plan the App Store can't sell. */
+/** Credits in the iOS Usage form, for accounts whose plan the App Store can't sell. */
 export function NativeCreditsSections() {
   const theme = useAppTheme()
   const { host, credits, summary, notice, promo, claim, opening, addCredits, openBilling } = useCreditsScreen()
   const balance = summary ? formatUsdMicros(summary.availableBalanceMicros) : credits.isError ? 'Unavailable' : 'Loading…'
-  const payments = summary?.payments.slice(0, PAYMENT_ROWS) ?? []
-  return <>
-    <Section title="Credits" footer={<NativeText modifiers={[foregroundStyle('secondary')]}>{creditsFooter(host, true)}</NativeText>}>
-      <LabeledContent label="Balance"><NativeText modifiers={[foregroundStyle('secondary'), monospacedDigit()]}>{balance}</NativeText></LabeledContent>
-      {summary ? balanceDetails(summary).map((row) => <LabeledContent key={row.label} label={row.label}><NativeText modifiers={[foregroundStyle('secondary'), monospacedDigit()]}>{row.value}</NativeText></LabeledContent>) : null}
-      {summary?.availablePoolBalanceMicros != null ? <NativeText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle('secondary')]}>{POOL_NOTE}</NativeText> : null}
-      {notice ? <NativeText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(notice.tone === 'error' ? theme.red : theme.orange)]}>{notice.text}</NativeText> : null}
-      {summary?.onHold ? <NativeText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(theme.red)]}>{ON_HOLD_MESSAGE}</NativeText> : null}
-      {credits.isError ? <Button label="Credits could not be loaded. Tap to retry." onPress={() => void credits.refetch()} /> : null}
-      {promo ? <NativeText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(promo.kind === 'claimed' ? theme.green : 'secondary')]}>{promo.text}</NativeText> : null}
-      {promo?.kind === 'available' ? <Button label={claim.claiming ? 'Claiming…' : promo.button} systemImage="gift" modifiers={[disabled(claim.claiming)]} onPress={() => void claim.claim()} /> : null}
-      {claim.error ? <NativeText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(theme.red)]}>{claim.error}</NativeText> : null}
-      <Button label={opening === 'topup' ? 'Opening…' : 'Add Credits'} systemImage="plus.circle" modifiers={[disabled(opening !== null)]} onPress={addCredits} />
-      <Button label={opening === 'billing' ? 'Opening…' : 'Manage Billing on Web'} systemImage="arrow.up.right.square" modifiers={[disabled(opening !== null)]} onPress={openBilling} />
-    </Section>
-    {summary ? <Section title="Payment history">
-      {payments.length ? payments.map((payment) => <HStack key={payment.id} modifiers={[accessibilityElement('combine')]}>
-        <VStack alignment="leading" spacing={2}>
-          <NativeText>{paymentTitle(payment)}</NativeText>
-          <NativeText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle('secondary')]}>{paymentDetail(payment)}</NativeText>
-        </VStack>
-        <Spacer />
-        <NativeText modifiers={[foregroundStyle('secondary'), monospacedDigit()]}>{formatUsdMicros(payment.amountCents * 10_000)}</NativeText>
-      </HStack>) : <NativeText modifiers={[foregroundStyle('secondary')]}>No payments yet.</NativeText>}
-      {summary.payments.length > PAYMENT_ROWS ? <Button label="All Payments on the Web" systemImage="arrow.up.right.square" modifiers={[disabled(opening !== null)]} onPress={openBilling} /> : null}
-    </Section> : null}
-  </>
+  return <Section title="Credits" footer={<NativeText modifiers={[foregroundStyle('secondary')]}>{creditsFooter(host, true)}</NativeText>}>
+    <LabeledContent label="Balance"><NativeText modifiers={[foregroundStyle('secondary'), monospacedDigit()]}>{balance}</NativeText></LabeledContent>
+    {summary ? balanceDetails(summary).map((row) => <LabeledContent key={row.label} label={row.label}><NativeText modifiers={[foregroundStyle('secondary'), monospacedDigit()]}>{row.value}</NativeText></LabeledContent>) : null}
+    {summary?.availablePoolBalanceMicros != null ? <NativeText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle('secondary')]}>{POOL_NOTE}</NativeText> : null}
+    {notice ? <NativeText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(notice.tone === 'error' ? theme.red : theme.orange)]}>{notice.text}</NativeText> : null}
+    {summary?.onHold ? <NativeText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(theme.red)]}>{ON_HOLD_MESSAGE}</NativeText> : null}
+    {credits.isError ? <Button label="Credits could not be loaded. Tap to retry." onPress={() => void credits.refetch()} /> : null}
+    {promo ? <NativeText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(promo.kind === 'claimed' ? theme.green : 'secondary')]}>{promo.text}</NativeText> : null}
+    {promo?.kind === 'available' ? <Button label={claim.claiming ? 'Claiming…' : promo.button} systemImage="gift" modifiers={[disabled(claim.claiming)]} onPress={() => void claim.claim()} /> : null}
+    {claim.error ? <NativeText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(theme.red)]}>{claim.error}</NativeText> : null}
+    <Button label={opening === 'topup' ? 'Opening…' : 'Add Credits'} systemImage="plus.circle" modifiers={[disabled(opening !== null)]} onPress={addCredits} />
+    <Button label={opening === 'billing' ? 'Opening…' : 'Manage Billing on Web'} systemImage="arrow.up.right.square" modifiers={[disabled(opening !== null)]} onPress={openBilling} />
+  </Section>
 }
 
 /**
@@ -152,39 +135,6 @@ export function CreditsCard({ surface, subscribed }: { surface: string; subscrib
   </View>
 }
 
-/** Recent payments on the App Store plans screen, as the web's Payment history lists them. */
-export function PaymentHistoryCard({ surface }: { surface: string }) {
-  const theme = useAppTheme()
-  const credits = useCreditSummary(true)
-  const web = useOpenWebBilling()
-  const summary = credits.data
-  if (!summary) return null
-  const payments = summary.payments.slice(0, PAYMENT_ROWS)
-  return <View style={styles.group}>
-    <Text accessibilityRole="header" style={[styles.heading, { color: theme.secondary }]}>Payment history</Text>
-    <View style={[styles.card, styles.list, { backgroundColor: surface, borderColor: theme.separator }]}>
-      {payments.length ? payments.map((payment, index) => {
-        const amount = formatUsdMicros(payment.amountCents * 10_000)
-        return <View
-          key={payment.id}
-          accessible
-          accessibilityLabel={`${paymentTitle(payment)}, ${amount}, ${paymentDetail(payment)}`}
-          style={[styles.payment, index < payments.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.separator }]}
-        >
-          <View style={styles.flex}>
-            <Text style={[styles.paymentTitle, { color: theme.text }]}>{paymentTitle(payment)}</Text>
-            <Text style={[styles.detail, { color: theme.secondary }]}>{paymentDetail(payment)}</Text>
-          </View>
-          <Text style={[styles.paymentTitle, styles.amount, { color: theme.text }]}>{amount}</Text>
-        </View>
-      }) : <Text style={[styles.empty, { color: theme.secondary }]}>No payments yet.</Text>}
-    </View>
-    {summary.payments.length > PAYMENT_ROWS ? <Pressable accessibilityRole="link" disabled={web.opening !== null} onPress={() => void web.open()} style={[styles.linkTarget, styles.centered]}>
-      <Text style={[styles.link, { color: theme.blue }]}>All Payments on the Web</Text>
-    </Pressable> : null}
-  </View>
-}
-
 function CardButton({ theme, label, onPress, prominent, busy = false, disabled: inactive = busy, hint }: {
   theme: AppTheme
   label: string
@@ -209,11 +159,9 @@ function CardButton({ theme, label, onPress, prominent, busy = false, disabled: 
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
   group: { gap: 8 },
   heading: { fontSize: 17, fontWeight: '700', marginLeft: 4, marginBottom: 4 },
   card: { borderRadius: 22, padding: 20, borderWidth: StyleSheet.hairlineWidth },
-  list: { paddingVertical: 4 },
   label: { fontSize: 14, fontWeight: '600' },
   balance: { fontSize: 34, fontWeight: '800', letterSpacing: -0.5, fontVariant: ['tabular-nums'], marginTop: 2 },
   loading: { alignSelf: 'flex-start', marginVertical: 12 },
@@ -230,7 +178,4 @@ const styles = StyleSheet.create({
   centered: { alignSelf: 'center', paddingHorizontal: 4 },
   link: { fontSize: 15, fontWeight: '600', textAlign: 'center' },
   footer: { fontSize: 12, lineHeight: 17, marginHorizontal: 4 },
-  payment: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },
-  paymentTitle: { fontSize: 15, fontWeight: '600' },
-  empty: { fontSize: 15, paddingVertical: 14, textAlign: 'center' },
 })

@@ -1,7 +1,4 @@
 import type { CreditSummary } from '@pulpo/contracts'
-import { planName } from '../usage-limits/format'
-
-type Payment = CreditSummary['payments'][number]
 
 function groupThousands(digits: string): string {
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
@@ -18,27 +15,6 @@ export function formatUsdCents(cents: number): string {
 /** US dollars from micros (millionths of a dollar), rounded to the cent. */
 export function formatUsdMicros(micros: number): string {
   return formatUsdCents(Math.round(micros / 10_000))
-}
-
-/** A payment's description, in the web's Payment history wording. */
-export function paymentTitle(payment: Payment): string {
-  if (payment.kind === 'credits') {
-    const amount = formatUsdCents(payment.requestedCreditCents ?? 0)
-    return payment.automatic ? `${amount} auto top-up` : `${amount} credit top-up`
-  }
-  const plan = planName(payment.plan ?? 'baby')
-  return payment.provider === 'app_store' ? `${plan} subscription · App Store` : `${plan} subscription`
-}
-
-export function paymentStatusLabel(status: string): string {
-  if (status === 'paid') return 'Paid'
-  if (status === 'refunded') return 'Refunded'
-  return 'Unknown'
-}
-
-export function paymentDetail(payment: Payment, locale?: string): string {
-  const date = new Date(payment.createdAt).toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' })
-  return `${date} · ${paymentStatusLabel(payment.status)}`
 }
 
 type AutoTopUp = CreditSummary['autoTopUp']

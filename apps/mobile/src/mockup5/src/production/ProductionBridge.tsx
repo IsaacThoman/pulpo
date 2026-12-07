@@ -50,6 +50,15 @@ function mapAttachment(attachment: DisplayMessage['attachments'][number]): Proto
   }
 }
 
+/** Token counts for the message footer; usage from older imports can lack the counts entirely. */
+// oxlint-disable-next-line react/only-export-components -- message footer formatting shared with tests
+export function usageMeta(usage: DisplayMessage['usage']): string | undefined {
+  const inputTokens: unknown = usage?.inputTokens
+  const outputTokens: unknown = usage?.outputTokens
+  if (typeof inputTokens !== 'number' || typeof outputTokens !== 'number') return undefined
+  return `${inputTokens.toLocaleString()}→${outputTokens.toLocaleString()} tok`
+}
+
 const mappedMessages = new WeakMap<DisplayMessage, PrototypeMessage>()
 function mapMessage(message: DisplayMessage): PrototypeMessage {
   const existing = mappedMessages.get(message)
@@ -90,7 +99,7 @@ function mapMessage(message: DisplayMessage): PrototypeMessage {
     agentMode: message.agentMode,
     presetSelections: message.presetSelections,
     costMicros: message.costMicros,
-    meta: message.usage ? `${message.usage.inputTokens.toLocaleString()}→${message.usage.outputTokens.toLocaleString()} tok` : undefined,
+    meta: usageMeta(message.usage),
     branches: message.branch.variants.length > 1 ? message.branch.variants.map((branch) => ({
       ...branch,
       createdAt: Date.parse(branch.createdAt),
@@ -156,6 +165,7 @@ function clearProductionScopeState(): void {
     models: [],
     defaultModelId: '',
     agentAvailable: false,
+    phoneToolsAccess: false,
     workspaceScreen: false,
   })
 }
@@ -193,6 +203,7 @@ export async function hydrateProductionScope(namespace: string): Promise<void> {
         models: (catalog?.data ?? []).map((model) => mapModel(model, preferences.favoriteModelIds)),
         defaultModelId: preferences.defaultModelId ?? catalog?.data[0]?.id ?? '',
         agentAvailable: catalog?.agentAvailable ?? false,
+        phoneToolsAccess: catalog?.phoneToolsAccess ?? false,
         workspaceScreen: catalog?.workspaceScreen ?? false,
         preferences: {
           ...state.preferences,
@@ -539,6 +550,7 @@ export function ProductionBridge({ activeChatId }: { activeChatId: string | null
         models: models.data ? models.data.data.map((model) => mapModel(model, preferences.favoriteModelIds)) : state.models,
         modelCatalogReady: Boolean(models.data) || models.isError || state.modelCatalogReady,
         agentAvailable: models.data?.agentAvailable ?? state.agentAvailable,
+        phoneToolsAccess: models.data ? models.data.phoneToolsAccess === true : state.phoneToolsAccess,
         workspaceScreen: models.data ? models.data.workspaceScreen === true : state.workspaceScreen,
       }
     })

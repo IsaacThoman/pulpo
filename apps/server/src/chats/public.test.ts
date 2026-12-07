@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { phoneSelectionSchema } from '@pulpo/contracts'
 import {
   toPublicBranchActivation,
   toPublicChat,
@@ -33,6 +34,7 @@ describe('public chat DTOs', () => {
       id: '00000000-0000-4000-8000-000000000002',
       chatId: '00000000-0000-4000-8000-000000000001', userId: 'private-user',
       modelId: 'model-1', actualModelId: 'model-actual', origin: 'web', clientFeatures: [], computer: null, timeZone: 'America/New_York', pricingVersionId: 'private-pricing',
+      phone: phoneSelectionSchema.parse({ sessionId: '00000000-0000-4000-8000-000000000005', platform: 'android', capabilities: ['clock'] }),
       openaiResponseId: 'private-provider-id', previousResponseId: null, parentResponseId: null,
       userMessageId: '00000000-0000-4000-8000-000000000003', branchReason: 'message', status: 'completed' as const,
       executionMode: 'stream' as const, agentMode, agentCapacityAction: null,
@@ -58,11 +60,12 @@ describe('public chat DTOs', () => {
       subscriptionCoveredMicros: 3_000,
     })
     for (const field of [
-      'chatId', 'userId', 'origin', 'timeZone', 'actualModelId', 'pricingVersionId', 'openaiResponseId', 'branchReason',
+      'chatId', 'userId', 'origin', 'timeZone', 'phone', 'actualModelId', 'pricingVersionId', 'openaiResponseId', 'branchReason',
       'executionMode', 'agentCapacityAction', 'instructions', 'parameters', 'lastSequence',
       'upstreamSequence', 'idempotencyKey', 'publiclyStored', 'startedAt', 'deletedAt', 'updatedAt',
     ]) expect(result).not.toHaveProperty(field)
 
+    expect(result.snapshot).not.toHaveProperty('phone')
     expect(toPublicChatResponse(row, [row], { compact: true }).displayModelId).toBe('model-1')
     expect(toPublicChatResponseStub(row, [row]).displayModelId).toBe('model-1')
     expect(row.actualModelId).toBe('model-actual')
@@ -73,7 +76,7 @@ describe('public chat DTOs', () => {
       workspaceScopeId: 'private-workspace-scope',
       id: '00000000-0000-4000-8000-000000000002',
       chatId: '00000000-0000-4000-8000-000000000001', userId: 'private-user',
-      modelId: 'model-1', actualModelId: null, origin: 'web', clientFeatures: [], computer: null, timeZone: 'America/New_York', pricingVersionId: null,
+      modelId: 'model-1', actualModelId: null, origin: 'web', clientFeatures: [], computer: null, phone: null, timeZone: 'America/New_York', pricingVersionId: null,
       openaiResponseId: null, previousResponseId: null, parentResponseId: null,
       userMessageId: null, branchReason: 'message', status: 'completed' as const,
       executionMode: 'stream' as const, agentMode: false, agentCapacityAction: null,
@@ -97,7 +100,7 @@ describe('public chat DTOs', () => {
       workspaceScopeId: 'private-workspace-scope',
       id: '00000000-0000-4000-8000-000000000002',
       chatId: '00000000-0000-4000-8000-000000000001', userId: 'private-user',
-      modelId: 'model-1', actualModelId: null, origin: 'web', clientFeatures: [], computer: null, timeZone: 'America/New_York', pricingVersionId: null,
+      modelId: 'model-1', actualModelId: null, origin: 'web', clientFeatures: [], computer: null, phone: null, timeZone: 'America/New_York', pricingVersionId: null,
       openaiResponseId: null, previousResponseId: null, parentResponseId: null,
       userMessageId: '00000000-0000-4000-8000-000000000003', branchReason: 'message', status: 'completed' as const,
       executionMode: 'stream' as const, agentMode: false, agentCapacityAction: null,
@@ -123,7 +126,7 @@ describe('public chat DTOs', () => {
       workspaceScopeId: 'private-workspace-scope',
       id: `00000000-0000-4000-8000-00000000000${index + 2}`,
       chatId: '00000000-0000-4000-8000-000000000001', userId: 'private-user',
-      modelId: 'model-1', actualModelId: null, origin: 'web', clientFeatures: [], computer: null, timeZone: 'America/New_York', pricingVersionId: null,
+      modelId: 'model-1', actualModelId: null, origin: 'web', clientFeatures: [], computer: null, phone: null, timeZone: 'America/New_York', pricingVersionId: null,
       openaiResponseId: null, previousResponseId: null, parentResponseId: null,
       userMessageId: `00000000-0000-4000-8000-00000000001${index}`, branchReason: 'message',
       status: 'completed' as const, executionMode: 'stream' as const, agentMode: true,
@@ -153,7 +156,7 @@ describe('public chat DTOs', () => {
       workspaceScopeId: 'private-workspace-scope',
       id: `00000000-0000-4000-8000-00000000000${index + 2}`,
       chatId: '00000000-0000-4000-8000-000000000001', userId: 'private-user',
-      modelId: 'model-1', actualModelId: null, origin: 'web', clientFeatures: [], computer: null, timeZone: 'America/New_York', pricingVersionId: null,
+      modelId: 'model-1', actualModelId: null, origin: 'web', clientFeatures: [], computer: null, phone: null, timeZone: 'America/New_York', pricingVersionId: null,
       openaiResponseId: null, previousResponseId: null, parentResponseId: null,
       userMessageId: `00000000-0000-4000-8000-00000000001${index}`, branchReason: 'message',
       status: 'completed' as const, executionMode: 'stream' as const, agentMode: false,

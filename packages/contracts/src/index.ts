@@ -1,5 +1,6 @@
 import { imageGenerationPreferencesSchema } from './image-generation.js'
 import { computerSelectionSchema, type ComputerHost, type ComputerRequest, type ComputerResponse } from './computer.js'
+import { phoneSelectionSchema, type PhoneHost, type PhoneRequest, type PhoneResponse } from './phone.js'
 export * from './image-generation.js'
 import { speechPreferencesSchema } from './speech.js'
 export * from './speech.js'
@@ -1046,6 +1047,9 @@ function applyAgentEventOutput(output: unknown[], event: ResponseEvent): unknown
   if (event.type === 'pulpo.agent.files_permission' && typeof payload.id === 'string') {
     return upsertOutputItem(output, (item) => item.type === 'pulpo_files_permission' && item.id === payload.id, payload)
   }
+  if (event.type === 'pulpo.agent.phone_confirmation' && typeof payload.id === 'string') {
+    return upsertOutputItem(output, (item) => item.type === 'pulpo_phone_confirmation' && item.id === payload.id, payload)
+  }
   if (event.type === 'pulpo.agent.files.changed') {
     return upsertOutputItem(output, (item) => item.type === 'pulpo_file_changes', payload)
   }
@@ -1197,10 +1201,10 @@ export const sidebarPinsSchema = z.object({
   // Shown by default; saved preferences that predate these keys keep them visible.
   searchChats: z.boolean().default(true),
   files: z.boolean().default(true),
-  /** Deprecated: usage moved into your profile, so no sidebar item reads it; kept so saved pins still parse. */
+  /** Deprecated: the old Usage item, superseded by `friends`; kept so saved pins still parse. */
   usage: z.boolean().default(false),
   billing: z.boolean().default(false),
-  /** The People item, keyed by its former name. */
+  /** The Usage item (formerly Friends), keyed by its former name. */
   friends: z.boolean().default(false),
   apiKeys: z.boolean().default(false),
 })
@@ -1250,13 +1254,14 @@ export const providerCacheIsolationModeSchema = z.enum([
 export const providerCacheScopeSchema = z.enum(['agent_run', 'chat', 'user'])
 export const providerToolResultImageModeSchema = z.enum(['native', 'user_message'])
 /** Wire protocol Pulpo speaks to a provider's text generation endpoint. */
-export const providerApiFormatSchema = z.enum(['openai_responses', 'openai_chat_completions', 'mistral_chat_completions', 'anthropic_messages'])
+export const providerApiFormatSchema = z.enum(['openai_responses', 'openai_chat_completions', 'mistral_chat_completions', 'anthropic_messages', 'google_gemini'])
 export type ProviderApiFormat = z.infer<typeof providerApiFormatSchema>
 export const PROVIDER_API_FORMAT_DEFAULT_BASE_URLS = {
   openai_responses: 'https://api.openai.com/v1',
   openai_chat_completions: 'https://api.openai.com/v1',
   mistral_chat_completions: 'https://api.mistral.ai/v1',
   anthropic_messages: 'https://api.anthropic.com/v1',
+  google_gemini: 'https://generativelanguage.googleapis.com/v1beta',
 } as const satisfies Record<ProviderApiFormat, string>
 
 export const createProviderSchema = z.object({
@@ -1479,6 +1484,8 @@ export const agentSettingsSchema = z.object({
   billWorkspaces: z.boolean().default(false),
   /** Lets desktop apps lend the agent the computer they run on ("This computer"). */
   computerAccess: z.boolean().default(true),
+  /** Lets mobile apps lend Pulpo Play Store–safe native phone tools ("This phone"). */
+  phoneToolsAccess: z.boolean().default(true),
   /**
    * Gives cloud workspaces a screen: the agent can open a browser and other apps there and work in
    * their windows with the app tools, and the chat's owner can watch and take over. Needs a
@@ -2246,6 +2253,8 @@ export const createChatResponseSchema = z.object({
   agentMode: z.boolean().default(false),
   /** The sender's computer, when the desktop app lends it to the agent for this message. */
   computer: computerSelectionSchema.optional(),
+  /** The sender's phone, when the mobile app lends Play Store–safe device tools for this message. */
+  phone: phoneSelectionSchema.optional(),
   /** Analytics only: whether dictation produced any of the message text. */
   usedDictation: z.boolean().optional(),
 }).refine((value) => value.input.length > 0 || value.attachmentIds.length > 0, {
@@ -2263,6 +2272,7 @@ export const editMessageSchema = z.object({
   attachmentIds: attachmentIdListSchema.optional(),
   agentMode: z.boolean().optional(),
   computer: computerSelectionSchema.optional(),
+  phone: phoneSelectionSchema.optional(),
 })
 export type EditMessageInput = z.infer<typeof editMessageSchema>
 
@@ -2286,6 +2296,7 @@ export const queuedMessageSchema = z.object({
   agentMode: z.boolean(),
   /** Absent from servers that predate it. */
   computer: computerSelectionSchema.nullable().optional(),
+  phone: phoneSelectionSchema.nullable().optional(),
   position: z.number().int().nonnegative(),
   status: queuedMessageStatusSchema,
   error: z.string().nullable(),
@@ -2305,6 +2316,8 @@ export const createQueuedMessageSchema = z.object({
   agentMode: z.boolean().default(false),
   /** The sender's computer, when the desktop app lends it to the agent for this message. */
   computer: computerSelectionSchema.optional(),
+  /** The sender's phone, when the mobile app lends Play Store–safe device tools for this message. */
+  phone: phoneSelectionSchema.optional(),
   /** Analytics only: whether dictation produced any of the message text. */
   usedDictation: z.boolean().optional(),
 }).refine((value) => value.input.length > 0 || value.attachmentIds.length > 0, {
@@ -2325,6 +2338,7 @@ export const updateQueuedMessageSchema = z.discriminatedUnion('action', [
     attachmentIds: attachmentIdListSchema.default([]),
     agentMode: z.boolean().default(false),
     computer: computerSelectionSchema.optional(),
+    phone: phoneSelectionSchema.optional(),
   }).refine((value) => value.input.length > 0 || value.attachmentIds.length > 0, {
     message: 'Message must include text or attachments',
     path: ['input'],
@@ -2381,6 +2395,9 @@ export interface ClientToServerEvents {
   /** "This computer": the sessions a desktop app serves, and its answers to `computer.request`. */
   'computer.host': (input: ComputerHost) => void
   'computer.response': (input: ComputerResponse) => void
+  /** "This phone": the sessions a mobile app serves, and its answers to `phone.request`. */
+  'phone.host': (input: PhoneHost) => void
+  'phone.response': (input: PhoneResponse) => void
 }
 
 export interface ChatStartedEvent {
@@ -2407,11 +2424,14 @@ export interface ServerToClientEvents {
   'doc.closed': (event: DocClosedEvent) => void
   /** "This computer": sent only to the desktop app sockets that announced the session. */
   'computer.request': (request: ComputerRequest) => void
+  /** "This phone": sent only to the mobile app sockets that announced the session. */
+  'phone.request': (request: PhoneRequest) => void
 }
 
 export * from "./shelf.js"
 export * from "./files.js"
 export * from "./computer.js"
+export * from "./phone.js"
 export * from "./workspace-screen.js"
 export * from "./trash.js"
 export * from "./message-reports.js"

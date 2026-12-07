@@ -1,7 +1,7 @@
 import type { ReactNode, Ref } from 'react';
 import type { ColorValue, ImageSourcePropType, StyleProp, TextInputProps, ViewStyle } from 'react-native';
 export type Action = { id?: string; image?: ImageSourcePropType; keepOpen?: boolean; submenu?: { title: string; actions: Action[] }; label: string; icon?: string; onPress: () => void; destructive?: boolean; disabled?: boolean; selected?: boolean; detail?: string };
-export type ButtonProps = { label: string; icon?: string; onPress: () => void; disabled?: boolean; loading?: boolean; variant?: 'primary' | 'secondary' | 'destructive' | 'plain'; compact?: boolean };
+export type ButtonProps = { label: string; icon?: string; onPress: () => void; disabled?: boolean; loading?: boolean; variant?: 'primary' | 'secondary' | 'destructive' | 'plain'; compact?: boolean; /** Standard 40dp height for buttons inside list rows; implies compact. */ dense?: boolean; /** Screen-reader label when the visible label needs more context. */ accessibilityLabel?: string };
 export type IconButtonProps = { label: string; icon: string; onPress: () => void; disabled?: boolean; selected?: boolean; prominent?: boolean; size?: number; color?: ColorValue; containerColor?: ColorValue };
 export type FieldProps = TextInputProps & { label?: string; error?: string; icon?: string; trailingAction?: { label: string; icon: string; onPress: () => void } };
 export type DialogProps = { visible: boolean; title: string; onClose: () => void; children: ReactNode; contentHeight?: number; fullScreen?: boolean };

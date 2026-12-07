@@ -1109,7 +1109,7 @@ export async function processGeneration(responseId: string): Promise<void> {
     await failGeneration(codexDisabledError())
     return
   }
-  if (base.response.agentMode) {
+  if (base.response.agentMode || base.response.phone) {
     await processAgentGeneration(responseId, codexAllowed)
     return
   }

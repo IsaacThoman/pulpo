@@ -328,7 +328,8 @@ function showsThinking(row: ResponseRow): boolean {
  * for models that think by default.
  */
 function signedThinking(item: JsonRecord): boolean {
-  return item.type === 'reasoning' && (typeof item.pulpo_signature === 'string' || typeof item.pulpo_redacted_data === 'string')
+  const fromAnthropic = !item.pulpo_format || item.pulpo_format === 'anthropic_messages'
+  return item.type === 'reasoning' && fromAnthropic && (typeof item.pulpo_signature === 'string' || typeof item.pulpo_redacted_data === 'string')
 }
 
 function stopDetails(stop: string) {

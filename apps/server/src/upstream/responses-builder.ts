@@ -46,9 +46,9 @@ export function responsesUsage(input: {
 }
 
 /** Content indexes are assigned in the order parts open, so streamed and final indexes agree. */
-type MessageState = { kind: 'message'; index: number; id: string; text: string; refusal: string; textIndex?: number; refusalIndex?: number; done: boolean }
+type MessageState = { kind: 'message'; index: number; id: string; text: string; refusal: string; textIndex?: number; refusalIndex?: number; signature?: string; done: boolean }
 type ReasoningState = { kind: 'reasoning'; index: number; id: string; text: string; opened: boolean; done: boolean; signature?: string; redactedData?: string }
-type FunctionState = { kind: 'function_call'; index: number; id: string; callId: string; name: string; arguments: string; done: boolean }
+type FunctionState = { kind: 'function_call'; index: number; id: string; callId: string; name: string; arguments: string; signature?: string; done: boolean }
 type ItemState = MessageState | ReasoningState | FunctionState
 
 /**
@@ -138,6 +138,11 @@ export class ResponsesStreamBuilder {
     return events
   }
 
+  messageSignature(signature: string): void {
+    if (!signature) return
+    if (this.message && !this.message.done) this.message.signature = signature
+  }
+
   refusal(delta: string): ResponsesStreamEvent[] {
     if (!delta) return []
     const events: ResponsesStreamEvent[] = []
@@ -209,9 +214,9 @@ export class ResponsesStreamBuilder {
     return this.reasoningByKey.has(key)
   }
 
-  reasoningSignature(key: string, signature: string): void {
+  reasoningSignature(key: string, signature: string, options: { replace?: boolean } = {}): void {
     const state = this.reasoningByKey.get(key)
-    if (state) state.signature = `${state.signature ?? ''}${signature}`
+    if (state) state.signature = options.replace ? signature : `${state.signature ?? ''}${signature}`
   }
 
   redactedReasoning(key: string, data: string): ResponsesStreamEvent[] {
@@ -234,20 +239,23 @@ export class ResponsesStreamBuilder {
     return events
   }
 
-  functionCall(key: string, start: { callId?: string; name?: string }): ResponsesStreamEvent[] {
+  functionCall(key: string, start: { callId?: string; name?: string; signature?: string }): ResponsesStreamEvent[] {
     const events: ResponsesStreamEvent[] = []
     this.ensureStarted(events)
     const existing = this.functionsByKey.get(key)
     if (existing) {
       if (start.name && !existing.name) existing.name = start.name
       if (start.callId && !existing.callId) existing.callId = start.callId
+      if (start.signature) existing.signature = start.signature
       return events
     }
     if (this.message) events.push(...this.closeMessage(this.message))
     const index = this.items.length
     const state: FunctionState = {
       kind: 'function_call', index, id: `fc_${this.responseId}_${index}`,
-      callId: start.callId ?? `call_${this.responseId}_${index}`, name: start.name ?? '', arguments: '', done: false,
+      callId: start.callId ?? `call_${this.responseId}_${index}`, name: start.name ?? '', arguments: '',
+      ...(start.signature ? { signature: start.signature } : {}),
+      done: false,
     }
     this.items.push(state)
     this.functionsByKey.set(key, state)
@@ -278,7 +286,10 @@ export class ResponsesStreamBuilder {
 
   private itemPayload(state: ItemState, status: 'in_progress' | 'completed'): Record<string, unknown> {
     if (state.kind === 'message') {
-      return { id: state.id, type: 'message', role: 'assistant', status, content: this.messageParts(state) }
+      return {
+        id: state.id, type: 'message', role: 'assistant', status, content: this.messageParts(state),
+        ...(state.signature ? { pulpo_format: this.sourceFormat, pulpo_model: this.upstreamModel, pulpo_signature: state.signature } : {}),
+      }
     }
     if (state.kind === 'reasoning') {
       return {
@@ -292,7 +303,10 @@ export class ResponsesStreamBuilder {
         ...(state.redactedData ? { pulpo_redacted_data: state.redactedData } : {}),
       }
     }
-    return { id: state.id, type: 'function_call', status, call_id: state.callId, name: state.name, arguments: state.arguments }
+    return {
+      id: state.id, type: 'function_call', status, call_id: state.callId, name: state.name, arguments: state.arguments,
+      ...(state.signature ? { pulpo_format: this.sourceFormat, pulpo_model: this.upstreamModel, pulpo_signature: state.signature } : {}),
+    }
   }
 
   private closeAll(): ResponsesStreamEvent[] {

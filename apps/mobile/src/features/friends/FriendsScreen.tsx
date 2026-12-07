@@ -255,8 +255,8 @@ function MaterialFriends({ model, onBack }: { model: FriendsScreenModel; onBack:
     {search.ready ? <Card>
       {status ? <Text style={[styles.status, { color: theme.secondary }]}>{status}</Text> : null}
       {search.results.map((result, index) => <MaterialPersonRow key={result.profile.id} profile={result.profile} last={index === search.results.length - 1} onOpen={() => model.openProfile(result.profile)}>
-        {result.relationship === 'none' ? <MaterialButton compact label="Add" icon="person.badge.plus" loading={pending.has(`request:${result.profile.id}`)} onPress={() => actions.sendRequest(result)} />
-          : result.relationship === 'incoming' ? <MaterialButton compact label="Accept" loading={pending.has(`accept:${result.requestId}`)} onPress={() => actions.acceptSearchResult(result)} />
+        {result.relationship === 'none' ? <MaterialButton dense label="Add" icon="person.badge.plus" loading={pending.has(`request:${result.profile.id}`)} onPress={() => actions.sendRequest(result)} />
+          : result.relationship === 'incoming' ? <MaterialButton dense label="Accept" loading={pending.has(`accept:${result.requestId}`)} onPress={() => actions.acceptSearchResult(result)} />
             : <Text style={[styles.helper, { color: result.relationship === 'friends' ? theme.green : theme.secondary }]}>{result.relationship === 'friends' ? 'Friends' : result.relationship === 'outgoing' ? 'Request sent' : 'You'}</Text>}
       </MaterialPersonRow>)}
     </Card> : null}
@@ -278,7 +278,7 @@ function MaterialFriends({ model, onBack }: { model: FriendsScreenModel; onBack:
     {data && data.incoming.length > 0 ? <>
       <SectionTitle trailing={<Text style={[styles.helper, { color: theme.secondary }]}>{data.incoming.length}</Text>}>Friend requests</SectionTitle>
       <Card>{data.incoming.map((connection, index) => <MaterialPersonRow key={connection.requestId} profile={connection.profile} detail={model.requestDetail('Requested', connection)} last={index === data.incoming.length - 1} onOpen={() => model.openProfile(connection.profile)}>
-        <MaterialButton compact label="Accept" loading={pending.has(`accept:${connection.requestId}`)} onPress={() => actions.accept(connection)} />
+        <MaterialButton dense label="Accept" loading={pending.has(`accept:${connection.requestId}`)} onPress={() => actions.accept(connection)} />
         <MaterialMenuButton name={connection.profile.displayName} actions={model.requestMenu(connection)} />
       </MaterialPersonRow>)}</Card>
     </> : null}
@@ -286,7 +286,7 @@ function MaterialFriends({ model, onBack }: { model: FriendsScreenModel; onBack:
     {poolInvitations.length > 0 ? <>
       <SectionTitle>Pool invitations</SectionTitle>
       <Card>{poolInvitations.map((invitation, index) => <MaterialPersonRow key={invitation.id} profile={invitation.inviter} detail={invitationMembersLabel(invitation.memberCount)} last={index === poolInvitations.length - 1} onOpen={() => model.openProfile(invitation.inviter)}>
-        <MaterialButton compact label="Join" disabled={busy || Boolean(currentPool) || !pool.isSuccess} onPress={() => actions.joinPool(invitation)} />
+        <MaterialButton dense label="Join" disabled={busy || Boolean(currentPool) || !pool.isSuccess} onPress={() => actions.joinPool(invitation)} />
         <MaterialMenuButton name={invitation.inviter.displayName} actions={model.poolInvitationMenu(invitation)} />
       </MaterialPersonRow>)}</Card>
       {currentPool ? <Text style={[styles.helper, styles.footer, { color: theme.secondary }]}>{LEAVE_CURRENT_FIRST}</Text> : null}
@@ -305,7 +305,7 @@ function MaterialFriends({ model, onBack }: { model: FriendsScreenModel; onBack:
       {overview.isOwner && currentPool.pendingInvitations.length > 0 ? <>
         <SectionTitle>Pending invitations</SectionTitle>
         <Card>{currentPool.pendingInvitations.map((invitation, index) => <MaterialPersonRow key={invitation.id} profile={invitation.invitee} last={index === currentPool.pendingInvitations.length - 1} onOpen={() => model.openProfile(invitation.invitee)}>
-          <MaterialButton compact variant="plain" label="Cancel" disabled={busy} onPress={() => actions.cancelPoolInvitation(invitation)} />
+          <MaterialButton dense variant="plain" label="Cancel" disabled={busy} onPress={() => actions.cancelPoolInvitation(invitation)} />
         </MaterialPersonRow>)}</Card>
         <Text style={[styles.helper, styles.footer, { color: theme.secondary }]}>{POOL_SEATS_FOOTER}</Text>
       </> : null}
@@ -323,17 +323,17 @@ function MaterialFriends({ model, onBack }: { model: FriendsScreenModel; onBack:
         <SectionTitle trailing={<Text style={[styles.helper, { color: theme.secondary }]}>{model.suggestions.length}</Text>}>People you may know</SectionTitle>
         <Card>{model.suggestions.map((suggestion, index) => <MaterialPersonRow key={suggestion.profile.id} profile={suggestion.profile} detail={mutualFriendsLabel(suggestion.mutualFriends.length)} last={index === model.suggestions.length - 1} onOpen={() => model.openProfile(suggestion.profile)}>
           <MaterialIconButton icon="xmark" label={`Dismiss ${suggestion.profile.displayName}`} disabled={suggestionBusy(pending, suggestion.profile.id)} onPress={() => actions.dismissSuggestion(suggestion)} />
-          <MaterialButton compact label="Add" icon="person.badge.plus" loading={pending.has(`request:${suggestion.profile.id}`)} disabled={pending.has(`dismiss:${suggestion.profile.id}`)} onPress={() => actions.sendSuggestion(suggestion)} />
+          <MaterialButton dense label="Add" icon="person.badge.plus" loading={pending.has(`request:${suggestion.profile.id}`)} disabled={pending.has(`dismiss:${suggestion.profile.id}`)} onPress={() => actions.sendSuggestion(suggestion)} />
         </MaterialPersonRow>)}</Card>
       </> : null}
       {data.outgoing.length > 0 ? <MaterialCollapsible title="Sent requests" count={data.outgoing.length} open={sentOpen} onToggle={() => setSentOpen((open) => !open)}>
         {data.outgoing.map((connection, index) => <MaterialPersonRow key={connection.requestId} profile={connection.profile} detail={model.requestDetail('Sent', connection)} last={index === data.outgoing.length - 1} onOpen={() => model.openProfile(connection.profile)}>
-          <MaterialButton compact variant="plain" label="Cancel" loading={pending.has(`cancel:${connection.requestId}`)} onPress={() => actions.cancelRequest(connection)} />
+          <MaterialButton dense variant="plain" label="Cancel" loading={pending.has(`cancel:${connection.requestId}`)} onPress={() => actions.cancelRequest(connection)} />
         </MaterialPersonRow>)}
       </MaterialCollapsible> : null}
       {data.blocked.length > 0 ? <MaterialCollapsible title="Blocked users" count={data.blocked.length} open={blockedOpen} onToggle={() => setBlockedOpen((open) => !open)}>
         {data.blocked.map((profile, index) => <MaterialPersonRow key={profile.id} profile={profile} last={index === data.blocked.length - 1}>
-          <MaterialButton compact variant="secondary" label="Unblock" loading={pending.has(`unblock:${profile.id}`)} onPress={() => actions.unblock(profile)} />
+          <MaterialButton dense variant="secondary" label="Unblock" loading={pending.has(`unblock:${profile.id}`)} onPress={() => actions.unblock(profile)} />
         </MaterialPersonRow>)}
       </MaterialCollapsible> : null}
     </> : null}

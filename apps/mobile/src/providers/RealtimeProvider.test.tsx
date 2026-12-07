@@ -94,3 +94,22 @@ it('forwards chat starts with the instance/account scope and drops disconnected 
   socket.fire('chat.started', event)
   expect(receive).not.toHaveBeenCalled()
 })
+
+it('shares its socket with the assistant task and leaves it open while the task still holds it', async () => {
+  const { acquireRealtimeConnection } = await import('./realtimeConnectionManager')
+  session.setState({ status: 'authenticated', user: { id: 'new-user', role: 'user', stateRevision: 0 } })
+  await mount()
+  const releaseAssistant = acquireRealtimeConnection({
+    instanceUrl: 'https://pulpo.test',
+    token: 'token',
+    userId: 'new-user',
+    namespace: 'https://pulpo.test|new-user',
+    queryClient: queryClient as never,
+  })
+  expect(mocks.io).toHaveBeenCalledOnce()
+  await act(async () => root.unmount())
+  expect(sockets[0]!.disconnect).not.toHaveBeenCalled()
+  releaseAssistant()
+  expect(sockets[0]!.disconnect).toHaveBeenCalledOnce()
+  root = createRoot(container)
+})

@@ -17,6 +17,7 @@ import { incomingFileAttachment } from '../features/chat/incomingFileAttachment'
 import { pastedFileAttachments, type PastedFiles } from '../features/chat/pastedFileAttachments';
 import { ComposerPasteView } from '../native/ComposerPasteView';
 import { useShortcutInbox } from '../shortcuts/inbox';
+import { useAssistantLinkInbox } from '../features/assistant/links';
 import { shortcutsScope } from '../shortcuts/native';
 import { useDictation } from '../features/chat/useDictation';
 import { DictationCancelButton, DictationStrip } from '../features/chat/DictationStrip';
@@ -159,7 +160,7 @@ import { PulsingIcon, SpinningLoader } from '../components/SpinningLoader';
 import { DarkTheme as NavigationDarkTheme, DefaultTheme as NavigationLightTheme, NavigationContainer, useIsFocused, useNavigation } from '@react-navigation/native';
 import { createNativeStackNavigator, type NativeStackNavigationProp, type NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
-import { findCostLimitItem, workspaceContinueWithoutAgentAvailableAtMs, type CostLimitItem, type DataRetentionTag, type FilesPermissionDecision, type FilesPermissionItem } from '@pulpo/contracts';
+import { findCostLimitItem, workspaceContinueWithoutAgentAvailableAtMs, type CostLimitItem, type DataRetentionTag, type FilesPermissionDecision, type FilesPermissionItem, type PhoneConfirmationDecision, type PhoneConfirmationItem } from '@pulpo/contracts';
 import { DataRetentionBadge } from '../components/DataRetentionBadge';
 import {
   Brain,
@@ -336,7 +337,9 @@ import {
   type HistoryChatExpiryMenuAction,
   type HistoryChatSummary,
 } from '../features/chat/history';
-import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, timelineActivityIsActive, usedWorkspaceScreen, workspaceIsActive, type TimelineSegment, type TimelineStep } from '../features/chat/timeline';
+import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, pendingPhoneConfirmation, phoneConfirmationIsLive, phoneConfirmationLabel, timelineActivityIsActive, usedWorkspaceScreen, waitingPhoneConfirmation, workspaceIsActive, type TimelineSegment, type TimelineStep } from '../features/chat/timeline';
+import { PhoneShortcutScreen } from '../features/phone-tools/PhoneShortcutScreen';
+import { answerPhoneConfirmation, beginPhoneSession, buildPhoneSelection, endPhoneSession, trackPhoneSessionForResponse, usePhoneToolsStore } from '../features/phone-tools';
 import { WorkspaceScreenHost } from '../features/workspace-screen/WorkspaceScreenViewer';
 import { useWorkspaceScreenViewer } from '../features/workspace-screen/store';
 import { toolActivityPresentation } from '../features/chat/toolActivityPresentation';
@@ -1890,6 +1893,7 @@ function PrototypeRoot() {
         <RootStack.Screen name="Passkeys" component={PasskeysScreen} options={{ headerShown: false }} />
         <RootStack.Screen name="InstanceDetails" component={InstanceDetailsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Pulpo Instance', headerBackTitle: 'Account' }} />
         <RootStack.Screen name="SettingsDetail" component={SettingsDetailScreen} options={{ headerShown: Platform.OS === 'ios', headerBackTitle: 'Settings' }} />
+        <RootStack.Screen name="PhoneShortcut" component={PhoneShortcutScreen} options={{ headerShown: Platform.OS === 'ios', presentation: Platform.OS === 'ios' ? 'formSheet' : 'card', title: 'Shortcut' }} />
         <RootStack.Screen name="Friends" component={FriendsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Friends', headerBackTitle: 'Settings' }} />
         <RootStack.Screen name="FriendProfile" component={FriendProfileScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Profile' }} />
         <RootStack.Screen name="FilesFolder" component={FilesFolderScreen} options={{ headerShown: Platform.OS === 'ios', headerLargeTitle: true, title: 'My files' }} />
@@ -1918,7 +1922,10 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   const sidebarWidth = persistentSidebarWidth(fold, width);
   // Half open, the sidebar and the chat each keep their side of the fold clear.
   const foldMargin = persistentSidebar && fold && sidebarWidth === fold.center ? fold.end - fold.center : 0;
-  const compactDrawerCorners = height <= COMPACT_DRAWER_HEIGHT;
+  // A resting 38pt radius matches the iPhone display's own corners, so it is
+  // invisible there. Android displays don't share that shape (and screenshots
+  // are square), so the chat panel only rounds while the drawer is opening.
+  const compactDrawerCorners = Platform.OS === 'android' || height <= COMPACT_DRAWER_HEIGHT;
   const drawerWidth = Math.min(Math.max(width - DRAWER_TRAILING_PEEK, 0), DRAWER_MAX_WIDTH);
   const openOffset = drawerWidth;
 
@@ -2615,6 +2622,51 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     return () => { disposed = true; };
   }, [productionScopeReady, queryClient, shortcutDestination]);
 
+  // "Open in Pulpo" and the settings button in the Android assistant panel. Assistant chats are
+  // temporary by default, so unlike Shortcuts this opens temporary chats too (without listing them).
+  const assistantLink = useAssistantLinkInbox((state) => state.pending);
+  // Taking the link clears `pending`, which re-runs this effect, so a generation (bumped when the
+  // account changes) rather than the effect's cleanup decides whether an answer still applies.
+  const assistantLinkGeneration = useRef(0);
+  useEffect(() => { assistantLinkGeneration.current += 1; }, [productionUserId]);
+  useEffect(() => {
+    if (!assistantLink || !productionScopeReady || !productionUserId) return;
+    const link = useAssistantLinkInbox.getState().take();
+    if (!link) return;
+    if (link.type === 'settings') {
+      shortcutActions.current.animatePanel(false);
+      Keyboard.dismiss();
+      shortcutActions.current.navigation.navigate('Settings');
+      shortcutActions.current.navigation.push('SettingsDetail', { section: 'assistant' });
+      return;
+    }
+    const generation = ++assistantLinkGeneration.current;
+    void (async () => {
+      try {
+        const owner = useSessionStore.getState();
+        const chat = await apiRequest<ServerChat>(`/api/chats/${link.chatId}?format=compact&scope=active`);
+        if (generation !== assistantLinkGeneration.current || useSessionStore.getState().token !== owner.token) return;
+        if (chat.deletedAt) throw new Error('This chat is no longer available.');
+        const namespace = cacheNamespace(owner.instanceUrl, owner.user!.id);
+        queryClient.setQueryData(queryKeys.chat(namespace, chat.id), chat);
+        if (!chat.temporary) queryClient.setQueryData<ServerChat[]>(queryKeys.chats(namespace), (chats = []) => [chat, ...chats.filter((item) => item.id !== chat.id)]);
+        shortcutActions.current.interruptDrawerTransition();
+        shortcutActions.current.abandonActiveTemporaryChat();
+        shortcutActions.current.navigation.popTo('Chat', { chatId: chat.id });
+        setActiveChatId(chat.id);
+        setSelectedModelId(chat.modelId);
+        composerFollowsDefaultModel.current = false;
+        setComposerFocusSuppressed(true);
+        shortcutActions.current.dismissComposer();
+        composerFocusRevision.current += 1;
+        setComposerFocusRequest({ revision: composerFocusRevision.current, target: 'content' });
+        shortcutActions.current.animatePanel(false, 0, shortcutActions.current.finishExistingChatTransition);
+      } catch (error) {
+        if (generation === assistantLinkGeneration.current) Alert.alert('Couldn’t open this chat', error instanceof Error ? error.message : 'Could not open this chat.');
+      }
+    })();
+  }, [assistantLink, productionScopeReady, productionUserId, queryClient]);
+
   const newChatFromHistory = useCallback(() => {
     newChat();
     setComposerFocusSuppressed(false);
@@ -2873,50 +2925,67 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         });
       }
       let serverChatId = startsChat ? undefined : activeChat?.id;
+      const phoneSettings = usePhoneToolsStore.getState().settings;
+      const phoneToolsAvailable = usePrototypeStore.getState().phoneToolsAccess;
+      const phoneSelection = phoneToolsAvailable && phoneSettings.enabledInChats && selectedPrototypeModel?.agentEnabled
+        ? buildPhoneSelection(phoneSettings, Platform.OS === 'ios' ? 'ios' : 'android', {
+            sessionId: Crypto.randomUUID(),
+            assistantMode: false,
+            voiceReply: false,
+          })
+        : null;
+      if (phoneSelection) beginPhoneSession(phoneSelection);
       let response: Awaited<ReturnType<typeof sendServerMessage>>;
-      if (!serverChatId) {
-        const startPromise = startServerChat({
-          chatId: key,
-          responseId,
-          content: trimmed,
-          modelId,
-          temporary: options?.temporary ?? false,
-          autoExpire: options?.autoExpire ?? false,
-          title,
-          presetSelections: selections,
-          attachmentIds: prepared.map((attachment) => attachment.serverId),
-          agentMode,
-          usedDictation: options?.usedDictation,
-          // "Changes to Files" as the composer shows it (see useChatFilesAccess). A change made just
-          // before sending is saved as the account preference, which reaches the server later.
-          fileChangeMode: activePrototypeChat?.fileChangeMode
-            ?? usePrototypeStore.getState().preferences.agentFileChangeMode
-            ?? DEFAULT_FILE_ACCESS_MODE,
-        });
-        if (options?.temporary) pendingTemporaryStart.current = { chatId: key, promise: startPromise };
-        let started: Awaited<typeof startPromise>;
-        try {
-          started = await startPromise;
-        } finally {
-          if (pendingTemporaryStart.current?.promise === startPromise) pendingTemporaryStart.current = null;
+      try {
+        if (!serverChatId) {
+          const startPromise = startServerChat({
+            chatId: key,
+            responseId,
+            content: trimmed,
+            modelId,
+            temporary: options?.temporary ?? false,
+            autoExpire: options?.autoExpire ?? false,
+            title,
+            presetSelections: selections,
+            attachmentIds: prepared.map((attachment) => attachment.serverId),
+            agentMode,
+            phone: phoneSelection,
+            usedDictation: options?.usedDictation,
+            // "Changes to Files" as the composer shows it (see useChatFilesAccess). A change made just
+            // before sending is saved as the account preference, which reaches the server later.
+            fileChangeMode: activePrototypeChat?.fileChangeMode
+              ?? usePrototypeStore.getState().preferences.agentFileChangeMode
+              ?? DEFAULT_FILE_ACCESS_MODE,
+          });
+          if (options?.temporary) pendingTemporaryStart.current = { chatId: key, promise: startPromise };
+          let started: Awaited<typeof startPromise>;
+          try {
+            started = await startPromise;
+          } finally {
+            if (pendingTemporaryStart.current?.promise === startPromise) pendingTemporaryStart.current = null;
+          }
+          serverChatId = started.chat.id;
+          response = started.response;
+          serverChatCreated = true;
+          setActiveChatId(serverChatId);
+        } else {
+          response = await sendServerMessage({
+            clientId: responseId,
+            chatId: serverChatId,
+            content: trimmed,
+            modelId,
+            parentResponseId,
+            presetSelections: selections,
+            attachmentIds: prepared.map((attachment) => attachment.serverId),
+            agentMode,
+            phone: phoneSelection,
+            temporary: activePrototypeChat?.temporary ?? false,
+            usedDictation: options?.usedDictation,
+          });
         }
-        serverChatId = started.chat.id;
-        response = started.response;
-        serverChatCreated = true;
-        setActiveChatId(serverChatId);
-      } else {
-        response = await sendServerMessage({
-          clientId: responseId,
-          chatId: serverChatId,
-          content: trimmed,
-          modelId,
-          parentResponseId,
-          presetSelections: selections,
-          attachmentIds: prepared.map((attachment) => attachment.serverId),
-          agentMode,
-          temporary: activePrototypeChat?.temporary ?? false,
-          usedDictation: options?.usedDictation,
-        });
+      } catch (sendError) {
+        if (phoneSelection) endPhoneSession(phoneSelection.sessionId);
+        throw sendError;
       }
       updateStoredMessage(serverChatId, response.responseId, {
         modelId,
@@ -2928,6 +2997,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         error: responseErrorMessage(response.error),
       });
       const responseActive = trackActiveResponse(response);
+      if (phoneSelection) trackPhoneSessionForResponse(response.responseId, phoneSelection.sessionId);
       setAssistantStatus(responseActive ? 'streaming' : 'idle');
       if (productionNamespace) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.chats(productionNamespace) });
@@ -3805,6 +3875,13 @@ function FilesPermissionIcon({ item, live, size }: { item: FilesPermissionItem; 
   return <Glyph color={COLORS.muted} size={size} />;
 }
 
+/** A phone tool confirmation shows the icon of the tool it asks to run. */
+function PhoneConfirmationIcon({ item, size }: { item: PhoneConfirmationItem; size: number }) {
+  const { COLORS } = useChatStyles();
+  const Glyph = toolActivityPresentation(item.tool).icon;
+  return <Glyph color={COLORS.muted} size={size} />;
+}
+
 function WorkTriggerIcon({ steps, active }: { steps: TimelineStep[]; active: boolean }) {
   const { COLORS } = useChatStyles();
   const { reduceMotion } = useAccessibilityPreferences();
@@ -3822,6 +3899,8 @@ function WorkTriggerIcon({ steps, active }: { steps: TimelineStep[]; active: boo
   if (pausedCostLimit(steps, active)) return <Pause color={COLORS.muted} size={14} />;
   const filesPermission = waitingFilesPermission(steps, active);
   if (filesPermission) return <FilesPermissionIcon item={filesPermission} live size={14} />;
+  const phoneConfirmation = waitingPhoneConfirmation(steps, active);
+  if (phoneConfirmation) return <PhoneConfirmationIcon item={phoneConfirmation} size={14} />;
   const tools = steps.filter((step) => step.kind === 'tool');
   const runningTool = tools.find((step) => step.tool.status === 'running');
   if (runningTool?.kind === 'tool') {
@@ -3889,6 +3968,8 @@ function workLabel(steps: TimelineStep[], active: boolean, durationMs?: number):
   if (paused) return costLimitLabel(paused, true);
   const filesPermission = waitingFilesPermission(steps, active);
   if (filesPermission) return filesPermissionLabel(filesPermission, true);
+  const phoneConfirmation = waitingPhoneConfirmation(steps, active);
+  if (phoneConfirmation) return phoneConfirmationLabel(phoneConfirmation, true);
   const runningTool = steps.find((step) => step.kind === 'tool' && step.tool.status === 'running');
   if (runningTool?.kind === 'tool') return toolActivityPresentation(runningTool.tool.tool, runningTool.tool.arguments).label;
   if (active) return steps.some((step) => step.kind === 'tool') ? 'Working…' : 'Thinking…';
@@ -4068,6 +4149,10 @@ function WorkBlock({ steps, active, durationMs, initialWork, onOpenChat }: {
               const live = filesPermissionIsLive(step.filesPermission, active);
               return <View key={step.filesPermission.id} style={styles.workRow}><FilesPermissionIcon item={step.filesPermission} live={live} size={13} /><Text style={styles.costLimitRowText}>{filesPermissionLabel(step.filesPermission, live)}</Text></View>;
             }
+            if (step.kind === 'phone_confirmation') {
+              const live = phoneConfirmationIsLive(step.phoneConfirmation, active);
+              return <View key={step.phoneConfirmation.id} style={styles.workRow}><PhoneConfirmationIcon item={step.phoneConfirmation} size={13} /><Text style={styles.costLimitRowText}>{phoneConfirmationLabel(step.phoneConfirmation, live)}</Text></View>;
+            }
             return <ToolStepRow key={step.tool.id ?? `tool:${index}`} step={step} />;
           })}
         </View>
@@ -4094,7 +4179,7 @@ function OpenScreenButton({ chatId }: { chatId: string }) {
   );
 }
 
-const FILES_PERMISSION_FAILURE = 'Couldn’t answer';
+const PROMPT_ANSWER_FAILURE = 'Couldn’t answer';
 
 /**
  * An Agent reply asking to look through the user's Files beyond the items mentioned in the chat.
@@ -4109,7 +4194,7 @@ function FilesPermissionPrompt({ responseId, item }: { responseId: string; item:
     Haptics.selectionAsync();
     void answerFilesPermission(responseId, item.id, decision).catch((error) => {
       setPending(null);
-      Alert.alert(FILES_PERMISSION_FAILURE, error instanceof Error ? error.message : undefined);
+      Alert.alert(PROMPT_ANSWER_FAILURE, error instanceof Error ? error.message : undefined);
     });
   };
   const place = filesPermissionPlace(item);
@@ -4137,8 +4222,45 @@ function FilesPermissionPrompt({ responseId, item }: { responseId: string; item:
   );
 }
 
+/**
+ * A reply asking to run a phone tool set to “Ask first” in Settings. The reply waits for the answer
+ * (or until the request expires); allowing it also lets this phone run the tool (features/phone-tools).
+ */
+function PhoneConfirmationPrompt({ responseId, item }: { responseId: string; item: PhoneConfirmationItem }) {
+  const { styles } = useChatStyles();
+  const [pending, setPending] = useState<PhoneConfirmationDecision | null>(null);
+  const answer = (decision: PhoneConfirmationDecision) => {
+    if (pending) return;
+    setPending(decision);
+    Haptics.selectionAsync();
+    void answerPhoneConfirmation(responseId, item.id, decision).catch((error) => {
+      setPending(null);
+      Alert.alert(PROMPT_ANSWER_FAILURE, error instanceof Error ? error.message : undefined);
+    });
+  };
+  return (
+    <View style={styles.filesPermission}>
+      <View style={styles.workRow}>
+        <PhoneConfirmationIcon item={item} size={14} />
+        <Text accessibilityRole="header" style={styles.workRowTitle}>{item.summary}</Text>
+      </View>
+      {item.details?.map((detail, index) => (
+        <Text key={`${detail.label}:${index}`} style={styles.filesPermissionDetail}>{`${detail.label}: ${detail.value}`}</Text>
+      ))}
+      <View style={styles.costLimitActions}>
+        <Pressable accessibilityRole="button" disabled={Boolean(pending)} onPress={() => answer('deny')} style={({ pressed }) => [styles.costLimitButton, pressed && styles.navRowPressed]}>
+          <Text style={styles.continueButtonText}>{pending === 'deny' ? 'Denying…' : 'Deny'}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" disabled={Boolean(pending)} onPress={() => answer('allow')} style={({ pressed }) => [styles.costLimitButton, pressed && styles.navRowPressed]}>
+          <Text style={styles.continueButtonText}>{pending === 'allow' ? 'Allowing…' : 'Allow'}</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 function otherOutputItems(outputItems?: unknown[]): Array<Record<string, unknown>> {
-  const known = new Set(['message', 'reasoning', 'pulpo_tool', 'pulpo_workspace', 'pulpo_attachment', 'pulpo_compaction', 'pulpo_recall', 'pulpo_cost_limit', 'pulpo_files_permission', 'pulpo_file_changes', 'pulpo_computer_changes']);
+  const known = new Set(['message', 'reasoning', 'pulpo_tool', 'pulpo_workspace', 'pulpo_attachment', 'pulpo_compaction', 'pulpo_recall', 'pulpo_cost_limit', 'pulpo_files_permission', 'pulpo_phone_confirmation', 'pulpo_file_changes', 'pulpo_computer_changes']);
   return (outputItems ?? []).filter((item): item is Record<string, unknown> => {
     const type = (item as { type?: unknown }).type;
     return typeof type === 'string' && !known.has(type);
@@ -4297,6 +4419,8 @@ const MessageRow = memo(function MessageRow({
   // An Agent reply waiting to look through the user's Files asks under the reply until it expires.
   const filesPermission = useMemo(() => pendingFilesPermission(message.outputItems, streaming), [message.outputItems, streaming]);
   const filesPermissionExpired = useDeadlineReached(filesPermission ? Date.parse(filesPermission.expires_at) : undefined, Boolean(filesPermission));
+  const phoneConfirmation = useMemo(() => pendingPhoneConfirmation(message.outputItems, streaming), [message.outputItems, streaming]);
+  const phoneConfirmationExpired = useDeadlineReached(phoneConfirmation ? Date.parse(phoneConfirmation.expires_at) : undefined, Boolean(phoneConfirmation));
   const capacityWorkspace = useMemo(() => (message.outputItems ?? []).find((item) => (
     (item as { type?: string }).type === 'pulpo_workspace'
   )) as { state?: string; startedAt?: string; continueWithoutAgentAvailableAt?: string } | undefined, [message.outputItems]);
@@ -4505,6 +4629,7 @@ const MessageRow = memo(function MessageRow({
               </View>
             )}
             {filesPermission && !filesPermissionExpired ? <FilesPermissionPrompt key={filesPermission.id} responseId={message.id} item={filesPermission} /> : null}
+            {phoneConfirmation && !phoneConfirmationExpired ? <PhoneConfirmationPrompt key={phoneConfirmation.id} responseId={message.id} item={phoneConfirmation} /> : null}
             {message.error && timeline.length > 0 && <ResponseErrorNotice message={message} onRetry={onRegenerate} />}
             {!message.error && message.status === 'stopped' && <MessageContextMenu message={message} model={model} onEdit={onEdit} onRegenerate={onRegenerate}><View style={styles.responseError}><Icon name="stop.circle" size={15} color={COLORS.muted} /><Text style={styles.responseErrorText}>Response stopped before completion.</Text><Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} onPress={() => onRegenerate(message)}><Text style={styles.tryAgainText}>Try again</Text></Pressable></View></MessageContextMenu>}
             {message.agentMode && streaming && capacityWorkspace?.state === 'waiting' && canContinueWithoutAgent && (

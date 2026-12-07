@@ -3,8 +3,11 @@ import type { models, providerConnections } from '../database/schema.js'
 import { anthropicModelCapabilities } from './anthropic-models.js'
 import { anthropicSdkBaseUrl } from './anthropic-messages.js'
 import { providerApiFormat } from './client.js'
-import { passthroughParameters } from './responses-input.js'
+import { googleGeminiBaseUrl, googleGeminiModelPathId } from './google-gemini.js'
+import { geminiModelCapabilities, geminiThinkingConfig } from './google-models.js'
+import { passthroughParameters, reasoningEffort, withMirroredReasoningEffort } from './responses-input.js'
 import { acceptsCacheControl, prefersMaxCompletionTokens } from './chat-completions.js'
+import { GEMINI_SKIP_THOUGHT_SIGNATURE } from './thought-signatures.js'
 
 type CatalogModel = Pick<typeof models.$inferSelect, 'upstreamModelId' | 'name' | 'contextWindow' | 'maxOutputTokens'>
 type Provider = Pick<typeof providerConnections.$inferSelect, 'apiFormat' | 'baseUrl'>
@@ -45,6 +48,16 @@ export function piModelForProvider(model: CatalogModel, provider: Provider): Mod
         max: capabilities.efforts.has('max') ? 'max' : 'high',
       },
     } as Model<'anthropic-messages'>
+  }
+  if (format === 'google_gemini') {
+    return {
+      ...common,
+      id: googleGeminiModelPathId(model.upstreamModelId),
+      api: 'google-generative-ai',
+      provider: 'google',
+      baseUrl: googleGeminiBaseUrl(provider.baseUrl),
+      thinkingLevelMap: { xhigh: 'high', max: 'high' },
+    } as Model<'google-generative-ai'>
   }
   if (format === 'openai_chat_completions') {
     // Pi assumes OpenAI's own request fields for hosts it does not recognize;
@@ -105,4 +118,77 @@ export function mistralAgentPayload(payload: unknown, parameters: Record<string,
   if (effort !== undefined && effort !== 'none' && effort !== 'high') throw new Error('Mistral reasoning effort must be none or high')
   delete sampling.reasoning_effort
   return { ...payload, ...sampling, ...(effort !== undefined ? { reasoningEffort: effort } : {}) }
+}
+
+const GOOGLE_THINKING_LEVELS = new Set<ThinkingLevel>(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+
+/** Pi reasoning level for a native Google Gemini Agent turn; `none` disables thinking where supported. */
+export function googleAgentReasoning(parameters: Record<string, unknown>, level: ThinkingLevel): ThinkingLevel | undefined {
+  const mirrored = withMirroredReasoningEffort(parameters)
+  if (reasoningDisabled(mirrored)) return undefined
+  const effort = reasoningEffort(mirrored.reasoning)
+  if (reasoningEffort(parameters.reasoning) === undefined && effort && GOOGLE_THINKING_LEVELS.has(effort as ThinkingLevel)) {
+    return effort as ThinkingLevel
+  }
+  return level
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+/**
+ * Adjust Pi's `@google/genai` request payload for Pulpo's model capabilities,
+ * sampling knobs, and cross-model tool-call thought signature fallback.
+ */
+export function googleAgentPayload(
+  payload: unknown,
+  upstreamModelId: string,
+  parameters: Record<string, unknown>,
+  reasoning: ThinkingLevel | undefined,
+): Record<string, unknown> {
+  const body = record(payload)
+  if (!body) throw new Error('Invalid Google Gemini request payload')
+  const mirrored = withMirroredReasoningEffort(parameters)
+  const passthrough = passthroughParameters(mirrored)
+  const passthroughGeneration = record(passthrough.generationConfig) ?? {}
+  const passthroughThinking = record(passthrough.thinkingConfig) ?? record(passthroughGeneration.thinkingConfig)
+  const explicitEffort = reasoningEffort(mirrored.reasoning)
+  const capabilities = geminiModelCapabilities(upstreamModelId)
+
+  const baseConfig = record(body.config) ?? {}
+  const nextConfig: Record<string, unknown> = { ...passthroughGeneration, ...baseConfig }
+  delete nextConfig.thinkingConfig
+
+  const effectiveEffort = reasoning === undefined
+    ? 'none'
+    : (reasoningEffort(parameters.reasoning) === undefined && explicitEffort ? explicitEffort : reasoning)
+  const thinkingConfig = !explicitEffort && passthroughThinking
+    ? passthroughThinking
+    : geminiThinkingConfig(upstreamModelId, effectiveEffort)
+  if (thinkingConfig) nextConfig.thinkingConfig = thinkingConfig
+  if (typeof mirrored.temperature === 'number') nextConfig.temperature = mirrored.temperature
+  if (typeof mirrored.top_p === 'number') nextConfig.topP = mirrored.top_p
+  const topK = typeof passthrough.top_k === 'number' ? passthrough.top_k : typeof passthrough.topK === 'number' ? passthrough.topK : undefined
+  if (topK !== undefined) nextConfig.topK = topK
+  // Never let a passthrough generationConfig override Pulpo's budgeted maxOutputTokens.
+  if (baseConfig.maxOutputTokens !== undefined) nextConfig.maxOutputTokens = baseConfig.maxOutputTokens
+
+  let contents = body.contents
+  if (capabilities.requiresThoughtSignatures && Array.isArray(contents)) {
+    contents = contents.map((rawTurn) => {
+      const turn = record(rawTurn)
+      if (turn?.role !== 'model' || !Array.isArray(turn.parts)) return rawTurn
+      let changed = false
+      const parts = turn.parts.map((rawPart) => {
+        const part = record(rawPart)
+        if (!part?.functionCall || typeof part.thoughtSignature === 'string') return rawPart
+        changed = true
+        return { ...part, thoughtSignature: GEMINI_SKIP_THOUGHT_SIGNATURE }
+      })
+      return changed ? { ...turn, parts } : rawTurn
+    })
+  }
+
+  return { ...body, contents, config: nextConfig }
 }
