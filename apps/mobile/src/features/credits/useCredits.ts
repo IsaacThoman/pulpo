@@ -70,7 +70,7 @@ export function useCreditsAvailable(): boolean {
   return creditsAllowed({ platform: Platform.OS, instanceUrl, capability, storefront: storefront.data })
 }
 
-/** The balance and payments, refreshed when the app returns from adding credits on the web. */
+/** The credit balance and auto top-up state, refreshed when the app returns from adding credits on the web. */
 export function useCreditSummary(enabled: boolean) {
   const namespace = useCreditsNamespace()
   const query = useQuery({ ...creditSummaryQuery(namespace), enabled: enabled && Boolean(namespace) })
