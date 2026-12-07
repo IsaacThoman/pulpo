@@ -263,12 +263,38 @@ describe('geminiUsage and translateGeminiStream', () => {
     expect(blocked.at(-1)).toMatchObject({ type: 'response.incomplete', response: { status: 'incomplete', incomplete_details: { reason: 'content_filter' } } })
   })
 
-  it('parses SSE frames split across arbitrary byte chunks', async () => {
+  it('preserves multiple parallel function calls when each supplies its own id', async () => {
+    const events = await collect(translateGeminiStream(fromArray([
+      {
+        responseId: 'resp_parallel',
+        candidates: [{
+          content: {
+            role: 'model',
+            parts: [
+              { functionCall: { id: 'fc_1', name: 'weather', args: { city: 'NYC' } }, thoughtSignature: VALID_SIG },
+              { functionCall: { id: 'fc_2', name: 'time', args: { tz: 'UTC' } }, thoughtSignature: VALID_SIG_2 },
+            ],
+          },
+          finishReason: 'STOP',
+        }],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+      },
+    ]), 'gemini-3.1-pro-preview'))
+    expect(events.at(-1)?.response).toMatchObject({
+      output: [
+        { type: 'function_call', call_id: 'fc_1', name: 'weather', arguments: '{"city":"NYC"}', pulpo_signature: VALID_SIG },
+        { type: 'function_call', call_id: 'fc_2', name: 'time', arguments: '{"tz":"UTC"}', pulpo_signature: VALID_SIG_2 },
+      ],
+    })
+  })
+
+  it('parses SSE frames split across arbitrary byte chunks including split CRLF boundaries', async () => {
     const encoder = new TextEncoder()
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(encoder.encode('data: {"a":'))
-        controller.enqueue(encoder.encode('1}\r\n\r\ndata: {"b":2}\n\n'))
+        controller.enqueue(encoder.encode('data: {"a":1}\r'))
+        controller.enqueue(encoder.encode('\n\r'))
+        controller.enqueue(encoder.encode('\ndata: {"b":2}\r\n\r\n'))
         controller.close()
       },
     })

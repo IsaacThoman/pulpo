@@ -398,7 +398,7 @@ export async function* parseGeminiSse(body: ReadableStream<Uint8Array>): AsyncGe
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
-      buffer += decoder.decode(value, { stream: true }).replaceAll('\r\n', '\n')
+      buffer = (buffer + decoder.decode(value, { stream: true })).replaceAll('\r\n', '\n')
       let boundary: number
       while ((boundary = buffer.indexOf('\n\n')) !== -1) {
         const frame = buffer.slice(0, boundary)
@@ -407,9 +407,10 @@ export async function* parseGeminiSse(body: ReadableStream<Uint8Array>): AsyncGe
         if (parsed !== undefined) yield parsed
       }
     }
-    buffer += decoder.decode().replaceAll('\r\n', '\n')
-    if (buffer.trim()) {
-      const parsed = parseFrame(buffer)
+    buffer = (buffer + decoder.decode()).replaceAll('\r\n', '\n').replaceAll('\r', '\n')
+    for (const frame of buffer.split('\n\n')) {
+      if (!frame.trim()) continue
+      const parsed = parseFrame(frame)
       if (parsed !== undefined) yield parsed
     }
   } finally {
@@ -470,10 +471,11 @@ export async function* translateGeminiStream(
         const fn = record(part.functionCall)
         if (fn && typeof fn.name === 'string') {
           if (builder.hasReasoning(`reasoning:${reasoningSegment}`)) yield* closeReasoning()
+          const index = ++callCounter
           const providedId = typeof fn.id === 'string' && fn.id ? fn.id : undefined
-          const callId = providedId && !seenCallIds.has(providedId) ? providedId : `call_${builder.id}_${++callCounter}`
+          const callId = providedId && !seenCallIds.has(providedId) ? providedId : `call_${builder.id}_${index}`
           seenCallIds.add(callId)
-          const key = `fc:${callCounter}`
+          const key = `fc:${index}`
           yield* builder.functionCall(key, { callId, name: fn.name, ...(signature ? { signature } : {}) })
           yield* builder.functionArguments(key, JSON.stringify(record(fn.args) ?? {}))
           yield* builder.functionDone(key)
