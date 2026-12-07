@@ -128,7 +128,7 @@ export interface AssistantEnvironment {
 }
 
 /** Phone tools that leave the user in another app (they finish the action there). */
-const HANDOFF_TOOLS = new Set(['call_prepare', 'message_draft', 'maps_navigate', 'open_url', 'app_open', 'alarms_open', 'timers_open', 'custom_shortcut_run'])
+const HANDOFF_TOOLS = new Set(['call_prepare', 'call_start', 'share_text', 'camera_open', 'contacts_add', 'settings_panel', 'media_play', 'message_draft', 'maps_navigate', 'open_url', 'app_open', 'alarms_open', 'timers_open', 'custom_shortcut_run'])
 const STEP_ASIDE_DELAY_MS = 1_500
 
 export function handedOffToAnotherApp(output: readonly unknown[] | undefined): boolean {

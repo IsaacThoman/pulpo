@@ -571,6 +571,15 @@ internal fun activityIcon(key: String): Int = when (key) {
   "shortcut" -> R.drawable.pulpo_assistant_ic_shortcut
   "search" -> R.drawable.pulpo_assistant_ic_search
   "phone" -> R.drawable.pulpo_assistant_ic_phone
+  "camera" -> R.drawable.pulpo_assistant_ic_camera
+  "health" -> R.drawable.pulpo_assistant_ic_health
+  "notifications" -> R.drawable.pulpo_assistant_ic_notifications
+  "settings" -> R.drawable.pulpo_assistant_ic_settings
+  "screen_time" -> R.drawable.pulpo_assistant_ic_screen_time
+  "share" -> R.drawable.pulpo_assistant_ic_share
+  "music" -> R.drawable.pulpo_assistant_ic_music
+  "contact_add" -> R.drawable.pulpo_assistant_ic_contact_add
+  "brightness" -> R.drawable.pulpo_assistant_ic_brightness
   else -> R.drawable.pulpo_assistant_ic_tool
 }
 

@@ -40,7 +40,8 @@ export interface AssistantPanelActivity {
    * Icon key from a small fixed set native knows how to draw:
    * 'alarm' | 'timer' | 'calendar' | 'contact' | 'call' | 'message' | 'map' | 'link' | 'app'
    * | 'reminder' | 'battery' | 'volume' | 'flashlight' | 'media' | 'location' | 'clipboard'
-   * | 'shortcut' | 'search' | 'phone' | 'tool'. Unknown keys fall back to 'tool'.
+   * | 'shortcut' | 'search' | 'phone' | 'camera' | 'health' | 'notifications' | 'settings'
+   * | 'screen_time' | 'share' | 'music' | 'contact_add' | 'brightness' | 'tool'. Unknown keys fall back to 'tool'.
    */
   icon: string
   state: AssistantActivityState

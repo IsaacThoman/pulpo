@@ -42,6 +42,15 @@ const DONE_LABELS: Record<string, string> = {
   reminders_complete: 'Completed a reminder',
   reminders_delete: 'Deleted a reminder',
   custom_shortcut_run: 'Ran a shortcut',
+  call_start: 'Started a call',
+  share_text: 'Opened to share',
+  camera_open: 'Opened the camera',
+  contacts_add: 'Opened a contact form',
+  settings_panel: 'Opened settings',
+  media_play: 'Started playing',
+  health_read: 'Read your health data',
+  screen_time_read: 'Checked your screen time',
+  notifications_read: 'Read your notifications',
 }
 
 export function panelActivityLabel(tool: string, runningLabel: string, state: AssistantActivityState): string {
@@ -60,6 +69,15 @@ const TOOL_ICONS: Record<string, string> = {
   calendar_delete_event: 'calendar',
   contacts_search: 'contact',
   call_prepare: 'call',
+  call_start: 'call',
+  share_text: 'share',
+  camera_open: 'camera',
+  contacts_add: 'contact_add',
+  settings_panel: 'settings',
+  media_play: 'music',
+  health_read: 'health',
+  screen_time_read: 'screen_time',
+  notifications_read: 'notifications',
   message_draft: 'message',
   maps_navigate: 'map',
   open_url: 'link',
@@ -82,6 +100,9 @@ const DEVICE_CONTROL_ICONS: Record<string, string> = {
   flashlight: 'flashlight',
   media: 'media',
   dnd: 'phone',
+  ringer: 'volume',
+  brightness: 'brightness',
+  auto_rotate: 'phone',
 }
 
 /** One of the icon keys `panel.ts` lists; unknown tools draw the generic tool icon. */
