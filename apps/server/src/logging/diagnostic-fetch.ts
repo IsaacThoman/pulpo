@@ -12,7 +12,7 @@ export function diagnosticFetch(defaults?: DiagnosticContext, baseFetch: typeof 
     const started = Date.now()
     const headers = new Headers(input instanceof Request ? input.headers : undefined)
     new Headers(init?.headers).forEach((v, k) => headers.set(k, v))
-    const secrets = ['authorization', 'api-key', 'x-api-key'].flatMap(k => { const v = headers.get(k); return v ? [v, v.replace(/^Bearer /i, '')] : [] })
+    const secrets = ['authorization', 'api-key', 'x-api-key', 'x-goog-api-key'].flatMap(k => { const v = headers.get(k); return v ? [v, v.replace(/^Bearer /i, '')] : [] })
     const url = observeDiagnostic(() => new URL(input instanceof Request ? input.url : String(input)))
     if (!url) return baseFetch(input, init)
     const metadata: Record<string, unknown> = { method: init?.method ?? (input instanceof Request ? input.method : 'GET'), endpoint: safeDiagnosticText(url.origin + url.pathname, secrets), sdkRetryCount: safeDiagnosticText(headers.get('x-stainless-retry-count'), [], 16) }

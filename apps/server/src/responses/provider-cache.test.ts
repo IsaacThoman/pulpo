@@ -60,13 +60,15 @@ describe('provider cache request options', () => {
     }, identity)).toEqual({})
   })
 
-  it('ignores affinity and isolation settings for Anthropic providers', () => {
-    expect(providerCacheRequestOptions({
-      apiFormat: 'anthropic_messages',
-      cacheAffinityMode: 'fireworks_session_affinity',
-      cacheAffinityScope: 'chat',
-      cacheIsolationMode: 'fireworks_prompt_cache_isolation',
-      cacheIsolationScope: 'user',
-    }, identity)).toEqual({})
+  it('ignores affinity and isolation settings for Anthropic and Google Gemini providers', () => {
+    for (const apiFormat of ['anthropic_messages', 'google_gemini'] as const) {
+      expect(providerCacheRequestOptions({
+        apiFormat,
+        cacheAffinityMode: 'fireworks_session_affinity',
+        cacheAffinityScope: 'chat',
+        cacheIsolationMode: 'fireworks_prompt_cache_isolation',
+        cacheIsolationScope: 'user',
+      }, identity)).toEqual({})
+    }
   })
 })

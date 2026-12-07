@@ -12,6 +12,7 @@ provider uses.
 | **OpenAI Chat Completions** | `POST {base}/chat/completions` | vLLM, Ollama, llama.cpp, Groq, OpenRouter, DeepSeek, Together, most self-hosted servers |
 | **Mistral Chat Completions** | `POST {base}/chat/completions` | Mistral directly, or gateways using Mistral's native thinking chunks |
 | **Anthropic Messages** | `POST {base}/messages` | Anthropic, Claude through Anthropic-compatible gateways, other providers with Anthropic-compatible endpoints |
+| **Google Gemini** | `POST {base}/models/{model}:streamGenerateContent?alt=sse` | Google AI Studio (`generativelanguage.googleapis.com`), Gemini-compatible gateways |
 
 Apply migration `0092_provider_api_format.sql` with `npm run db:migrate`.
 Existing providers keep the Responses format.
@@ -22,12 +23,16 @@ Under **Admin → Providers**, choose the **API format** when adding or editing 
 provider. The base URL includes the version path, as with OpenAI:
 
 - Anthropic: `https://api.anthropic.com/v1`
+- Google Gemini (AI Studio): `https://generativelanguage.googleapis.com/v1beta` with `google_gemini`
 - Mistral: `https://api.mistral.ai/v1` with `mistral_chat_completions`
 - A Chat Completions server such as vLLM: `http://vllm.internal:8000/v1`
 
 The provider health check and **Refresh models** use the provider's own model
 listing. For Anthropic-format providers, Pulpo sends `x-api-key` and
-`anthropic-version` and follows Anthropic's model-list pagination.
+`anthropic-version` and follows Anthropic's model-list pagination. For Google
+Gemini providers, Pulpo sends `x-goog-api-key`, follows `nextPageToken`
+pagination, filters to `generateContent` models, and strips the `models/`
+prefix.
 
 Changing a provider's format takes effect for the next request. A background
 generation interrupted by a worker restart resumes only on Responses
@@ -122,6 +127,29 @@ the failure are still billed.
   reusable prefix. Agent mode places explicit cache breakpoints. Cache reads
   and writes are billed with the model's cached-input and cache-write prices.
 - PDFs and text files are sent as `document` blocks.
+
+**Google Gemini**
+
+- Select this format for Google AI Studio (`https://generativelanguage.googleapis.com/v1beta`)
+  or native Gemini-compatible gateways. No database migration is needed.
+- `reasoning.effort` maps to `thinkingConfig.thinkingLevel` on Gemini 3+, Gemini 4+,
+  and Gemma 4 models, and to `thinkingConfig.thinkingBudget` on Gemini 2.5 models,
+  with `includeThoughts: true` so thought summaries appear in chats. Setting
+  `reasoning.effort` to `none` disables thinking on models that support it or uses
+  the lowest supported thinking level/budget without thought summaries on
+  always-thinking models.
+- Thought summaries and `thoughtSignature` values on reasoning, text, and tool-call
+  parts are stored and replayed on later turns to the same model. Unsigned
+  historical tool calls from another model receive Google's
+  `skip_thought_signature_validator` placeholder on Gemini 3+ models. If the
+  provider rejects a replayed signature, Pulpo retries once without thinking blocks.
+- PDFs, images, audio, and video attachments are sent natively as `inlineData`.
+  Gemini 3+ models receive tool-returned images directly inside `functionResponse`;
+  older models receive them in the user turn.
+- Implicit prefix caching is handled automatically by Google AI Studio, and
+  `cachedContentTokenCount` and `thoughtsTokenCount` are recorded in usage.
+- Agent mode uses Pi's native Google Generative AI adapter, preserving thinking
+  blocks, thought signatures, and multimodal tool results across turns.
 
 Default parameters that are not part of the Responses API pass straight
 through, so you can set provider-specific knobs on a model. Examples are

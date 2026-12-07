@@ -1,7 +1,7 @@
 export const MAX_DIAGNOSTIC_BYTES = 128 * 1024
 export type PayloadFidelity = 'exact' | 'redacted' | 'reconstructed' | 'truncated'
 export interface DiagnosticPayload { fidelity: PayloadFidelity; body: unknown }
-const sensitiveKey = /^(authorization|proxy-authorization|cookie|set-cookie|api[-_]?key|access[-_]?token|refresh[-_]?token|password|secret|encrypted.*)$/i
+const sensitiveKey = /^(authorization|proxy-authorization|cookie|set-cookie|api[-_]?key|x[-_]goog[-_]api[-_]key|access[-_]?token|refresh[-_]?token|password|secret|encrypted.*)$/i
 const binaryKey = /^(b64_json|image_base64|audio_data|bytes|base64)$/i
 
 export function safeDiagnosticText(value: unknown, secrets: string[] = [], max = 1024): string | undefined {
@@ -35,7 +35,7 @@ export function diagnosticPayload(value: unknown, fidelity: PayloadFidelity = 'e
       return s
     }
     if (Array.isArray(v)) { const out: unknown[] = []; for (const x of v) { if (budget <= 0) { truncated = true; break }; budget -= 8; out.push(visit(x, depth + 1)) }; return out }
-    if (v && typeof v === 'object') { const out: Record<string, unknown> = {}; for (const [k, x] of Object.entries(v)) { if (budget <= 0) { truncated = true; break }; budget -= Buffer.byteLength(k) + 8; out[k] = visit(x, depth + 1, ((k === 'data' && /image|audio/.test(String((v as Record<string, unknown>).type ?? ''))) || (k === 'result' && (v as Record<string, unknown>).type === 'image_generation_call')) ? 'base64' : k) }; return out }
+    if (v && typeof v === 'object') { const out: Record<string, unknown> = {}; for (const [k, x] of Object.entries(v)) { if (budget <= 0) { truncated = true; break }; budget -= Buffer.byteLength(k) + 8; out[k] = visit(x, depth + 1, ((k === 'data' && (/image|audio/.test(String((v as Record<string, unknown>).type ?? '')) || typeof (v as Record<string, unknown>).mimeType === 'string')) || (k === 'result' && (v as Record<string, unknown>).type === 'image_generation_call')) ? 'base64' : k) }; return out }
     return v
   }
   let body = visit(value)
