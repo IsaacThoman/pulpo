@@ -6,6 +6,7 @@ import { getConfig } from '../config.js'
 import { decryptSecret } from '../lib/crypto.js'
 import { anthropicSdkBaseUrl, openAnthropicMessagesStream } from './anthropic-messages.js'
 import { openChatCompletionsStream } from './chat-completions.js'
+import { openGoogleGeminiStream } from './google-gemini.js'
 import type { ResponsesResult, ResponsesStreamEvent } from './responses-builder.js'
 import { withMirroredReasoningEffort } from './responses-input.js'
 
@@ -70,6 +71,21 @@ export function createUpstreamTextClient(provider: UpstreamProvider, options: { 
       },
     }
   }
+  if (format === 'google_gemini') {
+    const stream = (body: CreateBody, requestOptions?: RequestOptions) => openGoogleGeminiStream(
+      { baseUrl: provider.baseUrl, apiKey, timeoutMs: provider.requestTimeoutMs, fetch: options.fetch },
+      body,
+      requestOptions ?? {},
+    )
+    return {
+      format,
+      responses: {
+        create: (async (body: CreateBody, requestOptions?: RequestOptions) => body.stream
+          ? stream(body, requestOptions)
+          : collectResponse(await stream(body, requestOptions))) as UpstreamTextClient['responses']['create'],
+      },
+    }
+  }
   const openai = new OpenAI({
     apiKey,
     baseURL: provider.baseUrl,
@@ -113,9 +129,20 @@ export function withoutPulpoReasoning<T extends Record<string, unknown>>(body: T
     result = (Object.keys(kept).length ? { ...rest, reasoning: kept } : rest) as T
   }
   if (!Array.isArray(result.input)) return result
-  const input = result.input.filter((raw) => {
+  let changed = false
+  const input: unknown[] = []
+  for (const raw of result.input) {
     const item = raw as Record<string, unknown> | null
-    return !(item && item.type === 'reasoning' && typeof item.pulpo_format === 'string')
-  })
-  return input.length === result.input.length ? result : { ...result, input }
+    if (item && item.type === 'reasoning' && typeof item.pulpo_format === 'string') {
+      changed = true
+      continue
+    }
+    if (item && typeof item === 'object' && Object.keys(item).some((key) => key.startsWith('pulpo_'))) {
+      changed = true
+      input.push(Object.fromEntries(Object.entries(item).filter(([key]) => !key.startsWith('pulpo_'))))
+      continue
+    }
+    input.push(raw)
+  }
+  return changed ? { ...result, input } : result
 }

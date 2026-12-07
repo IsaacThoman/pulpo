@@ -18,22 +18,24 @@ type CacheAffinityMode = 'none' | 'openai_prompt_cache_key' | 'fireworks_session
 type CacheIsolationMode = 'none' | 'fireworks_prompt_cache_isolation'
 type CacheScope = 'agent_run' | 'chat' | 'user'
 type ToolResultImageMode = 'native' | 'user_message'
-type ApiFormat = 'openai_responses' | 'openai_chat_completions' | 'mistral_chat_completions' | 'anthropic_messages'
+type ApiFormat = 'openai_responses' | 'openai_chat_completions' | 'mistral_chat_completions' | 'anthropic_messages' | 'google_gemini'
 
 const DEFAULT_BASE_URLS: Record<ApiFormat, string> = {
   openai_responses: 'https://api.openai.com/v1',
   openai_chat_completions: 'https://api.openai.com/v1',
   mistral_chat_completions: 'https://api.mistral.ai/v1',
   anthropic_messages: 'https://api.anthropic.com/v1',
+  google_gemini: 'https://generativelanguage.googleapis.com/v1beta',
 }
 
-// Anthropic caches by request prefix, so the OpenAI and Fireworks cache routing settings do not apply.
-const usesCacheRouting = (format: ApiFormat) => format !== 'anthropic_messages'
+// Anthropic and Google Gemini cache by request prefix, so OpenAI and Fireworks cache routing settings do not apply.
+const usesCacheRouting = (format: ApiFormat) => format !== 'anthropic_messages' && format !== 'google_gemini'
 
 function apiFormatLabel(format: ApiFormat): string {
   if (format === 'openai_chat_completions') return ui("Chat Completions")
   if (format === 'mistral_chat_completions') return ui("Mistral Chat Completions")
   if (format === 'anthropic_messages') return ui("Anthropic Messages")
+  if (format === 'google_gemini') return ui("Google Gemini")
   return ui("OpenAI Responses")
 }
 
@@ -287,7 +289,9 @@ export function AdminProvidersPage() {
                   </td>
                   <td className="px-3 py-2">
                     <Badge variant={p.cacheAffinityMode === 'none' || !usesCacheRouting(p.apiFormat ?? 'openai_responses') ? 'outline' : 'secondary'} className="font-normal">
-                      {!usesCacheRouting(p.apiFormat ?? 'openai_responses')
+                      {(p.apiFormat ?? 'openai_responses') === 'google_gemini'
+                        ? ui("Automatic")
+                        : !usesCacheRouting(p.apiFormat ?? 'openai_responses')
                         ? ui("Per model")
                         : p.cacheAffinityMode === 'openai_prompt_cache_key'
                         ? uit`OpenAI · ${p.cacheAffinityScope}`
@@ -401,6 +405,7 @@ export function AdminProvidersPage() {
                     <SelectItem value="openai_chat_completions">{ui("OpenAI Chat Completions (/chat/completions)")}</SelectItem>
                     <SelectItem value="mistral_chat_completions">{ui("Mistral Chat Completions (/chat/completions)")}</SelectItem>
                     <SelectItem value="anthropic_messages">{ui("Anthropic Messages (/messages)")}</SelectItem>
+                    <SelectItem value="google_gemini">{ui("Google Gemini (:generateContent)")}</SelectItem>
                   </SelectContent>
                 </Select>
                 <p className="text-xs text-muted-foreground">{ui("The protocol Pulpo uses for text generation with this provider. Pulpo translates requests and responses, so chats and the public API work the same with every format.")}</p>

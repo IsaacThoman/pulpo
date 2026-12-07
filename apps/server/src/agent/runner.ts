@@ -9,7 +9,8 @@ import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.l
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
 import { mistralConversationsApi } from '@earendil-works/pi-ai/api/mistral-conversations.lazy'
-import { anthropicAgentReasoning, chatCompletionsSamplingParameters, explicitReasoningEffort, mistralAgentPayload, piModelForProvider } from '../upstream/pi-model.js'
+import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy'
+import { anthropicAgentReasoning, chatCompletionsSamplingParameters, explicitReasoningEffort, googleAgentPayload, googleAgentReasoning, mistralAgentPayload, piModelForProvider } from '../upstream/pi-model.js'
 import type { Api, AssistantMessage, Context, Message, Model, SimpleStreamOptions, ThinkingLevel, ToolChoice } from '@earendil-works/pi-ai'
 import { agentCostLimitMicros, findCostLimitItem, findCostLimitItems, findFilesPermissionItems, isComputerFolderMode, toolImagePreviewSchema, type ClientFeature, type FilesPermissionItem, type ToolImagePreview, type CompactionItem, type ComputerChangesItem, type CostLimitItem, type FileChangesItem, type RecallItem, type ResponseSnapshot } from '@pulpo/contracts'
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
@@ -359,7 +360,13 @@ async function runAgentGeneration(record: {
     await publishAdminUsage(requestLog.id, true)
   }
   const thoughtSignatures = createThoughtSignatureStore()
-  const providerStreams = { 'openai-responses': openAIResponsesApi(), 'openai-completions': openAICompletionsApi(), 'anthropic-messages': anthropicMessagesApi(), 'mistral-conversations': mistralConversationsApi() }
+  const providerStreams = {
+    'openai-responses': openAIResponsesApi(),
+    'openai-completions': openAICompletionsApi(),
+    'anthropic-messages': anthropicMessagesApi(),
+    'mistral-conversations': mistralConversationsApi(),
+    'google-generative-ai': googleGenerativeAIApi(),
+  }
   const emptyUsage = { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0 }
   const persistedUsage = record.response.usage as typeof emptyUsage | null
   const publishResponseEvent = createResponseEventPublisher(record.response)
@@ -686,6 +693,21 @@ async function runAgentGeneration(record: {
         // Pi marks Anthropic cache breakpoints itself; follow the model's caching switch.
         cacheRetention: active.model.promptCachingEnabled ? 'short' : 'none',
         apiKey: active.apiKey,
+      })
+    }
+    if (active.piModel.api === 'google-generative-ai') {
+      const reasoning = googleAgentReasoning(request.parameters, request.reasoning)
+      return providerStreams['google-generative-ai'].streamSimple(active.piModel, context, {
+        ...streamOptions,
+        // Pi's Google GenAI adapter uses @google/genai, which rejects custom fetch wrappers.
+        fetch: undefined,
+        reasoning,
+        samplingParams: undefined,
+        apiKey: active.apiKey,
+        onPayload: async (payload, model) => {
+          const body = googleAgentPayload(payload, active.model.upstreamModelId, request.parameters, reasoning)
+          return await streamOptions.onPayload?.(body, model) ?? body
+        },
       })
     }
     return providerStreams['openai-responses'].streamSimple(active.piModel as Model<'openai-responses'>, context, {
@@ -1023,7 +1045,7 @@ async function runAgentGeneration(record: {
         maxTokens: reservation.maxOutputTokens,
         signal: firstTokenTimeout.signal,
         fetch: diagnosticFetch({ purpose: 'generation', userId: record.response.userId, requestLogId: requestLog.id, modelCallId: turnAttemptIds.get(modelTurns), modelId: active.model.id, upstreamModelId: active.model.upstreamModelId, providerId: active.provider.id, metadata: { turnNumber: modelTurns, retryAttempt: currentRetryAttempt } }, providerCostCapture?.fetch),
-        onPayload: detailedPayloadsEnabled && active.codex
+        onPayload: detailedPayloadsEnabled && (active.codex || active.piModel.api === 'google-generative-ai')
           ? async (payload: unknown, model: Model<Api>) => {
               const transformed = await options?.onPayload?.(payload, model)
               turnRequestPayloads.set(modelTurns, diagnosticPayload(transformed ?? payload, 'reconstructed').body)
@@ -1113,7 +1135,7 @@ async function runAgentGeneration(record: {
       firstTokenTimeout?.clear()
       const message = event.message as AssistantMessage
       const completedTurnNumber = modelTurns
-      if (active.codex) await recordReconstructedDiagnostic({ requestLogId: requestLog.id, modelCallId: turnAttemptIds.get(modelTurns), purpose: 'generation', providerId: active.provider.id, modelId: active.model.id, upstreamModelId: active.model.upstreamModelId }, turnRequestPayloads.get(modelTurns), message, { turnNumber: modelTurns, firstTokenMs: turnFirstTokenMs.get(modelTurns) }, message.stopReason === 'error' ? 'failed' : 'completed')
+      if (active.codex || active.piModel.api === 'google-generative-ai') await recordReconstructedDiagnostic({ requestLogId: requestLog.id, modelCallId: turnAttemptIds.get(modelTurns), purpose: 'generation', providerId: active.provider.id, modelId: active.model.id, upstreamModelId: active.model.upstreamModelId }, turnRequestPayloads.get(modelTurns), message, { turnNumber: modelTurns, firstTokenMs: turnFirstTokenMs.get(modelTurns) }, message.stopReason === 'error' ? 'failed' : 'completed')
       turnRequestPayloads.delete(completedTurnNumber)
       const completedRuntime = turnRuntime.get(completedTurnNumber) ?? { runtime: active, index: activeIndex }
       const turnUsage = { inputTokens: message.usage.input + message.usage.cacheRead + message.usage.cacheWrite, cachedInputTokens: message.usage.cacheRead, cacheWriteTokens: message.usage.cacheWrite, outputTokens: message.usage.output, reasoningTokens: message.usage.reasoning ?? 0, totalTokens: message.usage.totalTokens }

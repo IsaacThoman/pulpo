@@ -28,6 +28,15 @@ describe('providerModelsRequest', () => {
     expect(providerModelsRequest({ baseUrl: 'https://proxy.example/anthropic', apiFormat: 'anthropic_messages' }, 'k').url)
       .toBe('https://proxy.example/anthropic/v1/models?limit=1000')
   })
+
+  it('uses Google Gemini x-goog-api-key header, /v1beta normalization, and pageToken pagination', () => {
+    expect(providerModelsRequest({ baseUrl: 'https://generativelanguage.googleapis.com', apiFormat: 'google_gemini' }, 'AIza-key')).toEqual({
+      url: 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000',
+      headers: { 'x-goog-api-key': 'AIza-key' },
+    })
+    expect(providerModelsRequest({ baseUrl: 'https://generativelanguage.googleapis.com/v1beta/', apiFormat: 'google_gemini' }, 'AIza-key', 'tok-2').url)
+      .toBe('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&pageToken=tok-2')
+  })
 })
 
 describe('fetchProviderModelIds', () => {
@@ -81,6 +90,23 @@ describe('fetchProviderModelIds', () => {
     await expect(fetchProviderModelIds({ baseUrl, apiFormat: 'openai_chat_completions', requestTimeoutMs: 5_000 }, 'sk')).resolves.toEqual(['a', 'b'])
     expect(seen).toHaveLength(1)
     expect(seen[0]!.headers.authorization).toBe('Bearer sk')
+  })
+
+  it('follows Google Gemini pageToken pagination, filters to generateContent models, and strips models/ prefix', async () => {
+    handler = (url) => url.searchParams.get('pageToken') === 'p2'
+      ? json({ models: [{ name: 'models/gemini-3.1-pro-preview', supportedGenerationMethods: ['generateContent'] }] })
+      : json({
+        models: [
+          { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent', 'countTokens'] },
+          { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+          { name: 'gemini-2.5-pro' },
+        ],
+        nextPageToken: 'p2',
+      })
+    const ids = await fetchProviderModelIds({ baseUrl, apiFormat: 'google_gemini', requestTimeoutMs: 5_000 }, 'AIza-key')
+    expect(ids).toEqual(['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-3.1-pro-preview'])
+    expect(seen.map((request) => request.url.search)).toEqual(['?pageSize=1000', '?pageSize=1000&pageToken=p2'])
+    expect(seen[0]!.headers['x-goog-api-key']).toBe('AIza-key')
   })
 
   it('reports non-200, invalid, and unreachable responses', async () => {

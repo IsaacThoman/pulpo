@@ -72,6 +72,7 @@ describe('provider diagnostics', () => {
     expect(payload.fidelity).toBe('truncated')
     expect(Buffer.byteLength(JSON.stringify(payload.body))).toBeLessThanOrEqual(MAX_DIAGNOSTIC_BYTES)
     expect(diagnosticPayload({ type: 'image', data: 'AAAA' }).body).toEqual({ type: 'image', data: '[media omitted]' })
+    expect(diagnosticPayload({ mimeType: 'application/pdf', data: 'AAAA' }).body).toEqual({ mimeType: 'application/pdf', data: '[media omitted]' })
     expect(diagnosticPayload({ type: 'image_generation_call', result: 'AAAA' }).body).toEqual({ type: 'image_generation_call', result: '[media omitted]' })
   })
 
