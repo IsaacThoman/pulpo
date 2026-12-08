@@ -439,8 +439,15 @@ const wordArgs = new Set(['action', 'mediaCommand', 'ringerMode', 'panel', 'metr
 
 const alarmDays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
+function formatDetailValue(value: unknown): string {
+  if (Array.isArray(value)) return value.map((item) => formatDetailValue(item)).join(', ')
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No'
+  if (value !== null && typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
 function detail(label: string, value: unknown): PhoneConfirmationDetail {
-  const display = Array.isArray(value) ? value.join(', ') : typeof value === 'boolean' ? (value ? 'Yes' : 'No') : String(value)
+  const display = formatDetailValue(value)
   return { label: label.trim().slice(0, 60) || 'Parameter', value: display.trim().slice(0, 500) || '(empty)' }
 }
 
@@ -448,7 +455,7 @@ function confirmationFor(tool: PhoneToolName, args: Record<string, unknown>, sho
   const { title } = definitions[tool]
   const details = Object.entries(args).flatMap(([key, value]) => {
     if (key === 'shortcutId' && shortcut) return [detail('Shortcut', shortcut.name)]
-    if (key === 'params' && value && typeof value === 'object') {
+    if ((key === 'params' || key === 'serviceData') && value && typeof value === 'object' && !Array.isArray(value)) {
       return Object.entries(value).map(([name, entry]) => detail(name.replaceAll('_', ' '), entry))
     }
     if (key === 'daysOfWeek' && Array.isArray(value)) return [detail('Repeat days', value.map((day) => alarmDays[day - 1]))]

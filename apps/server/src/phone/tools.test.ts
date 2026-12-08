@@ -213,6 +213,21 @@ describe('phone tool confirmations', () => {
     expect(requestConfirmation).toHaveBeenLastCalledWith(expect.objectContaining({
       details: [{ label: 'Settings panel', value: 'airplane mode' }],
     }), undefined)
+    const smartHomeAsk = { ...phone, confirmCapabilities: ['smart_home' as const] }
+    await tool('smart_home_call', { phone: smartHomeAsk, requestConfirmation }).execute('op', {
+      domain: 'climate',
+      service: 'set_temperature',
+      serviceData: { entity_id: 'climate.living_room', temperature: 72, options: { mode: 'heat' } },
+    })
+    expect(requestConfirmation).toHaveBeenLastCalledWith(expect.objectContaining({
+      details: [
+        { label: 'Domain', value: 'climate' },
+        { label: 'Service', value: 'set_temperature' },
+        { label: 'entity id', value: 'climate.living_room' },
+        { label: 'temperature', value: '72' },
+        { label: 'options', value: '{"mode":"heat"}' },
+      ],
+    }), undefined)
   })
 
   it('hands the approval ID to the phone only after a valid response is recorded', async () => {
