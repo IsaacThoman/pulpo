@@ -45,7 +45,7 @@ const cases = {
   alarm_dismiss: { searchMode: 'label', label: 'Work' },
   alarm_snooze: { snoozeDurationMinutes: 10 },
   timer_set: { durationSeconds: 60, label: 'Tea' },
-  timer_dismiss: { label: 'Tea' },
+  timer_dismiss: {},
   alarms_open: {},
   timers_open: {},
   contacts_search: { query: 'Lee', limit: 1 },

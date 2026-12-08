@@ -21,7 +21,7 @@ class ClockPlugin : PhoneToolPlugin {
       "alarm_dismiss" -> dismissAlarm(args, toolContext)
       "alarm_snooze" -> snoozeAlarm(args, toolContext)
       "timer_set" -> setTimer(args, toolContext)
-      "timer_dismiss" -> dismissTimer(args, toolContext)
+      "timer_dismiss" -> dismissTimer(toolContext)
       "alarms_open" -> openAlarms(toolContext)
       "timers_open" -> openTimers(toolContext)
       else -> PhoneToolResult.Failure("unsupported", "Unsupported clock tool: $tool")
@@ -179,18 +179,16 @@ class ClockPlugin : PhoneToolPlugin {
     return PhoneToolResult.Success(text = "Snoozed alarm$detail.")
   }
 
-  private fun dismissTimer(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
-    val label = ToolArgs.string(args, "label", "message")
+  private fun dismissTimer(toolContext: PhoneToolContext): PhoneToolResult {
+    // Without a clock-app timer data URI, ACTION_DISMISS_TIMER dismisses all expired timers.
     val intent = Intent(AlarmClock.ACTION_DISMISS_TIMER).apply {
-      if (label != null) putExtra(AlarmClock.EXTRA_MESSAGE, label)
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     if (intent.resolveActivity(toolContext.context.packageManager) == null) {
       return PhoneToolResult.Failure("unavailable", "No clock app is available to dismiss timers.")
     }
     toolContext.context.startActivity(intent)
-    val detail = label?.let { " (\"$it\")" }.orEmpty()
-    return PhoneToolResult.Success(text = "Dismissed timer$detail.")
+    return PhoneToolResult.Success(text = "Dismissed all expired timers.")
   }
 
   private fun parseDays(rawDays: List<Any?>?): List<Int> {

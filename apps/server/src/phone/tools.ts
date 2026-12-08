@@ -90,9 +90,9 @@ const definitions = {
     parameters: fields({ durationSeconds: Type.Integer({ minimum: 1 }), label: Type.Optional(text('Timer label.')) }),
   },
   timer_dismiss: {
-    title: 'Dismiss a timer',
-    description: 'Dismiss a ringing or active Android timer, optionally matching by label.',
-    parameters: fields({ label: Type.Optional(text('Timer label to match.')) }),
+    title: 'Dismiss expired timers',
+    description: 'Dismiss all currently ringing/expired Android timers (Android’s AlarmClock intent cannot target a specific running timer by label; use timers_open to manage running timers).',
+    parameters: fields({}),
   },
   alarms_open: {
     title: 'Open alarms',
