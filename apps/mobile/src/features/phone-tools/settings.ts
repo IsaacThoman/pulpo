@@ -25,6 +25,7 @@ export interface PhoneToolsSettings {
   assistantAutoListen: boolean
   assistantAutoSpeak: boolean
   customShortcuts: PhoneCustomShortcut[]
+  smartHomeUrl: string | null
 }
 
 export const DEFAULT_CAPABILITY_POLICIES: Record<PhoneCapability, PhoneCapabilityPolicy> = {
@@ -39,13 +40,25 @@ export const DEFAULT_CAPABILITY_POLICIES: Record<PhoneCapability, PhoneCapabilit
   health: 'off',
   screen_time: 'off',
   notification_access: 'off',
+  smart_home: 'off',
+  sms_calls: 'off',
+  screen_control: 'off',
 }
 
 /**
- * Packs that read personal data from other apps. They stay off until the user turns each one on,
- * and "Use recommended settings" never changes them.
+ * Android packs that read personal data from other apps or require Accessibility screen control.
+ * They stay off until the user turns each one on, and "Use recommended settings" never changes them.
  */
-export const OPT_IN_CAPABILITIES: readonly PhoneCapability[] = ['health', 'screen_time', 'notification_access']
+export const OPT_IN_CAPABILITIES: readonly PhoneCapability[] = [
+  'health',
+  'screen_time',
+  'notification_access',
+  'sms_calls',
+  'screen_control',
+]
+
+/** Capabilities that "Use recommended settings" leaves untouched (opt-in packs + user-configured smart home). */
+const RECOMMENDED_PRESERVED: readonly PhoneCapability[] = [...OPT_IN_CAPABILITIES, 'smart_home']
 
 export const CORE_ASSISTANT_DEFAULTS: Record<PhoneCapability, PhoneCapabilityPolicy> = {
   calendar: 'allow',
@@ -59,6 +72,9 @@ export const CORE_ASSISTANT_DEFAULTS: Record<PhoneCapability, PhoneCapabilityPol
   health: 'off',
   screen_time: 'off',
   notification_access: 'off',
+  smart_home: 'off',
+  sms_calls: 'off',
+  screen_control: 'off',
 }
 
 /**
@@ -73,7 +89,7 @@ export function recommendedCapabilityPolicies(
   return Object.fromEntries(PHONE_CAPABILITIES.map((capability) => [
     capability,
     !supported.has(capability) ? 'off'
-      : OPT_IN_CAPABILITIES.includes(capability) ? current[capability]
+      : RECOMMENDED_PRESERVED.includes(capability) ? current[capability]
         : CORE_ASSISTANT_DEFAULTS[capability],
   ])) as Record<PhoneCapability, PhoneCapabilityPolicy>
 }
@@ -87,6 +103,7 @@ export const DEFAULT_PHONE_TOOLS_SETTINGS: PhoneToolsSettings = {
   assistantAutoListen: true,
   assistantAutoSpeak: true,
   customShortcuts: [],
+  smartHomeUrl: null,
 }
 
 export interface ResolvedAssistantChatOptions {
@@ -166,6 +183,7 @@ export function normalizePhoneToolsSettings(raw: unknown): PhoneToolsSettings {
       ...DEFAULT_PHONE_TOOLS_SETTINGS,
       capabilities: { ...DEFAULT_CAPABILITY_POLICIES },
       customShortcuts: [],
+      smartHomeUrl: null,
     }
   }
   const value = raw as Record<string, unknown>
@@ -215,6 +233,9 @@ export function normalizePhoneToolsSettings(raw: unknown): PhoneToolsSettings {
       ? value.assistantAutoSpeak
       : DEFAULT_PHONE_TOOLS_SETTINGS.assistantAutoSpeak,
     customShortcuts,
+    smartHomeUrl: typeof value.smartHomeUrl === 'string' && value.smartHomeUrl.trim().length > 0
+      ? value.smartHomeUrl.trim()
+      : null,
   }
 }
 
@@ -267,7 +288,7 @@ export const PHONE_CAPABILITY_META: Record<PhoneCapability, PhoneCapabilityMeta>
   clock: {
     id: 'clock',
     label: 'Alarms & Timers',
-    description: 'Set alarms and timers using Android Clock.',
+    description: 'Set, dismiss, and snooze alarms and timers using Android Clock.',
   },
   contacts: {
     id: 'contacts',
@@ -282,7 +303,7 @@ export const PHONE_CAPABILITY_META: Record<PhoneCapability, PhoneCapabilityMeta>
   actions: {
     id: 'actions',
     label: 'Apps & Actions',
-    description: 'Navigate with Maps, make calls, draft and share messages, and open URLs or apps.',
+    description: 'Navigate with Maps, make calls, draft and share messages, and open URLs or any installed app.',
   },
   reminders: {
     id: 'reminders',
@@ -314,7 +335,24 @@ export const PHONE_CAPABILITY_META: Record<PhoneCapability, PhoneCapabilityMeta>
   notification_access: {
     id: 'notification_access',
     label: 'Notifications',
-    description: 'Read the notifications on your phone.',
+    description: 'Read, reply to, and dismiss notifications, and see what is currently playing.',
+    privacyNote: PRIVACY_NOTE,
+  },
+  smart_home: {
+    id: 'smart_home',
+    label: 'Smart home',
+    description: 'List and control your Home Assistant lights, switches, thermostats, and scenes directly from this phone.',
+  },
+  sms_calls: {
+    id: 'sms_calls',
+    label: 'SMS & Calls',
+    description: 'Send SMS directly and read recent SMS messages and call history.',
+    privacyNote: PRIVACY_NOTE,
+  },
+  screen_control: {
+    id: 'screen_control',
+    label: 'Screen control',
+    description: 'See the screen and tap, type, swipe, or press navigation buttons in any app using Android Accessibility.',
     privacyNote: PRIVACY_NOTE,
   },
 }

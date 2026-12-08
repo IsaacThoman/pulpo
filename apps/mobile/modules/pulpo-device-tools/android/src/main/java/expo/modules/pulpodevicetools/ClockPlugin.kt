@@ -7,7 +7,10 @@ import java.util.Calendar
 class ClockPlugin : PhoneToolPlugin {
   override val supportedTools: Set<String> = setOf(
     "alarm_set",
+    "alarm_dismiss",
+    "alarm_snooze",
     "timer_set",
+    "timer_dismiss",
     "alarms_open",
     "timers_open",
   )
@@ -15,7 +18,10 @@ class ClockPlugin : PhoneToolPlugin {
   override fun execute(tool: String, args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
     return when (tool) {
       "alarm_set" -> setAlarm(args, toolContext)
+      "alarm_dismiss" -> dismissAlarm(args, toolContext)
+      "alarm_snooze" -> snoozeAlarm(args, toolContext)
       "timer_set" -> setTimer(args, toolContext)
+      "timer_dismiss" -> dismissTimer(toolContext)
       "alarms_open" -> openAlarms(toolContext)
       "timers_open" -> openTimers(toolContext)
       else -> PhoneToolResult.Failure("unsupported", "Unsupported clock tool: $tool")
@@ -118,6 +124,71 @@ class ClockPlugin : PhoneToolPlugin {
     }
     toolContext.context.startActivity(intent)
     return PhoneToolResult.Success(text = "Opened timers.")
+  }
+
+  private fun dismissAlarm(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    val mode = ToolArgs.string(args, "searchMode")?.lowercase()
+    val label = ToolArgs.string(args, "label", "message")
+    val hour = ToolArgs.int(args, "hour")
+    val minute = ToolArgs.int(args, "minute")
+
+    val searchMode = when (mode) {
+      "all" -> AlarmClock.ALARM_SEARCH_MODE_ALL
+      "label" -> AlarmClock.ALARM_SEARCH_MODE_LABEL
+      "time" -> AlarmClock.ALARM_SEARCH_MODE_TIME
+      "next" -> AlarmClock.ALARM_SEARCH_MODE_NEXT
+      else -> when {
+        label != null -> AlarmClock.ALARM_SEARCH_MODE_LABEL
+        hour != null -> AlarmClock.ALARM_SEARCH_MODE_TIME
+        else -> AlarmClock.ALARM_SEARCH_MODE_NEXT
+      }
+    }
+
+    val intent = Intent(AlarmClock.ACTION_DISMISS_ALARM).apply {
+      putExtra(AlarmClock.EXTRA_ALARM_SEARCH_MODE, searchMode)
+      if (label != null) putExtra(AlarmClock.EXTRA_MESSAGE, label)
+      if (hour != null) {
+        putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
+        putExtra(AlarmClock.EXTRA_MINUTES, (minute ?: 0).coerceIn(0, 59))
+      }
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (intent.resolveActivity(toolContext.context.packageManager) == null) {
+      return PhoneToolResult.Failure("unavailable", "No clock app is available to dismiss alarms.")
+    }
+    toolContext.context.startActivity(intent)
+    val detail = label?.let { " (\"$it\")" }
+      ?: hour?.let { " (${String.format("%02d:%02d", it, minute ?: 0)})" }
+      ?: if (searchMode == AlarmClock.ALARM_SEARCH_MODE_ALL) " (all)" else ""
+    return PhoneToolResult.Success(text = "Dismissed alarm$detail.")
+  }
+
+  private fun snoozeAlarm(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
+    val minutes = ToolArgs.int(args, "snoozeDurationMinutes", "minutes")
+    val intent = Intent(AlarmClock.ACTION_SNOOZE_ALARM).apply {
+      if (minutes != null && minutes in 1..60) {
+        putExtra(AlarmClock.EXTRA_ALARM_SNOOZE_DURATION, minutes)
+      }
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (intent.resolveActivity(toolContext.context.packageManager) == null) {
+      return PhoneToolResult.Failure("unavailable", "No clock app is available to snooze alarms.")
+    }
+    toolContext.context.startActivity(intent)
+    val detail = minutes?.let { " for $it minute(s)" }.orEmpty()
+    return PhoneToolResult.Success(text = "Snoozed alarm$detail.")
+  }
+
+  private fun dismissTimer(toolContext: PhoneToolContext): PhoneToolResult {
+    // Without a clock-app timer data URI, ACTION_DISMISS_TIMER dismisses all expired timers.
+    val intent = Intent(AlarmClock.ACTION_DISMISS_TIMER).apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (intent.resolveActivity(toolContext.context.packageManager) == null) {
+      return PhoneToolResult.Failure("unavailable", "No clock app is available to dismiss timers.")
+    }
+    toolContext.context.startActivity(intent)
+    return PhoneToolResult.Success(text = "Dismissed all expired timers.")
   }
 
   private fun parseDays(rawDays: List<Any?>?): List<Int> {

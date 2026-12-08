@@ -41,7 +41,7 @@
       <action android:name="android.intent.action.INSERT_OR_EDIT" />
       <data android:mimeType="vnd.android.cursor.item/contact" />
     </intent>
-    <!-- screen_time_read / notifications_read: app labels for launcher apps; home app is excluded from screen time. -->
+    <!-- screen_time_read / notifications_read / apps_list / app_open: launchable apps; home app is excluded from screen time. -->
     <intent>
       <action android:name="android.intent.action.MAIN" />
       <category android:name="android.intent.category.LAUNCHER" />
@@ -50,10 +50,19 @@
       <action android:name="android.intent.action.MAIN" />
       <category android:name="android.intent.category.HOME" />
     </intent>
+    <intent>
+      <action android:name="android.intent.action.DISMISS_ALARM" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.SNOOZE_ALARM" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.DISMISS_TIMER" />
+    </intent>
   </queries>
 
   <application>
-    <!-- notifications_read: only reads while the user has enabled notification access for Pulpo. -->
+    <!-- notifications_read / notification_reply / notification_dismiss / media_now_playing -->
     <service
       android:name="expo.modules.pulpodevicetools.PulpoNotificationListener"
       android:exported="true"
@@ -62,6 +71,20 @@
       <intent-filter>
         <action android:name="android.service.notification.NotificationListenerService" />
       </intent-filter>
+    </service>
+
+    <!-- screen_control: opt-in AccessibilityService for inspecting and driving the phone screen. -->
+    <service
+      android:name="expo.modules.pulpodevicetools.PulpoAccessibilityService"
+      android:exported="true"
+      android:label="Pulpo Screen Control"
+      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter>
+        <action android:name="android.accessibilityservice.AccessibilityService" />
+      </intent-filter>
+      <meta-data
+        android:name="android.accessibilityservice"
+        android:resource="@xml/pulpo_accessibility_service_config" />
     </service>
 
     <!-- Health Connect privacy-policy entry points (rationale on Android 13-, permission usage on 14+). -->

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -55,8 +56,8 @@ class PulpoAssistActivity : ComponentActivity(), AssistantPanelHost {
   override fun onStop() {
     super.onStop()
     // The panel is transient: leaving it (home, another app, screen off) dismisses it. The photo
-    // picker it opened is the exception.
-    if (!isChangingConfigurations && !isFinishing && !AssistantPanelController.pickingPhoto) finish()
+    // picker or a screen-control tool running underneath it is the exception.
+    if (!isChangingConfigurations && !isFinishing && !AssistantPanelController.keepAliveInBackground) finish()
   }
 
   override fun onDestroy() {
@@ -69,6 +70,16 @@ class PulpoAssistActivity : ComponentActivity(), AssistantPanelHost {
     startActivity(intent)
     true
   }.getOrDefault(false)
+
+  override fun setPanelObscured(obscured: Boolean) {
+    val flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+    window.decorView.visibility = if (obscured) View.INVISIBLE else View.VISIBLE
+    if (obscured) {
+      window.addFlags(flags)
+    } else {
+      window.clearFlags(flags)
+    }
+  }
 
   override fun dismissPanel() {
     if (!isFinishing) finish()

@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 const require = createRequire(import.meta.url)
 const {
   ASSISTANT_STYLES_XML,
+  DEBUG_NETWORK_SECURITY_CONFIG_XML,
+  NETWORK_SECURITY_CONFIG_XML,
   OPT_IN_PERMISSIONS,
   OVERRIDDEN_LIBRARIES,
   PLAY_STORE_SAFE_PERMISSIONS,
@@ -15,16 +17,12 @@ const {
   writeAssistantResources,
 } = require('./with-pulpo-assistant.js')
 
-// CALL_PHONE and the notification listener are used deliberately behind opt-in capabilities.
+// CALL_PHONE, SMS/call-log reads, notification listener, and accessibility screen control are opt-in packs (off by default).
 const BANNED_PLAY_STORE_PERMISSIONS = [
   'android.permission.QUERY_ALL_PACKAGES',
-  'android.permission.SEND_SMS',
-  'android.permission.READ_SMS',
   'android.permission.RECEIVE_SMS',
-  'android.permission.READ_CALL_LOG',
   'android.permission.WRITE_CALL_LOG',
   'android.permission.PROCESS_OUTGOING_CALLS',
-  'android.permission.BIND_ACCESSIBILITY_SERVICE',
   'android.permission.ACCESS_BACKGROUND_LOCATION',
   'android.permission.SCHEDULE_EXACT_ALARM',
 ]
@@ -98,6 +96,9 @@ describe('with-pulpo-assistant config plugin', () => {
       expect(entry?.$['tools:ignore']).toBe(permission.protected ? 'ProtectedPermissions' : undefined)
     }
     expect(byName.has('android.permission.CALL_PHONE')).toBe(true)
+    expect(byName.has('android.permission.SEND_SMS')).toBe(true)
+    expect(byName.has('android.permission.READ_SMS')).toBe(true)
+    expect(byName.has('android.permission.READ_CALL_LOG')).toBe(true)
     expect(byName.get('android.permission.WRITE_SETTINGS')?.$['tools:ignore']).toBe('ProtectedPermissions')
     expect(byName.get('android.permission.PACKAGE_USAGE_STATS')?.$['tools:ignore']).toBe('ProtectedPermissions')
 
@@ -141,6 +142,11 @@ describe('with-pulpo-assistant config plugin', () => {
       /<service[^>]*android:name="expo\.modules\.pulpodevicetools\.PulpoNotificationListener"[^>]*android:permission="android\.permission\.BIND_NOTIFICATION_LISTENER_SERVICE"/,
     )
     expect(xml).toContain('android.service.notification.NotificationListenerService')
+    expect(xml).toMatch(
+      /<service[^>]*android:name="expo\.modules\.pulpodevicetools\.PulpoAccessibilityService"[^>]*android:permission="android\.permission\.BIND_ACCESSIBILITY_SERVICE"/,
+    )
+    expect(xml).toContain('android.accessibilityservice.AccessibilityService')
+    expect(xml).toContain('@xml/pulpo_accessibility_service_config')
 
     expect(xml).toContain('androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE')
     expect(xml).toMatch(
@@ -214,6 +220,7 @@ describe('with-pulpo-assistant config plugin', () => {
   it('registers all assistant services, assist activity, quick settings tile, and reminder receiver', () => {
     const manifest = applyPulpoAssistantManifest(createBaseManifest())
     const app = manifest.manifest.application[0]
+    expect(app.$['android:networkSecurityConfig']).toBe('@xml/pulpo_network_security_config')
 
     const serviceNames = app.service.map((s: { $: { 'android:name': string } }) => s.$['android:name'])
     expect(serviceNames).toContain('expo.modules.pulpoassistant.PulpoVoiceInteractionService')
@@ -289,6 +296,14 @@ describe('with-pulpo-assistant config plugin', () => {
       path.join(tmpRoot, 'app/src/main/res/xml/pulpo_voice_interaction_service.xml'),
       'utf8',
     )
+    const networkSecurityXml = await fs.readFile(
+      path.join(tmpRoot, 'app/src/main/res/xml/pulpo_network_security_config.xml'),
+      'utf8',
+    )
+    const debugNetworkSecurityXml = await fs.readFile(
+      path.join(tmpRoot, 'app/src/debug/res/xml/pulpo_network_security_config.xml'),
+      'utf8',
+    )
     const stylesXml = await fs.readFile(
       path.join(tmpRoot, 'app/src/main/res/values/pulpo_assistant_styles.xml'),
       'utf8',
@@ -298,6 +313,12 @@ describe('with-pulpo-assistant config plugin', () => {
     expect(voiceXml).toContain('android:sessionService="expo.modules.pulpoassistant.PulpoVoiceInteractionSessionService"')
     expect(voiceXml).toContain('android:recognitionService="expo.modules.pulpoassistant.PulpoRecognitionService"')
     expect(voiceXml).toContain('android:supportsAssist="true"')
+
+    expect(networkSecurityXml).toBe(NETWORK_SECURITY_CONFIG_XML)
+    expect(networkSecurityXml).toContain('<base-config cleartextTrafficPermitted="false" />')
+    expect(networkSecurityXml).toContain('<domain includeSubdomains="true">local</domain>')
+    expect(debugNetworkSecurityXml).toBe(DEBUG_NETWORK_SECURITY_CONFIG_XML)
+    expect(debugNetworkSecurityXml).toContain('<base-config cleartextTrafficPermitted="true" />')
 
     expect(stylesXml).toBe(ASSISTANT_STYLES_XML)
     expect(stylesXml).toContain('name="Theme.PulpoAssistant.Translucent"')
@@ -324,6 +345,7 @@ describe('with-pulpo-assistant config plugin', () => {
     expect(await assistant.isDefaultAssistant()).toBe(false)
     expect(await assistant.getPendingAssistContext()).toBeNull()
     expect(await assistant.startNativeSpeechRecognition()).toBe(false)
+    expect(await assistant.setPanelObscured(true)).toBe(false)
     const sub = assistant.onSpeechPartial(() => {})
     expect(() => sub.remove()).not.toThrow()
   })

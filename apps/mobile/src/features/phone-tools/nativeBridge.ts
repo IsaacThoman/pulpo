@@ -4,6 +4,7 @@ import {
   PHONE_ERROR_CODES,
   type PhoneCapability,
   type PhoneErrorCode,
+  type PhoneToolImage,
   type PhoneToolName,
 } from '@pulpo/contracts'
 
@@ -28,7 +29,7 @@ export type PhoneCapabilityStatuses = Record<PhoneCapability, CapabilityStatus>
   & Partial<Record<PhoneExtraPermission, CapabilityStatus>>
 
 export type DeviceToolExecuteResult =
-  | { ok: true; text: string; data?: Record<string, unknown> }
+  | { ok: true; text: string; data?: Record<string, unknown>; image?: PhoneToolImage }
   | { ok: false; code: PhoneErrorCode; message: string }
 
 export interface PulpoDeviceToolsBridge {
@@ -42,7 +43,7 @@ export interface PulpoDeviceToolsBridge {
 
 interface NativePulpoDeviceToolsModule {
   executeTool?: (tool: PhoneToolName, args: Record<string, unknown>) => Promise<
-    | { ok: true; text: string; data?: Record<string, unknown> }
+    | { ok: true; text: string; data?: Record<string, unknown>; image?: PhoneToolImage }
     | { ok: false; code: string; message: string }
   >
   getCapabilityStatuses?: () => Promise<Record<string, CapabilityStatus | undefined>>
@@ -68,7 +69,7 @@ function normalizeNativeErrorCode(code: string): PhoneErrorCode {
 }
 
 /** Capabilities that never need an OS permission. */
-const NO_PERMISSION_CAPABILITIES: ReadonlySet<PhonePermissionKey> = new Set<PhonePermissionKey>(['custom_shortcuts', 'media'])
+const NO_PERMISSION_CAPABILITIES: ReadonlySet<PhonePermissionKey> = new Set<PhonePermissionKey>(['custom_shortcuts', 'media', 'smart_home'])
 
 function toNativeCapabilityKey(capability: PhonePermissionKey): string {
   return capability === 'custom_shortcuts' ? 'shortcuts' : capability

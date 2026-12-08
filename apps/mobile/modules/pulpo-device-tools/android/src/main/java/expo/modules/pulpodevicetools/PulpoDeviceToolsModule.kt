@@ -46,6 +46,8 @@ class PulpoDeviceToolsModule : Module() {
         HealthPlugin(),
         ScreenTimePlugin(),
         NotificationsPlugin(),
+        SmsCallsPlugin(),
+        ScreenControlPlugin(),
       )
     ).also { toolRegistry = it }
   }
@@ -94,6 +96,11 @@ class PulpoDeviceToolsModule : Module() {
     "contacts" -> arrayOf(Manifest.permission.READ_CONTACTS)
     "location", "device" -> arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
     "calls" -> arrayOf(Manifest.permission.CALL_PHONE)
+    "sms_calls" -> arrayOf(
+      Manifest.permission.SEND_SMS,
+      Manifest.permission.READ_SMS,
+      Manifest.permission.READ_CALL_LOG,
+    )
     "notifications", "reminders" -> {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         arrayOf(Manifest.permission.POST_NOTIFICATIONS)
@@ -114,7 +121,7 @@ class PulpoDeviceToolsModule : Module() {
     val notificationManager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
     val dndGranted = notificationManager?.isNotificationPolicyAccessGranted == true
 
-    val runtimeCapabilities = listOf("calendar", "contacts", "location", "device", "notifications", "reminders", "calls")
+    val runtimeCapabilities = listOf("calendar", "contacts", "location", "device", "notifications", "reminders", "calls", "sms_calls")
     val specialAccess = specialAccessStatuses(ctx)
     val allRuntimePerms = runtimeCapabilities
       .flatMap { permissionsForCapability(it).toList() }
@@ -154,7 +161,9 @@ class PulpoDeviceToolsModule : Module() {
         "dnd" to mapOf("supported" to true, "permission" to if (dndGranted) "granted" else "denied"),
         "notifications" to mapOf("supported" to true, "permission" to aggregatePermission("notifications")),
         "calls" to mapOf("supported" to true, "permission" to aggregatePermission("calls")),
+        "sms_calls" to mapOf("supported" to true, "permission" to aggregatePermission("sms_calls")),
         "media" to mapOf("supported" to true, "permission" to "not_required"),
+        "smart_home" to mapOf("supported" to true, "permission" to "not_required"),
       ) + specialAccess
     }
 
@@ -197,6 +206,10 @@ class PulpoDeviceToolsModule : Module() {
       }
       "notification_access" -> {
         resolveSpecialAccess(promise, PulpoNotificationListener.isAccessEnabled(ctx), capability)
+        return
+      }
+      "screen_control" -> {
+        resolveSpecialAccess(promise, PulpoAccessibilityService.isEnabled(ctx), capability)
         return
       }
       "health" -> {
@@ -258,6 +271,10 @@ class PulpoDeviceToolsModule : Module() {
       "notification_access" to mapOf(
         "supported" to true,
         "permission" to grantedOrDenied(PulpoNotificationListener.isAccessEnabled(ctx)),
+      ),
+      "screen_control" to mapOf(
+        "supported" to true,
+        "permission" to grantedOrDenied(PulpoAccessibilityService.isEnabled(ctx)),
       ),
       "health" to healthStatus(ctx),
     )
@@ -364,6 +381,7 @@ class PulpoDeviceToolsModule : Module() {
         add(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
       }
       "health" -> HealthPlugin.settingsIntents(ctx)
+      "screen_control" -> listOf(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
       else -> emptyList()
     } + appDetails
 

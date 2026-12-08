@@ -43,7 +43,7 @@ const SHORTCUTS_FOOTER = 'A shortcut opens a link or app, filling in values Pulp
 const PERSONAL_DATA_FOOTER = 'These stay off until you turn them on. Recommended settings don’t change them.'
 
 /** Access Android grants on a system settings screen, not in a prompt: asking opens that screen. */
-const SETTINGS_SCREEN_PERMISSIONS: ReadonlySet<PhonePermissionKey> = new Set<PhonePermissionKey>(['health', 'screen_time', 'notification_access', 'dnd', 'write_settings'])
+const SETTINGS_SCREEN_PERMISSIONS: ReadonlySet<PhonePermissionKey> = new Set<PhonePermissionKey>(['health', 'screen_time', 'notification_access', 'screen_control', 'dnd', 'write_settings'])
 
 function phonePlatform(): PhonePlatform {
   return Platform.OS === 'ios' ? 'ios' : 'android'
@@ -117,7 +117,7 @@ const extraPermissionValue = (status: CapabilityStatus | undefined) => status?.p
  * Settings → Assistant & Phone: the Android system assistant and the phone tools Pulpo can use.
  * Sections of the settings form (iOS) or screen (Android), like the Personalization sections.
  */
-export function AssistantSettings({ onOpenDataControls, onEditShortcut }: { onOpenDataControls: () => void; onEditShortcut: (shortcutId?: string) => void }) {
+export function AssistantSettings({ onOpenDataControls, onEditShortcut, onConfigureSmartHome }: { onOpenDataControls: () => void; onEditShortcut: (shortcutId?: string) => void; onConfigureSmartHome?: () => void }) {
   const theme = useAppTheme()
   const platform = phonePlatform()
   const assistantAvailable = platform === 'android' && isPulpoAssistantAvailable()
@@ -174,10 +174,14 @@ export function AssistantSettings({ onOpenDataControls, onEditShortcut }: { onOp
     const capabilityRows = (list: PhoneCapability[]) => list.flatMap((capability) => {
       const policy = settings.capabilities[capability]
       const action = permissionAction(capability, policy, statuses[capability], refresh)
+      const smartHomeLink = capability === 'smart_home' && onConfigureSmartHome
+        ? [<NativeSettingsLink key="smart_home_config" icon="link" title="Home Assistant" detail={settings.smartHomeUrl ?? 'Add your Home Assistant URL and access token.'} value={settings.smartHomeUrl ? 'Connected' : 'Set up'} onPress={onConfigureSmartHome} />]
+        : []
       return [
         <NativeChoiceRow key={capability} icon={PHONE_CAPABILITY_SYMBOLS[capability]} title={PHONE_CAPABILITY_META[capability].label} detail={capabilityDetail(capability, policy, statuses[capability])} value={policy} options={POLICY_OPTIONS} onChange={(next) => void changePolicy(capability, next)}>
           {action ? <Button label={action.label} systemImage="gearshape" onPress={action.onPress} /> : null}
         </NativeChoiceRow>,
+        ...smartHomeLink,
         ...extraPermissionsFor(capability, policy, statuses).map((permission) => <NativeSettingsLink key={permission} icon={PHONE_EXTRA_PERMISSION_SYMBOLS[permission]} title={PHONE_EXTRA_PERMISSION_META[permission].label} detail={PHONE_EXTRA_PERMISSION_META[permission].description} value={extraPermissionValue(statuses[permission])} onPress={() => extraPermissionPress(permission, statuses[permission], refresh)} />),
       ]
     })
@@ -206,11 +210,15 @@ export function AssistantSettings({ onOpenDataControls, onEditShortcut }: { onOp
     const meta = PHONE_CAPABILITY_META[capability]
     const action = permissionAction(capability, policy, statuses[capability], refresh)
     const extras = extraPermissionsFor(capability, policy, statuses)
+    const smartHomeRow = capability === 'smart_home' && onConfigureSmartHome
+      ? [<ListRow key="smart_home_config" icon="link" title="Home Assistant" detail={settings.smartHomeUrl ?? 'Add your Home Assistant URL and access token.'} value={settings.smartHomeUrl ? 'Connected' : 'Set up'} last={list === personalCapabilities && index === list.length - 1 && extras.length === 0} onPress={onConfigureSmartHome} />]
+      : []
     return [
-      <ListRow key={capability} icon={PHONE_CAPABILITY_SYMBOLS[capability]} title={meta.label} detail={capabilityDetail(capability, policy, statuses[capability])} value={POLICY_OPTIONS.find((option) => option.value === policy)?.label} last={list === personalCapabilities && index === list.length - 1 && extras.length === 0} onPress={() => showActions(meta.label, [
+      <ListRow key={capability} icon={PHONE_CAPABILITY_SYMBOLS[capability]} title={meta.label} detail={capabilityDetail(capability, policy, statuses[capability])} value={POLICY_OPTIONS.find((option) => option.value === policy)?.label} last={list === personalCapabilities && index === list.length - 1 && extras.length === 0 && smartHomeRow.length === 0} onPress={() => showActions(meta.label, [
         ...POLICY_OPTIONS.map((option) => ({ label: option.label, detail: option.detail, selected: option.value === policy, onPress: () => void changePolicy(capability, option.value) })),
         ...(action ? [{ label: action.label, icon: 'gearshape', onPress: action.onPress }] : []),
       ])} />,
+      ...smartHomeRow,
       ...extras.map((permission) => <ListRow key={permission} icon={PHONE_EXTRA_PERMISSION_SYMBOLS[permission]} title={PHONE_EXTRA_PERMISSION_META[permission].label} detail={PHONE_EXTRA_PERMISSION_META[permission].description} value={extraPermissionValue(statuses[permission])} onPress={() => extraPermissionPress(permission, statuses[permission], refresh)} />),
     ]
   })

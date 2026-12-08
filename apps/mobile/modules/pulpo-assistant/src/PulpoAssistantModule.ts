@@ -48,6 +48,8 @@ declare class PulpoAssistantNativeModule extends NativeModule<PulpoAssistantEven
   startNativeSpeechRecognition(locale?: string): Promise<boolean>
   stopNativeSpeechRecognition(): Promise<void>
   dismissAssistantOverlay(): Promise<void>
+  /** Temporarily hides/restores the active native assistant panel without ending the session. */
+  setPanelObscured(obscured: boolean): Promise<boolean>
   /** Renders a JSON-encoded `AssistantPanelState` in every attached native panel. */
   setPanelState(json: string): void
   /** Marks the JS controller ready; native flushes queued `onPanelIntent` events. */
@@ -129,6 +131,12 @@ export async function dismissAssistantOverlay(): Promise<void> {
   return nativeModule.dismissAssistantOverlay()
 }
 
+export async function setPanelObscured(obscured: boolean): Promise<boolean> {
+  const nativeModule = getNativeModule()
+  if (!nativeModule?.setPanelObscured) return false
+  return nativeModule.setPanelObscured(obscured)
+}
+
 export function setPanelState(json: string): void {
   getNativeModule()?.setPanelState(json)
 }
@@ -189,6 +197,7 @@ export interface PulpoAssistantApi {
   startNativeSpeechRecognition: typeof startNativeSpeechRecognition
   stopNativeSpeechRecognition: typeof stopNativeSpeechRecognition
   dismissAssistantOverlay: typeof dismissAssistantOverlay
+  setPanelObscured: typeof setPanelObscured
   addListener: typeof addAssistantListener
   onSpeechPartial: typeof onSpeechPartial
   onSpeechResult: typeof onSpeechResult
@@ -208,6 +217,7 @@ const PulpoAssistant: PulpoAssistantApi = {
   startNativeSpeechRecognition,
   stopNativeSpeechRecognition,
   dismissAssistantOverlay,
+  setPanelObscured,
   addListener: addAssistantListener,
   onSpeechPartial,
   onSpeechResult,

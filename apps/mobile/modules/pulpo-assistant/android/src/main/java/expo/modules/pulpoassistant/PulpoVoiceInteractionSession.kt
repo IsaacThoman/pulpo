@@ -55,17 +55,18 @@ class PulpoVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
 
   override fun setPanelObscured(obscured: Boolean) {
     // The voice interaction window sits above every activity, so it steps out of the way while the
-    // photo picker is in front, then comes back with the session intact.
+    // photo picker or a screen-control tool is running, then comes back with the session intact.
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       setUiEnabled(!obscured)
       return
     }
     val window = window?.window ?: return
+    val flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
     window.decorView.visibility = if (obscured) View.INVISIBLE else View.VISIBLE
     if (obscured) {
-      window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+      window.addFlags(flags)
     } else {
-      window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+      window.clearFlags(flags)
     }
   }
 

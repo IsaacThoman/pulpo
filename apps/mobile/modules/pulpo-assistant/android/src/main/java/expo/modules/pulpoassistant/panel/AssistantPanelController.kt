@@ -135,6 +135,13 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   var pickingPhoto = false
     private set
 
+  /** Reference count for callers (such as screen-control tools) temporarily hiding the overlay. */
+  private var externalObscureCount = 0
+
+  /** The panel is temporarily hidden for a picker or tool; hosts must not finish on stop. */
+  val keepAliveInBackground: Boolean
+    get() = pickingPhoto || externalObscureCount > 0
+
   /** A picked photo is still being prepared; messages sent meanwhile wait for it. */
   private var importingPhoto = false
   private val heldSubmits = mutableListOf<Pair<String, Boolean>>()
@@ -224,6 +231,7 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     sessionActive = false
     stopSpeech()
     pickingPhoto = false
+    externalObscureCount = 0
     importingPhoto = false
     heldSubmits.clear()
     pendingReplyRequest = null
@@ -238,6 +246,26 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     val current = host ?: return false
     runCatching { current.dismissPanel() }
     return true
+  }
+
+  /**
+   * Temporarily obscures or restores the active panel from JS (e.g. while screen-control tools
+   * inspect or tap the underlying app). Returns true only when an active panel was obscured.
+   */
+  fun setObscuredFromJs(obscured: Boolean): Boolean {
+    if (obscured) {
+      if (!sessionActive || host == null) return false
+      externalObscureCount++
+      syncPanelObscured()
+      return true
+    }
+    if (externalObscureCount > 0) externalObscureCount--
+    syncPanelObscured()
+    return false
+  }
+
+  private fun syncPanelObscured() {
+    host?.setPanelObscured(pickingPhoto || externalObscureCount > 0)
   }
 
   fun openAppUrl(context: Context, url: String) {
@@ -402,10 +430,10 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     if (pickingPhoto || importingPhoto) return
     stopSpeech()
     pickingPhoto = true
-    current.setPanelObscured(true)
+    syncPanelObscured()
     if (!current.startActivityAbovePanel(Intent(ctx, PulpoPhotoPickerActivity::class.java))) {
       pickingPhoto = false
-      current.setPanelObscured(false)
+      syncPanelObscured()
       model.localNotice = PanelNotice(PHOTO_PICKER_UNAVAILABLE_MESSAGE, PanelNotice.TONE_INFO)
     }
   }
@@ -414,7 +442,7 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   fun onPhotoPickerClosed() {
     if (!pickingPhoto) return
     pickingPhoto = false
-    host?.setPanelObscured(false)
+    syncPanelObscured()
   }
 
   /** A photo was chosen and is being prepared; [onPhotoImported] follows. */
@@ -525,6 +553,7 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     stopSpeech()
     pendingReplyRequest = null
     pickingPhoto = false
+    externalObscureCount = 0
     importingPhoto = false
     heldSubmits.clear()
     lastRevision = -1L
@@ -584,7 +613,7 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     if (model.panel.speaking) return
     pendingReplyRequest = null
     handledReplyRequestId = request.id
-    if (!sessionActive || host == null || pickingPhoto || model.bootFailed) return
+    if (!sessionActive || host == null || keepAliveInBackground || model.bootFailed) return
     if (model.panel.phase == AssistantPanelState.PHASE_SIGNED_OUT) return
     if (model.listening || model.input.text.isNotBlank()) return
     val ctx = appContext ?: return

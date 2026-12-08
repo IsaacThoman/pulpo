@@ -46,6 +46,7 @@ export interface PhoneToolsStoreState {
   setAssistantAutoSpeak: (value: boolean) => Promise<void>
   upsertCustomShortcut: (shortcut: PhoneCustomShortcut) => Promise<void>
   removeCustomShortcut: (id: string) => Promise<void>
+  setSmartHomeUrl: (url: string | null) => Promise<void>
 }
 
 export const usePhoneToolsStore = create<PhoneToolsStoreState>((set, get) => {
@@ -160,6 +161,12 @@ export const usePhoneToolsStore = create<PhoneToolsStoreState>((set, get) => {
       updateSettings((current) => ({
         ...current,
         customShortcuts: current.customShortcuts.filter((item) => item.id !== id),
+      })),
+
+    setSmartHomeUrl: (smartHomeUrl) =>
+      updateSettings((current) => ({
+        ...current,
+        smartHomeUrl: smartHomeUrl && smartHomeUrl.trim().length > 0 ? smartHomeUrl.trim() : null,
       })),
   }
 })

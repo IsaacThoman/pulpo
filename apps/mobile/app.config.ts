@@ -51,6 +51,7 @@ const config: ExpoConfig = {
       }],
       LSSupportsOpeningDocumentsInPlace: false,
       ITSAppUsesNonExemptEncryption: false,
+      NSAppTransportSecurity: { NSAllowsLocalNetworking: true },
       NSCameraUsageDescription: 'Allow Pulpo to take photos to attach to your chats.',
       NSPhotoLibraryUsageDescription: 'Allow Pulpo to attach photos to your chats.',
       NSPhotoLibraryAddUsageDescription: 'Allow Pulpo to save images from your chats to Photos.',

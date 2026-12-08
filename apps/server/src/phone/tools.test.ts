@@ -42,7 +42,10 @@ const cases = {
   calendar_update_event: { eventId: '1', startIso: start, notes: '' },
   calendar_delete_event: { eventId: '1', title: 'Standup' },
   alarm_set: { hour: 7, minute: 0, label: 'Work', daysOfWeek: [2, 3, 4, 5, 6] },
+  alarm_dismiss: { searchMode: 'label', label: 'Work' },
+  alarm_snooze: { snoozeDurationMinutes: 10 },
   timer_set: { durationSeconds: 60, label: 'Tea' },
+  timer_dismiss: {},
   alarms_open: {},
   timers_open: {},
   contacts_search: { query: 'Lee', limit: 1 },
@@ -55,7 +58,8 @@ const cases = {
   call_prepare: { phoneNumber: '+15555550123', contactName: 'Lee' },
   message_draft: { recipient: 'lee@example.com', channel: 'email', subject: 'Hello', body: 'See you soon' },
   open_url: { url: 'https://example.com' },
-  app_open: { app: 'clock' },
+  app_open: { app: 'Spotify' },
+  apps_list: { query: 'spot', limit: 10 },
   call_start: { phoneNumber: '+15555550123', contactName: 'Lee' },
   share_text: { text: 'On my way', app: 'whatsapp', phoneNumber: '+15555550123' },
   camera_open: { mode: 'video' },
@@ -65,8 +69,21 @@ const cases = {
   health_read: { metric: 'heart_rate', startIso: start, endIso: end },
   screen_time_read: { startIso: start, endIso: end, limit: 5 },
   notifications_read: { app: 'Slack', limit: 10 },
+  notification_reply: { key: '0|com.whatsapp|1|null|1000', message: 'On my way' },
+  notification_dismiss: { key: '0|com.whatsapp|1|null|1000' },
+  media_now_playing: {},
+  smart_home_list: { domain: 'light', query: 'living', limit: 10 },
+  smart_home_call: { domain: 'light', service: 'turn_on', entityId: 'light.living_room', serviceData: { brightness_pct: 60 } },
+  sms_send: { phoneNumber: '+15555550123', message: 'Be right there', contactName: 'Lee' },
+  sms_read: { contact: 'Lee', limit: 10 },
+  call_log_read: { type: 'missed', limit: 10 },
+  phone_screen_view: { includeScreenshot: true },
+  phone_screen_tap: { element: 3, longPress: false },
+  phone_screen_type: { element: 2, text: 'Hello', submit: true },
+  phone_screen_swipe: { direction: 'down', durationMs: 300 },
+  phone_screen_action: { action: 'back' },
   reminders_list: { includeCompleted: true, limit: 12 },
-  reminders_create: { title: 'Send invoice', dueIso: start, notes: 'Include tax' },
+  reminders_create: { title: 'Send invoice', dueIso: start, notes: 'Include tax', latitude: 37.7749, longitude: -122.4194, radiusMeters: 200, locationLabel: 'Office' },
   reminders_complete: { reminderId: '1' },
   reminders_delete: { reminderId: '1', title: 'Send invoice' },
   custom_shortcut_run: { shortcutId: 'drive_home', params: { route: 'fastest' } },
@@ -89,12 +106,26 @@ describe('tool availability and schemas', () => {
   it('mounts only the tools each platform implements', () => {
     const ios = tools({ phone: { ...phone, platform: 'ios' } }).map(({ name }) => name)
     expect(ios).toEqual(PHONE_TOOL_NAMES.filter((name) => PHONE_TOOL_PLATFORMS[name].includes('ios')))
-    expect(ios).toEqual(expect.arrayContaining(['call_start', 'share_text', 'contacts_add', 'media_play']))
-    for (const name of ['health_read', 'screen_time_read', 'notifications_read', 'settings_panel', 'camera_open', 'alarm_set']) {
+    expect(ios).toEqual(expect.arrayContaining(['call_start', 'share_text', 'contacts_add', 'media_play', 'smart_home_list', 'smart_home_call']))
+    for (const name of ['health_read', 'screen_time_read', 'notifications_read', 'notification_reply', 'phone_screen_view', 'sms_send', 'settings_panel', 'camera_open', 'alarm_set']) {
       expect(ios).not.toContain(name)
     }
     expect(tools({ phone: { ...phone, capabilities: ['actions'] } }).map(({ name }) => name)).toContain('call_start')
-    expect(tools({ phone: { ...phone, platform: 'ios', capabilities: ['health', 'screen_time', 'notification_access'] } })).toEqual([])
+    expect(tools({ phone: { ...phone, platform: 'ios', capabilities: ['health', 'screen_time', 'notification_access', 'sms_calls', 'screen_control'] } })).toEqual([])
+  })
+
+  it('returns image content blocks when a phone screen tool responds with a screenshot', async () => {
+    vi.mocked(phoneCall).mockResolvedValueOnce({
+      text: 'Screen: Settings\n[1] Button "Wi-Fi"',
+      image: { mimeType: 'image/jpeg', data: 'AAAA', width: 540, height: 1200 },
+    })
+    const screenTool = tool('phone_screen_view')
+    expect(screenTool.executionMode).toBe('sequential')
+    const result = await screenTool.execute('op', {})
+    expect(result.content).toEqual([
+      { type: 'text', text: 'Screen: Settings\n[1] Button "Wi-Fi"' },
+      { type: 'image', data: 'AAAA', mimeType: 'image/jpeg' },
+    ])
   })
 
   it('points calls at call_start and keeps call_prepare for a number ready in the dialer', () => {
@@ -181,6 +212,21 @@ describe('phone tool confirmations', () => {
     await tool('settings_panel', { phone: askPhone, requestConfirmation }).execute('op', cases.settings_panel)
     expect(requestConfirmation).toHaveBeenLastCalledWith(expect.objectContaining({
       details: [{ label: 'Settings panel', value: 'airplane mode' }],
+    }), undefined)
+    const smartHomeAsk = { ...phone, confirmCapabilities: ['smart_home' as const] }
+    await tool('smart_home_call', { phone: smartHomeAsk, requestConfirmation }).execute('op', {
+      domain: 'climate',
+      service: 'set_temperature',
+      serviceData: { entity_id: 'climate.living_room', temperature: 72, options: { mode: 'heat' } },
+    })
+    expect(requestConfirmation).toHaveBeenLastCalledWith(expect.objectContaining({
+      details: [
+        { label: 'Domain', value: 'climate' },
+        { label: 'Service', value: 'set_temperature' },
+        { label: 'entity id', value: 'climate.living_room' },
+        { label: 'temperature', value: '72' },
+        { label: 'options', value: '{"mode":"heat"}' },
+      ],
     }), undefined)
   })
 
