@@ -1,10 +1,21 @@
 package expo.modules.pulpodevicetools
 
 import android.Manifest
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.provider.CallLog
 import android.provider.Telephony
 import android.telephony.SmsManager
+import androidx.core.content.ContextCompat
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Opt-in SMS and call-log tools (`sms_send`, `sms_read`, `call_log_read`).
@@ -46,22 +57,91 @@ class SmsCallsPlugin : PhoneToolPlugin {
       SmsManager.getDefault()
     } ?: return PhoneToolResult.Failure("unavailable", "SMS service is not available on this device.")
 
-    val parts = smsManager.divideMessage(message)
-    if (parts.size > 1) {
-      smsManager.sendMultipartTextMessage(phoneNumber, null, parts, null, null)
-    } else {
-      smsManager.sendTextMessage(phoneNumber, null, message, null, null)
+    val appContext = toolContext.context.applicationContext
+    val rawParts = smsManager.divideMessage(message)
+    val parts = if (rawParts.isNullOrEmpty()) arrayListOf(message) else rawParts
+    val partCount = parts.size
+    val action = "${appContext.packageName}.SMS_SENT.${UUID.randomUUID()}"
+    val latch = CountDownLatch(partCount)
+    val failureCode = AtomicInteger(NO_ERROR)
+
+    val receiver = object : BroadcastReceiver() {
+      override fun onReceive(context: Context?, intent: Intent?) {
+        if (resultCode != Activity.RESULT_OK) {
+          failureCode.compareAndSet(NO_ERROR, resultCode)
+        }
+        latch.countDown()
+      }
+    }
+
+    ContextCompat.registerReceiver(
+      appContext,
+      receiver,
+      IntentFilter(action),
+      ContextCompat.RECEIVER_NOT_EXPORTED,
+    )
+
+    val sentIntents = ArrayList<PendingIntent>(partCount).apply {
+      for (index in 0 until partCount) {
+        val sentIntent = Intent(action).setPackage(appContext.packageName)
+        add(
+          PendingIntent.getBroadcast(
+            appContext,
+            ("$action:$index").hashCode(),
+            sentIntent,
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
+          ),
+        )
+      }
+    }
+
+    val allPartsReported = try {
+      if (partCount > 1) {
+        smsManager.sendMultipartTextMessage(phoneNumber, null, parts, sentIntents, null)
+      } else {
+        smsManager.sendTextMessage(phoneNumber, null, parts[0], sentIntents[0], null)
+      }
+      latch.await(SMS_SEND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    } finally {
+      runCatching { appContext.unregisterReceiver(receiver) }
     }
 
     val target = contactName?.let { "$it ($phoneNumber)" } ?: phoneNumber
+    val err = failureCode.get()
+    if (err != NO_ERROR) {
+      return PhoneToolResult.Failure("execution_failed", smsErrorMessage(err, target))
+    }
+    if (!allPartsReported) {
+      return PhoneToolResult.Success(
+        text = "Requested SMS to $target, but carrier confirmation timed out. Check your Messages app before resending.",
+        data = buildMap {
+          put("phoneNumber", phoneNumber)
+          if (contactName != null) put("contactName", contactName)
+          put("sent", false)
+          put("status", "pending")
+        },
+      )
+    }
+
     return PhoneToolResult.Success(
       text = "Sent SMS to $target.",
       data = buildMap {
         put("phoneNumber", phoneNumber)
         if (contactName != null) put("contactName", contactName)
         put("sent", true)
+        put("parts", partCount)
       },
     )
+  }
+
+  private fun smsErrorMessage(resultCode: Int, target: String): String = when (resultCode) {
+    SmsManager.RESULT_ERROR_RADIO_OFF -> "Could not send SMS to $target because the cellular radio is off (check Airplane Mode)."
+    SmsManager.RESULT_ERROR_NO_SERVICE -> "Could not send SMS to $target because there is no cellular service."
+    SmsManager.RESULT_ERROR_NULL_PDU -> "Could not send SMS to $target because the message payload was rejected."
+    SmsManager.RESULT_ERROR_LIMIT_EXCEEDED -> "Could not send SMS to $target because Android's SMS rate limit was reached."
+    SmsManager.RESULT_ERROR_SHORT_CODE_NOT_ALLOWED,
+    SmsManager.RESULT_ERROR_SHORT_CODE_NEVER_ALLOWED -> "Could not send SMS to $target because short-code SMS is blocked."
+    else -> "Could not send SMS to $target (Android SMS error code $resultCode)."
   }
 
   private fun readSms(args: Map<String, Any?>, toolContext: PhoneToolContext): PhoneToolResult {
@@ -215,5 +295,7 @@ class SmsCallsPlugin : PhoneToolPlugin {
   private companion object {
     const val MAX_LIMIT = 50
     const val MAX_BODY_CHARS = 500
+    const val SMS_SEND_TIMEOUT_MS = 15_000L
+    const val NO_ERROR = Int.MIN_VALUE
   }
 }
