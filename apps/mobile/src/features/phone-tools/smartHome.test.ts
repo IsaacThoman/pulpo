@@ -23,9 +23,15 @@ describe('smartHome', () => {
     clearSmartHomeTokenCache()
   })
 
-  it('normalizes valid http/https Home Assistant URLs and rejects invalid ones', () => {
+  it('normalizes valid local http and any https Home Assistant URLs and rejects unsupported cleartext hosts', () => {
     expect(normalizeSmartHomeUrl(' http://homeassistant.local:8123/ ')).toBe('http://homeassistant.local:8123')
+    expect(normalizeSmartHomeUrl('http://ha.lan:8123')).toBe('http://ha.lan:8123')
+    expect(normalizeSmartHomeUrl('http://ha.home.arpa:8123')).toBe('http://ha.home.arpa:8123')
+    expect(normalizeSmartHomeUrl('http://localhost:8123')).toBe('http://localhost:8123')
     expect(normalizeSmartHomeUrl('https://ha.example.com/prefix/')).toBe('https://ha.example.com/prefix')
+    expect(normalizeSmartHomeUrl('https://192.168.1.50:8123')).toBe('https://192.168.1.50:8123')
+    expect(normalizeSmartHomeUrl('http://ha.example.com:8123')).toBeNull()
+    expect(normalizeSmartHomeUrl('http://192.168.1.50:8123')).toBeNull()
     expect(normalizeSmartHomeUrl('ftp://ha.local')).toBeNull()
     expect(normalizeSmartHomeUrl('not a url')).toBeNull()
     expect(normalizeSmartHomeUrl('')).toBeNull()

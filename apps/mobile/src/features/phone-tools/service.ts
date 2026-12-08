@@ -16,6 +16,7 @@ import {
   type PhoneSelection,
   type ResponseSnapshot,
 } from '@pulpo/contracts'
+import { setPanelObscured as setAssistantPanelObscured } from '../../../modules/pulpo-assistant'
 import { apiRequest } from '../../api/client'
 import { useRealtimeStore, type PulpoSocket } from '../../providers/realtimeStore'
 import { registerAccountCleanup } from '../../store/accountCleanup'
@@ -26,7 +27,12 @@ import { usePhoneToolsStore } from './store'
 
 const DEFAULT_CONFIRMATION_TTL_MS = PHONE_CONFIRMATION_TIMEOUT_MS + 60_000
 const MAX_ACTIVE_PHONE_SESSIONS = 64
+const PANEL_OBSCURE_SETTLE_MS = 150
 const TERMINAL_RESPONSE_STATUSES = new Set(['completed', 'failed', 'cancelled', 'incomplete'])
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
 
 const activeSessions = new Map<string, PhoneSelection>()
 const sessionListeners = new Set<() => void>()
@@ -248,6 +254,8 @@ export async function handlePhoneRequest(
   options?: {
     settings?: PhoneToolsSettings
     bridge?: PulpoDeviceToolsBridge
+    setPanelObscured?: (obscured: boolean) => Promise<boolean>
+    panelObscureSettleMs?: number
   },
 ): Promise<PhoneResponse> {
   if (!isPhoneTool(request.tool)) {
@@ -341,8 +349,20 @@ export async function handlePhoneRequest(
     }
   }
 
+  let panelObscured = false
+  const obscurePanel = options?.setPanelObscured ?? setAssistantPanelObscured
+  const settleMs = options?.panelObscureSettleMs ?? PANEL_OBSCURE_SETTLE_MS
+
   try {
     const nativeArgs = prepareNativeToolArgs(request.tool, request.args, resolvedCustomShortcut)
+    if (capability === 'screen_control') {
+      // Hide the full-screen Android assistant overlay before capturing the screen or dispatching
+      // taps/swipes/global actions so gestures reach the underlying app instead of our scrim.
+      panelObscured = await obscurePanel(true).catch(() => false)
+      if (panelObscured && settleMs > 0) {
+        await sleep(settleMs)
+      }
+    }
     const result = request.tool === 'smart_home_list' || request.tool === 'smart_home_call'
       ? await executeSmartHomeTool(request.tool, nativeArgs, {
           url: settings.smartHomeUrl,
@@ -375,6 +395,10 @@ export async function handlePhoneRequest(
       ok: false,
       code: 'failed',
       message: (error instanceof Error ? error.message : 'Phone tool execution failed.').slice(0, 2_000),
+    }
+  } finally {
+    if (panelObscured) {
+      await obscurePanel(false).catch(() => false)
     }
   }
 }

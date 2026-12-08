@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 const require = createRequire(import.meta.url)
 const {
   ASSISTANT_STYLES_XML,
+  DEBUG_NETWORK_SECURITY_CONFIG_XML,
+  NETWORK_SECURITY_CONFIG_XML,
   OPT_IN_PERMISSIONS,
   OVERRIDDEN_LIBRARIES,
   PLAY_STORE_SAFE_PERMISSIONS,
@@ -218,6 +220,7 @@ describe('with-pulpo-assistant config plugin', () => {
   it('registers all assistant services, assist activity, quick settings tile, and reminder receiver', () => {
     const manifest = applyPulpoAssistantManifest(createBaseManifest())
     const app = manifest.manifest.application[0]
+    expect(app.$['android:networkSecurityConfig']).toBe('@xml/pulpo_network_security_config')
 
     const serviceNames = app.service.map((s: { $: { 'android:name': string } }) => s.$['android:name'])
     expect(serviceNames).toContain('expo.modules.pulpoassistant.PulpoVoiceInteractionService')
@@ -293,6 +296,14 @@ describe('with-pulpo-assistant config plugin', () => {
       path.join(tmpRoot, 'app/src/main/res/xml/pulpo_voice_interaction_service.xml'),
       'utf8',
     )
+    const networkSecurityXml = await fs.readFile(
+      path.join(tmpRoot, 'app/src/main/res/xml/pulpo_network_security_config.xml'),
+      'utf8',
+    )
+    const debugNetworkSecurityXml = await fs.readFile(
+      path.join(tmpRoot, 'app/src/debug/res/xml/pulpo_network_security_config.xml'),
+      'utf8',
+    )
     const stylesXml = await fs.readFile(
       path.join(tmpRoot, 'app/src/main/res/values/pulpo_assistant_styles.xml'),
       'utf8',
@@ -302,6 +313,12 @@ describe('with-pulpo-assistant config plugin', () => {
     expect(voiceXml).toContain('android:sessionService="expo.modules.pulpoassistant.PulpoVoiceInteractionSessionService"')
     expect(voiceXml).toContain('android:recognitionService="expo.modules.pulpoassistant.PulpoRecognitionService"')
     expect(voiceXml).toContain('android:supportsAssist="true"')
+
+    expect(networkSecurityXml).toBe(NETWORK_SECURITY_CONFIG_XML)
+    expect(networkSecurityXml).toContain('<base-config cleartextTrafficPermitted="false" />')
+    expect(networkSecurityXml).toContain('<domain includeSubdomains="true">local</domain>')
+    expect(debugNetworkSecurityXml).toBe(DEBUG_NETWORK_SECURITY_CONFIG_XML)
+    expect(debugNetworkSecurityXml).toContain('<base-config cleartextTrafficPermitted="true" />')
 
     expect(stylesXml).toBe(ASSISTANT_STYLES_XML)
     expect(stylesXml).toContain('name="Theme.PulpoAssistant.Translucent"')
@@ -328,6 +345,7 @@ describe('with-pulpo-assistant config plugin', () => {
     expect(await assistant.isDefaultAssistant()).toBe(false)
     expect(await assistant.getPendingAssistContext()).toBeNull()
     expect(await assistant.startNativeSpeechRecognition()).toBe(false)
+    expect(await assistant.setPanelObscured(true)).toBe(false)
     const sub = assistant.onSpeechPartial(() => {})
     expect(() => sub.remove()).not.toThrow()
   })

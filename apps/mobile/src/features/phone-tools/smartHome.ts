@@ -29,6 +29,15 @@ function secureKeyFor(namespace: string): string {
   return `${TOKEN_KEY_PREFIX}${safe || 'default'}`
 }
 
+const LOCAL_CLEARTEXT_EXACT_HOSTS = new Set(['localhost', '127.0.0.1', '10.0.2.2'])
+const LOCAL_CLEARTEXT_SUFFIXES = ['.local', '.lan', '.home.arpa', '.localdomain']
+
+function isAllowedCleartextSmartHomeHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase()
+  if (LOCAL_CLEARTEXT_EXACT_HOSTS.has(normalized)) return true
+  return LOCAL_CLEARTEXT_SUFFIXES.some((suffix) => normalized.length > suffix.length && normalized.endsWith(suffix))
+}
+
 export function normalizeSmartHomeUrl(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim().replace(/\/+$/, '')
@@ -36,6 +45,7 @@ export function normalizeSmartHomeUrl(raw: string | null | undefined): string | 
   try {
     const parsed = new URL(trimmed)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    if (parsed.protocol === 'http:' && !isAllowedCleartextSmartHomeHost(parsed.hostname)) return null
     return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`
   } catch {
     return null
@@ -130,7 +140,7 @@ export async function testSmartHomeConnection(
   fetchImpl?: typeof fetch,
 ): Promise<{ ok: true; message: string } | { ok: false; message: string }> {
   const url = normalizeSmartHomeUrl(rawUrl)
-  if (!url) return { ok: false, message: 'Enter a valid http:// or https:// Home Assistant URL.' }
+  if (!url) return { ok: false, message: 'Enter an https:// URL, or an http:// local address like http://homeassistant.local:8123.' }
   if (!token.trim()) return { ok: false, message: 'Enter a Home Assistant Long-Lived Access Token.' }
   const res = await haFetch(url, token.trim(), '/api/', { fetchImpl })
   if (!res.ok) return { ok: false, message: res.message }

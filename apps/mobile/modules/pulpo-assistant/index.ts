@@ -3,6 +3,7 @@ export {
   addAssistantListener,
   clearPendingAssistContext,
   dismissAssistantOverlay,
+  setPanelObscured,
   getPendingAssistContext,
   isDefaultAssistant,
   isPulpoAssistantAvailable,

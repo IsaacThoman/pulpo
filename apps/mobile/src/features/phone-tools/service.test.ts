@@ -592,4 +592,59 @@ describe('phone-tools service', () => {
       },
     })
   })
+
+  it('obscures the assistant overlay before screen-control tools and restores it afterward', async () => {
+    beginPhoneSession(makeSelection({ capabilities: ['screen_control'], confirmCapabilities: [] }))
+    const events: string[] = []
+    const setPanelObscured = vi.fn(async (obscured: boolean) => {
+      events.push(obscured ? 'obscure' : 'restore')
+      return obscured
+    })
+    const bridge = makeBridge({
+      executeTool: vi.fn(async () => {
+        events.push('execute')
+        return { ok: true as const, text: 'Tapped [1] Button "Wi-Fi".' }
+      }),
+    })
+    const settings = makeSettings({
+      capabilities: { ...CORE_ASSISTANT_DEFAULTS, screen_control: 'allow' },
+    })
+
+    const response = await handlePhoneRequest(
+      makeRequest({ tool: 'phone_screen_tap', args: { element: 1 } }),
+      { settings, bridge, setPanelObscured, panelObscureSettleMs: 0 },
+    )
+
+    expect(response.ok).toBe(true)
+    expect(events).toEqual(['obscure', 'execute', 'restore'])
+  })
+
+  it('restores the assistant overlay even when a screen-control tool throws and skips obscuring for other tools', async () => {
+    beginPhoneSession(makeSelection({ capabilities: ['screen_control', 'device'], confirmCapabilities: [] }))
+    const setPanelObscured = vi.fn(async (obscured: boolean) => obscured)
+    const failingBridge = makeBridge({
+      executeTool: vi.fn(async () => {
+        throw new Error('accessibility disconnected')
+      }),
+    })
+    const settings = makeSettings({
+      capabilities: { ...CORE_ASSISTANT_DEFAULTS, screen_control: 'allow', device: 'allow' },
+    })
+
+    const failed = await handlePhoneRequest(
+      makeRequest({ tool: 'phone_screen_swipe', args: { direction: 'down' } }),
+      { settings, bridge: failingBridge, setPanelObscured, panelObscureSettleMs: 0 },
+    )
+
+    expect(failed).toMatchObject({ ok: false, code: 'failed' })
+    expect(setPanelObscured.mock.calls).toEqual([[true], [false]])
+
+    setPanelObscured.mockClear()
+    const nonScreen = await handlePhoneRequest(
+      makeRequest({ tool: 'device_status', args: {} }),
+      { settings, bridge: makeBridge(), setPanelObscured, panelObscureSettleMs: 0 },
+    )
+    expect(nonScreen.ok).toBe(true)
+    expect(setPanelObscured).not.toHaveBeenCalled()
+  })
 })

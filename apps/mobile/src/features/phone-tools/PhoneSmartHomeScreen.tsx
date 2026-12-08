@@ -46,7 +46,7 @@ export function PhoneSmartHomeScreen({ navigation }: NativeStackScreenProps<Root
   const save = useCallback(() => {
     const normalized = normalizeSmartHomeUrl(url)
     if (!normalized) {
-      Alert.alert('Invalid URL', 'Enter a valid http:// or https:// Home Assistant URL.')
+      Alert.alert('Invalid URL', 'Enter an https:// URL, or an http:// local address like http://homeassistant.local:8123.')
       return
     }
     if (!token.trim()) {

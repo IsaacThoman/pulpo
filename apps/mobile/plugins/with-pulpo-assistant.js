@@ -138,6 +138,30 @@ const ASSISTANT_STYLES_XML = `<?xml version="1.0" encoding="utf-8"?>
 </resources>
 `;
 
+// Release builds block cleartext HTTP by default and opt in only for local-network hostnames
+// (used by on-device Home Assistant setups like http://homeassistant.local:8123).
+const NETWORK_SECURITY_CONFIG_XML = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <base-config cleartextTrafficPermitted="false" />
+  <domain-config cleartextTrafficPermitted="true">
+    <domain includeSubdomains="true">local</domain>
+    <domain includeSubdomains="true">lan</domain>
+    <domain includeSubdomains="true">home.arpa</domain>
+    <domain includeSubdomains="true">localdomain</domain>
+    <domain includeSubdomains="false">localhost</domain>
+    <domain includeSubdomains="false">127.0.0.1</domain>
+    <domain includeSubdomains="false">10.0.2.2</domain>
+  </domain-config>
+</network-security-config>
+`;
+
+// Debug builds override the resource so Metro dev servers on arbitrary LAN IPs remain reachable.
+const DEBUG_NETWORK_SECURITY_CONFIG_XML = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
+`;
+
 function ensurePermission(androidManifest, permissionName, extraAttributes = {}) {
   if (!Array.isArray(androidManifest.manifest['uses-permission'])) {
     androidManifest.manifest['uses-permission'] = [];
@@ -224,6 +248,8 @@ function applyPulpoAssistantManifest(androidManifest) {
   ensureQueryIntents(androidManifest, TARGETED_QUERY_INTENTS);
 
   const mainApplication = AndroidConfig.Manifest.getMainApplicationOrThrow(androidManifest);
+  mainApplication.$ = mainApplication.$ ?? {};
+  mainApplication.$['android:networkSecurityConfig'] = '@xml/pulpo_network_security_config';
   if (!Array.isArray(mainApplication.service)) mainApplication.service = [];
   if (!Array.isArray(mainApplication.activity)) mainApplication.activity = [];
   if (!Array.isArray(mainApplication.receiver)) mainApplication.receiver = [];
@@ -355,13 +381,25 @@ async function writeAssistantResources(platformProjectRoot) {
   const resRoot = path.join(platformProjectRoot, 'app/src/main/res');
   const xmlDir = path.join(resRoot, 'xml');
   const valuesDir = path.join(resRoot, 'values');
+  const debugXmlDir = path.join(platformProjectRoot, 'app/src/debug/res/xml');
 
   await fs.mkdir(xmlDir, { recursive: true });
   await fs.mkdir(valuesDir, { recursive: true });
+  await fs.mkdir(debugXmlDir, { recursive: true });
 
   await fs.writeFile(
     path.join(xmlDir, 'pulpo_voice_interaction_service.xml'),
     VOICE_INTERACTION_SERVICE_XML,
+    'utf8',
+  );
+  await fs.writeFile(
+    path.join(xmlDir, 'pulpo_network_security_config.xml'),
+    NETWORK_SECURITY_CONFIG_XML,
+    'utf8',
+  );
+  await fs.writeFile(
+    path.join(debugXmlDir, 'pulpo_network_security_config.xml'),
+    DEBUG_NETWORK_SECURITY_CONFIG_XML,
     'utf8',
   );
   await fs.writeFile(
@@ -396,4 +434,6 @@ module.exports.OVERRIDDEN_LIBRARIES = OVERRIDDEN_LIBRARIES;
 module.exports.TARGETED_QUERY_INTENTS = TARGETED_QUERY_INTENTS;
 module.exports.VOICE_INTERACTION_SERVICE_XML = VOICE_INTERACTION_SERVICE_XML;
 module.exports.ASSISTANT_STYLES_XML = ASSISTANT_STYLES_XML;
+module.exports.NETWORK_SECURITY_CONFIG_XML = NETWORK_SECURITY_CONFIG_XML;
+module.exports.DEBUG_NETWORK_SECURITY_CONFIG_XML = DEBUG_NETWORK_SECURITY_CONFIG_XML;
 module.exports.ASSIST_ACTIVITY_CONFIG_CHANGES = ASSIST_ACTIVITY_CONFIG_CHANGES;

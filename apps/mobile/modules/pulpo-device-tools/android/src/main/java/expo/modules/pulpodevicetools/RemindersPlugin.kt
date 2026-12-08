@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
+import android.os.Build
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
@@ -290,11 +291,18 @@ class RemindersPlugin : PhoneToolPlugin {
       val body = listOfNotNull(locationLabel?.let { "Arrived at $it" }, notes).joinToString(" — ").takeIf { it.isNotEmpty() }
       if (body != null) putExtra(PulpoReminderReceiver.EXTRA_NOTES, body)
     }
+    // Android 12+ requires a mutable PendingIntent for addProximityAlert so LocationManager can
+    // attach KEY_PROXIMITY_ENTERING; the intent is explicitly targeted at PulpoReminderReceiver.
+    val mutabilityFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      PendingIntent.FLAG_MUTABLE
+    } else {
+      0
+    }
     return PendingIntent.getBroadcast(
       context,
       ("geo:$reminderId").hashCode(),
       intent,
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      PendingIntent.FLAG_UPDATE_CURRENT or mutabilityFlag,
     )
   }
 
