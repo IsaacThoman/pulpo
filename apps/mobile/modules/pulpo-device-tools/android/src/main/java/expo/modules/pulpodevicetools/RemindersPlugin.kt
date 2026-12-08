@@ -23,6 +23,13 @@ class RemindersPlugin : PhoneToolPlugin {
     "reminders_delete",
   )
 
+  private enum class GeofenceStatus {
+    ARMED,
+    MISSING_PERMISSION,
+    BACKGROUND_UNAVAILABLE,
+    FAILED,
+  }
+
   private data class ReminderRecord(
     val id: String,
     val title: String,
@@ -165,17 +172,32 @@ class RemindersPlugin : PhoneToolPlugin {
     }
 
     var geofenceNote = ""
+    var geofenceArmed: Boolean? = null
     if (latitude != null && longitude != null) {
       PulpoReminderReceiver.ensureNotificationChannel(toolContext.context)
-      val armed = scheduleGeofence(toolContext.context, record)
+      val status = scheduleGeofence(toolContext.context, record)
+      geofenceArmed = status == GeofenceStatus.ARMED
       val place = locationLabel ?: "${String.format("%.4f", latitude)}, ${String.format("%.4f", longitude)}"
-      geofenceNote = if (armed) " when arriving at $place" else " (saved for $place; grant location permission to trigger automatically)"
+      geofenceNote = when (status) {
+        GeofenceStatus.ARMED -> " when arriving at $place"
+        GeofenceStatus.BACKGROUND_UNAVAILABLE ->
+          " (saved with location $place; automatic arrival alerts are unavailable on Android 10+ because Pulpo does not request background location access)"
+        GeofenceStatus.MISSING_PERMISSION ->
+          " (saved for $place; grant location permission to trigger automatically)"
+        GeofenceStatus.FAILED ->
+          " (saved for $place, but Android could not arm the proximity alert)"
+      }
     }
 
     val dueSuffix = dueAtMs?.let { " for ${ToolArgs.formatIso(it)}" }.orEmpty()
+    val data = if (geofenceArmed != null) {
+      record.toMap() + ("geofenceArmed" to geofenceArmed)
+    } else {
+      record.toMap()
+    }
     return PhoneToolResult.Success(
       text = "Created reminder \"$title\"$dueSuffix$geofenceNote.",
-      data = record.toMap(),
+      data = data,
     )
   }
 
@@ -248,13 +270,23 @@ class RemindersPlugin : PhoneToolPlugin {
   }
 
   @SuppressLint("MissingPermission")
-  private fun scheduleGeofence(context: Context, record: ReminderRecord): Boolean {
-    val lat = record.latitude ?: return false
-    val lon = record.longitude ?: return false
+  private fun scheduleGeofence(context: Context, record: ReminderRecord): GeofenceStatus {
+    val lat = record.latitude ?: return GeofenceStatus.FAILED
+    val lon = record.longitude ?: return GeofenceStatus.FAILED
     val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    if (!hasFine && !hasCoarse) return false
-    val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+    if (!hasFine && !hasCoarse) return GeofenceStatus.MISSING_PERMISSION
+    // Android 10+ requires ACCESS_BACKGROUND_LOCATION for geofencing/proximity alerts to fire
+    // after leaving the app, which Pulpo intentionally omits for Play Store compliance.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      val hasBackground = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+      ) == PackageManager.PERMISSION_GRANTED
+      if (!hasBackground) return GeofenceStatus.BACKGROUND_UNAVAILABLE
+    }
+    val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+      ?: return GeofenceStatus.FAILED
     val pendingIntent = buildGeofencePendingIntent(context, record.id, record.title, record.notes, record.locationLabel)
     return runCatching {
       locationManager.addProximityAlert(
@@ -264,8 +296,8 @@ class RemindersPlugin : PhoneToolPlugin {
         -1L,
         pendingIntent,
       )
-      true
-    }.getOrDefault(false)
+      GeofenceStatus.ARMED
+    }.getOrDefault(GeofenceStatus.FAILED)
   }
 
   @SuppressLint("MissingPermission")

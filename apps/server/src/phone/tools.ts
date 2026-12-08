@@ -373,7 +373,7 @@ const definitions = {
   },
   reminders_create: {
     title: 'Create a reminder',
-    description: 'Create a reminder on the phone, optionally with a due date/time and/or a location geofence (latitude, longitude, radiusMeters, locationLabel) on Android.',
+    description: 'Create a reminder on the phone, optionally with a due date/time and/or saved place coordinates (latitude, longitude, radiusMeters, locationLabel; automatic arrival alerts require background location access and are unavailable on Android 10+).',
     parameters: fields({
       title: text('Reminder title.'),
       dueIso: Type.Optional(dateTime('Reminder due date.')),
