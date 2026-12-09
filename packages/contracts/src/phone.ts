@@ -24,11 +24,14 @@ export const PHONE_CAPABILITIES = [
   'actions',
   'reminders',
   'custom_shortcuts',
-  // Opt-in packs with closer Play review; all default to off.
+  // Opt-in packs with closer Play review or power-user access; all default to off.
   'media',
   'health',
   'screen_time',
   'notification_access',
+  'smart_home',
+  'sms_calls',
+  'screen_control',
 ] as const
 export const phoneCapabilitySchema = z.enum(PHONE_CAPABILITIES)
 export type PhoneCapability = z.infer<typeof phoneCapabilitySchema>
@@ -102,7 +105,10 @@ export const PHONE_TOOL_NAMES = [
   'calendar_delete_event',
   // Clock (Android AlarmClock intents)
   'alarm_set',
+  'alarm_dismiss',
+  'alarm_snooze',
   'timer_set',
+  'timer_dismiss',
   'alarms_open',
   'timers_open',
   // Contacts
@@ -119,6 +125,7 @@ export const PHONE_TOOL_NAMES = [
   'message_draft',
   'open_url',
   'app_open',
+  'apps_list',
   'call_start',
   'share_text',
   'camera_open',
@@ -130,8 +137,24 @@ export const PHONE_TOOL_NAMES = [
   'health_read',
   // Screen time (Android usage access)
   'screen_time_read',
-  // Notifications (Android notification listener)
+  // Notifications & active media sessions (Android notification listener)
   'notifications_read',
+  'notification_reply',
+  'notification_dismiss',
+  'media_now_playing',
+  // Smart home (on-device Home Assistant REST API)
+  'smart_home_list',
+  'smart_home_call',
+  // SMS & call history (Android opt-in)
+  'sms_send',
+  'sms_read',
+  'call_log_read',
+  // Full-phone screen control (Android AccessibilityService)
+  'phone_screen_view',
+  'phone_screen_tap',
+  'phone_screen_type',
+  'phone_screen_swipe',
+  'phone_screen_action',
   // Reminders (iOS EventKit Reminders; Android local scheduled Pulpo reminders)
   'reminders_list',
   'reminders_create',
@@ -149,7 +172,10 @@ export const PHONE_TOOL_CAPABILITY: Record<PhoneToolName, PhoneCapability> = {
   calendar_update_event: 'calendar',
   calendar_delete_event: 'calendar',
   alarm_set: 'clock',
+  alarm_dismiss: 'clock',
+  alarm_snooze: 'clock',
   timer_set: 'clock',
+  timer_dismiss: 'clock',
   alarms_open: 'clock',
   timers_open: 'clock',
   contacts_search: 'contacts',
@@ -163,6 +189,7 @@ export const PHONE_TOOL_CAPABILITY: Record<PhoneToolName, PhoneCapability> = {
   message_draft: 'actions',
   open_url: 'actions',
   app_open: 'actions',
+  apps_list: 'actions',
   call_start: 'actions',
   share_text: 'actions',
   camera_open: 'actions',
@@ -172,6 +199,19 @@ export const PHONE_TOOL_CAPABILITY: Record<PhoneToolName, PhoneCapability> = {
   health_read: 'health',
   screen_time_read: 'screen_time',
   notifications_read: 'notification_access',
+  notification_reply: 'notification_access',
+  notification_dismiss: 'notification_access',
+  media_now_playing: 'notification_access',
+  smart_home_list: 'smart_home',
+  smart_home_call: 'smart_home',
+  sms_send: 'sms_calls',
+  sms_read: 'sms_calls',
+  call_log_read: 'sms_calls',
+  phone_screen_view: 'screen_control',
+  phone_screen_tap: 'screen_control',
+  phone_screen_type: 'screen_control',
+  phone_screen_swipe: 'screen_control',
+  phone_screen_action: 'screen_control',
   reminders_list: 'reminders',
   reminders_create: 'reminders',
   reminders_complete: 'reminders',
@@ -189,7 +229,10 @@ export const PHONE_MUTATING_TOOLS: ReadonlySet<PhoneToolName> = new Set<PhoneToo
   'calendar_update_event',
   'calendar_delete_event',
   'alarm_set',
+  'alarm_dismiss',
+  'alarm_snooze',
   'timer_set',
+  'timer_dismiss',
   'device_control',
   'clipboard_write',
   'maps_navigate',
@@ -203,6 +246,14 @@ export const PHONE_MUTATING_TOOLS: ReadonlySet<PhoneToolName> = new Set<PhoneToo
   'contacts_add',
   'settings_panel',
   'media_play',
+  'notification_reply',
+  'notification_dismiss',
+  'smart_home_call',
+  'sms_send',
+  'phone_screen_tap',
+  'phone_screen_type',
+  'phone_screen_swipe',
+  'phone_screen_action',
   'reminders_create',
   'reminders_complete',
   'reminders_delete',
@@ -231,7 +282,10 @@ export const PHONE_NEVER_CONFIRM_TOOLS: ReadonlySet<PhoneToolName> = new Set<Pho
  */
 export const PHONE_LOCKSCREEN_SAFE_TOOLS: ReadonlySet<PhoneToolName> = new Set<PhoneToolName>([
   'alarm_set',
+  'alarm_dismiss',
+  'alarm_snooze',
   'timer_set',
+  'timer_dismiss',
   'device_status',
   'device_control',
   'settings_panel',
@@ -241,16 +295,22 @@ export const PHONE_LOCKSCREEN_SAFE_TOOLS: ReadonlySet<PhoneToolName> = new Set<P
 /**
  * Platforms each tool is implemented on. The server mounts a tool only for these platforms, and
  * the phone reports `unsupported` for anything else.
+ *
+ * Phone tools are disabled on iOS for now; restore `BOTH` to `['android', 'ios']` to re-enable
+ * the iOS-implemented subset once App Store review requirements are in place.
  */
-const BOTH: readonly PhonePlatform[] = ['android', 'ios']
 const ANDROID: readonly PhonePlatform[] = ['android']
+const BOTH: readonly PhonePlatform[] = ANDROID
 export const PHONE_TOOL_PLATFORMS: Record<PhoneToolName, readonly PhonePlatform[]> = {
   calendar_list_events: BOTH,
   calendar_create_event: BOTH,
   calendar_update_event: BOTH,
   calendar_delete_event: BOTH,
   alarm_set: ANDROID,
+  alarm_dismiss: ANDROID,
+  alarm_snooze: ANDROID,
   timer_set: ANDROID,
+  timer_dismiss: ANDROID,
   alarms_open: ANDROID,
   timers_open: ANDROID,
   contacts_search: BOTH,
@@ -268,11 +328,25 @@ export const PHONE_TOOL_PLATFORMS: Record<PhoneToolName, readonly PhonePlatform[
   share_text: BOTH,
   open_url: BOTH,
   app_open: BOTH,
+  apps_list: ANDROID,
   camera_open: ANDROID,
   media_play: BOTH,
   health_read: ANDROID,
   screen_time_read: ANDROID,
   notifications_read: ANDROID,
+  notification_reply: ANDROID,
+  notification_dismiss: ANDROID,
+  media_now_playing: ANDROID,
+  smart_home_list: BOTH,
+  smart_home_call: BOTH,
+  sms_send: ANDROID,
+  sms_read: ANDROID,
+  call_log_read: ANDROID,
+  phone_screen_view: ANDROID,
+  phone_screen_tap: ANDROID,
+  phone_screen_type: ANDROID,
+  phone_screen_swipe: ANDROID,
+  phone_screen_action: ANDROID,
   reminders_list: BOTH,
   reminders_create: BOTH,
   reminders_complete: BOTH,
@@ -291,6 +365,20 @@ export function phoneCapabilitiesFor(platform: PhonePlatform): PhoneCapability[]
  * question, so the assistant reopens the microphone (or keyboard) for the user's answer.
  */
 export const ASSISTANT_AWAIT_REPLY_TOOL = 'assistant_await_reply'
+
+/** Screen-control tools whose results carry a screenshot of the phone alongside its UI tree. */
+export const PHONE_SCREEN_TOOL_NAMES = [
+  'phone_screen_view',
+  'phone_screen_tap',
+  'phone_screen_type',
+  'phone_screen_swipe',
+  'phone_screen_action',
+] as const
+export type PhoneScreenToolName = typeof PHONE_SCREEN_TOOL_NAMES[number]
+
+export function isPhoneScreenTool(name: string | undefined): name is PhoneScreenToolName {
+  return (PHONE_SCREEN_TOOL_NAMES as readonly string[]).includes(name ?? '')
+}
 
 export function isPhoneTool(name: string | undefined): name is PhoneToolName {
   return (PHONE_TOOL_NAMES as readonly string[]).includes(name ?? '')
@@ -321,6 +409,16 @@ export const PHONE_HOST_TTL_MS = 45_000
 export const PHONE_REQUEST_TIMEOUT_MS = 30_000
 export const PHONE_CONFIRMATION_TIMEOUT_MS = 120_000
 export const PHONE_RESULT_TEXT_MAX_CHARACTERS = 64_000
+export const PHONE_TOOL_IMAGE_MAX_EDGE = 1_280
+export const PHONE_TOOL_IMAGE_MAX_BASE64_CHARS = 1_500_000
+
+export const phoneToolImageSchema = z.object({
+  mimeType: z.enum(['image/jpeg', 'image/png']),
+  data: z.string().min(1).max(PHONE_TOOL_IMAGE_MAX_BASE64_CHARS),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+})
+export type PhoneToolImage = z.infer<typeof phoneToolImageSchema>
 
 /** Socket event `phone.host`, mobile app → server: the phone sessions this app serves right now. */
 export const phoneHostSchema = z.object({
@@ -343,6 +441,7 @@ export type PhoneRequest = z.infer<typeof phoneRequestSchema>
 export const phoneToolSuccessResultSchema = z.object({
   text: z.string().max(PHONE_RESULT_TEXT_MAX_CHARACTERS),
   data: z.record(z.string(), z.unknown()).optional(),
+  image: phoneToolImageSchema.optional(),
 })
 export type PhoneToolSuccessResult = z.infer<typeof phoneToolSuccessResultSchema>
 

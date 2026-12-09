@@ -339,6 +339,7 @@ import {
 } from '../features/chat/history';
 import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, pendingPhoneConfirmation, phoneConfirmationIsLive, phoneConfirmationLabel, timelineActivityIsActive, usedWorkspaceScreen, waitingPhoneConfirmation, workspaceIsActive, type TimelineSegment, type TimelineStep } from '../features/chat/timeline';
 import { PhoneShortcutScreen } from '../features/phone-tools/PhoneShortcutScreen';
+import { PhoneSmartHomeScreen } from '../features/phone-tools/PhoneSmartHomeScreen';
 import { answerPhoneConfirmation, beginPhoneSession, buildPhoneSelection, endPhoneSession, trackPhoneSessionForResponse, usePhoneToolsStore } from '../features/phone-tools';
 import { WorkspaceScreenHost } from '../features/workspace-screen/WorkspaceScreenViewer';
 import { useWorkspaceScreenViewer } from '../features/workspace-screen/store';
@@ -1893,7 +1894,8 @@ function PrototypeRoot() {
         <RootStack.Screen name="Passkeys" component={PasskeysScreen} options={{ headerShown: false }} />
         <RootStack.Screen name="InstanceDetails" component={InstanceDetailsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Pulpo Instance', headerBackTitle: 'Account' }} />
         <RootStack.Screen name="SettingsDetail" component={SettingsDetailScreen} options={{ headerShown: Platform.OS === 'ios', headerBackTitle: 'Settings' }} />
-        <RootStack.Screen name="PhoneShortcut" component={PhoneShortcutScreen} options={{ headerShown: Platform.OS === 'ios', presentation: Platform.OS === 'ios' ? 'formSheet' : 'card', title: 'Shortcut' }} />
+        {Platform.OS !== 'ios' && <RootStack.Screen name="PhoneShortcut" component={PhoneShortcutScreen} options={{ headerShown: false, presentation: 'card', title: 'Shortcut' }} />}
+        {Platform.OS !== 'ios' && <RootStack.Screen name="PhoneSmartHome" component={PhoneSmartHomeScreen} options={{ headerShown: false, presentation: 'card', title: 'Home Assistant' }} />}
         <RootStack.Screen name="Friends" component={FriendsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Friends', headerBackTitle: 'Settings' }} />
         <RootStack.Screen name="FriendProfile" component={FriendProfileScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Profile' }} />
         <RootStack.Screen name="FilesFolder" component={FilesFolderScreen} options={{ headerShown: Platform.OS === 'ios', headerLargeTitle: true, title: 'My files' }} />
@@ -2634,6 +2636,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     const link = useAssistantLinkInbox.getState().take();
     if (!link) return;
     if (link.type === 'settings') {
+      if (Platform.OS === 'ios') return;
       shortcutActions.current.animatePanel(false);
       Keyboard.dismiss();
       shortcutActions.current.navigation.navigate('Settings');
@@ -2926,9 +2929,9 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       }
       let serverChatId = startsChat ? undefined : activeChat?.id;
       const phoneSettings = usePhoneToolsStore.getState().settings;
-      const phoneToolsAvailable = usePrototypeStore.getState().phoneToolsAccess;
+      const phoneToolsAvailable = Platform.OS !== 'ios' && usePrototypeStore.getState().phoneToolsAccess;
       const phoneSelection = phoneToolsAvailable && phoneSettings.enabledInChats && selectedPrototypeModel?.agentEnabled
-        ? buildPhoneSelection(phoneSettings, Platform.OS === 'ios' ? 'ios' : 'android', {
+        ? buildPhoneSelection(phoneSettings, 'android', {
             sessionId: Crypto.randomUUID(),
             assistantMode: false,
             voiceReply: false,

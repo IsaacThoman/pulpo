@@ -1,8 +1,5 @@
 {
-  "platforms": ["apple", "android"],
-  "apple": {
-    "modules": ["PulpoDeviceToolsModule"]
-  },
+  "platforms": ["android"],
   "android": {
     "modules": ["expo.modules.pulpodevicetools.PulpoDeviceToolsModule"]
   }

@@ -12,6 +12,9 @@ export interface PhoneAdmissionInput {
 /** A fresh selection lends one phone session to the reply, including replies without Agent mode. */
 export function admitPhone(input: PhoneAdmissionInput): PhoneSelection | null {
   if (!input.phone) return null
+  if (input.phone.platform === 'ios') {
+    throw new AppError(400, 'phone_tools_unavailable', 'Phone tools are not available on iOS', 'invalid_request_error', 'phone')
+  }
   if (input.origin !== 'web' || !input.clientFeatures?.includes('phone-tools')) {
     throw new AppError(400, 'phone_tools_unavailable', 'This phone requires a Pulpo app that supports phone tools', 'invalid_request_error', 'phone')
   }

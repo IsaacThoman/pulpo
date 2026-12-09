@@ -5,10 +5,12 @@ import {
   assistantChatModeSchema,
   clientFeaturesHeaderValue,
   findPhoneConfirmationItems,
+  isPhoneScreenTool,
   isPhoneTool,
   parseClientFeaturesHeader,
   PHONE_ALWAYS_CONFIRM_TOOLS,
   PHONE_LOCKSCREEN_SAFE_TOOLS,
+  PHONE_SCREEN_TOOL_NAMES,
   PHONE_TOOL_CAPABILITY,
   PHONE_TOOL_NAMES,
   phoneConfirmationAnswerSchema,
@@ -73,8 +75,19 @@ describe('phone contracts', () => {
     expect(isPhoneTool('bash')).toBe(false)
     expect(PHONE_ALWAYS_CONFIRM_TOOLS.has('calendar_delete_event')).toBe(true)
     expect(PHONE_LOCKSCREEN_SAFE_TOOLS.has('timer_set')).toBe(true)
+    expect(PHONE_LOCKSCREEN_SAFE_TOOLS.has('alarm_dismiss')).toBe(true)
+    expect(PHONE_LOCKSCREEN_SAFE_TOOLS.has('alarm_snooze')).toBe(true)
+    expect(PHONE_LOCKSCREEN_SAFE_TOOLS.has('timer_dismiss')).toBe(true)
     expect(PHONE_LOCKSCREEN_SAFE_TOOLS.has('calendar_list_events')).toBe(false)
     expect(PHONE_LOCKSCREEN_SAFE_TOOLS.has('contacts_search')).toBe(false)
+    expect(PHONE_LOCKSCREEN_SAFE_TOOLS.has('phone_screen_view')).toBe(false)
+    expect(PHONE_LOCKSCREEN_SAFE_TOOLS.has('sms_send')).toBe(false)
+    expect(PHONE_LOCKSCREEN_SAFE_TOOLS.has('smart_home_call')).toBe(false)
+    for (const tool of PHONE_SCREEN_TOOL_NAMES) {
+      expect(isPhoneScreenTool(tool)).toBe(true)
+      expect(PHONE_TOOL_CAPABILITY[tool]).toBe('screen_control')
+    }
+    expect(isPhoneScreenTool('device_status')).toBe(false)
   })
 
   it('validates phone RPC envelopes and assistant chat modes', () => {
@@ -92,6 +105,16 @@ describe('phone contracts', () => {
       sessionId: SESSION_ID,
       ok: true,
       result: { text: 'No events found.' },
+    }).ok).toBe(true)
+
+    expect(phoneResponseSchema.parse({
+      id: REQUEST_ID,
+      sessionId: SESSION_ID,
+      ok: true,
+      result: {
+        text: 'Screen captured.',
+        image: { mimeType: 'image/jpeg', data: 'AAAA', width: 540, height: 1200 },
+      },
     }).ok).toBe(true)
 
     expect(phoneResponseSchema.parse({

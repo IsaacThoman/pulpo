@@ -151,26 +151,12 @@ it('asks for the phone permission when a tool is turned on', async () => {
   expect(mocks.openPermissionSettings).toHaveBeenCalledWith('contacts')
 })
 
-it('shows phone tools and shortcuts without the assistant on iOS', async () => {
+it('renders nothing on iOS while phone tools are disabled there', async () => {
   mocks.platform = 'ios'
   await usePhoneToolsStore.getState().upsertCustomShortcut({ id: 'lights', name: 'Lights', description: 'Toggle the lights', urlTemplate: 'https://example.com', params: [], confirmBeforeRun: true })
-  await mount()
-  expect(screen.queryByText(/default assistant/)).toBeNull()
-  expect(screen.queryByLabelText('Alarms & Timers')).toBeNull()
-
-  fireEvent.change(screen.getByLabelText('Reminders'), { target: { value: 'allow' } })
-  expect(usePhoneToolsStore.getState().settings.capabilities.reminders).toBe('allow')
-  fireEvent.click(screen.getByLabelText('Use in chats'))
-  expect(usePhoneToolsStore.getState().settings.enabledInChats).toBe(false)
-
-  fireEvent.click(screen.getByText('Use Recommended Settings'))
+  const { container } = render(<AssistantSettings onOpenDataControls={onOpenDataControls} onEditShortcut={onEditShortcut} />)
   await act(async () => undefined)
-  expect(usePhoneToolsStore.getState().settings).toMatchObject({ enabledInChats: true, capabilities: { calendar: 'allow', clock: 'off', actions: 'ask' } })
-
-  fireEvent.click(screen.getByText('Lights'))
-  expect(onEditShortcut).toHaveBeenLastCalledWith('lights')
-  fireEvent.click(screen.getByText('Add Shortcut'))
-  expect(onEditShortcut).toHaveBeenLastCalledWith()
+  expect(container.innerHTML).toBe('')
 })
 
 it('keeps personal data packs in their own section and opens the system screen to turn one on', async () => {
@@ -178,10 +164,12 @@ it('keeps personal data packs in their own section and opens the system screen t
     health: { supported: true, permission: 'undetermined' },
     screen_time: { supported: true, permission: 'denied' },
     notification_access: { supported: false, permission: 'denied' },
+    sms_calls: { supported: true, permission: 'undetermined' },
+    screen_control: { supported: true, permission: 'denied' },
   }
   await mount()
   expect(screen.getByText('Personal data')).toBeTruthy()
-  expect(screen.getAllByText(/Only read when you ask Pulpo, never in the background/)).toHaveLength(2)
+  expect(screen.getAllByText(/Only read when you ask Pulpo, never in the background/)).toHaveLength(4)
   // This build can't read notifications.
   expect(screen.queryByText('Notifications')).toBeNull()
 
@@ -191,6 +179,14 @@ it('keeps personal data packs in their own section and opens the system screen t
   expect(usePhoneToolsStore.getState().settings.capabilities.screen_time).toBe('allow')
   // Usage access is never "undetermined": turning it on opens its settings screen.
   expect(mocks.requestPermission).toHaveBeenCalledWith('screen_time')
+
+  mocks.requestPermission.mockClear()
+  fireEvent.click(screen.getByText('Screen control'))
+  choose('Ask first')
+  await act(async () => undefined)
+  expect(usePhoneToolsStore.getState().settings.capabilities.screen_control).toBe('ask')
+  // Accessibility is granted on a system settings screen, so turning it on opens it.
+  expect(mocks.requestPermission).toHaveBeenCalledWith('screen_control')
 
   mocks.requestPermission.mockClear()
   fireEvent.click(screen.getByText('Screen time'))
@@ -206,7 +202,7 @@ it('keeps personal data packs in their own section and opens the system screen t
   // Recommended settings leave them alone.
   fireEvent.click(screen.getByText('Use recommended settings'))
   await act(async () => undefined)
-  expect(usePhoneToolsStore.getState().settings.capabilities).toMatchObject({ health: 'ask', screen_time: 'ask', notification_access: 'off', media: 'ask' })
+  expect(usePhoneToolsStore.getState().settings.capabilities).toMatchObject({ health: 'ask', screen_time: 'ask', notification_access: 'off', screen_control: 'ask', media: 'ask' })
 })
 
 it('shows direct calling, Do Not Disturb, and system settings access under their packs', async () => {
@@ -238,20 +234,4 @@ it('shows direct calling, Do Not Disturb, and system settings access under their
   expect(screen.getByText('Allowed')).toBeTruthy()
   fireEvent.click(screen.getByText('Do Not Disturb access'))
   expect(mocks.openPermissionSettings).toHaveBeenCalledWith('dnd')
-})
-
-it('hides Android-only packs and permissions on iOS', async () => {
-  mocks.platform = 'ios'
-  mocks.statuses = {
-    health: { supported: true, permission: 'denied' },
-    media: { supported: true, permission: 'not_required' },
-    calls: { supported: true, permission: 'not_required' },
-  }
-  await usePhoneToolsStore.getState().setCapabilityPolicy('actions', 'allow')
-  await mount()
-  expect(screen.queryByText('Personal data')).toBeNull()
-  expect(screen.queryByLabelText('Health')).toBeNull()
-  expect(screen.getByLabelText('Media')).toBeTruthy()
-  // iOS always confirms calls itself, so there's nothing to grant.
-  expect(screen.queryByText('Place calls directly')).toBeNull()
 })

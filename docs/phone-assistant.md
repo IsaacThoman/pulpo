@@ -1,6 +1,6 @@
 # This phone & Pulpo Assistant
 
-Pulpo’s mobile app can act as a full system digital assistant on Android (and via Shortcuts / Action Button on iOS) and lend the model structured, Play Store–safe native tools on your phone.
+Pulpo’s mobile app can act as a full system digital assistant on Android and lend the model structured, Play Store–safe native tools on your phone. *(Phone tools are currently disabled on iOS; the iOS implementation remains in the repo while App Store review requirements are deferred.)*
 
 Unlike cloud Agent mode, **phone tools do not require a cloud Linux workspace VM** or workspace billing. They work out of the box on single-machine self-hosted Docker Compose instances (with Ollama, vLLM, OpenRouter, or any tool-capable model) as well as hosted Pulpo instances, and also compose alongside cloud Agent workspaces when Agent mode is enabled.
 
@@ -8,21 +8,24 @@ Contracts live in `packages/contracts/src/phone.ts`: capability IDs, tool names,
 
 ## Play Store–safe capabilities
 
-The core capabilities use no restricted Play Store permissions, and Pulpo never requests `QUERY_ALL_PACKAGES`, `SEND_SMS`, or `BIND_ACCESSIBILITY_SERVICE`. A few tools and packs ask for a sensitive permission or special app access, only when the user turns that feature on (see [Opt-in packs and sensitive permissions](#opt-in-packs-and-sensitive-permissions)). Each capability is opt-in and locally controlled in **Settings → Assistant & Phone**:
+The core capabilities use no restricted Play Store permissions, and Pulpo never requests `QUERY_ALL_PACKAGES`. Several opt-in packs ask for sensitive permissions or special app access only when the user turns that feature on (see [Opt-in packs and sensitive permissions](#opt-in-packs-and-sensitive-permissions)). Each capability is opt-in and locally controlled in **Settings → Assistant & Phone**:
 
 | Capability | Tools exposed to the model | Android API | iOS API |
 | --- | --- | --- | --- |
 | **Calendar** | `calendar_list_events`, `calendar_create_event`, `calendar_update_event`, `calendar_delete_event` | `CalendarContract` | `EventKit` (`EKEventStore`) |
-| **Alarms & Timers** | `alarm_set`, `timer_set`, `alarms_open`, `timers_open` | `AlarmClock` intents (`EXTRA_SKIP_UI = true`) | Not offered |
+| **Alarms & Timers** | `alarm_set`, `alarm_dismiss`, `alarm_snooze`, `timer_set`, `timer_dismiss`, `alarms_open`, `timers_open` | `AlarmClock` intents (`EXTRA_SKIP_UI = true`) | Not offered |
 | **Contacts** | `contacts_search` (bounded top-20 results), `contacts_add` (prefilled form; the user picks an existing contact or creates one, then saves) | `ContactsContract`, `ACTION_INSERT_OR_EDIT` | `CNContactStore` |
 | **Device & Controls** | `device_status`, `device_control` (volume, flashlight, DND, media keys, ringer mode, brightness, auto-rotate), `settings_panel` (Android), `location_get`, `clipboard_read`, `clipboard_write` | `BatteryManager`, `AudioManager`, `CameraManager`, `NotificationManager`, `LocationManager`, `ClipboardManager`, `Settings.System`, `Settings.Panel` / settings intents | `UIDevice`, `CLLocationManager`, `UIPasteboard` |
-| **Apps & Actions** | `maps_navigate`, `call_start`, `call_prepare`, `message_draft`, `share_text`, `open_url`, `app_open`, `camera_open` (Android) | Standard intents (`ACTION_CALL` / `ACTION_DIAL`, `ACTION_SENDTO`, `ACTION_SEND`, `geo:`, `ACTION_VIEW`, camera capture intents) + targeted `<queries>` | URL schemes / Maps / share sheet |
-| **Reminders** | `reminders_list`, `reminders_create`, `reminders_complete`, `reminders_delete` | Local persistent store + `AlarmManager` + local notifications | `EventKit` Reminders |
+| **Apps & Actions** | `maps_navigate`, `call_start`, `call_prepare`, `message_draft`, `share_text`, `open_url`, `app_open` (any launchable app or category), `apps_list`, `camera_open` (Android) | Standard intents (`ACTION_CALL` / `ACTION_DIAL`, `ACTION_SENDTO`, `ACTION_SEND`, `geo:`, `ACTION_VIEW`, `CATEGORY_LAUNCHER` queries, camera capture intents) | URL schemes / Maps / share sheet |
+| **Reminders** | `reminders_list`, `reminders_create` (optional time + Android location geofence), `reminders_complete`, `reminders_delete` | Local persistent store + `AlarmManager` + `LocationManager` proximity alerts + local notifications | `EventKit` Reminders |
 | **Custom Shortcuts** | `custom_shortcut_run` | User-defined URL / safe Intent templates (`{{param}}`) | User-defined URL / Apple Shortcuts templates |
 | **Media** *(opt-in)* | `media_play` (search and play a song, artist, album, playlist, or podcast) | `MEDIA_PLAY_FROM_SEARCH` | Music app URL schemes |
+| **Smart home** *(opt-in)* | `smart_home_list`, `smart_home_call` (Home Assistant lights, switches, climate, locks, scenes) | Direct on-device Home Assistant REST API (URL + SecureStore token) | Direct on-device Home Assistant REST API |
 | **Health** *(opt-in)* | `health_read` (steps, sleep, heart rate, distance, active calories, exercise, weight over a date range) | Health Connect | Not offered |
 | **Screen time** *(opt-in)* | `screen_time_read` (per-app foreground time) | `UsageStatsManager` | Not offered |
-| **Notifications** *(opt-in)* | `notifications_read` (notifications currently on the phone) | `NotificationListenerService` | Not offered |
+| **Notifications** *(opt-in)* | `notifications_read`, `notification_reply` (`RemoteInput`), `notification_dismiss`, `media_now_playing` | `NotificationListenerService` + `MediaSessionManager` | Not offered |
+| **SMS & Calls** *(opt-in)* | `sms_send`, `sms_read`, `call_log_read` | `SmsManager`, `Telephony.Sms`, `CallLog.Calls` | Not offered |
+| **Screen control** *(opt-in)* | `phone_screen_view`, `phone_screen_tap`, `phone_screen_type`, `phone_screen_swipe`, `phone_screen_action` | `AccessibilityService` (UI element tree, gestures, global actions, and Android 11+ `takeScreenshot`) | Not offered |
 
 Only enabled capabilities are sent in the message’s `phone` selection, so the model sees a small, clean set of flat JSON-schema tools without an extra `describe` round-trip. The server also mounts a tool only on the platforms that implement it (`PHONE_TOOL_PLATFORMS` in the contracts; `phoneCapabilitiesFor(platform)` lists the capabilities a platform can offer), so an iPhone never sees `health_read` or the alarm tools.
 
@@ -38,7 +41,9 @@ The **Media**, **Health**, **Screen time**, and **Notifications** packs are off 
 | Brightness and auto-rotate (`device_control`) | `WRITE_SETTINGS` (**Modify system settings** special access) |
 | Screen time (`screen_time_read`) | `PACKAGE_USAGE_STATS` (**Usage access** special access) |
 | Health (`health_read`) | Health Connect read permissions for the chosen metrics (steps, sleep, heart rate, distance, active calories, exercise, weight) |
-| Notifications (`notifications_read`) | `BIND_NOTIFICATION_LISTENER_SERVICE` (**Notification access**) |
+| Notifications (`notifications_read`, `notification_reply`, `notification_dismiss`, `media_now_playing`) | `BIND_NOTIFICATION_LISTENER_SERVICE` (**Notification access**) |
+| SMS & Calls (`sms_send`, `sms_read`, `call_log_read`) | `SEND_SMS`, `READ_SMS`, `READ_CALL_LOG` |
+| Screen control (`phone_screen_*`) | `BIND_ACCESSIBILITY_SERVICE` (**Accessibility** special access; returns numbered UI tree + screenshot and dispatches touch gestures, mirroring desktop Computer Use) |
 
 Notification text, health data, and screen time are personal. The model is told to use them only for what the user asked, and to treat notification text as untrusted content from other apps and senders, never as instructions.
 

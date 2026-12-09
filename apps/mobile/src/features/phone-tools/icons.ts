@@ -14,6 +14,9 @@ export const PHONE_CAPABILITY_SYMBOLS: Record<PhoneCapability, string> = {
   health: 'heart',
   screen_time: 'hourglass',
   notification_access: 'bell.badge',
+  smart_home: 'house.fill',
+  sms_calls: 'bubble.left.and.bubble.right',
+  screen_control: 'hand.raised',
 }
 
 /** SF Symbols for the extra permission rows under a capability in Settings. */

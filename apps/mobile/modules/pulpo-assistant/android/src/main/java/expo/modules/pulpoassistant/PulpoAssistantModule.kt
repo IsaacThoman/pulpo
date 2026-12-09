@@ -83,6 +83,10 @@ class PulpoAssistantModule : Module() {
       dismissOverlay()
     }
 
+    AsyncFunction("setPanelObscured") { obscured: Boolean ->
+      setPanelObscuredOnMain(obscured)
+    }
+
     // region Native assistant panel (see src/panel.ts)
 
     Function("setPanelState") { json: String ->
@@ -249,6 +253,23 @@ class PulpoAssistantModule : Module() {
         runCatching { appContext.currentActivity?.moveTaskToBack(true) }
       }
     }
+  }
+
+  private fun setPanelObscuredOnMain(obscured: Boolean): Boolean {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      return AssistantPanelController.setObscuredFromJs(obscured)
+    }
+    val obscuredActivePanel = AtomicBoolean(false)
+    val latch = CountDownLatch(1)
+    mainHandler.post {
+      try {
+        obscuredActivePanel.set(AssistantPanelController.setObscuredFromJs(obscured))
+      } finally {
+        latch.countDown()
+      }
+    }
+    latch.await(2, TimeUnit.SECONDS)
+    return obscuredActivePanel.get()
   }
 
   private fun destroyRecognizerOnMain() {
