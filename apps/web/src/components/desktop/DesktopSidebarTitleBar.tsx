@@ -29,12 +29,14 @@ export function DesktopActionsTitleBarSlot({ children }: { children: ReactNode }
 export function DesktopSidebarTitleBar({
   collapsed,
   compact = false,
+  hideSlots = false,
   transitions,
   visible,
   animationSpeed = DEFAULT_ANIMATION_SPEED,
 }: {
   collapsed: boolean
   compact?: boolean
+  hideSlots?: boolean
   transitions: boolean
   visible: boolean
   animationSpeed?: number
@@ -109,8 +111,10 @@ export function DesktopSidebarTitleBar({
         data-position-animation-active={!windows && transitions && !showAboveSidebar ? 'true' : undefined}
         id={MODEL_SLOT_ID}
         data-compact={compact ? 'true' : undefined}
+        hidden={hideSlots || undefined}
         className={cn(
           'desktop-model-titlebar-slot desktop-no-drag pointer-events-auto fixed top-0 z-[43] flex min-w-0 items-center motion-reduce:transition-none',
+          hideSlots && 'hidden',
           transitions && 'transition-[left,height] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]',
         )}
       />
@@ -118,8 +122,10 @@ export function DesktopSidebarTitleBar({
         data-collapsed={collapsed ? 'true' : undefined}
         id={ACTIONS_SLOT_ID}
         data-compact={compact ? 'true' : undefined}
+        hidden={hideSlots || undefined}
         className={cn(
           'desktop-actions-titlebar-slot desktop-no-drag pointer-events-auto fixed top-0 right-3 z-[43] flex items-center gap-1 motion-reduce:transition-none',
+          hideSlots && 'hidden',
           transitions && 'transition-[height] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]',
         )}
       />

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, Code2, Copy, Download, Eye, RotateCw, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { HighlightedCode } from '@/components/chat/HighlightedCode'
@@ -101,14 +101,54 @@ function PanelBody({ preview }: { preview: CodePreview }) {
  */
 export function CodePreviewPanel({ variant = 'docked' }: { variant?: 'docked' | 'overlay' }) {
   const preview = useCodePreview((state) => state.preview)
+  const panelRef = useRef<HTMLElement>(null)
+  const [docked, setDocked] = useState(false)
   useEffect(() => useCodePreview.getState().attachHost(), [])
+
+  useLayoutEffect(() => {
+    if (!preview || variant !== 'docked') {
+      setDocked(false)
+      document.documentElement.style.removeProperty('--code-preview-width')
+      return
+    }
+    const el = panelRef.current
+    if (!el) return
+    const media = typeof window.matchMedia === 'function' ? window.matchMedia('(width >= 64rem)') : null
+    const sync = () => {
+      const isDocked = Boolean(media?.matches) && el.offsetWidth > 0
+      setDocked(isDocked)
+      if (isDocked) document.documentElement.style.setProperty('--code-preview-width', `${el.offsetWidth}px`)
+      else document.documentElement.style.removeProperty('--code-preview-width')
+    }
+    sync()
+    media?.addEventListener?.('change', sync)
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', sync)
+      return () => {
+        media?.removeEventListener?.('change', sync)
+        window.removeEventListener('resize', sync)
+        document.documentElement.style.removeProperty('--code-preview-width')
+      }
+    }
+    const observer = new ResizeObserver(sync)
+    observer.observe(el)
+    return () => {
+      media?.removeEventListener?.('change', sync)
+      observer.disconnect()
+      document.documentElement.style.removeProperty('--code-preview-width')
+    }
+  }, [preview, variant])
+
   if (!preview) return null
   return (
     <aside
+      ref={panelRef}
       aria-label={ui("Code preview")}
       data-testid="code-preview-panel"
+      data-variant={variant}
+      data-docked={docked ? 'true' : undefined}
       className={cn(
-        'fixed inset-0 z-50 flex min-w-0 flex-col bg-background',
+        'code-preview-panel fixed inset-0 z-50 flex min-w-0 flex-col bg-background',
         variant === 'docked'
           ? 'lg:static lg:inset-auto lg:z-auto lg:h-full lg:w-[min(50%,48rem)] lg:shrink-0 lg:border-l'
           : 'lg:left-auto lg:w-[min(50vw,48rem)] lg:border-l lg:shadow-2xl',

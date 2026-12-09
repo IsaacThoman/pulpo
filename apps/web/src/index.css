@@ -695,15 +695,30 @@ html[data-desktop-os="win32"] .desktop-main-titlebar-active .app-side-panel {
   margin-top: 0;
 }
 
-/* On Windows the caption buttons sit over the right edge, which the panel now occupies; its tabs,
-   when it has them, make room instead (see .files-tab-bar). */
-html[data-desktop-os="win32"] .app-side-panel:not(:has(.files-tab-bar)) .side-panel-header {
-  padding-right: 138px;
+@media (width >= 750px) {
+  /* On Windows the caption buttons sit over the right edge, which the panel now occupies; its tabs,
+     when it has them, make room instead (see .files-tab-bar). */
+  html[data-desktop-os="win32"] .app-side-panel:not(:has(.files-tab-bar)) .side-panel-header {
+    padding-right: 138px;
+  }
+
+  html[data-desktop-os="win32"] .app-layout-frame:not(:has(.app-side-panel)) .app-main > div > header,
+  html[data-desktop-os="win32"] .app-layout-frame:not(:has(.app-side-panel)):not(:has(.code-preview-panel[data-docked="true"])) .app-main .chat-header {
+    padding-right: 138px;
+  }
 }
 
-html[data-desktop-os="win32"] .desktop-main-titlebar-active .app-main > div > header,
-html[data-desktop-os="win32"] .desktop-main-titlebar-active .app-main .chat-header {
-  padding-right: 138px;
+@media (width < 64rem) {
+  html[data-desktop-os="win32"] .code-preview-panel > header {
+    padding-right: 138px;
+  }
+}
+
+@media (width >= 64rem) {
+  html[data-desktop-os="win32"] .code-preview-panel[data-variant="overlay"] > header,
+  html[data-desktop-os="win32"] .app-layout-frame:not(:has(.app-side-panel)) .code-preview-panel[data-variant="docked"] > header {
+    padding-right: 138px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -866,6 +881,22 @@ html[data-desktop-os="win32"] .desktop-actions-titlebar-slot[data-collapsed="tru
 
 html[data-desktop-os="win32"] .desktop-actions-titlebar-slot {
   right: 150px;
+}
+
+/* When a docked side panel or code preview shares the top row with the chat header, keep the
+   chat's title-bar actions pinned to the right edge of the chat pane rather than floating over
+   the panel's own controls. */
+html[data-desktop="true"]:has(.app-side-panel:not([data-full]), .code-preview-panel[data-docked="true"]) .desktop-actions-titlebar-slot:not([data-collapsed="true"]),
+html[data-desktop-os="win32"]:has(.app-side-panel:not([data-full]), .code-preview-panel[data-docked="true"]) .desktop-actions-titlebar-slot:not([data-compact="true"]) {
+  right: calc(var(--side-panel-width, 0px) + var(--code-preview-width, 0px) + 12px);
+}
+
+html[data-desktop="true"]:has(.app-side-panel:not([data-full]), .code-preview-panel[data-docked="true"]) .desktop-model-titlebar-slot:not([data-collapsed="true"]) {
+  max-width: calc(100vw - var(--sidebar-width) - var(--side-panel-width, 0px) - var(--code-preview-width, 0px) - 136px);
+}
+
+html[data-desktop-os="win32"]:has(.app-side-panel:not([data-full]), .code-preview-panel[data-docked="true"]) .desktop-model-titlebar-slot[data-collapsed="true"]:not([data-compact="true"]) {
+  max-width: calc(100vw - var(--side-panel-width, 0px) - var(--code-preview-width, 0px) - 188px);
 }
 
 html[data-desktop-os="win32"] .desktop-window-controls,
