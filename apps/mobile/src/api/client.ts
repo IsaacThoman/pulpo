@@ -77,8 +77,9 @@ async function performApiRequest<T>(path: string, options: RequestOptions): Prom
   if (options.auth !== false && sessionToken) headers.set('authorization', `Bearer ${sessionToken}`)
   if (clientPlatform) {
     headers.set(CLIENT_PLATFORM_HEADER, clientPlatform)
-    // Lets the server ask this app before browsing Files and lend Play Store–safe native phone tools.
-    headers.set(CLIENT_FEATURES_HEADER, clientFeaturesHeaderValue(['phone-tools']))
+    // Lets the server ask this app before browsing Files, and lend native phone tools on Android (disabled on iOS for now).
+    const supportsPhoneTools = clientPlatform === 'android' || clientPlatform.startsWith('android/')
+    headers.set(CLIENT_FEATURES_HEADER, clientFeaturesHeaderValue(supportsPhoneTools ? ['phone-tools'] : []))
   }
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000)

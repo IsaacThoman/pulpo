@@ -96,20 +96,16 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('tool availability and schemas', () => {
-  it('filters tools by capability and omits Android clock tools on iOS', () => {
+  it('filters tools by capability and mounts no tools on iOS while disabled', () => {
     expect(tools().map(({ name }) => name)).toEqual(PHONE_TOOL_NAMES)
-    expect(tools({ phone: { ...phone, platform: 'ios', capabilities: ['device', 'clock'] } }).map(({ name }) => name))
-      .toEqual(['device_status', 'device_control', 'location_get', 'clipboard_read', 'clipboard_write'])
+    expect(tools({ phone: { ...phone, platform: 'ios', capabilities: ['device', 'clock'] } })).toEqual([])
     expect(tools({ phone: { ...phone, customShortcuts: [], capabilities: ['custom_shortcuts'] } })).toEqual([])
   })
 
   it('mounts only the tools each platform implements', () => {
     const ios = tools({ phone: { ...phone, platform: 'ios' } }).map(({ name }) => name)
     expect(ios).toEqual(PHONE_TOOL_NAMES.filter((name) => PHONE_TOOL_PLATFORMS[name].includes('ios')))
-    expect(ios).toEqual(expect.arrayContaining(['call_start', 'share_text', 'contacts_add', 'media_play', 'smart_home_list', 'smart_home_call']))
-    for (const name of ['health_read', 'screen_time_read', 'notifications_read', 'notification_reply', 'phone_screen_view', 'sms_send', 'settings_panel', 'camera_open', 'alarm_set']) {
-      expect(ios).not.toContain(name)
-    }
+    expect(ios).toEqual([])
     expect(tools({ phone: { ...phone, capabilities: ['actions'] } }).map(({ name }) => name)).toContain('call_start')
     expect(tools({ phone: { ...phone, platform: 'ios', capabilities: ['health', 'screen_time', 'notification_access', 'sms_calls', 'screen_control'] } })).toEqual([])
   })

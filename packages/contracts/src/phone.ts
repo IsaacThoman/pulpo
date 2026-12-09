@@ -295,9 +295,12 @@ export const PHONE_LOCKSCREEN_SAFE_TOOLS: ReadonlySet<PhoneToolName> = new Set<P
 /**
  * Platforms each tool is implemented on. The server mounts a tool only for these platforms, and
  * the phone reports `unsupported` for anything else.
+ *
+ * Phone tools are disabled on iOS for now; restore `BOTH` to `['android', 'ios']` to re-enable
+ * the iOS-implemented subset once App Store review requirements are in place.
  */
-const BOTH: readonly PhonePlatform[] = ['android', 'ios']
 const ANDROID: readonly PhonePlatform[] = ['android']
+const BOTH: readonly PhonePlatform[] = ANDROID
 export const PHONE_TOOL_PLATFORMS: Record<PhoneToolName, readonly PhonePlatform[]> = {
   calendar_list_events: BOTH,
   calendar_create_event: BOTH,
