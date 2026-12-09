@@ -1,4 +1,4 @@
-import { AppState } from 'react-native'
+import { AppState, Platform } from 'react-native'
 import * as Crypto from 'expo-crypto'
 import type { QueryClient } from '@tanstack/react-query'
 import { io } from 'socket.io-client'
@@ -137,8 +137,9 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
   const unbindShelf = bindMobileShelfSocket(namespace, socket)
   const unbindComposer = bindMobileComposerSocket(namespace, socket)
   const unbindFiles = bindMobileFilesSocket(namespace, socket, queryClient)
-  const unbindPhoneTools = bindMobilePhoneToolsSocket(socket)
-  void usePhoneToolsStore.getState().hydrate(namespace)
+  const phoneToolsEnabled = Platform.OS !== 'ios'
+  const unbindPhoneTools = phoneToolsEnabled ? bindMobilePhoneToolsSocket(socket) : () => {}
+  if (phoneToolsEnabled) void usePhoneToolsStore.getState().hydrate(namespace)
   const unregisterSocket = registerRealtimeSocket(socket)
 
   let disposed = false

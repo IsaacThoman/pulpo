@@ -106,7 +106,7 @@ describe('resolveAssistantChatOptions', () => {
 })
 
 describe('enabledCapabilities and buildPhoneSelection', () => {
-  it('filters out off capabilities and excludes clock on iOS', () => {
+  it('filters out off capabilities on Android and disables all capabilities on iOS', () => {
     const settings = {
       ...DEFAULT_PHONE_TOOLS_SETTINGS,
       capabilities: { ...CORE_ASSISTANT_DEFAULTS },
@@ -121,15 +121,8 @@ describe('enabledCapabilities and buildPhoneSelection', () => {
       'custom_shortcuts',
       'media',
     ])
-    expect(enabledCapabilities(settings, 'ios')).toEqual([
-      'calendar',
-      'contacts',
-      'device',
-      'actions',
-      'reminders',
-      'custom_shortcuts',
-      'media',
-    ])
+    expect(enabledCapabilities(settings, 'ios')).toEqual([])
+    expect(buildPhoneSelection(settings, 'ios', { sessionId: SESSION_ID })).toBeNull()
   })
 
   it('never sends Android-only packs from iOS, even when a synced setting left them on', () => {
@@ -206,14 +199,15 @@ describe('enabledCapabilities and buildPhoneSelection', () => {
       },
       customShortcuts: [shortcut],
     }
-    const selection = buildPhoneSelection(settings, 'ios', { sessionId: SESSION_ID })
+    const selection = buildPhoneSelection(settings, 'android', { sessionId: SESSION_ID })
     expect(selection).toEqual({
       sessionId: SESSION_ID,
-      platform: 'ios',
+      platform: 'android',
       capabilities: ['custom_shortcuts'],
       confirmCapabilities: ['custom_shortcuts'],
       customShortcuts: [shortcut],
     })
+    expect(buildPhoneSelection(settings, 'ios', { sessionId: SESSION_ID })).toBeNull()
   })
 
   it('normalizes invalid or partial persisted values safely', () => {
@@ -297,12 +291,14 @@ describe('usePhoneToolsStore', () => {
   it('enables core assistant defaults respecting platform differences', async () => {
     await usePhoneToolsStore.getState().hydrate('https://pulpo.baby|user-ios')
     await usePhoneToolsStore.getState().enableCoreAssistant('ios')
-    expect(usePhoneToolsStore.getState().settings.capabilities.calendar).toBe('allow')
+    expect(usePhoneToolsStore.getState().settings.capabilities.calendar).toBe('off')
     expect(usePhoneToolsStore.getState().settings.capabilities.clock).toBe('off')
-    expect(usePhoneToolsStore.getState().settings.capabilities.actions).toBe('ask')
+    expect(usePhoneToolsStore.getState().settings.capabilities.actions).toBe('off')
 
     await usePhoneToolsStore.getState().enableCoreAssistant('android')
+    expect(usePhoneToolsStore.getState().settings.capabilities.calendar).toBe('allow')
     expect(usePhoneToolsStore.getState().settings.capabilities.clock).toBe('allow')
+    expect(usePhoneToolsStore.getState().settings.capabilities.actions).toBe('ask')
     expect(usePhoneToolsStore.getState().settings.capabilities.media).toBe('ask')
   })
 

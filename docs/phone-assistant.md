@@ -1,6 +1,6 @@
 # This phone & Pulpo Assistant
 
-Pulpo’s mobile app can act as a full system digital assistant on Android (and via Shortcuts / Action Button on iOS) and lend the model structured, Play Store–safe native tools on your phone.
+Pulpo’s mobile app can act as a full system digital assistant on Android and lend the model structured, Play Store–safe native tools on your phone. *(Phone tools are currently disabled on iOS; the iOS implementation remains in the repo while App Store review requirements are deferred.)*
 
 Unlike cloud Agent mode, **phone tools do not require a cloud Linux workspace VM** or workspace billing. They work out of the box on single-machine self-hosted Docker Compose instances (with Ollama, vLLM, OpenRouter, or any tool-capable model) as well as hosted Pulpo instances, and also compose alongside cloud Agent workspaces when Agent mode is enabled.
 

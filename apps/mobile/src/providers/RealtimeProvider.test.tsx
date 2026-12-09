@@ -5,7 +5,7 @@ import { create } from 'zustand'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ io: vi.fn(), me: vi.fn() }))
-vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }))
+vi.mock('react-native', () => ({ Platform: { OS: 'android' }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'client-id' }))
 vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => queryClient }))
 vi.mock('socket.io-client', () => ({ io: mocks.io }))

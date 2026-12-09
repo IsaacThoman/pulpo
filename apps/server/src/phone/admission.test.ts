@@ -21,6 +21,7 @@ describe('admitPhone', () => {
   })
 
   it.each<Partial<PhoneAdmissionInput>>([
+    { phone: { ...phone, platform: 'ios' } },
     { origin: 'api' }, { origin: 'admin_chat' }, { clientFeatures: ['computer'] },
     { clientFeatures: undefined }, { phoneToolsAccess: false }, { model: { agentEnabled: false } },
   ])('rejects a selection when admission fails for %j', (overrides) => {

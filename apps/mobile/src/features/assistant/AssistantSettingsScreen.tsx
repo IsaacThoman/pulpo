@@ -115,9 +115,14 @@ const extraPermissionValue = (status: CapabilityStatus | undefined) => status?.p
 
 /**
  * Settings → Assistant & Phone: the Android system assistant and the phone tools Pulpo can use.
- * Sections of the settings form (iOS) or screen (Android), like the Personalization sections.
+ * Disabled on iOS for now pending App Store review work.
  */
-export function AssistantSettings({ onOpenDataControls, onEditShortcut, onConfigureSmartHome }: { onOpenDataControls: () => void; onEditShortcut: (shortcutId?: string) => void; onConfigureSmartHome?: () => void }) {
+export function AssistantSettings(props: { onOpenDataControls: () => void; onEditShortcut: (shortcutId?: string) => void; onConfigureSmartHome?: () => void }) {
+  if (Platform.OS === 'ios') return null
+  return <AssistantSettingsContent {...props} />
+}
+
+function AssistantSettingsContent({ onOpenDataControls, onEditShortcut, onConfigureSmartHome }: { onOpenDataControls: () => void; onEditShortcut: (shortcutId?: string) => void; onConfigureSmartHome?: () => void }) {
   const theme = useAppTheme()
   const platform = phonePlatform()
   const assistantAvailable = platform === 'android' && isPulpoAssistantAvailable()

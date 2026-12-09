@@ -2,12 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { create } from 'zustand'
 
 const mocks = vi.hoisted(() => ({
+  platform: 'android',
   io: vi.fn(),
   bindPhoneTools: vi.fn(),
   unbindPhoneTools: vi.fn(),
   hydratePhoneTools: vi.fn(async () => undefined),
 }))
-vi.mock('react-native', () => ({ AppState: { currentState: 'background', addEventListener: () => ({ remove() {} }) } }))
+vi.mock('react-native', () => ({
+  Platform: { get OS() { return mocks.platform } },
+  AppState: { currentState: 'background', addEventListener: () => ({ remove() {} }) },
+}))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'client-id' }))
 vi.mock('socket.io-client', () => ({ io: mocks.io }))
 vi.mock('../store/session', () => ({ useSessionStore: session }))
@@ -50,10 +54,12 @@ const options = (token = 'token-1') => ({
 })
 
 beforeEach(() => {
+  mocks.platform = 'android'
   sockets = []
   mocks.io.mockReset().mockImplementation(() => { const socket = fakeSocket(); sockets.push(socket); return socket })
   mocks.bindPhoneTools.mockReset().mockImplementation(() => mocks.unbindPhoneTools)
   mocks.unbindPhoneTools.mockReset()
+  mocks.hydratePhoneTools.mockClear()
   session.setState({ user: { id: 'user-1', stateRevision: 3 } })
   useRealtimeStore.setState({ connectionPhase: 'idle', connected: false, syncError: null })
 })
@@ -116,6 +122,14 @@ describe('acquireRealtimeConnection', () => {
     expect(sockets[0]!.disconnect).toHaveBeenCalledOnce()
     expect(sockets[1]!.disconnect).not.toHaveBeenCalled()
     releaseSecond()
+  })
+
+  it('skips binding or hydrating phone tools on iOS', () => {
+    mocks.platform = 'ios'
+    const release = acquireRealtimeConnection(options())
+    expect(mocks.bindPhoneTools).not.toHaveBeenCalled()
+    expect(mocks.hydratePhoneTools).not.toHaveBeenCalled()
+    release()
   })
 
   it('syncs from the newest account revision the session has seen', async () => {

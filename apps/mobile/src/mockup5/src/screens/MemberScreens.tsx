@@ -294,14 +294,14 @@ export function InstanceDetailsScreen({ navigation }: NativeStackScreenProps<Roo
   return <Screen><PageHeader title="Pulpo Instance" onBack={() => navigation.goBack()} /><Card><ListRow title="Status" value={connectionLabel} /><ListRow title="Name" value={instance.name} /><ListRow title="Version" value={instance.version} /><ListRow title="Server" detail={instance.url} /><ListRow title="API" detail={`${instance.url}/v1`} last /></Card></Screen>;
 }
 
-const settingsSections: { id: SettingsSection; title: string; detail: string; icon: string }[] = [
+const preferenceSettingsSections: { id: SettingsSection; title: string; detail: string; icon: string }[] = [
   { id: 'general', title: 'General', detail: 'Theme and appearance', icon: 'slider.horizontal.3' },
   { id: 'interface', title: 'Interface', detail: 'Chat order, reasoning, haptics, and offline storage', icon: 'rectangle.3.group' },
   { id: 'personalization', title: 'Personalization', detail: 'Instructions, speech, and images', icon: 'sparkles' },
-  Platform.OS === 'ios'
-    ? { id: 'assistant', title: 'Phone Tools', detail: 'Calendar, contacts, reminders, and shortcuts', icon: 'iphone' }
-    : { id: 'assistant', title: 'Assistant & Phone', detail: 'Default assistant and phone tools', icon: 'iphone' },
+  ...(Platform.OS === 'ios' ? [] : [{ id: 'assistant' as const, title: 'Assistant & Phone', detail: 'Default assistant and phone tools', icon: 'iphone' }]),
   { id: 'data', title: 'Data Controls', detail: 'Storage and deletion', icon: 'externaldrive' },
+];
+const supportSettingsSections: { id: SettingsSection; title: string; detail: string; icon: string }[] = [
   { id: 'trash', title: 'Trash', detail: 'Retention and deleted chats and files', icon: 'trash' },
 ];
 // Shown only on instances that bill usage. Where features/credits shows credits, it is Usage & Billing.
@@ -312,17 +312,17 @@ export function MemberSettingsScreen({ navigation }: NativeStackScreenProps<Root
   const usageLimits = useSessionStore((state) => state.config?.capabilities.usageLimits ?? false);
   const usageEntry = useUsageSettingsEntry();
   const open = (section: SettingsSection) => navigation.navigate('SettingsDetail', { section });
-  if (Platform.OS === 'ios') return <SwiftUIHost modifiers={[tint(theme.blue)]} style={styles.flex}><SwiftUIForm><SwiftUISection><SwiftUIButton modifiers={[buttonStyle('plain'), foregroundStyle('primary')]} onPress={() => navigation.navigate('Account')}><SwiftUIHStack spacing={12} modifiers={[contentShape(shapes.rectangle())]}><SwiftUIRNHostView matchContents><ProfileAvatar size={42} /></SwiftUIRNHostView><SwiftUIVStack alignment="leading" spacing={2}><SwiftUIText modifiers={[font({ textStyle: 'headline' })]}>{session.user?.name ?? 'Pulpo Member'}</SwiftUIText><SwiftUIText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle('secondary')]}>{session.user?.email ?? ''}</SwiftUIText></SwiftUIVStack><SwiftUISpacer /><SwiftUIImage systemName="chevron.right" size={11} color={theme.tertiary} /></SwiftUIHStack></SwiftUIButton></SwiftUISection>{usageLimits ? <SwiftUISection title="Plan"><NativeSettingsLink icon={usageSection.icon} title={usageEntry.title} detail={usageEntry.detail} value={usageEntry.value} onPress={() => open(usageSection.id)} /></SwiftUISection> : null}<FriendsSettingsEntry onPress={() => navigation.navigate('Friends')} /><SwiftUISection title="Preferences">{settingsSections.slice(0, 5).map((section) => <NativeSettingsLink key={section.id} icon={section.icon} title={section.title} detail={section.detail} onPress={() => open(section.id)} />)}</SwiftUISection><SwiftUISection title="Data and support">{settingsSections.slice(5).map((section) => <NativeSettingsLink key={section.id} icon={section.icon} title={section.title} detail={section.detail} onPress={() => open(section.id)} />)}</SwiftUISection></SwiftUIForm></SwiftUIHost>;
+  if (Platform.OS === 'ios') return <SwiftUIHost modifiers={[tint(theme.blue)]} style={styles.flex}><SwiftUIForm><SwiftUISection><SwiftUIButton modifiers={[buttonStyle('plain'), foregroundStyle('primary')]} onPress={() => navigation.navigate('Account')}><SwiftUIHStack spacing={12} modifiers={[contentShape(shapes.rectangle())]}><SwiftUIRNHostView matchContents><ProfileAvatar size={42} /></SwiftUIRNHostView><SwiftUIVStack alignment="leading" spacing={2}><SwiftUIText modifiers={[font({ textStyle: 'headline' })]}>{session.user?.name ?? 'Pulpo Member'}</SwiftUIText><SwiftUIText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle('secondary')]}>{session.user?.email ?? ''}</SwiftUIText></SwiftUIVStack><SwiftUISpacer /><SwiftUIImage systemName="chevron.right" size={11} color={theme.tertiary} /></SwiftUIHStack></SwiftUIButton></SwiftUISection>{usageLimits ? <SwiftUISection title="Plan"><NativeSettingsLink icon={usageSection.icon} title={usageEntry.title} detail={usageEntry.detail} value={usageEntry.value} onPress={() => open(usageSection.id)} /></SwiftUISection> : null}<FriendsSettingsEntry onPress={() => navigation.navigate('Friends')} /><SwiftUISection title="Preferences">{preferenceSettingsSections.map((section) => <NativeSettingsLink key={section.id} icon={section.icon} title={section.title} detail={section.detail} onPress={() => open(section.id)} />)}</SwiftUISection><SwiftUISection title="Data and support">{supportSettingsSections.map((section) => <NativeSettingsLink key={section.id} icon={section.icon} title={section.title} detail={section.detail} onPress={() => open(section.id)} />)}</SwiftUISection></SwiftUIForm></SwiftUIHost>;
   return <Screen><PageHeader title="Settings" subtitle={new URL(instance.url).hostname} onBack={() => navigation.goBack()} />
     <Pressable accessibilityRole="button" accessibilityLabel="Account" onPress={() => navigation.navigate('Account')}><Card style={styles.profileCard}><ProfileAvatar size={48} /><View style={styles.flex}><Text style={[styles.profileName, { color: theme.text }]}>{session.user?.name ?? 'Pulpo Member'}</Text><Text style={[styles.profileEmail, { color: theme.secondary }]}>{session.user?.email}</Text></View></Card></Pressable>
     {usageLimits ? <><SectionTitle>Plan</SectionTitle><Card><ListRow icon={usageSection.icon} title={usageEntry.title} detail={usageEntry.detail} value={usageEntry.value} last onPress={() => open(usageSection.id)} /></Card></> : null}
     <FriendsSettingsEntry onPress={() => navigation.navigate('Friends')} />
-    <SectionTitle>Preferences</SectionTitle><Card>{settingsSections.slice(0, 5).map((section, index, list) => <ListRow key={section.id} icon={section.icon} title={section.title} detail={section.detail} last={index === list.length - 1} onPress={() => open(section.id)} />)}</Card>
-    <SectionTitle>Data and support</SectionTitle><Card>{settingsSections.slice(5).map((section, index, list) => <ListRow key={section.id} icon={section.icon} title={section.title} detail={section.detail} last={index === list.length - 1} onPress={() => open(section.id)} />)}</Card>
+    <SectionTitle>Preferences</SectionTitle><Card>{preferenceSettingsSections.map((section, index, list) => <ListRow key={section.id} icon={section.icon} title={section.title} detail={section.detail} last={index === list.length - 1} onPress={() => open(section.id)} />)}</Card>
+    <SectionTitle>Data and support</SectionTitle><Card>{supportSettingsSections.map((section, index, list) => <ListRow key={section.id} icon={section.icon} title={section.title} detail={section.detail} last={index === list.length - 1} onPress={() => open(section.id)} />)}</Card>
   </Screen>;
 }
 
-const settingTitles: Record<SettingsSection, string> = { general: 'General', interface: 'Interface', personalization: 'Personalization', assistant: Platform.OS === 'ios' ? 'Phone Tools' : 'Assistant & Phone', data: 'Data Controls', trash: 'Trash', usage: 'Usage' };
+const settingTitles: Record<SettingsSection, string> = { general: 'General', interface: 'Interface', personalization: 'Personalization', assistant: 'Assistant & Phone', data: 'Data Controls', trash: 'Trash', usage: 'Usage' };
 
 export function SettingsDetailScreen({ navigation, route }: NativeStackScreenProps<RootStackParamList, 'SettingsDetail'>) {
   const section = route.params.section;
@@ -380,7 +380,6 @@ export function SettingsDetailScreen({ navigation, route }: NativeStackScreenPro
       </SwiftUISection>
     </>}
     {section === 'personalization' && <><CustomInstructionsSettings /><SpeechSettings /><AgentSettings /><ImageGenerationSettings /></>}
-    {section === 'assistant' && <AssistantSettings onOpenDataControls={openDataControls} onEditShortcut={openShortcut} onConfigureSmartHome={openSmartHome} />}
     {section === 'usage' && <UsageLimitsSettings />}
     {section === 'data' && <>
       <SwiftUISection title="Memories">
