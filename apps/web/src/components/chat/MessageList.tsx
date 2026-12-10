@@ -259,8 +259,8 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
     firstItemIndex={firstIndex}
     initialTopMostItemIndex={{ index: 'LAST', align: 'end' }}
     computeItemKey={(_index, id) => id}
-    increaseViewportBy={{ top: 3000, bottom: 1500 }}
-    minOverscanItemCount={{ top: 10, bottom: 5 }}
+    increaseViewportBy={{ top: 1000, bottom: 500 }}
+    minOverscanItemCount={{ top: 4, bottom: 2 }}
     atBottomThreshold={96}
     rangeChanged={rangeChanged}
     endReached={endReached}

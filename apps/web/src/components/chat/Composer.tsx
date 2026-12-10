@@ -13,7 +13,7 @@ import { useMenuTriggerFocus } from './use-menu-trigger-focus'
 import { appendToDraft, registerComposerFocus, registerComposerInsert } from './composer-focus'
 import { webComposerSync } from '@/lib/local-first/composer-sync'
 import { FILE_SCOPE_ROOT, MAX_MESSAGE_ATTACHMENTS, type ComposerState, type ComputerSelection, type FileNode, type FileReference } from '@pulpo/contracts'
-import { lazy, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref, type DragEvent as ReactDragEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref, type DragEvent as ReactDragEvent } from 'react'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -45,6 +45,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useChat, type ResponseGenerationSelection } from '@/stores/chat'
+import { chatById } from '@/lib/chat-index'
 import { useSettings } from '@/stores/settings'
 import { chatOptionsFor, resolveSelections, useModelConfig } from '@/stores/modelConfig'
 import { getCatalogModel, useCatalog } from '@/stores/catalog'
@@ -192,7 +193,7 @@ export function Composer({
   const activeShelf = useRef(shelf)
   activeShelf.current = showShelf ? shelf : null
   useEffect(() => { shelfMounted.current = true; return () => { shelfMounted.current = false } }, [])
-  useEffect(() => { if (shelf) void shelf.hydrate().then(() => shelf.sync()).catch(() => undefined) }, [shelf])
+  useEffect(() => { if (showShelf && shelf) void shelf.hydrate().then(() => shelf.sync()).catch(() => undefined) }, [shelf, showShelf])
   const draftId = localComposerDraftId(chatId, temporary)
   const [handoffBusy, setHandoffBusy] = useState(false)
   const handoffBusyRef = useRef(false)
@@ -259,7 +260,7 @@ export function Composer({
 
   const streamingResponseId = useChat((s) => {
     if (!chatId) return null
-    const chat = s.chats.find((item) => item.id === chatId)
+    const chat = chatById(s.chats, chatId)
     if (!chat) return null
     const unfinished = chat.messages.filter((message) => message.role === 'assistant' && !message.done)
     return unfinished.find((message) => s.streamingIds.includes(message.id))?.id
@@ -268,7 +269,7 @@ export function Composer({
   })
   const stopStreaming = useChat((s) => s.stopStreaming)
   const queuedMessages = useChat((s) => chatId
-    ? s.chats.find((item) => item.id === chatId)?.queuedMessages ?? EMPTY_QUEUE
+    ? chatById(s.chats, chatId)?.queuedMessages ?? EMPTY_QUEUE
     : EMPTY_QUEUE)
   const updateQueuedMessage = useChat((s) => s.updateQueuedMessage)
   const reorderQueuedMessage = useChat((s) => s.reorderQueuedMessage)
@@ -300,7 +301,7 @@ export function Composer({
   const [initialControls] = useState(() => {
     if (!chatId) return undefined
     return useUploadOutbox.getState().submissions.findLast((item) => item.chatId === chatId && item.modelId === modelId)
-      ?? useChat.getState().chats.find((chat) => chat.id === chatId)?.messages.findLast((message) => message.role === 'assistant' && message.modelId === modelId)
+      ?? chatById(useChat.getState().chats, chatId)?.messages.findLast((message) => message.role === 'assistant' && message.modelId === modelId)
   })
   const [draftPresets, setDraftPresets] = useState<Record<string, Record<string, string>>>(() => (
     initialControls?.presetSelections ? { [modelId]: initialControls.presetSelections } : {}
@@ -326,12 +327,12 @@ export function Composer({
   const [filesAccessOpen, setFilesAccessOpen] = useState(false)
   const screenOffered = useWorkspaceScreenOffered()
   const [screenOpen, setScreenOpen] = useState(false)
-  const chatFileChangeMode = useChat((state) => chatId ? state.chats.find((chat) => chat.id === chatId)?.fileChangeMode : undefined)
+  const chatFileChangeMode = useChat((state) => chatById(state.chats, chatId)?.fileChangeMode)
   const defaultFileChangeMode = useSettings((state) => state.agentFileChangeMode)
   const fileChangeMode = chatId ? chatFileChangeMode ?? 'suggest' : defaultFileChangeMode
   // The agent uses what the chat mentions, and all of Files once that was mentioned or allowed.
   const filesBrowseOpen = useChat((state) => {
-    const chat = chatId ? state.chats.find((item) => item.id === chatId) : undefined
+    const chat = chatById(state.chats, chatId)
     return Boolean(chat?.filesBrowseAllowed || chat?.fileScopeIds?.includes(FILE_SCOPE_ROOT))
   })
   const filesAskBeforeBrowsing = useSettings((state) => state.agentFilesAskBeforeBrowsing)
@@ -405,11 +406,29 @@ export function Composer({
     if (focusLost && window.matchMedia?.('(pointer: fine)').matches) focusComposer()
   }, [primaryAction, focusComposer])
 
+  const autosizeStateRef = useRef({ shortSingleLine: true, height: '' })
   const autosize = useCallback(() => {
     const el = ref.current
     if (!el) return
+    const text = el.value
+    if (!text) {
+      if (autosizeStateRef.current.height !== '') {
+        el.style.height = 'auto'
+        autosizeStateRef.current.height = ''
+      }
+      autosizeStateRef.current.shortSingleLine = true
+      return
+    }
+    // Skip forced synchronous layout reflow while typing short single-line input.
+    const isShortSingleLine = !text.includes('\n') && text.length <= 40
+    if (isShortSingleLine && autosizeStateRef.current.shortSingleLine && autosizeStateRef.current.height === '') {
+      return
+    }
     el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`
+    const nextHeight = `${Math.min(el.scrollHeight, 220)}px`
+    el.style.height = nextHeight
+    autosizeStateRef.current.shortSingleLine = isShortSingleLine
+    autosizeStateRef.current.height = nextHeight
   }, [])
   /** Mentions Files items in the message; the agent reaches them through its tools, so it turns on. */
   const addReferences = useCallback((added: FileReference[]) => {
@@ -446,13 +465,15 @@ export function Composer({
     })
   }), [autosize])
 
-  const sharedComposerState: ComposerState = {
-    content: preservedDraftRef.current?.value ?? value,
-    attachments: (preservedDraftRef.current?.attachmentIds ?? attachmentIds).map((id) => uploads[id])
+  const sharedComposerContent = preservedDraftRef.current?.value ?? value
+  const sharedComposerAttachmentIds = preservedDraftRef.current?.attachmentIds ?? attachmentIds
+  const sharedComposerState: ComposerState = useMemo(() => ({
+    content: sharedComposerContent,
+    attachments: sharedComposerAttachmentIds.map((id) => uploads[id])
       .filter((a): a is UploadRecord & { id: string } => Boolean(a?.id && a.status === 'ready'))
       .map((a) => ({ id: a.id, name: a.name, mimeType: a.mimeType, size: a.size })),
     model: { id: modelId, presets: selections }, agentMode: agentModeEnabled, temporary, autoExpire,
-  }
+  }), [agentModeEnabled, autoExpire, modelId, selections, sharedComposerAttachmentIds, sharedComposerContent, temporary, uploads])
   const currentComposerState = useRef(sharedComposerState)
   currentComposerState.current = sharedComposerState
   const { sync: composerSync, skipNextEdit } = useComposerSync(syncEnabled ? userId : undefined, draftId, sharedComposerState, draftHydrated && !handoffBusy, Boolean(editingExisting || recovery || submitting || shelfBusy), (remote) => {
@@ -710,6 +731,19 @@ export function Composer({
     })
   }
 
+  const flushDraftToDisk = useCallback(() => {
+    if (!userId || !draftHydrated || editingExisting || recovery || handoffBusyRef.current) return
+    if (draftOwnershipRef.current !== draftId) return
+    const content = preservedDraftRef.current?.value ?? valueRef.current
+    const ids = preservedDraftRef.current?.attachmentIds ?? attachmentIdsRef.current
+    const draft: PersistedComposerDraft = {
+      content,
+      attachments: persistedDraftAttachments(ids, uploadsRef.current),
+    }
+    rememberRuntimeComposerDraft(userId, draftId, { ...draft, attachmentIds: ids })
+    void saveComposerDraft(userId, draftId, draft)
+  }, [draftHydrated, draftId, editingExisting, recovery, userId])
+
   useEffect(() => {
     if (!userId || !draftHydrated || editingExisting || recovery || handoffBusy) return
     const draft: PersistedComposerDraft = {
@@ -719,9 +753,15 @@ export function Composer({
     rememberRuntimeComposerDraft(userId, draftId, { ...draft, attachmentIds })
     const timeout = window.setTimeout(() => {
       if (!handoffBusyRef.current) void saveComposerDraft(userId, draftId, draft)
-    }, 150)
+    }, 450)
     return () => window.clearTimeout(timeout)
   }, [attachmentIds, draftHydrated, draftId, editingExisting, handoffBusy, recovery, uploads, userId, value])
+
+  useEffect(() => {
+    if (!userId) return
+    window.addEventListener('pagehide', flushDraftToDisk)
+    return () => window.removeEventListener('pagehide', flushDraftToDisk)
+  }, [flushDraftToDisk, userId])
 
   const restorePreservedDraft = useCallback(() => {
     const preserved = preservedDraftRef.current
@@ -1075,6 +1115,45 @@ export function Composer({
     uploadFiles(files)
   }
 
+  const shelfActionsRef = useRef({ transferShelf, runShelfAction, shelf })
+  shelfActionsRef.current = { transferShelf, runShelfAction, shelf }
+  const toggleShelfCollapsed = useCallback(() => setShelfCollapsed((current) => !current), [])
+  const toggleQueueCollapsed = useCallback(() => setQueueCollapsed((current) => !current), [])
+  const handleShelfRestore = useCallback((id: string) => { void shelfActionsRef.current.transferShelf(id) }, [])
+  const handleShelfDelete = useCallback((id: string) => {
+    const { runShelfAction: run, shelf: currentShelf } = shelfActionsRef.current
+    if (currentShelf) void run(() => currentShelf.delete(id))
+  }, [])
+  const handleShelfReorder = useCallback((id: string, targetId: string, edge: 'before' | 'after') => {
+    const { runShelfAction: run, shelf: currentShelf } = shelfActionsRef.current
+    if (currentShelf) void run(() => currentShelf.reorder(id, targetId, edge))
+  }, [])
+  const handleShelfRetry = useCallback(() => {
+    const { runShelfAction: run, shelf: currentShelf } = shelfActionsRef.current
+    if (currentShelf) void run(() => currentShelf.retry())
+  }, [])
+
+  const hasFileScopeRootReference = references.some((reference) => reference.id === FILE_SCOPE_ROOT)
+  const agentFilesReach: 'all' | 'mentioned' = filesBrowseOpen || !filesAskBeforeBrowsing || hasFileScopeRootReference ? 'all' : 'mentioned'
+  const handleAgentModeChange = useCallback((mode: typeof fileChangeMode) => {
+    if (chatId) useChat.getState().setChatFileChangeMode(chatId, mode)
+    // New chats start with the account's choice.
+    else useSettings.getState().set('agentFileChangeMode', mode)
+  }, [chatId])
+  const handleAgentOpenAccess = useCallback(() => setFilesAccessOpen(true), [])
+  const agentFilesControls = useMemo(() => (canScopeFiles ? {
+    mode: fileChangeMode,
+    reach: agentFilesReach,
+    onModeChange: handleAgentModeChange,
+    onOpenAccess: chatId ? handleAgentOpenAccess : undefined,
+  } : undefined), [agentFilesReach, canScopeFiles, chatId, fileChangeMode, handleAgentModeChange, handleAgentOpenAccess])
+  const handleAgentOpenScreen = useCallback(() => setScreenOpen(true), [])
+  const handleAgentSelect = useCallback((enabled: boolean) => {
+    if (!canUseAgent) return
+    if (messageEdit) setEditAgentMode(enabled)
+    else setDraftAgentMode(enabled)
+  }, [canUseAgent, messageEdit])
+
   return (
     <div inert={handoffBusy} className={cn('w-full min-w-0', centered && 'px-2')}>
       {dragging && (
@@ -1160,15 +1239,15 @@ export function Composer({
         </div>
       )}
       {showShelf && <ShelvedDrafts rows={shelfRows} busy={shelfBusy || !draftHydrated || submitting || dictationState !== 'idle'} collapsed={shelfCollapsed}
-        onCollapse={() => setShelfCollapsed((value) => !value)} onRestore={(id) => { void transferShelf(id) }}
-        onDelete={(id) => { void runShelfAction(() => shelf!.delete(id)) }}
-        onReorder={(id, targetId, edge) => { void runShelfAction(() => shelf!.reorder(id, targetId, edge)) }}
-        onRetry={() => { void runShelfAction(() => shelf!.retry()) }} />}
+        onCollapse={toggleShelfCollapsed} onRestore={handleShelfRestore}
+        onDelete={handleShelfDelete}
+        onReorder={handleShelfReorder}
+        onRetry={handleShelfRetry} />}
       {showShelf && shelfError && <p role="alert" className="px-3 py-2 text-xs text-destructive">{shelfError}</p>}
       {queuedMessages.length > 0 && (
         <ComposerTray label={ui('Queued messages')} title={ui('{{count}} queued', { count: queuedMessages.length })}
           collapsed={queueCollapsed}
-          onCollapse={() => setQueueCollapsed((value) => !value)}
+          onCollapse={toggleQueueCollapsed}
           className={messageEdit ? 'rounded-none' : undefined}>
           {queuedMessages.map((message) => {
             const editing = editingQueueId === message.id
@@ -1345,6 +1424,7 @@ export function Composer({
               setValue(withComposerReferences(e.target.value, references))
               autosize()
             }}
+            onBlur={flushDraftToDisk}
             onKeyDown={(e) => {
               if (dictationState !== 'idle' && !e.nativeEvent.isComposing) {
                 if (e.key === 'Escape') {
@@ -1518,22 +1598,9 @@ export function Composer({
             enabled={activeAgentMode}
             disabled={!canUseAgent}
             computer={canUseAgent ? computer.controls : undefined}
-            files={canScopeFiles ? {
-              mode: fileChangeMode,
-              reach: filesBrowseOpen || !filesAskBeforeBrowsing || references.some((reference) => reference.id === FILE_SCOPE_ROOT) ? 'all' : 'mentioned',
-              onModeChange: (mode) => {
-                if (chatId) useChat.getState().setChatFileChangeMode(chatId, mode)
-                // New chats start with the account's choice.
-                else useSettings.getState().set('agentFileChangeMode', mode)
-              },
-              onOpenAccess: chatId ? () => setFilesAccessOpen(true) : undefined,
-            } : undefined}
-            onOpenScreen={chatId && screenOffered ? () => setScreenOpen(true) : undefined}
-            onSelect={(enabled) => {
-              if (!canUseAgent) return
-              if (messageEdit) setEditAgentMode(enabled)
-              else setAgentMode(modelId, enabled)
-            }}
+            files={agentFilesControls}
+            onOpenScreen={chatId && screenOffered ? handleAgentOpenScreen : undefined}
+            onSelect={handleAgentSelect}
           />
           {chatId && filesAccessOpen && (
             <Suspense fallback={null}>

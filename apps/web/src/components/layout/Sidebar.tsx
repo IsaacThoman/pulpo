@@ -45,6 +45,7 @@ import { cn } from '@/lib/utils'
 import { reorderList } from '@/lib/model-order'
 import { useChat } from '@/stores/chat'
 import { selectSidebarSummaryVersion } from '@/lib/chat-index'
+import { prefetchChat } from '@/lib/chat-prefetch'
 import { useAuth } from '@/stores/auth'
 import { useSettings, type ChatSortMode } from '@/stores/settings'
 import { CHAT_TIME_GROUPS, chatTimeGroup, type ChatTimeGroup } from '@/lib/format'
@@ -760,6 +761,29 @@ export const ChatRow = memo(function ChatRow({
   const navigate = useNavigate()
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const prefetchTimerRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (prefetchTimerRef.current !== null) window.clearTimeout(prefetchTimerRef.current)
+  }, [])
+  const cancelHoverPrefetch = () => {
+    if (prefetchTimerRef.current !== null) {
+      window.clearTimeout(prefetchTimerRef.current)
+      prefetchTimerRef.current = null
+    }
+  }
+  const scheduleHoverPrefetch = () => {
+    if (active || chat.temporary) return
+    cancelHoverPrefetch()
+    prefetchTimerRef.current = window.setTimeout(() => {
+      prefetchTimerRef.current = null
+      prefetchChat(chat.id)
+    }, 60)
+  }
+  const triggerImmediatePrefetch = () => {
+    if (active || chat.temporary) return
+    cancelHoverPrefetch()
+    prefetchChat(chat.id)
+  }
   // Right-clicking the row opens the chat's menu at the pointer instead of the browser's link menu.
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
   const renameChat = useChat((state) => state.renameChat)
@@ -813,6 +837,9 @@ export const ChatRow = memo(function ChatRow({
         aria-describedby={status ? statusId : undefined}
         draggable={canDrag ? false : undefined}
         className="flex-1 cursor-[inherit] truncate outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring"
+        onPointerEnter={scheduleHoverPrefetch}
+        onPointerLeave={cancelHoverPrefetch}
+        onPointerDown={triggerImmediatePrefetch}
         onClick={(e) => {
           if (didDragRef?.current) {
             didDragRef.current = false
