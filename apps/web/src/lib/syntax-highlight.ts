@@ -84,11 +84,16 @@ export function languageForPreviewKind(kind: CodePreviewKind): string {
  * `undefined` guesses the language, `null` means plain text. Returns null when there is nothing
  * worth colouring so callers can render the raw string.
  */
-export function highlightTree(code: string, language?: string | null): Root | null {
+export function highlightTree(
+  code: string,
+  language?: string | null,
+  options?: { allowAutoDetect?: boolean },
+): Root | null {
   if (!code || code.length > MAX_HIGHLIGHT_CHARACTERS || language === null) return null
   try {
     const grammar = normalizeLanguage(language)
     if (grammar) return lowlight.highlight(grammar, code)
+    if (options?.allowAutoDetect === false) return null
     if (language?.trim() || code.length > MAX_AUTO_HIGHLIGHT_CHARACTERS) return null
     const tree = lowlight.highlightAuto(code, { subset: AUTO_DETECT_SUBSET })
     return (tree.data?.relevance ?? 0) >= MIN_AUTO_RELEVANCE ? tree : null

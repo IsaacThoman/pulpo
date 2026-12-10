@@ -1,14 +1,14 @@
-import { memo, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { Fragment, createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import ReactMarkdown, { type Components, type Options, type UrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
-import rehypeKatex from 'rehype-katex'
 import { Check, Copy, Download, FileText, Folder, ImageIcon, Play } from 'lucide-react'
 import { Link, useInRouterContext } from 'react-router-dom'
 import { normalizeMathDelimiters, unwrapBoxedMinipages } from '@pulpo/client-core'
 import { QUIZ_LANGUAGE } from '@pulpo/client-core/quiz'
-import 'katex/dist/katex.min.css'
 import { HighlightedCode } from '@/components/chat/HighlightedCode'
+import { hasMathSyntax, isPlainTextMarkdown, splitMarkdownBlocks } from '@/components/chat/markdown-blocks'
+import { useKatexPlugin } from '@/components/chat/markdown-katex'
 import { MarkdownStreamingContext } from '@/components/chat/markdown-streaming'
 import { QuizBlock } from '@/components/chat/QuizBlock'
 import { ui } from '@/i18n/ui'
@@ -21,6 +21,9 @@ import { rehypeStreamCaret, STREAM_CARET_CLASS } from '@/lib/stream-caret'
 import { useCodePreview } from '@/stores/codePreview'
 
 const FILES_ITEM_PATH = /^\/files\/(d|f)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** True only inside the trailing block of an actively streaming message (not completed blocks above it). */
+const ActiveBlockStreamingContext = createContext(false)
 
 /** The in-app path of a link to an item in this instance's Files, as messages mention them. */
 function filesItemPath(href: string | undefined): string | null {
@@ -45,8 +48,9 @@ function FilesItemLink({ path, children }: { path: string; children: ReactNode }
     : <a href={path} className={className}>{content}</a>
 }
 
-function CodeBlock({ language, code, caret }: { language: string; code: string; caret: boolean }) {
+const CodeBlock = memo(function CodeBlock({ language, code, caret }: { language: string; code: string; caret: boolean }) {
   const [copied, setCopied] = useState(false)
+  const blockStreaming = useContext(ActiveBlockStreamingContext)
   const canPreview = useCodePreview((state) => state.hosts > 0)
   const openPreview = useCodePreview((state) => state.open)
   const previewKind = canPreview ? previewKindForLanguage(language, code) : null
@@ -97,11 +101,11 @@ function CodeBlock({ language, code, caret }: { language: string; code: string; 
         aria-label={ui("{{language}} code", { language: language || 'text' })}
         className="max-w-full overflow-x-auto p-3 text-[13px] leading-relaxed text-code-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/50"
       >
-        <code className="code-highlight font-mono"><HighlightedCode code={code} language={language} />{caret && <span className={STREAM_CARET_CLASS} aria-hidden="true" />}</code>
+        <code className="code-highlight font-mono"><HighlightedCode code={code} language={language} streaming={blockStreaming} />{caret && <span className={STREAM_CARET_CLASS} aria-hidden="true" />}</code>
       </pre>
     </div>
   )
-}
+})
 
 function imageHost(src: string): string | null {
   try {
@@ -197,33 +201,135 @@ const markdownComponents: Components = {
   img: MarkdownImage,
 }
 
-const REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [remarkGfm, remarkMath]
-const BREAKS_REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [...REMARK_PLUGINS, remarkSoftBreaks]
-const REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [
-  rehypeMarkDisplayMath,
-  [rehypeKatex, { throwOnError: false, errorColor: 'var(--muted-foreground)' }],
-  rehypeDisplayMathFallback,
-]
-const CARET_REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [...REHYPE_PLUGINS, rehypeStreamCaret]
+const BASE_REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [remarkGfm]
+const BASE_BREAKS_REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [remarkGfm, remarkSoftBreaks]
+const MATH_REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [remarkGfm, remarkMath]
+const MATH_BREAKS_REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [remarkGfm, remarkMath, remarkSoftBreaks]
+const BASE_REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = []
+const BASE_CARET_REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [rehypeStreamCaret]
+
+const KATEX_OPTIONS = { throwOnError: false, errorColor: 'var(--muted-foreground)' } as const
+const mathRehypeCache = new WeakMap<object, { plain: NonNullable<Options['rehypePlugins']>; caret: NonNullable<Options['rehypePlugins']> }>()
+
+function mathRehypePlugins(rehypeKatex: NonNullable<Options['rehypePlugins']>[number], caret: boolean): NonNullable<Options['rehypePlugins']> {
+  const key = rehypeKatex as object
+  let cached = mathRehypeCache.get(key)
+  if (!cached) {
+    const plain: NonNullable<Options['rehypePlugins']> = [
+      rehypeMarkDisplayMath,
+      [rehypeKatex, KATEX_OPTIONS] as NonNullable<Options['rehypePlugins']>[number],
+      rehypeDisplayMathFallback,
+    ]
+    cached = { plain, caret: [...plain, rehypeStreamCaret] }
+    mathRehypeCache.set(key, cached)
+  }
+  return caret ? cached.caret : cached.plain
+}
+
+const STREAM_RENDER_INTERVAL_MS = 33
 
 function useRenderedContent(content: string, streaming: boolean): string {
   const latest = useRef(content)
   latest.current = content
   const [rendered, setRendered] = useState(content)
+  const timerRef = useRef<number | null>(null)
 
   useEffect(() => {
-    if (!streaming) setRendered(content)
-  }, [content, streaming])
+    if (!streaming) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      setRendered(content)
+      return
+    }
+    if (content === rendered) return
+    if (timerRef.current !== null) return
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null
+      setRendered(latest.current)
+    }, STREAM_RENDER_INTERVAL_MS)
+  }, [content, rendered, streaming])
 
-  useEffect(() => {
-    if (!streaming) return
-    const timer = window.setInterval(() => {
-      setRendered((current) => current === latest.current ? current : latest.current)
-    }, 100)
-    return () => window.clearInterval(timer)
-  }, [streaming])
+  useEffect(() => () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [])
 
-  return rendered
+  return streaming ? rendered : content
+}
+
+const MarkdownBlock = memo(function MarkdownBlock({
+  content,
+  breaks,
+  caret,
+  activeTail,
+  components,
+  urlTransform,
+}: {
+  content: string
+  breaks: boolean
+  caret: boolean
+  activeTail: boolean
+  components: Components
+  urlTransform?: UrlTransform
+}) {
+  const hasMath = useMemo(() => hasMathSyntax(content), [content])
+  const rehypeKatex = useKatexPlugin(hasMath)
+  const normalized = useMemo(
+    () => hasMath ? normalizeMathDelimiters(unwrapBoxedMinipages(content), { displayMathStyle: 'multiline' }) : content,
+    [content, hasMath],
+  )
+  const useMathPipeline = hasMath && rehypeKatex !== null
+  const remarkPlugins = useMathPipeline
+    ? (breaks ? MATH_BREAKS_REMARK_PLUGINS : MATH_REMARK_PLUGINS)
+    : (breaks ? BASE_BREAKS_REMARK_PLUGINS : BASE_REMARK_PLUGINS)
+  const rehypePlugins = useMathPipeline
+    ? mathRehypePlugins(rehypeKatex, caret)
+    : (caret ? BASE_CARET_REHYPE_PLUGINS : BASE_REHYPE_PLUGINS)
+
+  const parsed = useMemo(() => (
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
+      components={components}
+      urlTransform={urlTransform}
+    >
+      {normalized}
+    </ReactMarkdown>
+  ), [normalized, remarkPlugins, rehypePlugins, components, urlTransform])
+
+  return <ActiveBlockStreamingContext.Provider value={activeTail}>{parsed}</ActiveBlockStreamingContext.Provider>
+})
+
+function PlainTextMarkdown({ content }: { content: string }) {
+  const paragraphs = useMemo(() => {
+    const trimmed = content.trim()
+    if (!trimmed) return []
+    return trimmed.split(/\r?\n(?:[ \t]*\r?\n)+/)
+  }, [content])
+
+  return (
+    <div className="markdown-content min-w-0 max-w-full [overflow-wrap:anywhere]">
+      {paragraphs.map((paragraph, index) => {
+        const lines = paragraph.split(/\r?\n/)
+        return (
+          <p key={index} className="my-2 leading-7 first:mt-0 last:mb-0">
+            {lines.length === 1
+              ? paragraph
+              : lines.map((line, lineIndex) => (
+                <Fragment key={lineIndex}>
+                  {lineIndex > 0 && <><br />{'\n'}</>}
+                  {line}
+                </Fragment>
+              ))}
+          </p>
+        )
+      })}
+    </div>
+  )
 }
 
 export const Markdown = memo(function Markdown({
@@ -245,23 +351,42 @@ export const Markdown = memo(function Markdown({
   urlTransform?: UrlTransform
 }) {
   const rendered = useRenderedContent(content, streaming)
-  const normalized = useMemo(() => normalizeMathDelimiters(unwrapBoxedMinipages(rendered), { displayMathStyle: 'multiline' }), [rendered])
   const mergedComponents = useMemo(() => components ? { ...markdownComponents, ...components } : markdownComponents, [components])
 
-  // Incoming chunks update `latest` before the 100 ms display tick. Reuse the element while
-  // its displayed content is unchanged so ReactMarkdown does not parse the same text again.
-  const body = useMemo(() => (
-    <div className="markdown-content min-w-0 max-w-full [overflow-wrap:anywhere]">
-      <ReactMarkdown
-        remarkPlugins={breaks ? BREAKS_REMARK_PLUGINS : REMARK_PLUGINS}
-        rehypePlugins={caret ? CARET_REHYPE_PLUGINS : REHYPE_PLUGINS}
-        components={mergedComponents}
-        urlTransform={urlTransform}
-      >
-        {normalized}
-      </ReactMarkdown>
-    </div>
-  ), [normalized, breaks, caret, mergedComponents, urlTransform])
-  // Blocks waiting for the stream to end hear about it through context, without a second parse.
-  return <MarkdownStreamingContext.Provider value={streaming}>{body}</MarkdownStreamingContext.Provider>
+  const usePlainFastPath = !streaming
+    && !caret
+    && breaks
+    && !components
+    && !urlTransform
+    && isPlainTextMarkdown(rendered)
+
+  const blocks = useMemo(
+    () => (usePlainFastPath ? [] : splitMarkdownBlocks(rendered)),
+    [rendered, usePlainFastPath],
+  )
+
+  if (usePlainFastPath) {
+    return <PlainTextMarkdown content={rendered} />
+  }
+
+  return (
+    <MarkdownStreamingContext.Provider value={streaming}>
+      <div className="markdown-content min-w-0 max-w-full [overflow-wrap:anywhere]">
+        {blocks.map((block, index) => {
+          const isLast = index === blocks.length - 1
+          return (
+            <MarkdownBlock
+              key={index}
+              content={block}
+              breaks={breaks}
+              caret={caret && isLast}
+              activeTail={streaming && isLast}
+              components={mergedComponents}
+              urlTransform={urlTransform}
+            />
+          )
+        })}
+      </div>
+    </MarkdownStreamingContext.Provider>
+  )
 })
