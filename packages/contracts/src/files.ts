@@ -444,12 +444,14 @@ export function appendFileReferences(text: string, references: readonly FileRefe
 }
 
 const REFERENCE_LINK = new RegExp(`^\\[((?:\\\\.|[^\\]\\\\])*)\\]\\(/files/([df])/(${UUID})\\)$`)
+const FILE_REF_SUFFIX_STICKY = new RegExp(`([df])/(${UUID})\\)`, 'y')
 
 /**
  * Splits a message written by appendFileReferences back into its text and references, for editing
  * it again. Only a last paragraph made of nothing but reference links counts.
  */
 export function splitFileReferences(text: string): { text: string; references: FileReference[] } {
+  if (!text.includes('](/files/')) return { text, references: [] }
   const trimmed = text.trimEnd()
   const breakAt = trimmed.lastIndexOf('\n\n')
   const paragraph = trimmed.slice(breakAt + 1).trim()
@@ -464,10 +466,111 @@ export function splitFileReferences(text: string): { text: string; references: F
   return { text: breakAt < 0 ? '' : trimmed.slice(0, breakAt).trimEnd(), references }
 }
 
-// A whole link, `[label](/files/d/<id>)`, whose opening bracket is not escaped.
-const LINKED_REFERENCE = new RegExp(`(?<!\\\\)\\[(?:\\\\.|[^\\]\\\\])*\\]\\(/files/[df]/(${UUID})\\)`, 'g')
-// Fenced blocks (closed or running to the end) and inline code: links in them are shown as text.
-const CODE = /(?:^|\n) {0,3}(```|~~~)[\s\S]*?(?:\n {0,3}\1[^\n]*|$)|`[^`\n]*`/g
+function isEscapedChar(text: string, index: number): boolean {
+  let backslashes = 0
+  for (let i = index - 1; i >= 0 && text.charCodeAt(i) === 92 /* '\\' */; i -= 1) {
+    backslashes += 1
+  }
+  return (backslashes & 1) === 1
+}
+
+function fileRefFenceLineStart(text: string, pos: number): number {
+  let spaces = 0
+  let cur = pos - 1
+  while (cur >= 0 && text.charCodeAt(cur) === 32 && spaces < 3) {
+    spaces += 1
+    cur -= 1
+  }
+  return cur < 0 || text.charCodeAt(cur) === 10 ? cur + 1 : -1
+}
+
+function findFileRefFenceEnd(text: string, openLineEnd: number, marker: number, count: number): number {
+  let pos = openLineEnd
+  while (pos < text.length) {
+    let lineEnd = text.indexOf('\n', pos)
+    const nextPos = lineEnd === -1 ? text.length : lineEnd + 1
+    if (lineEnd === -1) lineEnd = text.length
+    let cur = pos
+    let spaces = 0
+    while (cur < lineEnd && text.charCodeAt(cur) === 32 && spaces < 3) {
+      cur += 1
+      spaces += 1
+    }
+    let marks = 0
+    while (cur < lineEnd && text.charCodeAt(cur) === marker) {
+      cur += 1
+      marks += 1
+    }
+    if (marks >= count) return lineEnd
+    pos = nextPos
+  }
+  return text.length
+}
+
+/** Linearly replaces fenced code blocks (closed or open) and inline code spans with '\n'. */
+function stripCodeForFileReferences(text: string): string {
+  const hasTicks = text.includes('`')
+  const hasTildes = text.includes('~~~')
+  if (!hasTicks && !hasTildes) return text
+
+  let result = ''
+  let copyStart = 0
+  let scanPos = 0
+
+  while (scanPos < text.length) {
+    const nextTick = hasTicks ? text.indexOf('`', scanPos) : -1
+    const nextTilde = hasTildes ? text.indexOf('~~~', scanPos) : -1
+    let pos: number
+    if (nextTick === -1 && nextTilde === -1) break
+    if (nextTick === -1) pos = nextTilde
+    else if (nextTilde === -1) pos = nextTick
+    else pos = nextTick < nextTilde ? nextTick : nextTilde
+
+    const ch = text.charCodeAt(pos)
+    if (ch === 126 /* '~' */) {
+      const lineStart = fileRefFenceLineStart(text, pos)
+      if (lineStart !== -1) {
+        const nl = text.indexOf('\n', pos + 3)
+        const openLineEnd = nl === -1 ? text.length : nl + 1
+        const fenceEnd = findFileRefFenceEnd(text, openLineEnd, 126, 3)
+        result += `${text.slice(copyStart, lineStart)}\n`
+        copyStart = fenceEnd
+        scanPos = fenceEnd
+        continue
+      }
+      scanPos = pos + 3
+      continue
+    }
+
+    // Backtick fence at line start (` ``` `)
+    if (text.charCodeAt(pos + 1) === 96 && text.charCodeAt(pos + 2) === 96) {
+      const lineStart = fileRefFenceLineStart(text, pos)
+      if (lineStart !== -1) {
+        const nl = text.indexOf('\n', pos + 3)
+        const openLineEnd = nl === -1 ? text.length : nl + 1
+        const fenceEnd = findFileRefFenceEnd(text, openLineEnd, 96, 3)
+        result += `${text.slice(copyStart, lineStart)}\n`
+        copyStart = fenceEnd
+        scanPos = fenceEnd
+        continue
+      }
+    }
+
+    // Inline code span `` `[^`\n]*` ``
+    const lineEnd = text.indexOf('\n', pos + 1)
+    const limit = lineEnd === -1 ? text.length : lineEnd
+    const closeTick = text.indexOf('`', pos + 1)
+    if (closeTick !== -1 && closeTick < limit) {
+      result += `${text.slice(copyStart, pos)}\n`
+      copyStart = closeTick + 1
+      scanPos = closeTick + 1
+    } else {
+      scanPos = pos + 1
+    }
+  }
+
+  return copyStart === 0 ? text : result + text.slice(copyStart)
+}
 
 /**
  * Ids of the Files items a message links to, in order, at most MAX_MESSAGE_FILE_REFERENCES. Only
@@ -475,11 +578,50 @@ const CODE = /(?:^|\n) {0,3}(```|~~~)[\s\S]*?(?:\n {0,3}\1[^\n]*|$)|`[^`\n]*`/g
  * path or a link inside code is text, so pasting one gives the agent nothing.
  */
 export function fileReferenceIds(text: string): string[] {
+  if (!text.includes('/files/') || !text.includes('](/files/')) return []
+  const prose = stripCodeForFileReferences(text)
   const ids = new Set<string>()
-  for (const match of text.replace(CODE, '\n').matchAll(LINKED_REFERENCE)) {
-    ids.add(match[1]!.toLowerCase())
-    if (ids.size >= MAX_MESSAGE_FILE_REFERENCES) break
+  const NEEDLE = '](/files/'
+  let searchPos = 0
+  let scanFloor = 0
+
+  while (searchPos < prose.length) {
+    const closeBracket = prose.indexOf(NEEDLE, searchPos)
+    if (closeBracket === -1) break
+
+    FILE_REF_SUFFIX_STICKY.lastIndex = closeBracket + NEEDLE.length
+    const suffixMatch = FILE_REF_SUFFIX_STICKY.exec(prose)
+    if (!suffixMatch) {
+      searchPos = closeBracket + NEEDLE.length
+      continue
+    }
+    const matchEnd = FILE_REF_SUFFIX_STICKY.lastIndex
+
+    // Check that the closing `]` is not escaped, then walk backwards to `scanFloor` for an unescaped `[`.
+    if (!isEscapedChar(prose, closeBracket)) {
+      let foundOpen = false
+      for (let i = closeBracket - 1; i >= scanFloor; i -= 1) {
+        const code = prose.charCodeAt(i)
+        if (code === 93 /* ']' */ && !isEscapedChar(prose, i)) break
+        if (code === 91 /* '[' */ && !isEscapedChar(prose, i)) {
+          foundOpen = true
+          break
+        }
+      }
+      if (foundOpen) {
+        ids.add(suffixMatch[2]!.toLowerCase())
+        if (ids.size >= MAX_MESSAGE_FILE_REFERENCES) break
+        scanFloor = matchEnd
+        searchPos = matchEnd
+        continue
+      }
+      // `closeBracket` is an unescaped `]`, so no subsequent link's `[` can span across it.
+      scanFloor = closeBracket + 1
+    }
+
+    searchPos = closeBracket + NEEDLE.length
   }
+
   return [...ids]
 }
 
@@ -512,12 +654,41 @@ export const filesPermissionAnswerSchema = z.object({
   decision: filesPermissionDecisionSchema,
 })
 
+const EMPTY_FILES_PERMISSION_ITEMS: FilesPermissionItem[] = Object.freeze([]) as unknown as FilesPermissionItem[]
+
+function isFilesPermissionItem(value: unknown): value is FilesPermissionItem {
+  if (!value || typeof value !== 'object') return false
+  const item = value as Record<string, unknown>
+  if (item.type !== 'pulpo_files_permission') return false
+  if (typeof item.id !== 'string' || item.id.length === 0) return false
+  if (
+    item.status !== 'awaiting_decision'
+    && item.status !== 'allowed'
+    && item.status !== 'always_allowed'
+    && item.status !== 'denied'
+    && item.status !== 'expired'
+  ) return false
+  if (typeof item.command !== 'string' || item.command.length > 40) return false
+  if (typeof item.path !== 'string' || item.path.length > 4_096) return false
+  if (typeof item.requested_at !== 'string' || typeof item.expires_at !== 'string') return false
+  if (item.decided_at !== undefined && typeof item.decided_at !== 'string') return false
+  if (item.agent_turn !== undefined && (typeof item.agent_turn !== 'number' || !Number.isInteger(item.agent_turn) || item.agent_turn <= 0)) {
+    return false
+  }
+  return true
+}
+
 export function findFilesPermissionItems(output: readonly unknown[] | undefined): FilesPermissionItem[] {
-  return (output ?? []).flatMap((item) => {
-    if ((item as { type?: unknown } | null)?.type !== 'pulpo_files_permission') return []
-    const parsed = filesPermissionItemSchema.safeParse(item)
-    return parsed.success ? [parsed.data] : []
-  })
+  if (!output?.length) return EMPTY_FILES_PERMISSION_ITEMS
+  let items: FilesPermissionItem[] | undefined
+  for (let i = 0; i < output.length; i += 1) {
+    const item = output[i]
+    if (isFilesPermissionItem(item)) {
+      items ??= []
+      items.push(item)
+    }
+  }
+  return items ?? EMPTY_FILES_PERMISSION_ITEMS
 }
 
 /** The kinds of change an agent makes to Files. `update` is new content; `move` includes renames. */

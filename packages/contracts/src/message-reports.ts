@@ -4,13 +4,15 @@ export const MESSAGE_REPORT_CONTEXT_MAX_LENGTH = 2_000
 /** How much of the reported message's text a report keeps, so admins can tell which message it was. */
 export const MESSAGE_REPORT_EXCERPT_MAX_LENGTH = 500
 
+const idSchema = z.uuid()
+
 /**
  * A user's report of one message. `messageId` is the client message id: a response id for a
  * response, or `<response id>:input` for the user message that started it. Reporting shares the
  * whole chat with administrators, who open it through the audited admin chat viewer.
  */
 export const messageReportInputSchema = z.object({
-  messageId: z.string().refine((value) => z.uuid().safeParse(value.replace(/:input$/, '')).success, 'Invalid message id'),
+  messageId: z.string().refine((value) => idSchema.safeParse(value.replace(/:input$/, '')).success, 'Invalid message id'),
   context: z.string().trim().max(MESSAGE_REPORT_CONTEXT_MAX_LENGTH).default(''),
 })
 export type MessageReportInput = z.infer<typeof messageReportInputSchema>
