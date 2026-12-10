@@ -13,11 +13,32 @@ export default defineConfig({
     },
   },
   build: {
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         main: new URL('./index.html', import.meta.url).pathname,
         // Isolated runner for code previews; loaded in an opaque-origin iframe.
         sandbox: new URL('./sandbox.html', import.meta.url).pathname,
+      },
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /[\\/]node_modules[\\/](?:react|react-dom|react-router|react-router-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'vendor-radix',
+              test: /[\\/]node_modules[\\/]@radix-ui[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-data',
+              test: /[\\/]node_modules[\\/](?:@tanstack|dexie|socket\.io-client|engine\.io-client|zustand)[\\/]/,
+              priority: 15,
+            },
+          ],
+        },
       },
     },
   },

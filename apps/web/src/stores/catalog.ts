@@ -71,12 +71,15 @@ interface CatalogState {
   workspaceScreen: boolean
   codexEnabled: boolean
   setCodexEnabled: (enabled: boolean) => void
-  load: () => Promise<void>
+  load: (force?: boolean) => Promise<void>
 }
 
 let catalogRequestVersion = 0
+let inFlightCatalogLoad: Promise<void> | null = null
+let lastCatalogLoadedAt = 0
+const CATALOG_DEDUPE_MS = 3_000
 
-export const useCatalog = create<CatalogState>()(persist((set) => ({
+export const useCatalog = create<CatalogState>()(persist((set, get) => ({
   models: [],
   loaded: false,
   agentAvailable: false,
@@ -84,18 +87,34 @@ export const useCatalog = create<CatalogState>()(persist((set) => ({
   workspaceScreen: false,
   codexEnabled: false,
   setCodexEnabled: (enabled) => {
+    if (get().codexEnabled === enabled) return
     catalogRequestVersion += 1
+    inFlightCatalogLoad = null
+    lastCatalogLoadedAt = 0
     set((state) => ({ codexEnabled: enabled, models: filterCodexModels(state.models, enabled) }))
   },
-  load: async () => {
-    const version = ++catalogRequestVersion
-    try {
-      const response = await apiRequest<{ data: ServerModel[]; agentAvailable?: boolean; computerAccess?: boolean; workspaceScreen?: boolean; codexEnabled?: boolean }>('/api/models')
-      if (version !== catalogRequestVersion) return
-      set({ models: filterCodexModels(response.data.map(fromServer), response.codexEnabled === true), agentAvailable: response.agentAvailable ?? false, computerAccess: response.computerAccess === true, workspaceScreen: response.workspaceScreen === true, codexEnabled: response.codexEnabled === true, loaded: true })
-    } catch {
-      // Persisted catalog remains available while offline.
+  load: (force = false) => {
+    if (!force) {
+      if (inFlightCatalogLoad) return inFlightCatalogLoad
+      if (lastCatalogLoadedAt > 0 && Date.now() - lastCatalogLoadedAt < CATALOG_DEDUPE_MS) {
+        return Promise.resolve()
+      }
     }
+    const version = ++catalogRequestVersion
+    const request = (async () => {
+      try {
+        const response = await apiRequest<{ data: ServerModel[]; agentAvailable?: boolean; computerAccess?: boolean; workspaceScreen?: boolean; codexEnabled?: boolean }>('/api/models')
+        if (version !== catalogRequestVersion) return
+        lastCatalogLoadedAt = Date.now()
+        set({ models: filterCodexModels(response.data.map(fromServer), response.codexEnabled === true), agentAvailable: response.agentAvailable ?? false, computerAccess: response.computerAccess === true, workspaceScreen: response.workspaceScreen === true, codexEnabled: response.codexEnabled === true, loaded: true })
+      } catch {
+        // Persisted catalog remains available while offline.
+      }
+    })().finally(() => {
+      if (inFlightCatalogLoad === request) inFlightCatalogLoad = null
+    })
+    inFlightCatalogLoad = request
+    return request
   },
 }), {
   name: 'pulpo-model-catalog',

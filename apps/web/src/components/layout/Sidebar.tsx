@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -77,10 +77,7 @@ import { FileNodeIcon } from '@/features/files/FileNodeIcon'
 import { SuggestedBadge } from '@/features/files/FileSuggestion'
 import { registerItemDropZone } from '@/features/files/browser/use-item-drag'
 import { useTrashOperations } from '@/features/trash/use-trash-operations'
-import { AppearanceDialog } from '@/features/files/AppearanceDialog'
-import { ImportUrlDialog } from '@/features/files/ImportUrlDialog'
-import { editAppearance, hasAppearance } from '@/features/files/appearance'
-import { FolderPickerDialog } from '@/features/sidebar/FolderPickerDialog'
+import { editAppearance, hasAppearance, useAppearanceEditor } from '@/features/files/appearance'
 import { writeSidebarItems, type SidebarDragItem } from '@/features/sidebar/drag-data'
 import { clickSelect, EMPTY_SELECTION, selectOnly, type FileSelection } from '@/features/files/browser/selection'
 import { isEditableTarget } from '@/features/files/browser/shortcuts'
@@ -111,10 +108,27 @@ import {
   renameSidebarItem,
   trashSidebarSelection,
   useFolderExpansion,
+  useFolderPicker,
   useSidebarItems,
   uploadToSidebar,
   useSidebarState,
 } from '@/features/sidebar/api'
+
+const AppearanceDialog = lazy(() => import('@/features/files/AppearanceDialog').then((module) => ({ default: module.AppearanceDialog })))
+const ImportUrlDialog = lazy(() => import('@/features/files/ImportUrlDialog').then((module) => ({ default: module.ImportUrlDialog })))
+const FolderPickerDialog = lazy(() => import('@/features/sidebar/FolderPickerDialog').then((module) => ({ default: module.FolderPickerDialog })))
+
+function LazyFolderPickerDialog() {
+  const open = useFolderPicker((state) => Boolean(state.request))
+  if (!open) return null
+  return <Suspense fallback={null}><FolderPickerDialog /></Suspense>
+}
+
+function LazyAppearanceDialog() {
+  const open = useAppearanceEditor((state) => Boolean(state.nodes?.length))
+  if (!open) return null
+  return <Suspense fallback={null}><AppearanceDialog /></Suspense>
+}
 
 /** A chat, a folder, or another Files item (a file or shortcut). */
 type DragKind = 'folder' | 'chat' | 'item'
@@ -2219,8 +2233,8 @@ export function Sidebar({
         </DropdownMenu>
       </div>
 
-      <FolderPickerDialog />
-      <AppearanceDialog />
+      <LazyFolderPickerDialog />
+      <LazyAppearanceDialog />
       <PointerMenu point={spaceMenu} onClose={() => setSpaceMenu(null)}>
         {spaceMenu && sidebar && (
           <SpaceMenuContent
@@ -2241,17 +2255,21 @@ export function Sidebar({
           <SelectionMenuContent ids={selectionMenu.ids} sidebar={sidebar} onDone={() => setSelection(EMPTY_SELECTION)} />
         )}
       </PointerMenu>
-      <ImportUrlDialog
-        open={importTarget !== null}
-        parentId={importTarget}
-        onOpenChange={(open) => { if (!open) setImportTarget(null) }}
-        onImported={(node) => {
-          // Opens the page like a new file; the folder shows it once the sidebar refreshes.
-          if (node.parentId) useFolderExpansion.getState().setExpanded(node.parentId, true)
-          void refreshSidebar()
-          go(`/files/d/${node.id}`)
-        }}
-      />
+      {importTarget !== null && (
+        <Suspense fallback={null}>
+          <ImportUrlDialog
+            open={true}
+            parentId={importTarget}
+            onOpenChange={(open) => { if (!open) setImportTarget(null) }}
+            onImported={(node) => {
+              // Opens the page like a new file; the folder shows it once the sidebar refreshes.
+              if (node.parentId) useFolderExpansion.getState().setExpanded(node.parentId, true)
+              void refreshSidebar()
+              go(`/files/d/${node.id}`)
+            }}
+          />
+        </Suspense>
+      )}
       <input
         ref={uploadInput}
         type="file"

@@ -7,7 +7,7 @@ import { ReportMessageButton } from './ReportMessageButton'
 import { speechPlayback } from '@/features/speech/state'
 import { ToolImagePreview } from './ToolImagePreview'
 import { collapseIntermediateReplies, collapsedWorkDurationMs, initialActivityTiming } from '@pulpo/client-core'
-import { memo, useEffect, useId, useMemo, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useId, useMemo, useState } from 'react'
 import { SignupPromoChatAction } from '@/components/billing/SignupPromoChatAction'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import {
@@ -68,13 +68,14 @@ import { writeClipboardText } from '@/lib/clipboard'
 import { ui, activeLocale } from '@/i18n/ui'
 import { appToolSummary, isAppTool, isShellTool, toolActivityPresentation } from './tool-activity-presentation'
 import { UsageCostBreakdown } from '@/components/usage/UsageCostBreakdown'
-import { FileChangesBar } from '@/features/files/FileChangesBar'
 import { FileReferenceCard } from '@/features/files/FileReferenceCard'
 import { fileChangesItem } from '@/features/files/file-changes'
-import { ComputerChangesBar } from '@/features/computer/changes/ComputerChangesBar'
 import { computerChangesItem, hasComputerBridge } from '@/features/computer/changes/bridge'
 import { OpenScreenButton } from '@/features/workspace-screen/OpenScreenButton'
 import { useWorkspaceScreenOffered } from '@/features/workspace-screen/offered'
+
+const FileChangesBar = lazy(() => import('@/features/files/FileChangesBar').then((module) => ({ default: module.FileChangesBar })))
+const ComputerChangesBar = lazy(() => import('@/features/computer/changes/ComputerChangesBar').then((module) => ({ default: module.ComputerChangesBar })))
 
 function CopyButton({ text }: { text: string }) {
   const { t } = useTranslation()
@@ -1013,8 +1014,12 @@ export const MessageItem = memo(function MessageItem({
           )}
         </div>
 
-        {message.done && !chat.expired && filesEnabled && fileChangesItem(outputItems) && <FileChangesBar responseId={message.id} />}
-        {message.done && computerChanges && <ComputerChangesBar item={computerChanges} />}
+        {message.done && !chat.expired && filesEnabled && fileChangesItem(outputItems) && (
+          <Suspense fallback={null}><FileChangesBar responseId={message.id} /></Suspense>
+        )}
+        {message.done && computerChanges && (
+          <Suspense fallback={null}><ComputerChangesBar item={computerChanges} /></Suspense>
+        )}
 
         {(message.done || hasMultipleBranches(message.branch)) && (
           <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1">

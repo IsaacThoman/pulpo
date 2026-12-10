@@ -13,7 +13,7 @@ import { useMenuTriggerFocus } from './use-menu-trigger-focus'
 import { appendToDraft, registerComposerFocus, registerComposerInsert } from './composer-focus'
 import { webComposerSync } from '@/lib/local-first/composer-sync'
 import { FILE_SCOPE_ROOT, MAX_MESSAGE_ATTACHMENTS, type ComposerState, type ComputerSelection, type FileNode, type FileReference } from '@pulpo/contracts'
-import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref, type DragEvent as ReactDragEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref, type DragEvent as ReactDragEvent } from 'react'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -66,10 +66,12 @@ import { composerPrimaryAction } from '@/components/chat/composer-queue'
 import { canSubmitComposerDraft } from '@/components/chat/composer-upload-policy'
 import type { Attachment } from '@/lib/types'
 import { useUploadOutbox, type UploadRecord } from '@/stores/upload-outbox'
-import { FileScopePicker, FilesAccessDialog } from '@/features/files/FileScope'
 import { useWorkspaceScreenOffered } from '@/features/workspace-screen/offered'
-import { WorkspaceScreenDialog } from '@/features/workspace-screen/WorkspaceScreenDialog'
 import { FileReferenceCard } from '@/features/files/FileReferenceCard'
+
+const FileScopePicker = lazy(() => import('@/features/files/FileScope').then((module) => ({ default: module.FileScopePicker })))
+const FilesAccessDialog = lazy(() => import('@/features/files/FileScope').then((module) => ({ default: module.FilesAccessDialog })))
+const WorkspaceScreenDialog = lazy(() => import('@/features/workspace-screen/WorkspaceScreenDialog').then((module) => ({ default: module.WorkspaceScreenDialog })))
 import { addComposerReferences, composerMessageText, composerReferences, referencePreviewText, removeComposerReference, withComposerReferences } from '@pulpo/client-core/files'
 import { takePendingReferences, usePendingReferences } from '@/features/side-panel/agent'
 import { fetchFileNode, fileNodeQueryKey } from '@/features/files/api'
@@ -1437,12 +1439,14 @@ export function Composer({
             </Tooltip>
           )}
           {canScopeFiles && folderPickerOpen && (
-            <FileScopePicker
-              open={folderPickerOpen}
-              onOpenChange={(open) => { setFolderPickerOpen(open); if (!open) requestAnimationFrame(focusComposer) }}
-              selected={references.map((reference) => reference.id)}
-              onAdd={(nodes) => addReferences(nodes.map(referenceOf))}
-            />
+            <Suspense fallback={null}>
+              <FileScopePicker
+                open={folderPickerOpen}
+                onOpenChange={(open) => { setFolderPickerOpen(open); if (!open) requestAnimationFrame(focusComposer) }}
+                selected={references.map((reference) => reference.id)}
+                onAdd={(nodes) => addReferences(nodes.map(referenceOf))}
+              />
+            </Suspense>
           )}
 
           {activePresets.length > 0 && (
@@ -1532,18 +1536,22 @@ export function Composer({
             }}
           />
           {chatId && filesAccessOpen && (
-            <FilesAccessDialog
-              chatId={chatId}
-              open={filesAccessOpen}
-              onOpenChange={(open) => { setFilesAccessOpen(open); if (!open) requestAnimationFrame(focusComposer) }}
-            />
+            <Suspense fallback={null}>
+              <FilesAccessDialog
+                chatId={chatId}
+                open={filesAccessOpen}
+                onOpenChange={(open) => { setFilesAccessOpen(open); if (!open) requestAnimationFrame(focusComposer) }}
+              />
+            </Suspense>
           )}
           {chatId && screenOpen && (
-            <WorkspaceScreenDialog
-              chatId={chatId}
-              open={screenOpen}
-              onOpenChange={(open) => { setScreenOpen(open); if (!open) requestAnimationFrame(focusComposer) }}
-            />
+            <Suspense fallback={null}>
+              <WorkspaceScreenDialog
+                chatId={chatId}
+                open={screenOpen}
+                onOpenChange={(open) => { setScreenOpen(open); if (!open) requestAnimationFrame(focusComposer) }}
+              />
+            </Suspense>
           )}
 
           {/* Attachments, presets, and agent stay usable while dictating; only the trailing actions flip to the dictation bar. */}

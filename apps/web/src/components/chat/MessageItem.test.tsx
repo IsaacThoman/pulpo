@@ -623,7 +623,7 @@ describe('a full-access run on the user\'s computer', () => {
 
   it('shows its changes item as a line under the reply, not as raw output', async () => {
     const { MessageItem } = await import('./MessageItem')
-    const markup = renderToStaticMarkup(<MessageItem
+    const view = render(<MessageItem
       chat={chat}
       message={assistant({
         content: 'Done',
@@ -633,8 +633,8 @@ describe('a full-access run on the user\'s computer', () => {
       onRegenerate={() => undefined}
     />)
 
-    expect(markup).toContain('Suggested 2 changes on your computer')
-    expect(markup).not.toContain('pulpo computer changes')
+    expect(await view.findByText('Suggested 2 changes on your computer')).toBeTruthy()
+    expect(view.container.textContent).not.toContain('pulpo computer changes')
   })
 })
 

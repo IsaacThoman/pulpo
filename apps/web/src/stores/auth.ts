@@ -10,7 +10,6 @@ import { clearRuntimeComposerDrafts } from '@/lib/local-first/composer-drafts'
 import { queryClient } from '@/lib/query-client'
 import { authReturn } from '@/lib/auth-return'
 import { DEFAULT_MAX_INLINE_IMAGES, DEFAULT_MAX_ATTACHMENT_BYTES, DEFAULT_USAGE_VISIBILITY, type MobileConfig, type NativeAuthResponse, type PasskeyCeremony, type SignedInAccount, type UsageVisibility } from '@pulpo/contracts'
-import { authenticateWithPasskey, passkeyErrorMessage } from '@/lib/passkeys'
 import { normalizeInstanceUrl } from '@pulpo/client-core'
 import { authenticateDesktopPasskey, DesktopPasskeyCancelledError } from '@/lib/desktop-passkeys'
 import {
@@ -198,6 +197,11 @@ if (typeof window !== 'undefined') {
 }
 let bootstrapPromise: Promise<void> | null = null
 let bootstrapVersion = 0
+let lastSettingsFetchedAt = 0
+
+export function settingsRecentlyFetched(withinMs = 5_000): boolean {
+  return lastSettingsFetchedAt > 0 && Date.now() - lastSettingsFetchedAt < withinMs
+}
 
 /** A startup check describes the credentials before a later auth transition. */
 function invalidateBootstrap(): void {
@@ -233,6 +237,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
     const version = bootstrapVersion
     const settings = await apiRequest<PublicAuthSettings>('/api/auth/settings').catch(() => null)
     if (version !== bootstrapVersion) return
+    if (settings) lastSettingsFetchedAt = Date.now()
     set({ ...(settings ?? {}), codexEnabled: settings?.codexEnabled === true })
   },
 
@@ -268,6 +273,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
             : Promise.resolve(null),
         ])
         if (version !== bootstrapVersion) return
+        if (authSettings) lastSettingsFetchedAt = Date.now()
         if (!configResult.ok) {
           const error = configResult.error
           set({
@@ -345,8 +351,12 @@ export const useAuth = create<AuthState>()((set, get) => ({
         }
         return
       }
+      // Returning users with a cached profile already have an initialized instance; skip setup-status on cold boot.
+      const hasCachedUser = Boolean(get().user)
       const [setupStatus, authSettings, authResult] = await Promise.all([
-        apiRequest<{ required: boolean }>('/api/auth/setup-status').catch(() => null),
+        hasCachedUser
+          ? Promise.resolve<{ required: boolean } | null>({ required: false })
+          : apiRequest<{ required: boolean }>('/api/auth/setup-status').catch(() => null),
         apiRequest<PublicAuthSettings>('/api/auth/settings').catch(() => null),
         apiRequest<AuthResponse>('/api/me').then(
           (value) => ({ ok: true as const, value }),
@@ -354,6 +364,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
         ),
       ])
       if (version !== bootstrapVersion) return
+      if (authSettings) lastSettingsFetchedAt = Date.now()
       const publicSettings = authSettings ?? fallbackPublicSettings(get())
       try {
         if (!authResult.ok) throw authResult.error
@@ -465,6 +476,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
         return { ok: true }
       }
       const ceremony = await apiRequest<PasskeyCeremony>('/api/auth/passkey/options', { method: 'POST' })
+      const { authenticateWithPasskey } = await import('@/lib/passkeys')
       const assertion = await authenticateWithPasskey(ceremony, useBrowserAutofill)
       const response = await apiRequest<AuthResponse>('/api/auth/passkey/verify', {
         method: 'POST', body: { ceremonyToken: ceremony.ceremonyToken, response: assertion },
@@ -476,6 +488,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
       return { ok: true }
     } catch (error) {
       if (error instanceof DesktopPasskeyCancelledError) return { ok: false, error: 'Passkey sign-in was cancelled.' }
+      const { passkeyErrorMessage } = await import('@/lib/passkeys')
       return { ok: false, error: passkeyErrorMessage(error, 'Unable to sign in with a passkey.') }
     }
   },
