@@ -44,8 +44,20 @@ export function startTranscriptResidency(client: QueryClient, namespace: string)
       if (disposed || usePrototypeStore.getState().productionNamespace !== namespace) return
       client.removeQueries({ queryKey: key(id), exact: true })
       releaseChatProjector(id)
-      usePrototypeStore.setState((state) => ({ chats: state.chats.map((chat) => chat.id === id
-        ? { ...chat, messages: [], detailLoaded: false } : chat) }))
+      usePrototypeStore.setState((state) => {
+        const nextMessages = { ...state.messagesByChatId }
+        delete nextMessages[id]
+        const nextDetailLoaded = { ...state.detailLoadedByChatId, [id]: false }
+        const needsSummaryUpdate = state.chats.some((chat) => chat.id === id && (chat.detailLoaded !== false || chat.messages.length > 0))
+        return {
+          messagesByChatId: nextMessages,
+          detailLoadedByChatId: nextDetailLoaded,
+          ...(needsSummaryUpdate ? {
+            chats: state.chats.map((chat) => chat.id === id
+              ? { ...chat, messages: [], detailLoaded: false } : chat),
+          } : {}),
+        }
+      })
       useRealtimeStore.getState().removeSnapshots([...responseIds].filter((responseId) => {
         const snapshot = useRealtimeStore.getState().snapshots[responseId]
         return snapshot && snapshot.status !== 'queued' && snapshot.status !== 'in_progress'
