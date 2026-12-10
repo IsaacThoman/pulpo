@@ -582,9 +582,22 @@ export const responses = pgTable('responses', {
   firstReplyTextAt: timestamp('first_reply_text_at', { withTimezone: true }),
   completedAt: timestamp('completed_at', { withTimezone: true }),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  // Precomputed full-text search vector populated from plain user + assistant text.
+  searchVector: tsvector('search_vector'),
+  // Lightweight compaction checkpoint marker so lineage CTEs avoid reading TOASTed output text.
+  compactionStrategy: text('compaction_strategy'),
   ...timestamps,
 }, (table) => [
   index('responses_chat_created_idx').on(table.chatId, table.createdAt),
+  index('responses_user_active_status_idx').on(table.userId, table.status)
+    .where(sql`${table.status} in ('queued', 'in_progress') and ${table.deletedAt} is null`),
+  index('responses_chat_parent_active_idx').on(table.chatId, table.parentResponseId)
+    .where(sql`${table.deletedAt} is null`),
+  index('responses_parent_response_id_idx').on(table.parentResponseId),
+  index('responses_chat_created_id_active_idx').on(table.chatId, table.createdAt, table.id)
+    .where(sql`${table.deletedAt} is null`),
+  index('responses_search_vector_idx').using('gin', table.searchVector)
+    .where(sql`${table.deletedAt} is null`),
   uniqueIndex('responses_user_scope_idempotency_unique').on(table.userId, table.idempotencyScope, table.idempotencyKey),
 ])
 
@@ -686,6 +699,7 @@ export const attachments = pgTable('attachments', {
   ...timestamps,
 }, (table) => [
   index('attachments_user_status_idx').on(table.userId, table.status),
+  index('attachments_chat_id_idx').on(table.chatId),
   uniqueIndex('attachments_response_tool_unique').on(table.sourceResponseId, table.sourceToolCallId),
 ])
 
@@ -707,7 +721,13 @@ export const workspaceLeases = pgTable('workspace_leases', {
   hardExpiresAt: timestamp('hard_expires_at', { withTimezone: true }),
   releasedAt: timestamp('released_at', { withTimezone: true }),
   ...timestamps,
-}, (table) => [uniqueIndex('workspace_leases_scope_active_unique').on(table.workspaceScopeId).where(sql`${table.status} in ('provisioning', 'ready')`), index('workspace_leases_expiry_idx').on(table.expiresAt), index('workspace_leases_queue_idx').on(table.capacityState, table.createdAt)])
+}, (table) => [
+  uniqueIndex('workspace_leases_scope_active_unique').on(table.workspaceScopeId).where(sql`${table.status} in ('provisioning', 'ready')`),
+  index('workspace_leases_expiry_idx').on(table.expiresAt),
+  index('workspace_leases_queue_idx').on(table.capacityState, table.createdAt),
+  index('workspace_leases_response_id_idx').on(table.responseId),
+  index('workspace_leases_chat_id_idx').on(table.chatId),
+])
 
 export const agentRuns = pgTable('agent_runs', {
   id: uuid('id').primaryKey(),
@@ -715,6 +735,8 @@ export const agentRuns = pgTable('agent_runs', {
   workspaceLeaseId: uuid('workspace_lease_id').references(() => workspaceLeases.id, { onDelete: 'set null' }),
   status: agentRunStatusEnum('status').notNull().default('queued'),
   context: losslessJson('context').notNull().default(sql`'{}'`),
+  // Lightweight marker so recursive lineage CTEs find the latest non-empty agent checkpoint without reading TOASTed context.
+  hasMessages: boolean('has_messages'),
   modelTurns: integer('model_turns').notNull().default(0),
   toolCalls: integer('tool_calls').notNull().default(0),
   error: losslessText('error'),
@@ -1259,6 +1281,8 @@ export const budgetReservations = pgTable('budget_reservations', {
 }, (table) => [
   uniqueIndex('reservation_response_unique').on(table.responseId),
   index('reservation_user_status_idx').on(table.userId, table.status),
+  index('budget_reservations_api_key_pending_idx').on(table.apiKeyId, table.status)
+    .where(sql`${table.status} = 'pending'`),
   index('reservation_standalone_pending_idx').on(table.createdAt).where(sql`${table.responseId} is null and ${table.status} = 'pending'`),
   check('reservation_source_split_check', sql`${table.weeklyReservedMicros} >= 0 and ${table.sharedReservedMicros} >= 0 and ${table.balanceReservedMicros} >= 0 and ${table.customReservedMicros} >= 0 and ${table.customReservedMicros} + ${table.weeklyReservedMicros} + ${table.sharedReservedMicros} + ${table.balanceReservedMicros} = ${table.amountMicros}`),
   check('reservation_five_hour_match_check', sql`${table.fiveHourReservedMicros} >= 0 and ${table.fiveHourReservedMicros} = ${table.weeklyReservedMicros}`),
@@ -1319,7 +1343,11 @@ export const creditLedger = pgTable('credit_ledger', {
   balanceAfterMicros: bigint('balance_after_micros', { mode: 'number' }).notNull(),
   metadata: jsonb('metadata').notNull().default({}),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [index('ledger_user_created_idx').on(table.userId, table.createdAt)])
+}, (table) => [
+  index('ledger_user_created_idx').on(table.userId, table.createdAt),
+  index('credit_ledger_user_response_idx').on(table.userId, table.responseId)
+    .where(sql`${table.responseId} is not null`),
+])
 
 /**
  * One-time signup promo credits. The user is kept nullable so a deleted account's claim
@@ -1394,6 +1422,7 @@ export const usageEvents = pgTable('usage_events', {
 }, (table) => [
   uniqueIndex('usage_response_unique').on(table.responseId),
   index('usage_user_created_idx').on(table.userId, table.createdAt),
+  index('usage_events_api_key_created_idx').on(table.apiKeyId, table.createdAt),
   index('usage_created_idx').on(table.createdAt),
 ])
 

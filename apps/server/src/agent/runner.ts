@@ -23,6 +23,7 @@ import { parseAgentSettings, parseAuthSettings, parsePersonalizationSettings, pa
 import { composeCustomInstructions } from '../settings/instruction-presets.js'
 import { isCancellationRequested, createResponseEventPublisher, publishSnapshot } from '../responses/events.js'
 import { toSnapshot } from '../responses/service.js'
+import { responseCompactionStrategy, responseSearchVectorSql } from '../responses/search-vector.js'
 import { persistResponseItems } from '../responses/storage.js'
 import { extendBudgetReservationFixedCost, getActivePricing, releaseBudget, resizeBudgetReservation, retainBudgetReservation, settleBudget } from '../accounting/service.js'
 import { releaseWorkspaceForChat, WorkspaceManager } from './controller.js'
@@ -156,7 +157,6 @@ async function finalizeUnhandledAgentFailure(responseId: string, error: unknown)
     ...state.response,
     status: 'failed',
     error: errorBody,
-    completedAt,
     updatedAt: completedAt,
   }), { userId: state.response.userId, chatId: state.response.chatId })
   if (state.requestLog) await publishAdminUsage(state.requestLog.id, true)
@@ -294,27 +294,141 @@ async function runAgentGeneration(record: {
     : ''
   const phoneContext = phoneSelection && !phoneOnly ? phoneToolsAddendum(phoneSelection) : ''
   const currentAgentSystemPrompt = [baseAgentSystemPrompt, fileScopeContext, computerFolderContext, phoneContext, recallContext, answerInstructions].filter(Boolean).join('\n\n')
-  const allHistory = await db.select().from(responses).where(and(
-    eq(responses.chatId, record.response.chatId),
-    isNull(responses.deletedAt),
-  )).orderBy(asc(responses.createdAt), asc(responses.id))
-  const lineage = lineageFromLeaf(allHistory, record.response.parentResponseId)
-  const lineageIds = lineage.map((response) => response.id)
-  const runContexts = lineageIds.length
-    ? await db.select({ responseId: agentRuns.responseId, context: agentRuns.context })
-      .from(agentRuns).where(inArray(agentRuns.responseId, lineageIds))
-    : []
-  const historyAttachmentIds = [...new Set(lineage.flatMap((response) => responseUserAttachmentIds(response.input)))]
-  const historyAttachments = historyAttachmentIds.length
-    ? await db.select({ id: attachments.id, originalName: attachments.originalName, mimeType: attachments.mimeType, sizeBytes: attachments.sizeBytes })
-      .from(attachments).where(and(eq(attachments.userId, record.response.userId), inArray(attachments.id, historyAttachmentIds), eq(attachments.status, 'ready')))
-    : []
-  const parentMessages = resolveAgentParentMessages(
-    lineage,
-    new Map(runContexts.map((run) => [run.responseId, run.context])),
-    new Map(historyAttachments.map((attachment) => [attachment.id, attachment])),
-  )
   const [existingRun] = await db.select().from(agentRuns).where(eq(agentRuns.responseId, responseId)).limit(1)
+  const resumedDisplay = existingRun ? agentRunDisplayState(existingRun.context) : undefined
+  const needParentMessages = !existingRun || resumedDisplay?.displayStart === undefined
+  let parentMessages: AgentMessage[] = []
+  let lineageCompacted = false
+  if (record.response.parentResponseId) {
+    if (typeof db.execute === 'function') {
+      const cteRows = await db.execute<{
+        id: string
+        compaction_strategy: string | null
+        maybe_user_messages_compaction: boolean
+        has_agent_messages: boolean
+      }>(sql`
+        with recursive lineage as (
+          select
+            r.id,
+            r.parent_response_id,
+            r.compaction_strategy,
+            case
+              when r.compaction_strategy is not null then (r.compaction_strategy in ('user_messages', 'agent_user_messages'))
+              else (r.output like '%"pulpo_compaction"%' and r.output like '%"user_messages"%' and r.output like '%"completed"%')
+            end as maybe_user_messages_compaction,
+            1 as depth,
+            array[r.id] as path
+          from responses r
+          where r.id = ${record.response.parentResponseId}::uuid
+            and r.chat_id = ${record.response.chatId}::uuid
+            and r.deleted_at is null
+          union all
+          select
+            p.id,
+            p.parent_response_id,
+            p.compaction_strategy,
+            case
+              when p.compaction_strategy is not null then (p.compaction_strategy in ('user_messages', 'agent_user_messages'))
+              else (p.output like '%"pulpo_compaction"%' and p.output like '%"user_messages"%' and p.output like '%"completed"%')
+            end as maybe_user_messages_compaction,
+            l.depth + 1,
+            l.path || p.id
+          from lineage l
+          join responses p on p.id = l.parent_response_id
+          where p.chat_id = ${record.response.chatId}::uuid
+            and p.deleted_at is null
+            and not (p.id = any(l.path))
+        )
+        select
+          l.id,
+          l.compaction_strategy,
+          l.maybe_user_messages_compaction,
+          case
+            when ar.id is null then false
+            when ar.has_messages is not null then ar.has_messages
+            else (ar.context like '%"messages":[%' and ar.context not like '%"messages":[]%')
+          end as has_agent_messages
+        from lineage l
+        left join agent_runs ar on ar.response_id = l.id
+        order by l.depth desc
+      `)
+      const meta = [...cteRows]
+      if (meta.some((row) => row.compaction_strategy === 'user_messages' || row.compaction_strategy === 'agent_user_messages')) {
+        lineageCompacted = true
+      } else {
+        const unverifiedIds = meta
+          .filter((row) => row.compaction_strategy === null && row.maybe_user_messages_compaction)
+          .map((row) => row.id)
+        if (unverifiedIds.length) {
+          const outputs = await db.select({ output: responses.output }).from(responses).where(inArray(responses.id, unverifiedIds))
+          lineageCompacted = hasUserMessagesCompaction(outputs.map((row) => row.output))
+        }
+      }
+      if (needParentMessages && meta.length) {
+        let checkpointIdx = -1
+        let checkpointContext: unknown
+        for (let i = meta.length - 1; i >= 0; i -= 1) {
+          if (!meta[i]!.has_agent_messages) continue
+          const [runRow] = await db.select({ context: agentRuns.context }).from(agentRuns)
+            .where(eq(agentRuns.responseId, meta[i]!.id)).limit(1)
+          if (messagesFromAgentContext(runRow?.context).length > 0) {
+            checkpointIdx = i
+            checkpointContext = runRow?.context
+            break
+          }
+        }
+        const tailIds = meta.slice(checkpointIdx + 1).map((row) => row.id)
+        const tailRows = tailIds.length
+          ? await db.select({
+            id: responses.id,
+            status: responses.status,
+            modelId: responses.modelId,
+            input: responses.input,
+            output: responses.output,
+            createdAt: responses.createdAt,
+            completedAt: responses.completedAt,
+          }).from(responses).where(inArray(responses.id, tailIds))
+          : []
+        const tailById = new Map(tailRows.map((row) => [row.id, row]))
+        const orderedTail = tailIds.flatMap((id) => {
+          const row = tailById.get(id)
+          return row ? [row] : []
+        })
+        const tailAttachmentIds = [...new Set(orderedTail.flatMap((response) => responseUserAttachmentIds(response.input)))]
+        const tailAttachments = tailAttachmentIds.length
+          ? await db.select({ id: attachments.id, originalName: attachments.originalName, mimeType: attachments.mimeType, sizeBytes: attachments.sizeBytes })
+            .from(attachments).where(and(eq(attachments.userId, record.response.userId), inArray(attachments.id, tailAttachmentIds), eq(attachments.status, 'ready')))
+          : []
+        const inherited = checkpointIdx >= 0 ? messagesFromAgentContext(checkpointContext) : []
+        const replayed = orderedTail.length
+          ? resolveAgentParentMessages(orderedTail, new Map(), new Map(tailAttachments.map((attachment) => [attachment.id, attachment])))
+          : []
+        parentMessages = [...inherited, ...replayed]
+      }
+    } else {
+      const allHistory = await db.select().from(responses).where(and(
+        eq(responses.chatId, record.response.chatId),
+        isNull(responses.deletedAt),
+      )).orderBy(asc(responses.createdAt), asc(responses.id))
+      const lineage = lineageFromLeaf(allHistory, record.response.parentResponseId)
+      lineageCompacted = hasUserMessagesCompaction(lineage.map((response) => response.output))
+      if (needParentMessages && lineage.length) {
+        const lineageIds = lineage.map((response) => response.id)
+        const runContexts = await db.select({ responseId: agentRuns.responseId, context: agentRuns.context })
+          .from(agentRuns).where(inArray(agentRuns.responseId, lineageIds))
+        const historyAttachmentIds = [...new Set(lineage.flatMap((response) => responseUserAttachmentIds(response.input)))]
+        const historyAttachments = historyAttachmentIds.length
+          ? await db.select({ id: attachments.id, originalName: attachments.originalName, mimeType: attachments.mimeType, sizeBytes: attachments.sizeBytes })
+            .from(attachments).where(and(eq(attachments.userId, record.response.userId), inArray(attachments.id, historyAttachmentIds), eq(attachments.status, 'ready')))
+          : []
+        parentMessages = resolveAgentParentMessages(
+          lineage,
+          new Map(runContexts.map((run) => [run.responseId, run.context])),
+          new Map(historyAttachments.map((attachment) => [attachment.id, attachment])),
+        )
+      }
+    }
+  }
   const runId = existingRun?.id ?? newId()
   let agentSystemPrompt = toolsDisabled ? toolsDisabledSystemPrompt() : withGenerationTimeContext(
     generationSystemPrompt(memory.enabled, currentAgentSystemPrompt, systemPromptFromAgentContext(existingRun?.context)),
@@ -322,7 +436,14 @@ async function runAgentGeneration(record: {
   )
   let resumedMessages = boundToolResultMessages(existingRun ? messagesFromAgentContext(existingRun.context) : parentMessages)
   if (!memory.enabled) resumedMessages = withoutMemoryToolMessages(resumedMessages)
-  await db.insert(agentRuns).values({ id: runId, responseId, status: 'running', context: { systemPrompt: agentSystemPrompt, messages: resumedMessages, displayStart: resumedMessages.length, archivedMessages: [] }, startedAt: new Date() }).onConflictDoUpdate({ target: agentRuns.responseId, set: { status: 'running', updatedAt: new Date() } })
+  await db.insert(agentRuns).values({
+    id: runId,
+    responseId,
+    status: 'running',
+    context: { systemPrompt: agentSystemPrompt, messages: resumedMessages, displayStart: resumedMessages.length, archivedMessages: [] },
+    hasMessages: resumedMessages.length > 0,
+    startedAt: new Date(),
+  }).onConflictDoUpdate({ target: agentRuns.responseId, set: { status: 'running', updatedAt: new Date() } })
   const requestLog = preloaded?.requestLog ?? (await db.select().from(requestLogs).where(eq(requestLogs.responseId, responseId)).limit(1))[0]
   if (!requestLog) throw new Error('Request log is missing')
   const detailedPayloadsEnabled = detailedPayloadCaptureIsActive(requestLog)
@@ -516,7 +637,6 @@ async function runAgentGeneration(record: {
   let workspaceHoldMicrosAmount = 0
   let workspaceCostMicros = 0
   // Leading agent.state.messages that are not this run's output, and this run's messages compaction removed.
-  const resumedDisplay = existingRun ? agentRunDisplayState(existingRun.context) : undefined
   let skipMessageCount = existingRun ? resumedDisplay?.displayStart ?? parentMessages.length : resumedMessages.length
   const archivedDisplayMessages: AgentMessage[] = [...resumedDisplay?.archivedMessages ?? []]
   // Whether agent.state.messages holds this run's prompt; a resumed run then continues instead of prompting again.
@@ -600,7 +720,20 @@ async function runAgentGeneration(record: {
     const nextStatus = terminal ?? 'in_progress'
     const nextError = errorMessage ? { message: errorMessage } : record.response.error
     latestPersistedOutput = checkpoint.output
-    await db.update(responses).set({ status: nextStatus, incompleteDetails: terminal === 'incomplete' ? { reason: 'max_output_tokens' } : null, output: checkpoint.output, usage, error: errorMessage ? { message: errorMessage } : undefined, lastSequence: checkpoint.sequence, completedAt: terminal ? now : undefined, updatedAt: now }).where(eq(responses.id, responseId))
+    await db.update(responses).set({
+      status: nextStatus,
+      incompleteDetails: terminal === 'incomplete' ? { reason: 'max_output_tokens' } : null,
+      output: checkpoint.output,
+      usage,
+      error: errorMessage ? { message: errorMessage } : undefined,
+      lastSequence: checkpoint.sequence,
+      completedAt: terminal ? now : undefined,
+      updatedAt: now,
+      ...(terminal ? {
+        searchVector: responseSearchVectorSql(record.response.input, checkpoint.output),
+        compactionStrategy: responseCompactionStrategy(checkpoint.output, record.response.agentMode),
+      } : {}),
+    }).where(eq(responses.id, responseId))
     const firstReplyTextAt = typeof publishResponseEvent.firstReplyTextAt === 'function'
       ? publishResponseEvent.firstReplyTextAt() ?? record.response.firstReplyTextAt?.toISOString() ?? null
       : record.response.firstReplyTextAt?.toISOString() ?? null
@@ -662,7 +795,6 @@ async function runAgentGeneration(record: {
    * Codex models are trained on the bare compacted head; others get it labeled as already handled.
    * Only a head Pulpo built is folded: one from a compaction in this run or the inherited history.
    */
-  const lineageCompacted = hasUserMessagesCompaction(lineage.map((response) => response.output))
   const wireHistory = (messages: Message[]): Message[] => !active.codex && (lineageCompacted || hasUserMessagesCompaction([compactionItems]))
     ? renderCompactedPiHistory(messages)
     : messages
@@ -1174,9 +1306,11 @@ async function runAgentGeneration(record: {
   const persistRunContext = async (force = false) => {
     if (!force && Date.now() - lastRunPersistAt < 500) return
     lastRunPersistAt = Date.now()
+    const context = runContext()
     await db.update(agentRuns).set({
       workspaceLeaseId: manager?.leaseId,
-      context: runContext(),
+      context,
+      hasMessages: context.messages.length > 0,
       modelTurns,
       toolCalls,
       updatedAt: new Date(),
@@ -1497,7 +1631,8 @@ async function runAgentGeneration(record: {
     const terminalStatus = last?.role === 'assistant' && last.stopReason === 'length' ? 'incomplete' : 'completed'
     await snapshot(terminalStatus)
     await persistResponseItems(responseId, latestPersistedOutput)
-    await db.update(agentRuns).set({ status: 'completed', context: runContext(), modelTurns, toolCalls, completedAt: new Date(), updatedAt: new Date() }).where(eq(agentRuns.id, runId))
+    const terminalContext = runContext()
+    await db.update(agentRuns).set({ status: 'completed', context: terminalContext, hasMessages: terminalContext.messages.length > 0, modelTurns, toolCalls, completedAt: new Date(), updatedAt: new Date() }).where(eq(agentRuns.id, runId))
     const finalResponder = lastResponder ?? { runtime: active, pricing: await getActivePricing(active.model.id) }
     await db.update(responses).set({ actualModelId: finalResponder.runtime.model.id, pricingVersionId: finalResponder.pricing.id }).where(eq(responses.id, responseId))
     const postTasks: PostResponseTaskResult = terminalStatus === 'completed'
@@ -1556,7 +1691,8 @@ async function runAgentGeneration(record: {
     const cancelled = await isCancellationRequested(responseId)
     const status = cancelled ? 'cancelled' : 'failed'
     await snapshot(status, errorMessage)
-    await db.update(agentRuns).set({ status, error: errorMessage, context: runContext(), completedAt: new Date(), updatedAt: new Date() }).where(eq(agentRuns.id, runId))
+    const failedContext = runContext()
+    await db.update(agentRuns).set({ status, error: errorMessage, context: failedContext, hasMessages: failedContext.messages.length > 0, completedAt: new Date(), updatedAt: new Date() }).where(eq(agentRuns.id, runId))
     const finalResponder = lastResponder ?? { runtime: active, pricing: await getActivePricing(active.model.id) }
     await db.update(responses).set({ actualModelId: finalResponder.runtime.model.id, pricingVersionId: finalResponder.pricing.id }).where(eq(responses.id, responseId))
     const workspaceElapsedMs = workspaceReadyAtMs !== undefined && settings.billWorkspaces ? Date.now() - workspaceReadyAtMs : 0

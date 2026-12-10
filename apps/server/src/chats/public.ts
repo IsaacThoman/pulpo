@@ -5,7 +5,30 @@ import { toSnapshot } from '../responses/service.js'
 import { responseDisplayModelId } from './modelIdentity.js'
 
 type ChatRow = typeof chats.$inferSelect
-type ResponseRow = typeof responses.$inferSelect
+export type PublicResponseRow = Pick<
+  typeof responses.$inferSelect,
+  | 'id'
+  | 'parentResponseId'
+  | 'previousResponseId'
+  | 'userMessageId'
+  | 'modelId'
+  | 'actualModelId'
+  | 'status'
+  | 'input'
+  | 'output'
+  | 'presetSelections'
+  | 'usage'
+  | 'error'
+  | 'lastSequence'
+  | 'requestReceivedAt'
+  | 'firstReplyTextAt'
+  | 'createdAt'
+  | 'completedAt'
+  | 'updatedAt'
+  | 'agentMode'
+  | 'computer'
+> & { metadata?: Record<string, string> | null }
+type ResponseRow = PublicResponseRow
 type ResponseUsageCost = { costMicros: number; inferenceReferenceCostMicros: number; subscriptionCoveredMicros: number }
 
 export interface PublicChatResponse {

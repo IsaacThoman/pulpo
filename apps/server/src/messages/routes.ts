@@ -11,6 +11,7 @@ import { newId } from '../lib/ids.js'
 import { cascadeDeletionIds, hasOtherResponseVersion, leafAfterDeletion, newestDescendantId } from './branching.js'
 import { publishStateChange, requestCancellation } from '../responses/events.js'
 import { createResponse, toSnapshot } from '../responses/service.js'
+import { responseCompactionStrategy, responseSearchVectorSql } from '../responses/search-vector.js'
 import { replaceResponseUserInput, responseAttachmentIds, responseInputText, responseUserAttachmentIds } from './input.js'
 import { toPublicBranchActivation } from '../chats/public.js'
 import { accessibleChatCondition, temporaryChatIsExpired } from '../chats/temporary.js'
@@ -209,6 +210,8 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
         status: 'completed',
         idempotencyKey,
         output,
+        searchVector: responseSearchVectorSql(original.input, output),
+        compactionStrategy: responseCompactionStrategy(output, original.agentMode),
         completedAt: createdAt,
         createdAt,
         updatedAt: createdAt,

@@ -23,6 +23,7 @@ import {
   temporaryChatIsExpired,
 } from '../chats/temporary.js'
 import { sanitizeOutputForClient } from './public-output.js'
+import { responseSearchVectorSql } from './search-vector.js'
 import { responseAttachmentIds } from '../messages/input.js'
 import { droppedPublicModelParameters, resolveModelParameters } from './model-parameters.js'
 import { publicOutputTokenLimit } from './upstream-request.js'
@@ -349,6 +350,7 @@ export async function createResponse(options: CreateResponseOptions) {
       clientFeatures: origin === 'web' ? options.client?.features ?? [] : [],
       computer,
       phone,
+      searchVector: responseSearchVectorSql(storedInput, []),
     }).onConflictDoNothing().returning()
     if (!inserted) {
       const [existing] = await tx.select().from(responses).where(or(
@@ -457,7 +459,12 @@ export async function createResponse(options: CreateResponseOptions) {
   return created
 }
 
-export function toSnapshot(response: typeof responses.$inferSelect): ResponseSnapshot {
+export type SnapshotResponseRow = Pick<
+  typeof responses.$inferSelect,
+  'id' | 'requestReceivedAt' | 'firstReplyTextAt' | 'status' | 'lastSequence' | 'output' | 'usage' | 'error' | 'updatedAt'
+>
+
+export function toSnapshot(response: SnapshotResponseRow): ResponseSnapshot {
   return {
     responseId: response.id,
     requestReceivedAt: response.requestReceivedAt?.toISOString() ?? null,

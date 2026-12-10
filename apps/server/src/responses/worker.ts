@@ -3,7 +3,7 @@ import { diagnosticContext, withDiagnosticContext, recordReconstructedDiagnostic
 import { safeErrorMessage } from '../database/errors.js'
 import { toFile } from 'openai'
 import { isContextOverflow, type AssistantMessage, type Context, type Message, type ThinkingLevel } from '@earendil-works/pi-ai'
-import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { applyResponseEventToSnapshot, type CompactionItem, type RecallItem, type ResponseEvent, type ResponseSnapshot, type ResponseUsage } from '@pulpo/contracts'
 import { db } from '../database/client.js'
 import {
@@ -52,7 +52,8 @@ import { piUserTextMessage } from '../compaction/pi-history.js'
 import { summaryMaxOutputTokens } from '../compaction/policy.js'
 import { SUMMARIZATION_PROMPT } from '../compaction/prompt.js'
 import { renderCompactedResponsesHistory, responsesUserTextItem } from '../compaction/responses-history.js'
-import { hasUserMessagesCompaction } from '../compaction/checkpoint.js'
+import { hasUserMessagesCompaction, findLatestCheckpoint, isUserMessagesCheckpoint } from '../compaction/checkpoint.js'
+import { responseCompactionStrategy, responseSearchVectorSql } from './search-vector.js'
 import { CompactionError, CompactionOverflowError } from '../compaction/summarize.js'
 import { temporaryChatIsExpired } from '../chats/temporary.js'
 import { normalChatIsExpired } from '../chats/expiration.js'
@@ -322,6 +323,7 @@ async function contextualInput(
   client: UpstreamTextClient,
   record: { response: typeof responses.$inferSelect; model: typeof models.$inferSelect },
   history: Array<typeof responses.$inferSelect>,
+  priorUserMessagesCompaction: boolean,
   requestLogId: string,
   recallItem: RecallItem | null,
   memoryContext: string,
@@ -358,7 +360,7 @@ async function contextualInput(
   }
   const existingItem = preResponseCompactionItem(record.response.output)
   // Only a head Pulpo built is folded; public API input reaches the model as the client sent it.
-  const priorHead = hasUserMessagesCompaction(history.map((turn) => turn.output))
+  const priorHead = priorUserMessagesCompaction || hasUserMessagesCompaction(history.map((turn) => turn.output))
   const renderHead = (items: unknown[], compactedNow = false) => priorHead || compactedNow ? renderCompactedResponsesHistory(items) : items
   const summaryParameters = summaryRequestParameters(compaction.requestParameters)
   const compacted = await compactResponsesConversation({
@@ -465,25 +467,135 @@ async function publishCompactionUpdate(
   return next
 }
 
-/** Ancestors of a response, oldest first, stopping at a deleted or missing turn. */
-async function responseLineage(response: typeof responses.$inferSelect): Promise<Array<typeof responses.$inferSelect>> {
-  const allHistory = await db
-    .select()
-    .from(responses)
-    .where(and(eq(responses.chatId, response.chatId), ne(responses.id, response.id), isNull(responses.deletedAt)))
-    .orderBy(asc(responses.createdAt), asc(responses.id))
-  const byId = new Map(allHistory.map((turn) => [turn.id, turn]))
-  const lineage: typeof allHistory = []
-  let parentId = response.parentResponseId
-  const seen = new Set<string>()
-  while (parentId && !seen.has(parentId)) {
-    seen.add(parentId)
-    const parent = byId.get(parentId)
-    if (!parent) break
-    lineage.push(parent)
-    parentId = parent.parentResponseId
+/**
+ * Active ancestors of a response, oldest first, stopping at a deleted or missing turn.
+ * Walks only active ancestors via a cycle-guarded recursive CTE and stops full body
+ * materialization at the latest completed pre_response compaction checkpoint.
+ */
+async function responseLineage(
+  response: typeof responses.$inferSelect,
+  options: { codexLegacyCovered?: boolean } = {},
+): Promise<{ history: Array<typeof responses.$inferSelect>; priorUserMessagesCompaction: boolean }> {
+  if (!response.parentResponseId) return { history: [], priorUserMessagesCompaction: false }
+  const rows = await db.execute<{
+    id: string
+    compaction_strategy: string | null
+    maybe_checkpoint: boolean
+    maybe_user_messages_compaction: boolean
+  }>(sql`
+    with recursive lineage as (
+      select
+        r.id,
+        r.parent_response_id,
+        r.compaction_strategy,
+        case
+          when r.compaction_strategy is not null then (r.status = 'completed' and not r.agent_mode and r.compaction_strategy in ('user_messages', 'legacy'))
+          else (r.status = 'completed' and not r.agent_mode and r.output like '%"pulpo_compaction"%' and r.output like '%"pre_response"%' and r.output like '%"completed"%')
+        end as maybe_checkpoint,
+        case
+          when r.compaction_strategy is not null then (r.compaction_strategy in ('user_messages', 'agent_user_messages'))
+          else (r.output like '%"pulpo_compaction"%' and r.output like '%"user_messages"%' and r.output like '%"completed"%')
+        end as maybe_user_messages_compaction,
+        1 as depth,
+        array[r.id] as path
+      from responses r
+      where r.id = ${response.parentResponseId}::uuid
+        and r.chat_id = ${response.chatId}::uuid
+        and r.deleted_at is null
+      union all
+      select
+        p.id,
+        p.parent_response_id,
+        p.compaction_strategy,
+        case
+          when p.compaction_strategy is not null then (p.status = 'completed' and not p.agent_mode and p.compaction_strategy in ('user_messages', 'legacy'))
+          else (p.status = 'completed' and not p.agent_mode and p.output like '%"pulpo_compaction"%' and p.output like '%"pre_response"%' and p.output like '%"completed"%')
+        end as maybe_checkpoint,
+        case
+          when p.compaction_strategy is not null then (p.compaction_strategy in ('user_messages', 'agent_user_messages'))
+          else (p.output like '%"pulpo_compaction"%' and p.output like '%"user_messages"%' and p.output like '%"completed"%')
+        end as maybe_user_messages_compaction,
+        l.depth + 1,
+        l.path || p.id
+      from lineage l
+      join responses p on p.id = l.parent_response_id
+      where p.chat_id = ${response.chatId}::uuid
+        and p.deleted_at is null
+        and not (p.id = any(l.path))
+    )
+    select id, compaction_strategy, maybe_checkpoint, maybe_user_messages_compaction
+    from lineage
+    order by depth desc
+  `)
+  const meta = [...rows]
+  if (!meta.length) return { history: [], priorUserMessagesCompaction: false }
+
+  const loadRange = async (startIdx: number): Promise<Array<typeof responses.$inferSelect>> => {
+    const ids = meta.slice(startIdx).map((row) => row.id)
+    if (!ids.length) return []
+    const loaded = await db.select().from(responses).where(inArray(responses.id, ids))
+    const byId = new Map(loaded.map((row) => [row.id, row]))
+    return ids.flatMap((id) => {
+      const row = byId.get(id)
+      return row ? [row] : []
+    })
   }
-  return lineage.reverse()
+
+  let startIdx = 0
+  let history: Array<typeof responses.$inferSelect> = []
+  let searchFrom = meta.length - 1
+  for (;;) {
+    let candidateIdx = -1
+    for (let i = searchFrom; i >= 0; i -= 1) {
+      if (meta[i]!.maybe_checkpoint) {
+        candidateIdx = i
+        break
+      }
+    }
+    if (candidateIdx < 0) {
+      startIdx = 0
+      history = await loadRange(0)
+      break
+    }
+    const candidateHistory = await loadRange(candidateIdx)
+    const checkpoint = findLatestCheckpoint(candidateHistory)
+    if (checkpoint) {
+      if (
+        options.codexLegacyCovered
+        && !isUserMessagesCheckpoint(checkpoint.item)
+        && checkpoint.item.covered_through_response_id
+        && !candidateHistory.some((turn) => turn.id === checkpoint.item.covered_through_response_id)
+      ) {
+        // Legacy Codex checkpoint covers an earlier response not in the suffix; load from that ancestor onward.
+        const coveredIdx = meta.findIndex((row) => row.id === checkpoint.item.covered_through_response_id)
+        startIdx = coveredIdx >= 0 ? coveredIdx : 0
+        history = await loadRange(startIdx)
+        break
+      }
+      startIdx = candidateIdx
+      history = candidateHistory
+      break
+    }
+    // False positive on unmigrated LIKE check: search earlier ancestors.
+    searchFrom = candidateIdx - 1
+  }
+
+  let priorUserMessagesCompaction = hasUserMessagesCompaction(history.map((turn) => turn.output))
+  if (!priorUserMessagesCompaction && startIdx > 0) {
+    const earlier = meta.slice(0, startIdx)
+    if (earlier.some((row) => row.compaction_strategy === 'user_messages' || row.compaction_strategy === 'agent_user_messages')) {
+      priorUserMessagesCompaction = true
+    } else {
+      const unverifiedIds = earlier
+        .filter((row) => row.compaction_strategy === null && row.maybe_user_messages_compaction)
+        .map((row) => row.id)
+      if (unverifiedIds.length) {
+        const outputs = await db.select({ output: responses.output }).from(responses).where(inArray(responses.id, unverifiedIds))
+        priorUserMessagesCompaction = hasUserMessagesCompaction(outputs.map((row) => row.output))
+      }
+    }
+  }
+  return { history, priorUserMessagesCompaction }
 }
 
 function codexUsage(message: AssistantMessage): ResponseUsage {
@@ -553,11 +665,12 @@ async function processCodexGenerationAttempt(
   const routing = { userId: record.response.userId, chatId: record.response.chatId }
   const snapshotIntervalMs = getConfig().RESPONSE_SNAPSHOT_INTERVAL_MS
   const publishResponseEvent = createResponseEventPublisher(record.response)
-  const [[preferences], lineage, currentMessage] = await Promise.all([
+  const [[preferences], lineageResult, currentMessage] = await Promise.all([
     db.select({ values: userPreferences.values }).from(userPreferences).where(eq(userPreferences.userId, record.response.userId)).limit(1),
-    responseLineage(record.response),
+    responseLineage(record.response, { codexLegacyCovered: true }),
     codexCurrentUserMessage(record.response),
   ])
+  const lineage = lineageResult.history
   const basePrompt = [
     record.model.systemPrompt.trim(),
     quizInstructions(record.response, quizzesEnabled(preferences?.values as Record<string, unknown> | undefined)),
@@ -703,6 +816,8 @@ async function processCodexGenerationAttempt(
       status: finalStatus, output: terminalOutput, usage,
       incompleteDetails: finalMessage.stopReason === 'length' ? { reason: 'max_output_tokens' } : null,
       lastSequence: sequence, openaiResponseId: finalMessage.responseId ?? null, completedAt, updatedAt: completedAt,
+      searchVector: responseSearchVectorSql(record.response.input, terminalOutput),
+      compactionStrategy: responseCompactionStrategy(terminalOutput, false),
     }).where(eq(responses.id, responseId)).returning({ firstReplyTextAt: responses.firstReplyTextAt })
     let additionalCostMicros = sidecarCostMicros
     if (requestLog) {
@@ -735,7 +850,11 @@ async function processCodexGenerationAttempt(
     if (controller.signal.aborted || await isCancellationRequested(responseId)) {
       const completedAt = new Date()
       const cancelledOutput = output()
-      const [cancelledRow] = await db.update(responses).set({ status: 'cancelled', output: cancelledOutput, lastSequence: sequence, completedAt, updatedAt: completedAt })
+      const [cancelledRow] = await db.update(responses).set({
+        status: 'cancelled', output: cancelledOutput, lastSequence: sequence, completedAt, updatedAt: completedAt,
+        searchVector: responseSearchVectorSql(record.response.input, cancelledOutput),
+        compactionStrategy: responseCompactionStrategy(cancelledOutput, false),
+      })
         .where(eq(responses.id, responseId)).returning({ firstReplyTextAt: responses.firstReplyTextAt })
       await settleWithSidecars({ responseId, usage: null, latencyMs: Date.now() - startedAt, additionalCostMicros: sidecarCostMicros })
       await publishSnapshot(buildSnapshotFromState({
@@ -868,6 +987,8 @@ async function processGenerationAttempt(
           incompleteDetails: recovered.incomplete_details ?? null,
           completedAt,
           updatedAt: completedAt,
+          searchVector: responseSearchVectorSql(record.response.input, output),
+          compactionStrategy: responseCompactionStrategy(output, record.response.agentMode),
           error: outputError
             ? { message: outputError }
             : recovered.error ? { message: recovered.error.message, code: recovered.error.code } : null,
@@ -904,7 +1025,7 @@ async function processGenerationAttempt(
   if (!requestLog) throw new Error('Request log is missing')
   const publicApi = Boolean(requestLog.apiKeyId)
   const isFirstAttempt = options.preloaded?.isFirstAttempt === true
-  const [history, chatState, pricing, priorCosts, preferencesRow] = await Promise.all([
+  const [lineageResult, chatState, pricing, priorCosts, preferencesRow] = await Promise.all([
     responseLineage(record.response),
     options.preloaded !== undefined
       ? Promise.resolve({ temporary: options.preloaded.chatTemporary })
@@ -927,6 +1048,7 @@ async function processGenerationAttempt(
         .where(eq(userPreferences.userId, record.response.userId)).limit(1)
         .then((rows) => (rows[0]?.values ?? {}) as Record<string, unknown>),
   ])
+  const { history, priorUserMessagesCompaction } = lineageResult
   let sidecarCostMicros = priorCosts.sidecarCostMicros
   const priorGenerationCostMicros = priorCosts.priorGenerationCostMicros
   // Defer shrinking reservation headroom until preprocessing actually makes a billed OCR or compaction call.
@@ -987,7 +1109,7 @@ async function processGenerationAttempt(
     ...promptCacheKeyParameter(publicApi ? parameters : {}, cacheOptions.promptCacheKey),
   }
   const prepareInput = (items: unknown[]) => prepareInputFiles(client, record.response.userId, items, record.model, imageInterceptor, record.provider)
-  const contextual = await contextualInput(client, record, history, requestLog.id, recallItem, memory.memoryContext, publicApi, startedAt, {
+  const contextual = await contextualInput(client, record, history, priorUserMessagesCompaction, requestLog.id, recallItem, memory.memoryContext, publicApi, startedAt, {
     force: options.forceCompaction === true,
     requestParameters,
     headers: cacheOptions.headers,
@@ -1183,6 +1305,8 @@ async function processGenerationAttempt(
       lastSequence: sequence,
       completedAt,
       updatedAt: completedAt,
+      searchVector: responseSearchVectorSql(record.response.input, output),
+      compactionStrategy: responseCompactionStrategy(output, false),
     }).where(eq(responses.id, responseId)).returning({ firstReplyTextAt: responses.firstReplyTextAt })
     // The answer is already completed; releasing unused budget is best effort.
     await retainBudgetReservation(responseId, sidecarCostMicros + priorGenerationCostMicros + (usage ? providerCostMicros ?? calculateCostMicros(usage, pricing) : 0), sidecarCostMicros).catch((error) => {

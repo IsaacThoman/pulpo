@@ -9,6 +9,7 @@ import { billingUserForRequest, requireUser } from '../auth/service.js'
 import { AppError, forbidden, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { createResponse, toSnapshot } from '../responses/service.js'
+import { responseCompactionStrategy, responseSearchVectorSql } from '../responses/search-vector.js'
 import { publishChatStarted, publishStateChange, requestCancellation } from '../responses/events.js'
 import { publishAdminUsage } from '../admin/usage-events.js'
 import { queueTrashPurge } from '../jobs.js'
@@ -128,18 +129,25 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
     const user = requireUser(request)
     const query = String((request.query as { q?: string }).q ?? '').trim().slice(0, 200)
     if (!query) return { data: [] }
+    const tsQuery = sql`plainto_tsquery('simple', ${query})`
     const result = await db
-      .selectDistinct({ chat: chats })
+      .select({ chat: chats })
       .from(chats)
-      .leftJoin(responses, eq(responses.chatId, chats.id))
       .where(and(
         eq(chats.userId, user.id),
         isNull(chats.deletedAt),
         eq(chats.temporary, false),
         accessibleChatCondition(),
-        // Search serialized payload text directly; casting back to jsonb rejects valid NUL escapes.
-        sql`to_tsvector('simple', coalesce(${chats.title}, '') || ' ' || coalesce(${responses.input}::text, '') || ' ' || coalesce(${responses.output}::text, ''))
-          @@ plainto_tsquery('simple', ${query})`,
+        sql`(
+          to_tsvector('simple', ${chats.title}) @@ ${tsQuery}
+          or ${chats.id} in (
+            select ${responses.chatId}
+            from ${responses}
+            where ${responses.userId} = ${user.id}
+              and ${responses.deletedAt} is null
+              and ${responses.searchVector} @@ ${tsQuery}
+          )
+        )`,
       ))
       .orderBy(desc(chats.updatedAt))
       .limit(50)
@@ -187,13 +195,42 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
         await tx.insert(chats).values({ id: chatId, userId: user.id, title: String(source.title ?? 'Imported chat').slice(0, 200), modelId, pinned: Boolean(source.pinned), createdAt: source.createdAt ? new Date(String(source.createdAt)) : new Date(), updatedAt: source.updatedAt ? new Date(String(source.updatedAt)) : new Date() })
         const ids = new Map(sourceResponses.map((response) => [String(response.id), newId()]))
         const userVariantIds = new Map<string, string>()
+        const responseRowsToInsert: Array<Omit<typeof responses.$inferInsert, 'searchVector'> & { searchVector?: SQL<string> | string | null }> = []
         for (const response of sourceResponses) {
           const sourceResponseModel = String(response.modelId ?? response.model_id ?? sourceModel)
           const sourceMetadata = response.metadata && typeof response.metadata === 'object' ? response.metadata as Record<string, string> : {}
           const { modelId: responseModel, metadata } = importedModelIdentity(sourceResponseModel, enabledIds, sourceMetadata)
           const sourceUserMessageId = String(response.userMessageId ?? response.user_message_id ?? response.id)
           const userMessageId = userVariantIds.get(sourceUserMessageId) ?? newId(); userVariantIds.set(sourceUserMessageId, userMessageId)
-          await tx.insert(responses).values({ id: ids.get(String(response.id))!, chatId, userId: user.id, modelId: responseModel, actualModelId: responseModel, parentResponseId: ids.get(String(response.parentResponseId ?? response.parent_response_id ?? '')) ?? null, previousResponseId: ids.get(String(response.previousResponseId ?? response.previous_response_id ?? '')) ?? null, userMessageId, branchReason: String(response.branchReason ?? response.branch_reason ?? 'message'), status: (['queued', 'in_progress', 'completed', 'failed', 'cancelled', 'incomplete'].includes(String(response.status)) ? response.status : 'completed') as typeof responses.$inferInsert.status, input: response.input ?? [], instructions: typeof response.instructions === 'string' ? response.instructions : null, parameters: response.parameters ?? {}, output: response.output ?? [], usage: parseResponseUsage(response.usage), error: response.error, metadata, createdAt: response.createdAt ? new Date(String(response.createdAt)) : new Date(), completedAt: response.completedAt ? new Date(String(response.completedAt)) : null })
+          const importedInput = response.input ?? []
+          const importedOutput = response.output ?? []
+          responseRowsToInsert.push({
+            id: ids.get(String(response.id))!,
+            chatId,
+            userId: user.id,
+            modelId: responseModel,
+            actualModelId: responseModel,
+            parentResponseId: ids.get(String(response.parentResponseId ?? response.parent_response_id ?? '')) ?? null,
+            previousResponseId: ids.get(String(response.previousResponseId ?? response.previous_response_id ?? '')) ?? null,
+            userMessageId,
+            branchReason: String(response.branchReason ?? response.branch_reason ?? 'message'),
+            status: (['queued', 'in_progress', 'completed', 'failed', 'cancelled', 'incomplete'].includes(String(response.status)) ? response.status : 'completed') as typeof responses.$inferInsert.status,
+            input: importedInput,
+            instructions: typeof response.instructions === 'string' ? response.instructions : null,
+            parameters: response.parameters ?? {},
+            output: importedOutput,
+            usage: parseResponseUsage(response.usage),
+            error: response.error,
+            metadata,
+            searchVector: responseSearchVectorSql(importedInput, importedOutput),
+            compactionStrategy: responseCompactionStrategy(importedOutput, false),
+            createdAt: response.createdAt ? new Date(String(response.createdAt)) : new Date(),
+            completedAt: response.completedAt ? new Date(String(response.completedAt)) : null,
+          })
+        }
+        const BATCH_SIZE = 200
+        for (let offset = 0; offset < responseRowsToInsert.length; offset += BATCH_SIZE) {
+          await tx.insert(responses).values(responseRowsToInsert.slice(offset, offset + BATCH_SIZE))
         }
         const active = ids.get(String(source.activeResponseId ?? source.active_response_id ?? '')) ?? [...ids.values()].at(-1)
         if (active) await tx.update(chats).set({ activeResponseId: active, activeBranchLeafId: active }).where(eq(chats.id, chatId))
@@ -453,9 +490,9 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
         createdAt: now,
         updatedAt: now,
       })
-      for (const response of sourceResponses) {
+      const duplicateRows = sourceResponses.map((response) => {
         const mapped = plan.remap(response)
-        await tx.insert(responses).values({
+        return {
           ...response,
           ...mapped,
           workspaceScopeId: newId(),
@@ -466,9 +503,15 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
           // Device sessions belonged to the original reply's message.
           computer: null,
           phone: null,
+          searchVector: responseSearchVectorSql(response.input, response.output),
+          compactionStrategy: response.compactionStrategy ?? responseCompactionStrategy(response.output, response.agentMode),
           createdAt: response.createdAt,
           updatedAt: now,
-        })
+        }
+      })
+      const BATCH_SIZE = 200
+      for (let offset = 0; offset < duplicateRows.length; offset += BATCH_SIZE) {
+        await tx.insert(responses).values(duplicateRows.slice(offset, offset + BATCH_SIZE))
       }
     })
     // The copy shows in Files listings, which list filed chats.
