@@ -37,6 +37,7 @@ import {
   parseWebToolsSettings,
 } from '../settings/application-settings.js'
 import { preferencesWithModelDefaults } from '../settings/model-preferences.js'
+import { lockUserSettings } from '../settings/account-preferences.js'
 import { parseInstanceColorThemes } from '../settings/instance-color-themes.js'
 import { firstUnavailableModelReference, newAccountModelReferenceIds } from '../settings/new-account-defaults.js'
 import { reconcileDetailedPayloadRetention } from '../logging/detailed-payload-retention.js'
@@ -233,7 +234,10 @@ export async function applyManagementSettings(
   let friendChanges: AccountRevisionChange[] = []
   let poolChanges: AccountRevisionChange[] = []
   await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(1886747744)`)
+    // Preserve global -> per-user lock ordering so full-document applies serialize with
+    // instance settings writes and per-user account/profile PATCHes without deadlocks.
+    if (mode !== 'account') await tx.execute(sql`select pg_advisory_xact_lock(1886747744)`)
+    if (mode !== 'instance') await lockUserSettings(tx, userId)
     const lockedCurrent = await loadManagementSettings(userId, tx as unknown as typeof db)
     if (lockedCurrent.revision !== expectedRevision) {
       throw new AppError(409, 'settings_conflict', 'Settings changed after this plan was created')

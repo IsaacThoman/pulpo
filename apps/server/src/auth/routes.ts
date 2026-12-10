@@ -33,6 +33,7 @@ import { webExtractAvailable } from '../agent/web-tools.js'
 import { newUserStorageLimit } from '../billing/storage-entitlements.js'
 import { poolPeerIds } from '../pools/service.js'
 import { insertNewAccountPreferences } from '../settings/new-account-defaults.js'
+import { lockUserSettings } from '../settings/account-preferences.js'
 import { publishStateChange } from '../responses/events.js'
 import {
   bumpAccountRevisions,
@@ -268,9 +269,9 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     let poolChanges: Awaited<ReturnType<typeof bumpAccountRevisions>> = []
     try {
       ;({ updated, friendChanges, poolChanges } = await db.transaction(async (tx) => {
-        // Share the management-settings lock so a stale full-document apply can never overwrite
-        // a concurrent profile PATCH (username, color, or usage visibility).
-        await tx.execute(sql`select pg_advisory_xact_lock(1886747744)`)
+        // Per-user lock serializes profile PATCHes against management applies for this account
+        // without blocking unrelated users or response admission.
+        await lockUserSettings(tx, user.id)
         const [updated] = await tx.update(users).set({
           ...(input.name !== undefined ? { name: input.name } : {}),
           ...(input.username !== undefined ? { username: input.username } : {}),

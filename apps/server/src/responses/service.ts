@@ -329,7 +329,9 @@ export async function createResponse(options: CreateResponseOptions) {
   try {
     const requestLogId = newId()
     await db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(1886747744)`)
+      // Shared advisory lock lets concurrent sends proceed in parallel while still
+      // serializing against exclusive admin logging-policy updates.
+      await tx.execute(sql`select pg_advisory_xact_lock_shared(1886747744)`)
       const [loggingRow] = await tx.select().from(applicationSettings).where(eq(applicationSettings.key, 'logging')).limit(1)
       const logging = parseLoggingSettings(loggingRow?.value)
       const collectedAt = new Date()

@@ -12,6 +12,7 @@ import { DEFAULT_TRASH_RETENTION, parseTrashRetention, trashRetentionValues } fr
 import { normalizedPreferencePatch, preferencesWithModelDefaults } from './model-preferences.js'
 import { automaticChatExpirationValues, parseAutomaticChatExpiration } from '../chats/expiration.js'
 import { parseAuthSettings, parsePersonalizationSettings } from './application-settings.js'
+import { lockUserSettings } from './account-preferences.js'
 import { withNewAccountModelDefaults } from './new-account-defaults.js'
 import { registerInstanceColorThemeRoutes } from './instance-color-themes.js'
 import { deleteUserEpisodicMemory } from '../episodic-memory/indexer.js'
@@ -121,9 +122,9 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
     let saved: typeof userPreferences.$inferSelect | undefined
     let stateRevision: number | undefined
     await db.transaction(async (tx) => {
-      // Share the management-settings lock so a stale full-document apply can
-      // never overwrite a concurrent account PATCH.
-      await tx.execute(sql`select pg_advisory_xact_lock(1886747744)`)
+      // Per-user lock serializes this account's PATCHes against each other and management applies
+      // without blocking unrelated accounts or response admission.
+      await lockUserSettings(tx, user.id)
       const [existing] = await tx.select().from(userPreferences).where(eq(userPreferences.userId, user.id)).limit(1)
       previousTrashRetention = parseTrashRetention((existing?.values as Record<string, unknown> | undefined)?.trashRetention)
       previousMemoryEnabled = (existing?.values as { memoryEnabled?: unknown } | undefined)?.memoryEnabled === true
