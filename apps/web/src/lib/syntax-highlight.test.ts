@@ -89,4 +89,10 @@ describe('highlightTree', () => {
     expect(highlightTree('x'.repeat(MAX_HIGHLIGHT_CHARACTERS + 1), 'js')).toBeNull()
     expect(highlightTree('let x = 1\n'.repeat(MAX_AUTO_HIGHLIGHT_CHARACTERS / 10 + 1))).toBeNull()
   })
+
+  it('skips auto-detection on untagged code when allowAutoDetect is false', () => {
+    const code = 'def greet(name):\n    return f"hello {name}"\n\nif __name__ == "__main__":\n    print(greet("pulpo"))'
+    expect(highlightTree(code, '', { allowAutoDetect: false })).toBeNull()
+    expect(highlightTree(code, 'python', { allowAutoDetect: false })?.data?.language).toBe('python')
+  })
 })

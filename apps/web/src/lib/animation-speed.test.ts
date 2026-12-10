@@ -56,6 +56,44 @@ describe('animation speed', () => {
 
     expect(getAnimations).toHaveBeenCalledTimes(1)
     expect(updatePlaybackRate).toHaveBeenCalledWith(3)
+    applyAnimationSpeed(1)
     vi.unstubAllGlobals()
+  })
+
+  it('does not attach MutationObserver or event listeners at default speed 1, and detaches when returning to 1', async () => {
+    vi.resetModules()
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    const mutationObserverCtor = vi.fn(function MockMutationObserver() {
+      return { observe, disconnect }
+    })
+    const addEventListener = vi.spyOn(document, 'addEventListener')
+    const removeEventListener = vi.spyOn(document, 'removeEventListener')
+    vi.stubGlobal('MutationObserver', mutationObserverCtor)
+    Object.defineProperty(document, 'getAnimations', { configurable: true, value: vi.fn(() => []) })
+
+    try {
+      const mod = await import('./animation-speed')
+      mod.startAnimationSpeedController(1)
+      expect(mutationObserverCtor).not.toHaveBeenCalled()
+      expect(observe).not.toHaveBeenCalled()
+      expect(addEventListener).not.toHaveBeenCalledWith('animationstart', expect.any(Function), true)
+      expect(addEventListener).not.toHaveBeenCalledWith('transitionrun', expect.any(Function), true)
+
+      mod.applyAnimationSpeed(2)
+      expect(mutationObserverCtor).toHaveBeenCalledTimes(1)
+      expect(observe).toHaveBeenCalledTimes(1)
+      expect(addEventListener).toHaveBeenCalledWith('animationstart', expect.any(Function), true)
+      expect(addEventListener).toHaveBeenCalledWith('transitionrun', expect.any(Function), true)
+
+      mod.applyAnimationSpeed(1)
+      expect(disconnect).toHaveBeenCalledTimes(1)
+      expect(removeEventListener).toHaveBeenCalledWith('animationstart', expect.any(Function), true)
+      expect(removeEventListener).toHaveBeenCalledWith('transitionrun', expect.any(Function), true)
+    } finally {
+      addEventListener.mockRestore()
+      removeEventListener.mockRestore()
+      vi.unstubAllGlobals()
+    }
   })
 })
