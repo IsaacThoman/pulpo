@@ -399,26 +399,49 @@ export async function createSocketServer(httpServer: HttpServer) {
     } else if (channel === 'pulpo:admin-usage') {
       io.to('admin:usage').emit('admin.usage.upsert', JSON.parse(message))
     } else if (channel === 'pulpo:response-events') {
-      const event = JSON.parse(message) as { responseId: string }
-      runSocketTask('response.event', async () => {
-        const owner = await ownerFor(event.responseId)
-        let rooms = io.to(`response:${event.responseId}`)
-        if (owner) rooms = rooms.to(`chat:${owner.chatId}`).to(`user:${owner.userId}`)
-        rooms.emit('response.event', event as never)
-      })
+      const parsed = JSON.parse(message) as { responseId: string; _userId?: unknown; _chatId?: unknown }
+      const embeddedOwner = typeof parsed._userId === 'string' && typeof parsed._chatId === 'string'
+        ? { userId: parsed._userId, chatId: parsed._chatId }
+        : undefined
+      if (embeddedOwner) {
+        delete parsed._userId
+        delete parsed._chatId
+        io.to(`response:${parsed.responseId}`).to(`chat:${embeddedOwner.chatId}`).to(`user:${embeddedOwner.userId}`).emit('response.event', parsed as never)
+      } else {
+        runSocketTask('response.event', async () => {
+          const owner = await ownerFor(parsed.responseId)
+          let rooms = io.to(`response:${parsed.responseId}`)
+          if (owner) rooms = rooms.to(`chat:${owner.chatId}`).to(`user:${owner.userId}`)
+          rooms.emit('response.event', parsed as never)
+        })
+      }
     } else if (channel === 'pulpo:response-snapshots') {
-      const snapshot = JSON.parse(message) as ResponseSnapshot
-      runSocketTask('response.snapshot', async () => {
-        const owner = await ownerFor(snapshot.responseId)
-        let rooms = io.to(`response:${snapshot.responseId}`)
-        if (owner) rooms = rooms.to(`chat:${owner.chatId}`).to(`user:${owner.userId}`)
-        rooms.emit('response.snapshot', snapshot)
-        if (owner && snapshot.status === 'completed') {
-          io.to(`user:${owner.userId}`).emit('response.completed', {
-            responseId: snapshot.responseId, chatId: owner.chatId, preview: snapshotPreview(snapshot),
+      const parsed = JSON.parse(message) as ResponseSnapshot & { _userId?: unknown; _chatId?: unknown }
+      const embeddedOwner = typeof parsed._userId === 'string' && typeof parsed._chatId === 'string'
+        ? { userId: parsed._userId, chatId: parsed._chatId }
+        : undefined
+      if (embeddedOwner) {
+        delete parsed._userId
+        delete parsed._chatId
+        io.to(`response:${parsed.responseId}`).to(`chat:${embeddedOwner.chatId}`).to(`user:${embeddedOwner.userId}`).emit('response.snapshot', parsed)
+        if (parsed.status === 'completed') {
+          io.to(`user:${embeddedOwner.userId}`).emit('response.completed', {
+            responseId: parsed.responseId, chatId: embeddedOwner.chatId, preview: snapshotPreview(parsed),
           })
         }
-      })
+      } else {
+        runSocketTask('response.snapshot', async () => {
+          const owner = await ownerFor(parsed.responseId)
+          let rooms = io.to(`response:${parsed.responseId}`)
+          if (owner) rooms = rooms.to(`chat:${owner.chatId}`).to(`user:${owner.userId}`)
+          rooms.emit('response.snapshot', parsed)
+          if (owner && parsed.status === 'completed') {
+            io.to(`user:${owner.userId}`).emit('response.completed', {
+              responseId: parsed.responseId, chatId: owner.chatId, preview: snapshotPreview(parsed),
+            })
+          }
+        })
+      }
     } else if (channel === 'pulpo:session-revocations') {
       const event = JSON.parse(message) as { userId: string }
       const room = io.of('/').adapter.rooms.get(`session-actor:${event.userId}`)

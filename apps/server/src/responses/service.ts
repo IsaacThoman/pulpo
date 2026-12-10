@@ -35,6 +35,14 @@ import { assertModelsAccessibleToUser } from '../catalog/model-access.js'
 import { admitComputer } from '../computer/admission.js'
 import { admitPhone } from '../phone/admission.js'
 
+export interface CreateResponsePreloaded {
+  chat?: typeof chats.$inferSelect
+  modelsById?: ReadonlyMap<string, typeof models.$inferSelect>
+  platformCheckedModelIds?: ReadonlySet<string>
+  accessCheckedModelIds?: ReadonlySet<string>
+  onUpdatedChat?: (chat: typeof chats.$inferSelect) => void
+}
+
 export interface CreateResponseOptions {
   requestReceivedAt?: Date | null
   /** Owner of the chat, response, files, memory document, and conversation context. */
@@ -55,36 +63,65 @@ export interface CreateResponseOptions {
   idempotencyScope?: string
   idempotencyFingerprint?: string | null
   parentResponseId?: string | null
+  invalidParentError?: () => AppError
   userMessageId?: string
   branchReason?: 'message' | 'regenerate' | 'user_edit'
   /** App surface that sent the request, for admin analytics. */
   client?: ClientAttribution | null
+  /** Optional already-validated records from the caller to avoid duplicate DB lookups. */
+  preloaded?: CreateResponsePreloaded
 }
 
-async function loadPresetModel(modelId: string): Promise<PresetResolutionModel | undefined> {
-  const [model] = await db.select().from(models).where(eq(models.id, modelId)).limit(1)
-  if (!model) return undefined
+async function loadPresetModel(
+  modelId: string,
+  loadedModels?: Map<string, typeof models.$inferSelect>,
+): Promise<PresetResolutionModel | undefined> {
+  let model = loadedModels?.get(modelId)
+  if (!model) {
+    ;[model] = await db.select().from(models).where(eq(models.id, modelId)).limit(1)
+    if (!model) return undefined
+    loadedModels?.set(model.id, model)
+  }
   const presetRows = await db.select().from(modelPresets).where(eq(modelPresets.modelId, model.id)).orderBy(modelPresets.sortOrder)
-  const presets: ChatPreset[] = await Promise.all(presetRows.map(async (preset) => ({
-    id: preset.publicId,
-    name: preset.name,
-    icon: preset.icon as ChatPreset['icon'],
-    defaultChoiceId: preset.defaultChoiceId
-      ? (await db.select({ publicId: modelPresetChoices.publicId }).from(modelPresetChoices).where(eq(modelPresetChoices.id, preset.defaultChoiceId)).limit(1))[0]?.publicId ?? null
-      : null,
-    choices: (await db.select().from(modelPresetChoices).where(eq(modelPresetChoices.presetId, preset.id)).orderBy(modelPresetChoices.sortOrder)).map((choice) => ({
-      id: choice.publicId,
-      displayName: choice.displayName,
-      icon: choice.icon as ChatPreset['icon'] | null,
-      action: { type: choice.actionType, ...(choice.action as Record<string, unknown>) } as ChatPreset['choices'][number]['action'],
-    })),
-  })))
+  const choiceRows = presetRows.length
+    ? await db.select().from(modelPresetChoices)
+      .where(inArray(modelPresetChoices.presetId, presetRows.map((preset) => preset.id)))
+      .orderBy(modelPresetChoices.sortOrder)
+    : []
+  const choicesByPreset = new Map<string, Array<typeof modelPresetChoices.$inferSelect>>()
+  for (const choice of choiceRows) {
+    const list = choicesByPreset.get(choice.presetId)
+    if (list) list.push(choice)
+    else choicesByPreset.set(choice.presetId, [choice])
+  }
+  const presets: ChatPreset[] = presetRows.map((preset) => {
+    const presetChoices = choicesByPreset.get(preset.id) ?? []
+    const defaultChoice = preset.defaultChoiceId
+      ? presetChoices.find((choice) => choice.id === preset.defaultChoiceId)
+      : undefined
+    return {
+      id: preset.publicId,
+      name: preset.name,
+      icon: preset.icon as ChatPreset['icon'],
+      defaultChoiceId: defaultChoice?.publicId ?? null,
+      choices: presetChoices.map((choice) => ({
+        id: choice.publicId,
+        displayName: choice.displayName,
+        icon: choice.icon as ChatPreset['icon'] | null,
+        action: { type: choice.actionType, ...(choice.action as Record<string, unknown>) } as ChatPreset['choices'][number]['action'],
+      })),
+    }
+  })
   return { id: model.id, enabled: model.enabled, allowedParameters: model.allowedParameters as string[], presets }
 }
 
-export async function resolveResponseGeneration(modelId: string, presetSelections: Record<string, string>) {
+export async function resolveResponseGeneration(
+  modelId: string,
+  presetSelections: Record<string, string>,
+  loadedModels?: Map<string, typeof models.$inferSelect>,
+) {
   try {
-    return await resolvePresetActions(modelId, presetSelections, loadPresetModel)
+    return await resolvePresetActions(modelId, presetSelections, (id) => loadPresetModel(id, loadedModels))
   } catch (error) {
     if (!(error instanceof PresetResolutionError)) throw error
     if (error.code === 'conflicting_redirects') throw new AppError(400, 'conflicting_model_redirects', error.message)
@@ -120,16 +157,19 @@ export async function createResponse(options: CreateResponseOptions) {
     }
   }
   const now = new Date()
-  const [chat] = await db
-    .select()
-    .from(chats)
-    .where(and(
-      eq(chats.id, options.chatId),
-      eq(chats.userId, options.ownerUserId),
-      isNull(chats.deletedAt),
-      accessibleChatCondition(now),
-    ))
-    .limit(1)
+  let chat = options.preloaded?.chat
+  if (!chat) {
+    ;[chat] = await db
+      .select()
+      .from(chats)
+      .where(and(
+        eq(chats.id, options.chatId),
+        eq(chats.userId, options.ownerUserId),
+        isNull(chats.deletedAt),
+        accessibleChatCondition(now),
+      ))
+      .limit(1)
+  }
   if (!chat) {
     const [owned] = await db.select({ temporary: chats.temporary, expiresAt: chats.expiresAt })
       .from(chats)
@@ -140,11 +180,17 @@ export async function createResponse(options: CreateResponseOptions) {
     }
     throw notFound('Chat')
   }
-  const resolved = await resolveResponseGeneration(options.input.modelId, options.input.presetSelections)
-  const [model] = await db.select().from(models).where(and(eq(models.id, resolved.effectiveModelId), eq(models.enabled, true))).limit(1)
+  const loadedModels = new Map<string, typeof models.$inferSelect>(options.preloaded?.modelsById ?? [])
+  const resolved = await resolveResponseGeneration(options.input.modelId, options.input.presetSelections, loadedModels)
+  const cachedModel = loadedModels.get(resolved.effectiveModelId)
+  const model = cachedModel && cachedModel.enabled
+    ? cachedModel
+    : (await db.select().from(models).where(and(eq(models.id, resolved.effectiveModelId), eq(models.enabled, true))).limit(1))[0]
   if (!model) throw new AppError(400, 'model_not_found', 'The selected model is unavailable', 'invalid_request_error', 'model')
-  await assertModelsAvailableOnPlatform([options.input.modelId, model.id], options.client)
-  await assertModelsAccessibleToUser([options.input.modelId, model.id], options.ownerUserId)
+  const platformIdsToCheck = [options.input.modelId, model.id].filter((modelId) => !options.preloaded?.platformCheckedModelIds?.has(modelId))
+  if (platformIdsToCheck.length) await assertModelsAvailableOnPlatform(platformIdsToCheck, options.client)
+  const accessIdsToCheck = [options.input.modelId, model.id].filter((modelId) => !options.preloaded?.accessCheckedModelIds?.has(modelId))
+  if (accessIdsToCheck.length) await assertModelsAccessibleToUser(accessIdsToCheck, options.ownerUserId)
   if (model.providerConnectionId === CODEX_PROVIDER_ID) {
     await requireCodexEnabled()
     if (options.apiKeyId) {
@@ -267,9 +313,9 @@ export async function createResponse(options: CreateResponseOptions) {
     const parentResponseId = options.parentResponseId === undefined ? previousActiveResponseId : options.parentResponseId
     const [predecessor] = parentResponseId
       ? await tx.select({ status: responses.status, scope: responses.idempotencyScope }).from(responses)
-        .where(and(eq(responses.id, parentResponseId), eq(responses.chatId, chat.id), isNull(responses.deletedAt))).limit(1)
+        .where(and(eq(responses.id, parentResponseId), eq(responses.chatId, chat.id), eq(responses.userId, options.ownerUserId), isNull(responses.deletedAt))).limit(1)
       : []
-    if (parentResponseId && !predecessor) throw notFound('Parent response')
+    if (parentResponseId && !predecessor) throw options.invalidParentError ? options.invalidParentError() : notFound('Parent response')
     const [runningPredecessor] = parentResponseId
       ? await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.responseId, parentResponseId), inArray(agentRuns.status, ['queued', 'running']))).limit(1)
       : []
@@ -303,7 +349,7 @@ export async function createResponse(options: CreateResponseOptions) {
       clientFeatures: origin === 'web' ? options.client?.features ?? [] : [],
       computer,
       phone,
-    }).onConflictDoNothing().returning({ id: responses.id })
+    }).onConflictDoNothing().returning()
     if (!inserted) {
       const [existing] = await tx.select().from(responses).where(or(
         eq(responses.id, id),
@@ -321,13 +367,15 @@ export async function createResponse(options: CreateResponseOptions) {
       fileScopeIds,
       activeResponseId: id, activeBranchLeafId: id, workspaceScopeId,
       updatedAt: acceptedAt, expiresAt: temporaryChatExpiryValue(temporaryChatExpiresAt(acceptedAt)),
-    }).where(eq(chats.id, chat.id)).returning({ temporary: chats.temporary, expiresAt: chats.expiresAt })
-    return { updatedChat }
+    }).where(eq(chats.id, chat.id)).returning()
+    return { inserted, updatedChat }
   })
   if (admission.existing) return admission.existing
+  const created = admission.inserted
   const updatedChat = admission.updatedChat
+  if (updatedChat) options.preloaded?.onUpdatedChat?.(updatedChat)
+  const requestLogId = newId()
   try {
-    const requestLogId = newId()
     await db.transaction(async (tx) => {
       // Shared advisory lock lets concurrent sends proceed in parallel while still
       // serializing against exclusive admin logging-policy updates.
@@ -342,25 +390,6 @@ export async function createResponse(options: CreateResponseOptions) {
         ...policy, createdAt: collectedAt, updatedAt: collectedAt,
         requestPayload: null, // Detailed bodies are captured per provider attempt.
       })
-    })
-    await publishAdminUsage(requestLogId, true)
-    await recordRequestAdmission({
-      responseId: id,
-      ownerUserId: options.ownerUserId,
-      billingUserId: options.billingUserId ?? options.ownerUserId,
-      apiKeyId: options.apiKeyId ?? null,
-      requestedModelId: options.input.modelId,
-      answeredModelId: model.id,
-      origin,
-      client: options.client ?? null,
-      presetSelections: resolved.selections,
-      effectiveParameters: resolveModelParameters(model, parameters, { publicApi: Boolean(options.apiKeyId) }),
-      maxOutputTokens: typeof maxOutputTokens === 'number' ? maxOutputTokens : null,
-      agentMode: options.input.agentMode,
-      branchReason: options.branchReason ?? 'message',
-      attachmentMimeTypes,
-      usedDictation: options.input.usedDictation ?? null,
-      inputChars: options.input.input.length,
     })
     await reserveBudget({
       responseId: id,
@@ -400,8 +429,32 @@ export async function createResponse(options: CreateResponseOptions) {
     })
     throw error
   }
-  const [created] = await db.select().from(responses).where(eq(responses.id, id)).limit(1)
-  return created!
+  // Fire-and-forget admin usage broadcast & request analytics after queueing so telemetry never blocks TTFT.
+  void publishAdminUsage(requestLogId, true).catch((error) => {
+    console.warn(JSON.stringify({
+      level: 'warn', service: 'pulpo-api', event: 'admin_usage.publish_failed',
+      responseId: id, requestLogId, error: error instanceof Error ? error.message : String(error),
+    }))
+  })
+  void recordRequestAdmission({
+    responseId: id,
+    ownerUserId: options.ownerUserId,
+    billingUserId: options.billingUserId ?? options.ownerUserId,
+    apiKeyId: options.apiKeyId ?? null,
+    requestedModelId: options.input.modelId,
+    answeredModelId: model.id,
+    origin,
+    client: options.client ?? null,
+    presetSelections: resolved.selections,
+    effectiveParameters: resolveModelParameters(model, parameters, { publicApi: Boolean(options.apiKeyId) }),
+    maxOutputTokens: typeof maxOutputTokens === 'number' ? maxOutputTokens : null,
+    agentMode: options.input.agentMode,
+    branchReason: options.branchReason ?? 'message',
+    attachmentMimeTypes,
+    usedDictation: options.input.usedDictation ?? null,
+    inputChars: options.input.input.length,
+  })
+  return created
 }
 
 export function toSnapshot(response: typeof responses.$inferSelect): ResponseSnapshot {

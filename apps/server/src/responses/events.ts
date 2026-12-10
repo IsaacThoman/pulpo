@@ -7,6 +7,21 @@ import { getConfig } from '../config.js'
 
 const eventKey = (responseId: string) => `pulpo:response:${responseId}:events`
 
+export interface ResponseEventRouting {
+  userId: string
+  chatId: string
+}
+
+export interface ResponseEventPublisher {
+  (event: ResponseEvent): Promise<void>
+  firstReplyTextAt(): string | undefined
+}
+
+function withRoutingEnvelope(serializedJson: string, routing: ResponseEventRouting | undefined): string {
+  if (!routing) return serializedJson
+  return `${serializedJson.slice(0, -1)},"_userId":${JSON.stringify(routing.userId)},"_chatId":${JSON.stringify(routing.chatId)}}`
+}
+
 /** Persist once per generation; COALESCE also protects against worker recovery races. */
 async function recordFirstReplyTextAt(responseId: string, emittedAt: string): Promise<string> {
   const [row] = await db.update(responses).set({
@@ -17,20 +32,34 @@ async function recordFirstReplyTextAt(responseId: string, emittedAt: string): Pr
 
 export function createResponseEventPublisher(response: {
   id: string
+  userId?: string
+  chatId?: string
   requestReceivedAt?: Date | null
   firstReplyTextAt?: Date | null
-}) {
+}): ResponseEventPublisher {
   const requestReceivedAt = response.requestReceivedAt?.toISOString()
   let firstReplyTextAt = response.firstReplyTextAt?.toISOString()
-  return async (event: ResponseEvent): Promise<void> => {
+  const routing: ResponseEventRouting | undefined = response.userId && response.chatId
+    ? { userId: response.userId, chatId: response.chatId }
+    : undefined
+  const publish = async (event: ResponseEvent): Promise<void> => {
     if (requestReceivedAt && !firstReplyTextAt && eventHasAssistantReplyText(event.type, event.payload)) {
-      firstReplyTextAt = await recordFirstReplyTextAt(response.id, event.emittedAt)
+      // Optimistically stamp in memory and publish immediately; SQL COALESCE reconciles recovery races.
+      firstReplyTextAt = event.emittedAt
+      void recordFirstReplyTextAt(response.id, event.emittedAt).then((persisted) => {
+        firstReplyTextAt = persisted
+      }).catch((error) => {
+        console.warn('[responses] failed to persist firstReplyTextAt', error)
+      })
     }
-    await publishResponseEvent({ ...event, requestReceivedAt, firstReplyTextAt })
+    await publishResponseEvent({ ...event, requestReceivedAt, firstReplyTextAt }, routing)
   }
+  publish.firstReplyTextAt = () => firstReplyTextAt
+  return publish
 }
 
-export async function publishResponseEvent(event: ResponseEvent): Promise<void> {
+export async function publishResponseEvent(event: ResponseEvent, routing?: ResponseEventRouting): Promise<void> {
+  const serializedEvent = JSON.stringify(event)
   const pipeline = redis.pipeline()
   pipeline.xadd(
     eventKey(event.responseId),
@@ -41,10 +70,10 @@ export async function publishResponseEvent(event: ResponseEvent): Promise<void> 
     'sequence',
     String(event.sequence),
     'event',
-    JSON.stringify(event),
+    serializedEvent,
   )
   pipeline.expire(eventKey(event.responseId), getConfig().RESPONSE_EVENT_RETENTION_SECONDS)
-  pipeline.publish('pulpo:response-events', JSON.stringify(event))
+  pipeline.publish('pulpo:response-events', withRoutingEnvelope(serializedEvent, routing))
   await pipeline.exec()
 }
 
@@ -71,11 +100,11 @@ export async function readResponseEvents(responseId: string, afterSequence: numb
   return events
 }
 
-export async function publishSnapshot(snapshot: ResponseSnapshot): Promise<void> {
+export async function publishSnapshot(snapshot: ResponseSnapshot, routing?: ResponseEventRouting): Promise<void> {
   if (snapshot.requestReceivedAt && !snapshot.firstReplyTextAt && hasAssistantReplyText(snapshot.output)) {
     snapshot = { ...snapshot, firstReplyTextAt: await recordFirstReplyTextAt(snapshot.responseId, new Date().toISOString()) }
   }
-  await redis.publish('pulpo:response-snapshots', JSON.stringify(snapshot))
+  await redis.publish('pulpo:response-snapshots', withRoutingEnvelope(JSON.stringify(snapshot), routing))
 }
 
 export async function publishStateChange(input: {

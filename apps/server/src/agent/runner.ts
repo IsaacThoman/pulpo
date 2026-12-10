@@ -92,6 +92,7 @@ import { loadAgentPromptImages } from './prompt-images.js'
 import { adaptToolResultImagesForProvider, withoutStaleAppPictures, type ToolResultImageMode } from './tool-result-images.js'
 import { boundToolOutputContent, boundToolResultMessages } from './tool-output-budget.js'
 import { CODEX_PROVIDER_ID } from '../codex/constants.js'
+import { codexEnabled } from '../codex/policy.js'
 import { codexErrorRequiresReauthentication, createCodexModels, markCodexReauthenticationRequired, safeCodexErrorMessage } from '../codex/credential-store.js'
 import { codexInferenceReferenceCostMicros } from '../codex/reference-cost.js'
 import { agentSettlementAmounts } from './settlement.js'
@@ -125,10 +126,11 @@ async function finalizeUnhandledAgentFailure(responseId: string, error: unknown)
   const message = error instanceof Error ? error.message : String(error)
   const category = classifyGenerationError(error)
   const completedAt = new Date()
+  const errorBody = { message, category }
   await db.transaction(async (tx) => {
     await tx.update(responses).set({
       status: 'failed',
-      error: { message, category },
+      error: errorBody,
       completedAt,
       updatedAt: completedAt,
     }).where(eq(responses.id, responseId))
@@ -150,22 +152,41 @@ async function finalizeUnhandledAgentFailure(responseId: string, error: unknown)
     }
   })
   await releaseBudget(responseId)
-  const [terminal] = await db.select().from(responses).where(eq(responses.id, responseId)).limit(1)
-  if (terminal) await publishSnapshot(toSnapshot(terminal))
+  await publishSnapshot(toSnapshot({
+    ...state.response,
+    status: 'failed',
+    error: errorBody,
+    completedAt,
+    updatedAt: completedAt,
+  }), { userId: state.response.userId, chatId: state.response.chatId })
   if (state.requestLog) await publishAdminUsage(state.requestLog.id, true)
 }
 
-export async function processAgentGeneration(responseId: string, codexAllowed: boolean): Promise<void> {
+export interface AgentGenerationPreloaded {
+  record: {
+    response: typeof responses.$inferSelect
+    model: typeof models.$inferSelect
+    provider: typeof providerConnections.$inferSelect
+  }
+  requestLog?: typeof requestLogs.$inferSelect
+  chatTemporary?: boolean
+}
+
+export async function processAgentGeneration(
+  responseId: string,
+  codexAllowed?: boolean,
+  preloaded?: AgentGenerationPreloaded,
+): Promise<void> {
   const startedAt = Date.now()
   let quickAnswerChatId: string | undefined
   try {
-    const [record] = await db.select({ response: responses, model: models, provider: providerConnections })
+    const record = preloaded?.record ?? (await db.select({ response: responses, model: models, provider: providerConnections })
       .from(responses).innerJoin(models, eq(responses.modelId, models.id)).innerJoin(providerConnections, eq(models.providerConnectionId, providerConnections.id))
-      .where(eq(responses.id, responseId)).limit(1)
+      .where(eq(responses.id, responseId)).limit(1))[0]
     if (!record || (!record.response.agentMode && !record.response.phone)) return
     if (record.response.agentMode && record.response.idempotencyScope === searchQuickAnswerScope) quickAnswerChatId = record.response.chatId
     if (['completed', 'cancelled'].includes(record.response.status)) return
-    await runAgentGeneration(record, codexAllowed, startedAt)
+    await runAgentGeneration(record, codexAllowed, startedAt, preloaded)
   } catch (error) {
     await finalizeUnhandledAgentFailure(responseId, error)
     throw error
@@ -186,7 +207,7 @@ async function runAgentGeneration(record: {
   response: typeof responses.$inferSelect
   model: typeof models.$inferSelect
   provider: typeof providerConnections.$inferSelect
-}, codexAllowed: boolean, startedAt: number): Promise<void> {
+}, initialCodexAllowed: boolean | undefined, startedAt: number, preloaded?: AgentGenerationPreloaded): Promise<void> {
   const responseId = record.response.id
   const config = getConfig()
   const [settingsRow, webToolsRow, personalizationRow, preferencesRow, episodicMemorySettings, attachmentSettingsRow] = await Promise.all([
@@ -225,8 +246,10 @@ async function runAgentGeneration(record: {
   const computerDescribed = computerSelection?.access === 'full' && computerSession ? describeComputer(computerSession) : undefined
   const computerDescription = await computerDescribed?.catch(() => undefined)
   const computerFullAccess = computerDescribed !== undefined
-  const [chatState] = await db.select({ temporary: chats.temporary, fileScopeIds: chats.fileScopeIds }).from(chats)
-    .where(eq(chats.id, record.response.chatId)).limit(1)
+  const chatState = preloaded?.chatTemporary !== undefined
+    ? { temporary: preloaded.chatTemporary }
+    : (await db.select({ temporary: chats.temporary, fileScopeIds: chats.fileScopeIds }).from(chats)
+      .where(eq(chats.id, record.response.chatId)).limit(1))[0]
   // Saving the chat in Pulpo does not grant the original inline run more access.
   const isolatedChat = quickAnswer || Boolean(chatState?.temporary)
   // Files attached to the chat, reached only through `pulpo files` in the shell and only while Files
@@ -300,7 +323,7 @@ async function runAgentGeneration(record: {
   let resumedMessages = boundToolResultMessages(existingRun ? messagesFromAgentContext(existingRun.context) : parentMessages)
   if (!memory.enabled) resumedMessages = withoutMemoryToolMessages(resumedMessages)
   await db.insert(agentRuns).values({ id: runId, responseId, status: 'running', context: { systemPrompt: agentSystemPrompt, messages: resumedMessages, displayStart: resumedMessages.length, archivedMessages: [] }, startedAt: new Date() }).onConflictDoUpdate({ target: agentRuns.responseId, set: { status: 'running', updatedAt: new Date() } })
-  const [requestLog] = await db.select().from(requestLogs).where(eq(requestLogs.responseId, responseId)).limit(1)
+  const requestLog = preloaded?.requestLog ?? (await db.select().from(requestLogs).where(eq(requestLogs.responseId, responseId)).limit(1))[0]
   if (!requestLog) throw new Error('Request log is missing')
   const detailedPayloadsEnabled = detailedPayloadCaptureIsActive(requestLog)
   let sidecarCostMicros = 0
@@ -346,11 +369,14 @@ async function runAgentGeneration(record: {
       piModel: piModelForProvider(model, provider),
     }
   }
+  let codexAllowed = initialCodexAllowed
   const runtimes = [runtime(record.model, record.provider)]
   const visited = new Set([record.model.id]); let fallbackId = record.model.fallbackModelId
   while (fallbackId && runtimes.length < MAX_MODEL_CHAIN_LENGTH && !visited.has(fallbackId)) {
     const [next] = await db.select({ model: models, provider: providerConnections }).from(models).innerJoin(providerConnections, eq(models.providerConnectionId, providerConnections.id)).where(and(eq(models.id, fallbackId), eq(models.enabled, true))).limit(1)
-    if (!next || (!codexAllowed && next.provider.id === CODEX_PROVIDER_ID) || (phoneSelection && !next.model.agentEnabled)) break
+    if (!next) break
+    if (next.provider.id === CODEX_PROVIDER_ID) codexAllowed ??= await codexEnabled()
+    if ((!codexAllowed && next.provider.id === CODEX_PROVIDER_ID) || (phoneSelection && !next.model.agentEnabled)) break
     visited.add(next.model.id); runtimes.push(runtime(next.model, next.provider)); fallbackId = next.model.fallbackModelId
   }
   const resolveStickyRuntimeIndex = async (startingIndex: number): Promise<{ index: number; stickyUsed: boolean }> => {
@@ -540,6 +566,8 @@ async function runAgentGeneration(record: {
     await publishAdminUsage(requestLog.id, true)
     return true
   }
+  const routing = { userId: record.response.userId, chatId: record.response.chatId }
+  let latestPersistedOutput: unknown[] = record.response.output as unknown[]
   const snapshot = async (terminal?: 'completed' | 'incomplete' | 'failed' | 'cancelled', errorMessage?: string) => {
     let checkpoint = selectAgentResponseCheckpoint(streamProjection)
     if (terminal) {
@@ -568,9 +596,25 @@ async function runAgentGeneration(record: {
       })
       checkpoint = selectAgentResponseCheckpoint(streamProjection, { terminal: true, output: terminalOutput })
     }
-    await db.update(responses).set({ status: terminal ?? 'in_progress', incompleteDetails: terminal === 'incomplete' ? { reason: 'max_output_tokens' } : null, output: checkpoint.output, usage, error: errorMessage ? { message: errorMessage } : undefined, lastSequence: checkpoint.sequence, completedAt: terminal ? new Date() : undefined, updatedAt: new Date() }).where(eq(responses.id, responseId))
-    const [updated] = await db.select().from(responses).where(eq(responses.id, responseId)).limit(1)
-    if (updated) await publishSnapshot(toSnapshot(updated))
+    const now = new Date()
+    const nextStatus = terminal ?? 'in_progress'
+    const nextError = errorMessage ? { message: errorMessage } : record.response.error
+    latestPersistedOutput = checkpoint.output
+    await db.update(responses).set({ status: nextStatus, incompleteDetails: terminal === 'incomplete' ? { reason: 'max_output_tokens' } : null, output: checkpoint.output, usage, error: errorMessage ? { message: errorMessage } : undefined, lastSequence: checkpoint.sequence, completedAt: terminal ? now : undefined, updatedAt: now }).where(eq(responses.id, responseId))
+    const firstReplyTextAt = typeof publishResponseEvent.firstReplyTextAt === 'function'
+      ? publishResponseEvent.firstReplyTextAt() ?? record.response.firstReplyTextAt?.toISOString() ?? null
+      : record.response.firstReplyTextAt?.toISOString() ?? null
+    await publishSnapshot({
+      responseId,
+      requestReceivedAt: record.response.requestReceivedAt?.toISOString() ?? null,
+      firstReplyTextAt,
+      status: nextStatus,
+      sequence: checkpoint.sequence,
+      output: sanitizeOutputForClient(checkpoint.output),
+      usage,
+      error: nextError,
+      updatedAt: now.toISOString(),
+    }, routing)
     lastSnapshotAt = Date.now()
   }
   if (stalePhoneConfirmationItems.length) {
@@ -1306,7 +1350,10 @@ async function runAgentGeneration(record: {
       if (manager?.continuedWithoutAgent) disableAgentTools()
       await snapshotIfDue()
     }
-    await persistRunContext(event.type !== 'message_update' && event.type !== 'tool_execution_update')
+    // Persist agent_runs.context at turn/tool boundaries instead of mid-token updates.
+    if (event.type !== 'message_update' && event.type !== 'tool_execution_update') {
+      await persistRunContext(true)
+    }
   })
   await db.update(responses).set({ status: 'in_progress', startedAt: new Date(), updatedAt: new Date() }).where(eq(responses.id, responseId))
   try {
@@ -1449,13 +1496,12 @@ async function runAgentGeneration(record: {
     if (cancelled) throw new Error('Generation cancelled')
     const terminalStatus = last?.role === 'assistant' && last.stopReason === 'length' ? 'incomplete' : 'completed'
     await snapshot(terminalStatus)
-    const [completed] = await db.select().from(responses).where(eq(responses.id, responseId)).limit(1)
-    if (completed) await persistResponseItems(responseId, completed.output as unknown[])
+    await persistResponseItems(responseId, latestPersistedOutput)
     await db.update(agentRuns).set({ status: 'completed', context: runContext(), modelTurns, toolCalls, completedAt: new Date(), updatedAt: new Date() }).where(eq(agentRuns.id, runId))
     const finalResponder = lastResponder ?? { runtime: active, pricing: await getActivePricing(active.model.id) }
     await db.update(responses).set({ actualModelId: finalResponder.runtime.model.id, pricingVersionId: finalResponder.pricing.id }).where(eq(responses.id, responseId))
     const postTasks: PostResponseTaskResult = terminalStatus === 'completed'
-      ? await runPostResponseTasks(record, finalResponder.runtime, completed?.output as unknown[] ?? [], requestLog.id)
+      ? await runPostResponseTasks(record, finalResponder.runtime, latestPersistedOutput, requestLog.id)
       : { costMicros: 0 }
     if (postTasks.error) {
       const error = postTasks.error

@@ -282,13 +282,15 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
       throw new AppError(400, 'invalid_parent_response', 'A new chat cannot start from an existing response')
     }
     await assertFileScope(user.id, input.chat.fileScopeIds)
-    const [model] = await db.select({ id: models.id }).from(models).where(and(
+    const [model] = await db.select().from(models).where(and(
       eq(models.id, input.chat.modelId), eq(models.enabled, true),
     )).limit(1)
     if (!model) throw new AppError(400, 'model_not_found', 'The selected model is unavailable')
+    const client = clientAttributionForRequest(request)
+    const checkedModelIds = new Set([model.id, input.response.modelId])
     // Check before inserting so a rejected start does not leave an empty chat behind.
-    await assertModelsAvailableOnPlatform([model.id, input.response.modelId], clientAttributionForRequest(request))
-    await assertModelsAccessibleToUser([model.id, input.response.modelId], user.id)
+    await assertModelsAvailableOnPlatform([...checkedModelIds], client)
+    await assertModelsAccessibleToUser([...checkedModelIds], user.id)
     const createdAt = new Date()
     const expiresAt = input.chat.temporary
       ? temporaryChatExpiresAt(createdAt)
@@ -316,6 +318,7 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
       chat = existing
     }
     try {
+      let updatedChat: typeof chats.$inferSelect | undefined
       const response = await createResponse({
         requestReceivedAt: request.requestReceivedAt,
         ownerUserId: user.id,
@@ -325,14 +328,21 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
         input: input.response,
         parentResponseId: null,
         idempotencyKey: request.headers['idempotency-key'] as string | undefined,
-        client: clientAttributionForRequest(request),
+        client,
+        preloaded: {
+          chat,
+          modelsById: new Map([[model.id, model]]),
+          platformCheckedModelIds: checkedModelIds,
+          accessCheckedModelIds: checkedModelIds,
+          onUpdatedChat: (row) => { updatedChat = row },
+        },
       })
       if (!chat.temporary) await bumpRevision(user.id, chat.id)
       if (inserted && !chat.temporary && chat.expiresAt) {
         await scheduleNormalChatExpiry({ chatId: chat.id, userId: user.id, expiresAt: chat.expiresAt })
       }
-      const [updatedChat] = await db.select().from(chats).where(eq(chats.id, chat.id)).limit(1)
-      const result = { chat: withoutWorkspaceScope(updatedChat ?? chat), response: toSnapshot(response) }
+      const finalChat = updatedChat ?? (await db.select().from(chats).where(eq(chats.id, chat.id)).limit(1))[0] ?? chat
+      const result = { chat: withoutWorkspaceScope(finalChat), response: toSnapshot(response) }
       if (inserted && !chat.temporary) {
         // Navigation is best effort; a notification failure cannot undo an accepted send.
         await publishChatStarted(user.id, { chatId: chat.id, responseId: response.id })
@@ -669,15 +679,6 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
     const user = requireUser(request)
     const { id } = request.params as { id: string }
     const input = createChatResponseSchema.parse(request.body)
-    if (input.parentResponseId) {
-      const [parent] = await db.select({ id: responses.id }).from(responses).where(and(
-        eq(responses.id, input.parentResponseId),
-        eq(responses.chatId, id),
-        eq(responses.userId, user.id),
-        isNull(responses.deletedAt),
-      )).limit(1)
-      if (!parent) throw new AppError(400, 'invalid_parent_response', 'The selected parent response is unavailable')
-    }
     const response = await createResponse({
       requestReceivedAt: request.requestReceivedAt,
       ownerUserId: user.id,
@@ -686,6 +687,7 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
       chatId: id,
       input,
       parentResponseId: input.parentResponseId,
+      invalidParentError: () => new AppError(400, 'invalid_parent_response', 'The selected parent response is unavailable'),
       idempotencyKey: request.headers['idempotency-key'] as string | undefined,
       client: clientAttributionForRequest(request),
     })

@@ -35,18 +35,24 @@ export function aggregateOcrStatus(current: string, next: 'completed' | 'failed'
 
 export async function createModelImageInterceptor(
   requestLogId: string,
-  options: { allowCache?: boolean; responseId?: string; onBilledCost?: (costMicros: number) => void } = {},
+  options: { allowCache?: boolean; responseId?: string; onBilledCost?: (costMicros: number) => void; beforeBilledCall?: () => Promise<void> } = {},
 ): Promise<ModelImageInterceptor> {
-  const [ocrRow, requestLog] = await Promise.all([
-    db.select().from(applicationSettings).where(eq(applicationSettings.key, 'ocr')).limit(1).then((rows) => rows[0]),
-    db.select({ ocrStatus: requestLogs.ocrStatus }).from(requestLogs).where(eq(requestLogs.id, requestLogId)).limit(1).then((rows) => rows[0]),
-  ])
-  const settings = parseOcrSettings(ocrRow?.value)
-  let status = requestLog?.ocrStatus ?? 'not_requested'
+  // Defer DB queries (application_settings + request_logs) until an image actually hits an OCR-enabled model.
+  let statePromise: Promise<{ settings: ReturnType<typeof parseOcrSettings>; status: string }> | undefined
+  const loadState = () => {
+    statePromise ??= Promise.all([
+      db.select().from(applicationSettings).where(eq(applicationSettings.key, 'ocr')).limit(1).then((rows) => rows[0]),
+      db.select({ ocrStatus: requestLogs.ocrStatus }).from(requestLogs).where(eq(requestLogs.id, requestLogId)).limit(1).then((rows) => rows[0]),
+    ]).then(([ocrRow, requestLog]) => ({
+      settings: parseOcrSettings(ocrRow?.value),
+      status: requestLog?.ocrStatus ?? 'not_requested',
+    }))
+    return statePromise
+  }
   let runtimePromise: Promise<CatalogModelRuntime> | undefined
   let catalogClient: ReturnType<typeof createCatalogModelClient> | undefined
 
-  const ocrRuntime = async (): Promise<CatalogModelRuntime> => {
+  const ocrRuntime = async (settings: ReturnType<typeof parseOcrSettings>): Promise<CatalogModelRuntime> => {
     if (runtimePromise) return runtimePromise
     runtimePromise = (async () => {
       const runtime = settings.modelId
@@ -58,14 +64,17 @@ export async function createModelImageInterceptor(
     return runtimePromise
   }
 
-  const updateStatus = async (next: 'completed' | 'failed') => {
-    status = aggregateOcrStatus(status, next)
-    await db.update(requestLogs).set({ ocrStatus: status, updatedAt: new Date() }).where(eq(requestLogs.id, requestLogId))
+  const updateStatus = async (state: { status: string }, next: 'completed' | 'failed') => {
+    state.status = aggregateOcrStatus(state.status, next)
+    await db.update(requestLogs).set({ ocrStatus: state.status, updatedAt: new Date() }).where(eq(requestLogs.id, requestLogId))
   }
 
   return {
     async intercept(model, image) {
-      if (!settings.enabled || !model.interceptImagesWithOcr) return null
+      if (!model.interceptImagesWithOcr) return null
+      const state = await loadState()
+      const { settings } = state
+      if (!settings.enabled) return null
       const attemptId = newId()
       const started = Date.now()
       const sourceChecksum = image.sourceChecksum ?? createHash('sha256').update(image.data).digest('hex')
@@ -74,7 +83,7 @@ export async function createModelImageInterceptor(
       let providerId: string | null = null
       let attemptModelId = settings.modelId ?? settings.model
       try {
-        const runtime = await ocrRuntime()
+        const runtime = await ocrRuntime(settings)
         const client = catalogClient ??= createCatalogModelClient(runtime)
         providerId = runtime.provider.id
         attemptModelId = runtime.model.id
@@ -88,6 +97,7 @@ export async function createModelImageInterceptor(
         let text = cached?.text
         let rawResponse: unknown
         if (!text) {
+          await options.beforeBilledCall?.()
           const encoded = dataUrl(providerImage)
           const ocrInput = [{ role: 'user' as const, content: [{ type: 'input_image' as const, image_url: encoded, detail: 'auto' as const }] }]
           const maxOutputTokens = Math.min(OCR_MAX_OUTPUT_TOKENS, runtime.model.maxOutputTokens)
@@ -140,7 +150,7 @@ export async function createModelImageInterceptor(
             durationMs: Date.now() - started,
           })
         })
-        await updateStatus('completed')
+        await updateStatus(state, 'completed')
         await publishAdminUsage(requestLogId, true)
         return `[OCR text from ${image.label}]\n${text}`
       } catch (error) {
@@ -156,7 +166,7 @@ export async function createModelImageInterceptor(
           errorMessage: message,
           durationMs: Date.now() - started,
         })
-        await updateStatus('failed')
+        await updateStatus(state, 'failed')
         await publishAdminUsage(requestLogId, true)
         return `[OCR error for ${image.label}: ${message}]`
       }
@@ -170,12 +180,29 @@ function parseDataUrl(value: string): { data: Uint8Array; mimeType: string } | n
   return { mimeType: match[1]!, data: Buffer.from(match[2]!.replace(/\s/g, ''), 'base64') }
 }
 
+function hasOpenAIInputDataImage(input: unknown[]): boolean {
+  for (const item of input) {
+    if (!item || typeof item !== 'object') continue
+    const content = (item as Record<string, unknown>).content
+    if (!Array.isArray(content)) continue
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue
+      const image = part as { type?: unknown; image_url?: unknown }
+      if (image.type === 'input_image' && typeof image.image_url === 'string' && image.image_url.startsWith('data:image/')) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 export async function interceptOpenAIInputImages(
   input: unknown[],
   model: OcrModel,
   interceptor: ModelImageInterceptor,
   provider: ProviderImageOptions = {},
 ): Promise<unknown[]> {
+  if (!hasOpenAIInputDataImage(input)) return input
   const transformed: unknown[] = []
   for (const item of input) {
     if (!item || typeof item !== 'object') {
@@ -226,6 +253,22 @@ function agentImageLabel(message: Record<string, unknown>): string {
   return /^Viewed (.+) \(image\//.exec(viewed.text)?.[1] ?? 'view_image result'
 }
 
+function hasAgentContextImage(messages: unknown[]): boolean {
+  for (const message of messages) {
+    if (!message || typeof message !== 'object') continue
+    const content = (message as Record<string, unknown>).content
+    if (!Array.isArray(content)) continue
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue
+      const image = part as { type?: unknown; data?: unknown; mimeType?: unknown }
+      if (image.type === 'image' && typeof image.data === 'string' && typeof image.mimeType === 'string') {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 export async function interceptAgentContextImages<T>(
   context: T,
   model: OcrModel,
@@ -234,7 +277,7 @@ export async function interceptAgentContextImages<T>(
 ): Promise<T> {
   if (!context || typeof context !== 'object') return context
   const typed = context as Record<string, unknown>
-  if (!Array.isArray(typed.messages)) return context
+  if (!Array.isArray(typed.messages) || !hasAgentContextImage(typed.messages)) return context
   const messages: unknown[] = []
   for (const message of typed.messages) {
     if (!message || typeof message !== 'object') {
