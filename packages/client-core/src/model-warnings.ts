@@ -73,6 +73,7 @@ export function dismissModelWarning(
 }
 
 const MODEL_LINK_PREFIX = 'model:'
+const MODEL_LINK_SCHEME = /model:/i
 
 /** Model id targeted by a warning link such as `[Use Sonnet](model:sonnet)`, or null for ordinary links. */
 export function modelLinkTarget(href: string | null | undefined): string | null {
@@ -89,6 +90,7 @@ export function modelLinkTarget(href: string | null | undefined): string | null 
 
 /** Every model id linked from a warning, including reference-style and autolinks. */
 export function modelWarningLinkTargets(markdown: string): string[] {
+  if (!MODEL_LINK_SCHEME.test(markdown)) return []
   const targets = new Set<string>()
   const visit = (tokens: Token[] | undefined) => {
     for (const token of tokens ?? []) {
@@ -110,6 +112,7 @@ export function modelWarningLinkTargets(markdown: string): string[] {
  * label, for renderers that cannot customize individual links.
  */
 export function unlinkUnavailableModelLinks(markdown: string, isAvailable: (modelId: string) => boolean): string {
+  if (!MODEL_LINK_SCHEME.test(markdown)) return markdown
   let result = markdown
   const visit = (tokens: Token[] | undefined) => {
     for (const token of tokens ?? []) {
