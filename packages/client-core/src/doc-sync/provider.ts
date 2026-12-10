@@ -171,7 +171,7 @@ export class SocketIOYProvider {
   }
 
   private setStatus(status: DocSyncStatus): void {
-    if (JSON.stringify(status) === JSON.stringify(this.status)) return
+    if (sameDocSyncStatus(status, this.status)) return
     this.status = status
     for (const listener of this.listeners) listener(status)
   }
@@ -273,8 +273,15 @@ function bytes(value: Uint8Array | ArrayBuffer): Uint8Array {
   return value instanceof Uint8Array ? value : new Uint8Array(value)
 }
 
+function sameDocSyncStatus(left: DocSyncStatus, right: DocSyncStatus): boolean {
+  if (left.state !== right.state) return false
+  if (left.state === 'closed' && right.state === 'closed') return left.reason === right.reason
+  if (left.state === 'error' && right.state === 'error') return left.error === right.error
+  return true
+}
+
 /** An update is worth sending if it carries new items or deletions. */
 function hasChanges(update: Uint8Array): boolean {
-  const decoded = Y.decodeUpdate(update)
-  return decoded.structs.length > 0 || decoded.ds.clients.size > 0
+  // An empty Yjs v1 update encodes 0 struct clients and 0 delete-set clients as [0, 0].
+  return !(update.byteLength <= 2 && (update.byteLength === 0 || (update[0] === 0 && (update.byteLength === 1 || update[1] === 0))))
 }

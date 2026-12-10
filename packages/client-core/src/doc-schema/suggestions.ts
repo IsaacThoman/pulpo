@@ -56,8 +56,16 @@ export function formatBlockSuggestion(ref: SuggestionRef): string {
 
 export function parseBlockSuggestion(value: unknown): SuggestionRef | null {
   if (typeof value !== 'string') return null
-  const [kind, changeId, id] = value.split('|')
-  if ((kind !== 'insert' && kind !== 'delete') || !changeId || !id) return null
+  const first = value.indexOf('|')
+  if (first <= 0) return null
+  const kind = value.slice(0, first)
+  if (kind !== 'insert' && kind !== 'delete') return null
+  const second = value.indexOf('|', first + 1)
+  if (second <= first + 1) return null
+  const changeId = value.slice(first + 1, second)
+  const third = value.indexOf('|', second + 1)
+  const id = third === -1 ? value.slice(second + 1) : value.slice(second + 1, third)
+  if (!id) return null
   return { kind, changeId, id }
 }
 
@@ -153,14 +161,16 @@ export function listSuggestions(doc: ProseMirrorNode): SuggestionHunk[] {
     hunk[field] += text
     lastBlock.set(key, block)
   }
+  let currentTextblockStart = 0
   doc.descendants((node, pos) => {
+    if (node.isTextblock) currentTextblockStart = pos + 1
     const block = parseBlockSuggestion(node.attrs[SUGGESTION_BLOCK_ATTR])
     if (block) {
       add(block, node.textBetween(0, node.content.size, '\n', '\n'), pos, pos + node.nodeSize, pos)
       coveredUntil.set(block.id, Math.max(coveredUntil.get(block.id) ?? -1, pos + node.nodeSize))
     }
     const ref = node.isInline ? inlineSuggestion(node) : null
-    if (ref) add(ref, node.isText ? node.text ?? '' : node.type.spec.leafText?.(node) ?? '\n', pos, pos + node.nodeSize, doc.resolve(pos).start())
+    if (ref) add(ref, node.isText ? node.text ?? '' : node.type.spec.leafText?.(node) ?? '\n', pos, pos + node.nodeSize, currentTextblockStart)
     return true
   })
   return [...hunks.values()]

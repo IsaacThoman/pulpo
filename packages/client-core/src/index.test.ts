@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   attachmentUploadErrorMessage,
   attachmentValidationError,
+  coalesceResponseEvents,
+  createChatTreeIndex,
+  groupResponseEvents,
   hydrateEmbeddedResponseSnapshot,
   LatestValueQueue,
   lineageFromLeaf,
@@ -14,6 +17,7 @@ import {
   reconcileResponseEvents,
   responseLineageDetailsAvailable,
   resolvePresetActions,
+  takeContiguousResponseEvents,
 } from './index.js'
 
 function deferred<T>() {
@@ -317,5 +321,92 @@ describe('client core', () => {
       '/api/me/two-factor/recovery-codes', '/api/me/two-factor',
     ])
     expect(fetcher.mock.calls.at(-1)?.[1]?.method).toBe('DELETE')
+  })
+
+  it('coalesces adjacent text, reasoning, and tool deltas without JSON.stringify', () => {
+    const mk = (responseId: string, sequence: number, type: string, payload: Record<string, unknown>) => ({
+      responseId,
+      sequence,
+      type,
+      payload,
+      emittedAt: `2026-08-01T00:00:${String(sequence).padStart(2, '0')}.000Z`,
+    })
+    const events = [
+      mk('a', 1, 'response.output_text.delta', { delta: 'Hel', item_id: 'm1' }),
+      mk('a', 2, 'response.output_text.delta', { delta: 'lo', item_id: 'm1' }),
+      mk('a', 3, 'response.output_text.delta', { delta: 'next', item_id: 'm2' }),
+      mk('a', 4, 'pulpo.agent.tool.delta', { id: 'tool-1', delta: 'part 1' }),
+      mk('a', 5, 'pulpo.agent.tool.delta', { id: 'tool-1', delta: 'part 1\npart 2' }),
+      mk('a', 6, 'pulpo.agent.tool.delta', { id: 'tool-2', delta: 'other' }),
+    ]
+    expect(coalesceResponseEvents(events)).toEqual([
+      mk('a', 2, 'response.output_text.delta', { delta: 'Hello', item_id: 'm1' }),
+      mk('a', 3, 'response.output_text.delta', { delta: 'next', item_id: 'm2' }),
+      mk('a', 5, 'pulpo.agent.tool.delta', { id: 'tool-1', delta: 'part 1\npart 2' }),
+      mk('a', 6, 'pulpo.agent.tool.delta', { id: 'tool-2', delta: 'other' }),
+    ])
+    expect(groupResponseEvents([events[0]!, mk('b', 1, 'response.output_text.delta', { delta: 'B' }), events[1]!])
+      .map((batch) => batch.map((e) => `${e.responseId}:${e.sequence}`)))
+      .toEqual([['a:1', 'a:2'], ['b:1']])
+    expect(takeContiguousResponseEvents([events[3]!, events[1]!, events[2]!, events[1]!], 1)).toEqual({
+      ready: [events[1]!, events[2]!, events[3]!],
+      pending: [],
+    })
+    expect(takeContiguousResponseEvents([events[3]!], 1)).toEqual({
+      ready: [],
+      pending: [events[3]!],
+    })
+  })
+
+  it('preserves referential identity in mergeCachedResponseDetails and mergeRevisionInvalidation when unchanged', () => {
+    const snap = {
+      responseId: 'r-1',
+      status: 'completed' as const,
+      sequence: 5,
+      usage: null,
+      error: null,
+      updatedAt: '2026-08-01T00:00:05.000Z',
+    }
+    const cached = [{
+      id: 'r-1',
+      parentResponseId: null,
+      status: 'completed' as const,
+      input: ['q'],
+      output: ['a'],
+      presetSelections: {},
+      usage: null,
+      error: null,
+      snapshot: snap,
+      detailAvailable: true,
+    }]
+    expect(mergeCachedResponseDetails(cached, [cached[0]!])).toBe(cached)
+
+    const newerFull = [{
+      ...cached[0]!,
+      output: ['a2'],
+      snapshot: { ...snap, sequence: 6, updatedAt: '2026-08-01T00:00:06.000Z' },
+    }]
+    const mergedNewer = mergeCachedResponseDetails(cached, newerFull)!
+    expect(mergedNewer[0]).toBe(newerFull[0])
+
+    const batch = mergeRevisionInvalidation(undefined, { revision: 10, chatId: 'c1', scopes: ['chats'] })
+    expect(mergeRevisionInvalidation(batch, { revision: 10, chatId: 'c1', scopes: ['chats'] })).toBe(batch)
+  })
+
+  it('builds reusable ChatTreeIndex with ISO timestamp ordering and fast O(1) stub exit', () => {
+    const nodes = [
+      { id: 'root', parentResponseId: null, createdAt: '2026-08-01T00:00:01.000Z', detailAvailable: true },
+      { id: 'b-later', parentResponseId: 'root', createdAt: '2026-08-01T00:00:03.000Z', detailAvailable: true },
+      { id: 'b-earlier', parentResponseId: 'root', createdAt: '2026-08-01T00:00:02.000Z', detailAvailable: true },
+      { id: 'leaf-stub', parentResponseId: 'b-later', createdAt: '2026-08-01T00:00:04.000Z', detailAvailable: false },
+    ]
+    const index = createChatTreeIndex(nodes)
+    expect(index.siblingsOf('b-earlier').map((n) => n.id)).toEqual(['b-earlier', 'b-later'])
+    expect(newestDescendantId(nodes, 'root', index)).toBe('leaf-stub')
+    expect(lineageFromLeaf(nodes, 'leaf-stub', index).map((n) => n.id)).toEqual(['root', 'b-later', 'leaf-stub'])
+    expect(responseLineageDetailsAvailable(nodes, 'leaf-stub', index)).toBe(false)
+    expect(responseLineageDetailsAvailable(nodes, 'b-later', index)).toBe(true)
+    expect(responseLineageDetailsAvailable(nodes, 'leaf-stub')).toBe(false)
+    expect(responseLineageDetailsAvailable(nodes, 'b-later')).toBe(true)
   })
 })

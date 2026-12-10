@@ -13,16 +13,32 @@ export function docSuggestions(doc: ProseMirrorNode): SuggestionHunk[] {
   return hunks
 }
 
-function innermost(hunks: readonly SuggestionHunk[]): SuggestionHunk | null {
-  return hunks.reduce<SuggestionHunk | null>((best, hunk) => !best || hunk.to - hunk.from < best.to - best.from ? hunk : best, null)
-}
-
 /**
  * The hunk the cursor is in or touching: the innermost when one sits inside another (text
  * suggested inside a suggested block), and between two, the one starting there.
  */
 export function hunkAt(hunks: readonly SuggestionHunk[], pos: number): SuggestionHunk | null {
-  return innermost(hunks.filter((hunk) => hunk.from <= pos && pos < hunk.to)) ?? innermost(hunks.filter((hunk) => hunk.to === pos))
+  let inside: SuggestionHunk | null = null
+  let insideSpan = Number.POSITIVE_INFINITY
+  let touching: SuggestionHunk | null = null
+  let touchingSpan = Number.POSITIVE_INFINITY
+  for (let i = 0; i < hunks.length; i += 1) {
+    const hunk = hunks[i]!
+    if (hunk.from <= pos && pos < hunk.to) {
+      const span = hunk.to - hunk.from
+      if (span < insideSpan) {
+        inside = hunk
+        insideSpan = span
+      }
+    } else if (!inside && hunk.to === pos) {
+      const span = hunk.to - hunk.from
+      if (span < touchingSpan) {
+        touching = hunk
+        touchingSpan = span
+      }
+    }
+  }
+  return inside ?? touching
 }
 
 /** The next or previous hunk from the active one (or the cursor), wrapping around. */
