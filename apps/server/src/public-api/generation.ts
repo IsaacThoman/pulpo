@@ -8,7 +8,7 @@ import { AppError, notFound } from '../lib/errors.js'
 import { createRedis } from '../redis.js'
 import { createResponse } from '../responses/service.js'
 import { assertModelsAccessibleToUser } from '../catalog/model-access.js'
-import { readResponseEvents } from '../responses/events.js'
+import { readResponseEvents, responseLiveEventsChannel, responseLiveSnapshotsChannel } from '../responses/events.js'
 import { accessibleChatCondition, temporaryChatExpiresAt } from '../chats/temporary.js'
 import { createStreamCloser } from './stream-cleanup.js'
 import {
@@ -76,7 +76,9 @@ async function streamGeneration(
     'cache-control': 'no-cache, no-transform',
     connection: 'keep-alive',
   })
-  await subscriber.subscribe('pulpo:response-events', 'pulpo:response-snapshots')
+  const eventsChannel = responseLiveEventsChannel(row.id)
+  const snapshotsChannel = responseLiveSnapshotsChannel(row.id)
+  await subscriber.subscribe(eventsChannel, snapshotsChannel)
   // Keep idle streams alive through proxies while a model reasons silently.
   const keepAlive = setInterval(() => {
     if (!reply.raw.writableEnded) reply.raw.write(projector.keepAlive?.() ?? ': keep-alive\n\n')
@@ -105,7 +107,7 @@ async function streamGeneration(
     close()
   }
   const handle = async (channel: string, parsed: Record<string, unknown>) => {
-    if (channel === 'pulpo:response-events') {
+    if (channel === eventsChannel) {
       if (parsed.responseId !== row.id || typeof parsed.sequence !== 'number' || parsed.sequence <= lastSequence) return
       lastSequence = parsed.sequence
       for (const payload of projector.project(parsed as never)) write(payload)

@@ -20,7 +20,8 @@ import { authenticateSessionToken, type AdminChatAccessContext, type Authenticat
 import { resolveAdminChatSocketAccess } from '../admin/chat-access.js'
 import { db } from '../database/client.js'
 import { chats, responses, users, userPreferences } from '../database/schema.js'
-import { readResponseEvents } from '../responses/events.js'
+import { readResponseEvents, REALTIME_FANOUT_GROUP, REALTIME_FANOUT_STREAM } from '../responses/events.js'
+import { newId } from '../lib/ids.js'
 import { toSnapshot } from '../responses/service.js'
 import { accessibleChatCondition } from '../chats/temporary.js'
 import { DOC_CLOSED_CHANNEL, DOC_UPDATE_CHANNEL } from '../files/doc-events.js'
@@ -273,24 +274,19 @@ export async function createSocketServer(httpServer: HttpServer) {
           )).limit(1)
         const owned = row?.response
         if (!owned) return
+        // Join the room first so live events emitted during replay are never missed; clients dedupe by sequence.
+        await socket.join(`response:${responseId}`)
         const events = await readResponseEvents(responseId, afterSequence)
-        let replayedThrough = afterSequence
         let snapshotSent = false
         if (events.length > 0 && events.length <= 2_000) {
           for (const event of events) socket.emit('response.event', event)
-          replayedThrough = events.at(-1)?.sequence ?? afterSequence
         } else if (afterSequence < owned.lastSequence) {
           socket.emit('response.snapshot', toSnapshot(owned))
-          replayedThrough = owned.lastSequence
           snapshotSent = true
         }
         if (!snapshotSent && !['queued', 'in_progress'].includes(owned.status)) {
           socket.emit('response.snapshot', toSnapshot(owned))
-          replayedThrough = owned.lastSequence
         }
-        await socket.join(`response:${responseId}`)
-        const racedEvents = await readResponseEvents(responseId, replayedThrough)
-        for (const event of racedEvents) socket.emit('response.event', event)
       })
     })
     socket.on('response.unsubscribe', ({ responseId: rawResponseId }) => {
@@ -370,32 +366,10 @@ export async function createSocketServer(httpServer: HttpServer) {
       .from(responses).where(eq(responses.id, responseId)).limit(1)
       .then((rows) => rows[0]))
 
-  await subscriber.subscribe('pulpo:chat-started', 'pulpo:composer-changes', 'pulpo:response-events', 'pulpo:response-snapshots', 'pulpo:state-changes', 'pulpo:session-revocations', 'pulpo:admin-usage', DOC_CLOSED_CHANNEL, DOC_UPDATE_CHANNEL, COMPUTER_REQUESTS_CHANNEL, PHONE_REQUESTS_CHANNEL)
-  subscriber.on('message', (channel: string, message: string) => {
+  const handleClusterFanout = (channel: string, message: string) => {
     if (channel === 'pulpo:composer-changes') {
       const change = JSON.parse(message)
       runSocketTask('composer.changed', () => broadcastComposer(change.userId, change.snapshot))
-    } else if (channel === 'pulpo:chat-started') {
-      const event = JSON.parse(message) as ChatStartedEvent & { userId: string }
-      runSocketTask('chat.started', async () => {
-        if (await composerAccountEnabled(event.userId)) {
-          // Every instance subscribes to this Redis channel. Local delivery
-          // bypasses the adapter's durable stream and connection recovery replay.
-          io.to(`composer:${event.userId}`).local.volatile.emit('chat.started', { chatId: event.chatId, responseId: event.responseId })
-        }
-      })
-    } else if (channel === DOC_CLOSED_CHANNEL) {
-      closeDocsLocally(io, JSON.parse(message))
-    } else if (channel === DOC_UPDATE_CHANNEL) {
-      relayDocUpdateLocally(io, JSON.parse(message))
-    } else if (channel === COMPUTER_REQUESTS_CHANNEL) {
-      const parsed = computerRequestMessageSchema.safeParse(JSON.parse(message))
-      // Every instance subscribes; each delivers to its own sockets in the session's room.
-      if (parsed.success) io.to(computerRoom(parsed.data.userId, parsed.data.request.sessionId)).local.emit('computer.request', parsed.data.request)
-    } else if (channel === PHONE_REQUESTS_CHANNEL) {
-      const parsed = phoneRequestMessageSchema.safeParse(JSON.parse(message))
-      // Local delivery bypasses the durable stream and connection recovery replay.
-      if (parsed.success) io.to(phoneRoom(parsed.data.userId, parsed.data.request.sessionId)).local.emit('phone.request', parsed.data.request)
     } else if (channel === 'pulpo:admin-usage') {
       io.to('admin:usage').emit('admin.usage.upsert', JSON.parse(message))
     } else if (channel === 'pulpo:response-events') {
@@ -442,15 +416,7 @@ export async function createSocketServer(httpServer: HttpServer) {
           }
         })
       }
-    } else if (channel === 'pulpo:session-revocations') {
-      const event = JSON.parse(message) as { userId: string }
-      const room = io.of('/').adapter.rooms.get(`session-actor:${event.userId}`)
-      for (const socketId of room ?? []) {
-        // Closing the transport is reconnectable. The preserved session succeeds;
-        // sockets using one of the deleted sessions fail the authentication middleware.
-        io.of('/').sockets.get(socketId)?.conn.close()
-      }
-    } else {
+    } else if (channel === 'pulpo:state-changes') {
       const change = JSON.parse(message) as {
         userId: string
         revision: number
@@ -464,11 +430,150 @@ export async function createSocketServer(httpServer: HttpServer) {
       if (change.chatId) void accessComposer(change.userId, change.chatId).then((result) => { if (result.ok) return broadcastComposer(change.userId, result.snapshot) }).catch(() => undefined)
       if (change.chatId) io.to(`user:${change.userId}`).to(`chat:${change.chatId}`).emit('chat.changed', { chatId: change.chatId, revision: change.revision })
     }
+  }
+
+  // Local-only channels stay on Redis Pub/Sub so every API instance serves its directly connected sockets.
+  await subscriber.subscribe(
+    'pulpo:chat-started',
+    'pulpo:session-revocations',
+    DOC_CLOSED_CHANNEL,
+    DOC_UPDATE_CHANNEL,
+    COMPUTER_REQUESTS_CHANNEL,
+    PHONE_REQUESTS_CHANNEL,
+  )
+  subscriber.on('message', (channel: string, message: string) => {
+    if (channel === 'pulpo:chat-started') {
+      const event = JSON.parse(message) as ChatStartedEvent & { userId: string }
+      runSocketTask('chat.started', async () => {
+        if (await composerAccountEnabled(event.userId)) {
+          // Every instance subscribes to this Redis channel. Local delivery
+          // bypasses the adapter's durable stream and connection recovery replay.
+          io.to(`composer:${event.userId}`).local.volatile.emit('chat.started', { chatId: event.chatId, responseId: event.responseId })
+        }
+      })
+    } else if (channel === DOC_CLOSED_CHANNEL) {
+      closeDocsLocally(io, JSON.parse(message))
+    } else if (channel === DOC_UPDATE_CHANNEL) {
+      relayDocUpdateLocally(io, JSON.parse(message))
+    } else if (channel === COMPUTER_REQUESTS_CHANNEL) {
+      const parsed = computerRequestMessageSchema.safeParse(JSON.parse(message))
+      // Every instance subscribes; each delivers to its own sockets in the session's room.
+      if (parsed.success) io.to(computerRoom(parsed.data.userId, parsed.data.request.sessionId)).local.emit('computer.request', parsed.data.request)
+    } else if (channel === PHONE_REQUESTS_CHANNEL) {
+      const parsed = phoneRequestMessageSchema.safeParse(JSON.parse(message))
+      // Local delivery bypasses the durable stream and connection recovery replay.
+      if (parsed.success) io.to(phoneRoom(parsed.data.userId, parsed.data.request.sessionId)).local.emit('phone.request', parsed.data.request)
+    } else if (channel === 'pulpo:session-revocations') {
+      const event = JSON.parse(message) as { userId: string }
+      const room = io.of('/').adapter.rooms.get(`session-actor:${event.userId}`)
+      for (const socketId of room ?? []) {
+        // Closing the transport is reconnectable. The preserved session succeeds;
+        // sockets using one of the deleted sessions fail the authentication middleware.
+        io.of('/').sockets.get(socketId)?.conn.close()
+      }
+    } else {
+      handleClusterFanout(channel, message)
+    }
   })
 
+  // Cluster-wide recoverable broadcasts use a single Redis Stream Consumer Group so exactly ONE
+  // API instance calls io.to(...).emit(...) into @socket.io/redis-streams-adapter.
+  const fanoutReader = createRedis()
+  let closed = false
+  if (typeof fanoutReader.xreadgroup === 'function' && typeof fanoutReader.xgroup === 'function') {
+    const consumerName = `api:${process.pid}:${newId()}`
+    const ensureGroup = async () => {
+      try {
+        await fanoutReader.xgroup('CREATE', REALTIME_FANOUT_STREAM, REALTIME_FANOUT_GROUP, '$', 'MKSTREAM')
+      } catch (error) {
+        if (!(error instanceof Error) || !error.message.includes('BUSYGROUP')) throw error
+      }
+    }
+    const dispatchEntries = async (entries: Array<[string, string[]]>) => {
+      if (!entries.length) return
+      const ackIds: string[] = []
+      for (const [entryId, fields] of entries) {
+        ackIds.push(entryId)
+        let channel: string | undefined
+        let payload: string | undefined
+        for (let index = 0; index < fields.length; index += 2) {
+          if (fields[index] === 'channel') channel = fields[index + 1]
+          else if (fields[index] === 'payload') payload = fields[index + 1]
+        }
+        if (channel && payload !== undefined) {
+          try {
+            handleClusterFanout(channel, payload)
+          } catch (error) {
+            console.error('[realtime] fanout dispatch failed', error)
+          }
+        }
+      }
+      if (ackIds.length && !closed) {
+        await fanoutReader.xack(REALTIME_FANOUT_STREAM, REALTIME_FANOUT_GROUP, ...ackIds)
+      }
+    }
+    const reclaimStaleEntries = async () => {
+      if (typeof fanoutReader.xautoclaim !== 'function') return
+      let cursor = '0-0'
+      for (let page = 0; page < 5 && !closed; page += 1) {
+        const claimed = await fanoutReader.xautoclaim(
+          REALTIME_FANOUT_STREAM,
+          REALTIME_FANOUT_GROUP,
+          consumerName,
+          30_000,
+          cursor,
+          'COUNT',
+          128,
+        ) as [string, Array<[string, string[]]>]
+        const nextCursor = claimed?.[0] ?? '0-0'
+        const entries = claimed?.[1] ?? []
+        if (entries.length) await dispatchEntries(entries)
+        if (nextCursor === '0-0' || entries.length === 0) break
+        cursor = nextCursor
+      }
+    }
+    await ensureGroup()
+    void (async () => {
+      let lastAutoclaimAt = Date.now()
+      while (!closed) {
+        try {
+          const streams = await fanoutReader.xreadgroup(
+            'GROUP',
+            REALTIME_FANOUT_GROUP,
+            consumerName,
+            'COUNT',
+            128,
+            'BLOCK',
+            1_000,
+            'STREAMS',
+            REALTIME_FANOUT_STREAM,
+            '>',
+          ) as Array<[string, Array<[string, string[]]>]> | null
+          if (streams) {
+            for (const [, entries] of streams) await dispatchEntries(entries)
+          }
+          if (!closed && Date.now() - lastAutoclaimAt >= 10_000) {
+            lastAutoclaimAt = Date.now()
+            await reclaimStaleEntries()
+          }
+        } catch (error) {
+          if (closed) break
+          if (error instanceof Error && error.message.includes('NOGROUP')) {
+            await ensureGroup().catch(() => undefined)
+            continue
+          }
+          console.error('[realtime] fanout stream read failed', error)
+          await new Promise((resolve) => setTimeout(resolve, 250))
+        }
+      }
+    })()
+  }
+
   httpServer.once('close', () => {
+    closed = true
     adapterRedis.disconnect()
     subscriber.disconnect()
+    fanoutReader.disconnect()
   })
   return io
 }

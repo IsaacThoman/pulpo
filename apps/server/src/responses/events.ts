@@ -5,7 +5,39 @@ import { responses } from '../database/schema.js'
 import { redis } from '../redis.js'
 import { getConfig } from '../config.js'
 
-const eventKey = (responseId: string) => `pulpo:response:${responseId}:events`
+const legacyEventKey = (responseId: string) => `pulpo:response:${responseId}:events`
+const eventZSetKey = (responseId: string) => `pulpo:response:${responseId}:events:z`
+const MAX_REPLAY_EVENTS = 10_000
+
+/** Capped Redis Stream consumed by one API instance per entry via consumer group to avoid N² Socket.IO fanout. */
+export const REALTIME_FANOUT_STREAM = 'pulpo:realtime:fanout'
+export const REALTIME_FANOUT_GROUP = 'pulpo-api-fanout'
+const REALTIME_FANOUT_MAXLEN = '50000'
+
+export type RealtimeFanoutChannel =
+  | 'pulpo:response-events'
+  | 'pulpo:response-snapshots'
+  | 'pulpo:state-changes'
+  | 'pulpo:composer-changes'
+  | 'pulpo:admin-usage'
+
+/** Per-response Pub/Sub channels for direct SSE streaming (public API) without waking Socket.IO instances. */
+export const responseLiveEventsChannel = (responseId: string) => `pulpo:response:${responseId}:events:live`
+export const responseLiveSnapshotsChannel = (responseId: string) => `pulpo:response:${responseId}:snapshots:live`
+
+export async function publishRealtimeFanout(channel: RealtimeFanoutChannel, payload: string): Promise<void> {
+  await redis.xadd(
+    REALTIME_FANOUT_STREAM,
+    'MAXLEN',
+    '~',
+    REALTIME_FANOUT_MAXLEN,
+    '*',
+    'channel',
+    channel,
+    'payload',
+    payload,
+  )
+}
 
 export interface ResponseEventRouting {
   userId: string
@@ -60,25 +92,31 @@ export function createResponseEventPublisher(response: {
 
 export async function publishResponseEvent(event: ResponseEvent, routing?: ResponseEventRouting): Promise<void> {
   const serializedEvent = JSON.stringify(event)
+  const retentionSeconds = getConfig().RESPONSE_EVENT_RETENTION_SECONDS
+  const zKey = eventZSetKey(event.responseId)
   const pipeline = redis.pipeline()
+  pipeline.zadd(zKey, event.sequence, serializedEvent)
+  // Keep at most the latest 10,000 events so replay memory stays bounded.
+  pipeline.zremrangebyrank(zKey, 0, -(MAX_REPLAY_EVENTS + 1))
+  pipeline.expire(zKey, retentionSeconds)
   pipeline.xadd(
-    eventKey(event.responseId),
+    REALTIME_FANOUT_STREAM,
     'MAXLEN',
     '~',
-    '10000',
+    REALTIME_FANOUT_MAXLEN,
     '*',
-    'sequence',
-    String(event.sequence),
-    'event',
-    serializedEvent,
+    'channel',
+    'pulpo:response-events',
+    'payload',
+    withRoutingEnvelope(serializedEvent, routing),
   )
-  pipeline.expire(eventKey(event.responseId), getConfig().RESPONSE_EVENT_RETENTION_SECONDS)
-  pipeline.publish('pulpo:response-events', withRoutingEnvelope(serializedEvent, routing))
+  pipeline.publish(responseLiveEventsChannel(event.responseId), serializedEvent)
   await pipeline.exec()
 }
 
-export async function readResponseEvents(responseId: string, afterSequence: number): Promise<ResponseEvent[]> {
-  const entries = await redis.xrange(eventKey(responseId), '-', '+', 'COUNT', 10_000)
+async function readLegacyStreamResponseEvents(responseId: string, afterSequence: number): Promise<ResponseEvent[]> {
+  if (typeof redis.xrange !== 'function') return []
+  const entries = await redis.xrange(legacyEventKey(responseId), '-', '+', 'COUNT', MAX_REPLAY_EVENTS)
   const events: ResponseEvent[] = []
   for (const [, fields] of entries) {
     let storedSequence: string | undefined
@@ -100,11 +138,58 @@ export async function readResponseEvents(responseId: string, afterSequence: numb
   return events
 }
 
+export async function readResponseEvents(responseId: string, afterSequence: number): Promise<ResponseEvent[]> {
+  if (typeof redis.zrangebyscore === 'function') {
+    const zKey = eventZSetKey(responseId)
+    const pipeline = typeof redis.pipeline === 'function' ? redis.pipeline() : null
+    if (pipeline && typeof pipeline.zrangebyscore === 'function' && typeof pipeline.zcard === 'function') {
+      pipeline.zrangebyscore(zKey, `(${afterSequence}`, '+inf', 'LIMIT', 0, MAX_REPLAY_EVENTS)
+      pipeline.zcard(zKey)
+      const results = await pipeline.exec()
+      const zEntries = (results?.[0]?.[1] as string[] | undefined) ?? []
+      const zTotal = Number(results?.[1]?.[1] ?? 0)
+      if (zTotal > 0) {
+        const events: ResponseEvent[] = []
+        for (const serialized of zEntries) {
+          const event = JSON.parse(serialized) as ResponseEvent | null
+          if (event !== null && event.sequence > afterSequence) events.push(event)
+        }
+        return events
+      }
+    } else {
+      const zEntries = await redis.zrangebyscore(zKey, `(${afterSequence}`, '+inf', 'LIMIT', 0, MAX_REPLAY_EVENTS)
+      if (zEntries.length > 0) {
+        const events: ResponseEvent[] = []
+        for (const serialized of zEntries) {
+          const event = JSON.parse(serialized) as ResponseEvent | null
+          if (event !== null && event.sequence > afterSequence) events.push(event)
+        }
+        return events
+      }
+    }
+  }
+  return readLegacyStreamResponseEvents(responseId, afterSequence)
+}
+
 export async function publishSnapshot(snapshot: ResponseSnapshot, routing?: ResponseEventRouting): Promise<void> {
   if (snapshot.requestReceivedAt && !snapshot.firstReplyTextAt && hasAssistantReplyText(snapshot.output)) {
     snapshot = { ...snapshot, firstReplyTextAt: await recordFirstReplyTextAt(snapshot.responseId, new Date().toISOString()) }
   }
-  await redis.publish('pulpo:response-snapshots', withRoutingEnvelope(JSON.stringify(snapshot), routing))
+  const serialized = JSON.stringify(snapshot)
+  const pipeline = redis.pipeline()
+  pipeline.xadd(
+    REALTIME_FANOUT_STREAM,
+    'MAXLEN',
+    '~',
+    REALTIME_FANOUT_MAXLEN,
+    '*',
+    'channel',
+    'pulpo:response-snapshots',
+    'payload',
+    withRoutingEnvelope(serialized, routing),
+  )
+  pipeline.publish(responseLiveSnapshotsChannel(snapshot.responseId), serialized)
+  await pipeline.exec()
 }
 
 export async function publishStateChange(input: {
@@ -113,7 +198,7 @@ export async function publishStateChange(input: {
   chatId?: string
   scopes?: StateInvalidationScope[]
 }): Promise<void> {
-  await redis.publish('pulpo:state-changes', JSON.stringify(input))
+  await publishRealtimeFanout('pulpo:state-changes', JSON.stringify(input))
 }
 
 export async function publishChatStarted(userId: string, event: ChatStartedEvent): Promise<void> {
