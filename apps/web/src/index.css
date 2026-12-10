@@ -1120,3 +1120,11 @@ html[data-desktop="true"] a {
     animation: none;
   }
 }
+
+/* Sidebar Shift-held quick-trash toggle: driven by a DOM attribute on <aside> without React re-renders. */
+[data-shift-held="true"] .group:hover > .sidebar-quick-trash {
+  display: block;
+}
+[data-shift-held="true"] .group:hover > .sidebar-row-menu-trigger {
+  display: none;
+}

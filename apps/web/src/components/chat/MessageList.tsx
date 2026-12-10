@@ -98,13 +98,14 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
     let width = content.getBoundingClientRect().width
     let viewportHeight = viewport.clientHeight
     let anchor: { id: string; offset: number } | undefined
-    let captureFrame = 0
+    let anchorTimer: ReturnType<typeof setTimeout> | undefined
     let resizeTimer: ReturnType<typeof setTimeout> | undefined
     let resizing = false
     let previousTop = viewport.scrollTop
     // Confirm the rendered bottom as well; warming must not depend on receiving
     // a single initial endReached notification from the virtualizer.
     let initialBottomObserved = false
+    let rows: ResizeObserver | undefined
     const markInitialBottom = () => {
       if (initialBottomObserved || viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 96) return
       const last = [...content.querySelectorAll<HTMLElement>('[data-message-id]')]
@@ -113,6 +114,7 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
       const probe = last?.closest<HTMLElement>('[data-known-size]')?.dataset.knownSize === '0'
       if (last && !probe && last.getBoundingClientRect().bottom <= viewport.getBoundingClientRect().bottom + 96) {
         initialBottomObserved = true
+        rows?.disconnect()
         setReadyVersion(lineage.current.version)
       }
     }
@@ -123,8 +125,25 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
         .find(row => row.getBoundingClientRect().bottom > top + 48)
       if (row) anchor = { id: row.dataset.messageId!, offset: row.getBoundingClientRect().top - top }
     }
-    const onScroll = () => {
-      if (resizing || content.getBoundingClientRect().width !== width) return
+    const scheduleCaptureAnchor = () => {
+      if (anchorTimer !== undefined) clearTimeout(anchorTimer)
+      anchorTimer = setTimeout(() => {
+        anchorTimer = undefined
+        captureAnchor()
+      }, 120)
+    }
+    const onScrollEnd = (event: Event) => {
+      if (event.target !== viewport) return
+      if (anchorTimer !== undefined) {
+        clearTimeout(anchorTimer)
+        anchorTimer = undefined
+      }
+      captureAnchor()
+    }
+    const onScroll = (event: Event) => {
+      // Nested scrollable elements (e.g. <pre>, <table>) emit capture-phase scroll events; ignore them.
+      if (event.target !== viewport) return
+      if (resizing) return
       markInitialBottom()
       const bottomGap = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
       // Measurement corrections also emit scroll events; they are not an instruction to stop following.
@@ -132,8 +151,7 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
       if (bottomGap <= 1 && viewport.scrollTop > previousTop) stickToBottom.current = true
       if (bottomGap > 1) settleBottom()
       previousTop = viewport.scrollTop
-      cancelAnimationFrame(captureFrame)
-      captureFrame = requestAnimationFrame(captureAnchor)
+      scheduleCaptureAnchor()
     }
     // Scroll events cannot distinguish reading from the virtualizer's delayed index/height
     // corrections. Release bottom following on reader input, before those corrections run.
@@ -161,6 +179,7 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
       if ((event.target as HTMLElement).closest('[data-slot="scroll-area-scrollbar"]')) stopFollowing()
     }
     viewport.addEventListener('scroll', onScroll, { passive: true, capture: true })
+    viewport.addEventListener('scrollend', onScrollEnd, { passive: true })
     viewport.addEventListener('wheel', onWheel, { passive: true, capture: true })
     viewport.addEventListener('keydown', onKeyDown)
     viewport.addEventListener('touchstart', onTouchStart, { passive: true })
@@ -197,22 +216,25 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
     observer.observe(content)
     observer.observe(viewport)
     // Row measurements can settle the bottom without resizing the scroller or scrolling.
-    const rows = new ResizeObserver(markInitialBottom)
-    const itemList = content.querySelector('[data-testid="virtuoso-item-list"]')
-    if (itemList) rows.observe(itemList)
+    rows = new ResizeObserver(markInitialBottom)
     captureAnchor()
     confirmBottom.current = markInitialBottom
     markInitialBottom()
+    if (!initialBottomObserved) {
+      const itemList = content.querySelector('[data-testid="virtuoso-item-list"]')
+      if (itemList) rows.observe(itemList)
+    }
     return () => {
       viewport.removeEventListener('scroll', onScroll, true)
+      viewport.removeEventListener('scrollend', onScrollEnd)
       viewport.removeEventListener('wheel', onWheel, true)
       viewport.removeEventListener('keydown', onKeyDown)
       viewport.removeEventListener('touchstart', onTouchStart)
       viewport.removeEventListener('touchmove', onTouchMove)
       scrollArea?.removeEventListener('pointerdown', onPointerDown, true)
       observer.disconnect()
-      rows.disconnect()
-      cancelAnimationFrame(captureFrame)
+      rows?.disconnect()
+      if (anchorTimer !== undefined) clearTimeout(anchorTimer)
       clearTimeout(resizeTimer)
       if (bottomFrame.current !== null) cancelAnimationFrame(bottomFrame.current)
     }

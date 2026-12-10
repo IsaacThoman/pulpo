@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -625,11 +625,19 @@ function InlineTitleInput({ value, label, onCommit, onDone }: {
   )
 }
 
-function useShiftHeld() {
-  const [shiftHeld, setShiftHeld] = useState(false)
+function useShiftHeldAttribute(asideRef: RefObject<HTMLElement | null>) {
   useEffect(() => {
+    const setShiftHeld = (held: boolean) => {
+      const aside = asideRef.current
+      if (!aside) return
+      if (held) aside.dataset.shiftHeld = 'true'
+      else delete aside.dataset.shiftHeld
+    }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Shift') setShiftHeld(true)
+      if (e.key === 'Shift') {
+        if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return
+        setShiftHeld(true)
+      }
     }
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'Shift') setShiftHeld(false)
@@ -642,9 +650,9 @@ function useShiftHeld() {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', reset)
+      setShiftHeld(false)
     }
-  }, [])
-  return shiftHeld
+  }, [asideRef])
 }
 
 /** A row's part in the sidebar's multi-selection: Cmd/Ctrl-click toggles it, Shift-click selects a range. */
@@ -675,7 +683,9 @@ const ROW_ACTION = 'relative -m-0.5 rounded p-1 text-muted-foreground hover:bg-b
 function QuickTrashButton({ label, onClick }: { label: string; onClick: () => void }) {
   return (
     <button
-      className={cn(ROW_ACTION, 'hidden hover:text-destructive group-hover:block')}
+      type="button"
+      tabIndex={-1}
+      className={cn(ROW_ACTION, 'sidebar-quick-trash hidden hover:text-destructive')}
       onClick={(event) => {
         event.stopPropagation()
         onClick()
@@ -695,7 +705,6 @@ function trashLabel(node: Pick<FileNode, 'kind'>, filesEnabled: boolean, deleteL
 export function ChatRow({
   chat,
   active,
-  shiftHeld,
   onNavigate,
   draggable: canDrag = false,
   droppable: canDrop = false,
@@ -713,7 +722,7 @@ export function ChatRow({
 }: {
   chat: Chat
   active: boolean
-  shiftHeld: boolean
+  shiftHeld?: boolean
   selection?: RowSelection
   onNavigate?: () => void
   draggable?: boolean
@@ -806,20 +815,17 @@ export function ChatRow({
         {chat.title}
       </Link>}
       {status && <span id={statusId} className="sr-only">{status}</span>}
-      {shiftHeld && (
-        <QuickTrashButton
-          label={uit`${trashRetention === 'instant' ? t('common.delete') : t('chat.trash')} chat`}
-          onClick={() => void trashSidebarSelection([chat.id])}
-        />
-      )}
+      <QuickTrashButton
+        label={uit`${trashRetention === 'instant' ? t('common.delete') : t('chat.trash')} chat`}
+        onClick={() => void trashSidebarSelection([chat.id])}
+      />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
             className={cn(
               ROW_ACTION,
-              'group/chat-action hover:text-foreground',
+              'sidebar-row-menu-trigger group/chat-action hover:text-foreground',
               !generating && chat.expiresAt === null && ROW_ACTION_HIDDEN,
-              shiftHeld && 'group-hover:hidden',
             )}
             onClick={(e) => e.stopPropagation()}
             aria-label={uit`Options for ${chat.title}`}
@@ -876,7 +882,6 @@ interface TreeProps {
   sidebar?: SidebarState
   chatsByFolder: ReadonlyMap<string, Chat[]>
   chatId?: string
-  shiftHeld: boolean
   onNavigate: () => void
   drag: SidebarDrag
   onDrop: (e: DragEvent) => void
@@ -1291,11 +1296,11 @@ function SidebarItemRow({ node, list, reorderable, sidebar, chatId, drag, onDrop
         </button>
       )}
       {node.suggestion && !renaming && <SuggestedBadge />}
-      {props.shiftHeld && <QuickTrashButton label={trashLabel(node, filesEnabled, t('common.delete'))} onClick={() => void trashSidebarSelection([node.id])} />}
+      <QuickTrashButton label={trashLabel(node, filesEnabled, t('common.delete'))} onClick={() => void trashSidebarSelection([node.id])} />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
-            className={cn(ROW_ACTION, ROW_ACTION_HIDDEN, 'hover:text-foreground', props.shiftHeld && 'group-hover:hidden')}
+            className={cn(ROW_ACTION, ROW_ACTION_HIDDEN, 'sidebar-row-menu-trigger hover:text-foreground')}
             aria-label={uit`Options for ${node.name}`}
           >
             <MoreHorizontal className="size-4" />
@@ -1310,14 +1315,13 @@ function SidebarItemRow({ node, list, reorderable, sidebar, chatId, drag, onDrop
 
 /** One item of a folder, whatever it is, at its place in the folder's list. */
 function SidebarEntryRow({ entry, list, reorderable, ...props }: TreeProps & RowPlacement & { entry: SidebarEntry }) {
-  const { drag, chatId, shiftHeld, onNavigate, onDrop } = props
+  const { drag, chatId, onNavigate, onDrop } = props
   if (entry.kind === 'chat') {
     const chat = entry.chat
     return (
       <ChatRow
         chat={chat}
         active={chat.id === chatId}
-        shiftHeld={shiftHeld}
         onNavigate={onNavigate}
         draggable
         // Rows in recent order cannot be rearranged, so drags over them fall through to the
@@ -1448,13 +1452,13 @@ function SidebarFolderNode({ folder, node, shortcut, list, reorderable, ...props
           )}
         </div>
         {/* Built-in folders cannot be trashed. */}
-        {props.shiftHeld && dragged && (
+        {dragged && (
           <QuickTrashButton label={trashLabel(menuNode, filesEnabled, t('common.delete'))} onClick={() => void trashSidebarSelection([menuNode.id])} />
         )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
-              className={cn(ROW_ACTION, ROW_ACTION_HIDDEN, 'hover:text-foreground', props.shiftHeld && dragged && 'group-hover:hidden')}
+              className={cn(ROW_ACTION, ROW_ACTION_HIDDEN, 'hover:text-foreground', dragged && 'sidebar-row-menu-trigger')}
               aria-label={uit`Options for ${shortcut?.name ?? folder.name}`}
             >
               <MoreHorizontal className="size-4" />
@@ -1548,7 +1552,8 @@ export function Sidebar({
   const [activeTooltip, setActiveTooltip] = useState<string | null>(null)
   const [filesMenuPoint, setFilesMenuPoint] = useState<{ x: number; y: number } | null>(null)
   const [navMenu, setNavMenu] = useState<NavItemMenuState | null>(null)
-  const shiftHeld = useShiftHeld()
+  const asideRef = useRef<HTMLElement>(null)
+  useShiftHeldAttribute(asideRef)
   const listIdBase = useId()
   const trashOps = useTrashOperations()
   const folderOfList = (list: DropList): string | null => {
@@ -1720,7 +1725,6 @@ export function Sidebar({
     // Several items stay together, in their order, at the spot shown.
     return placeAtLine(hint, ids, nodes)
   }
-  const asideRef = useRef<HTMLElement>(null)
   const filesZone = useRef({ dropFromFiles, drag })
   filesZone.current = { dropFromFiles, drag }
   useEffect(() => registerItemDropZone({
@@ -1782,7 +1786,6 @@ export function Sidebar({
     sidebar,
     chatsByFolder: inFolders,
     chatId,
-    shiftHeld,
     onNavigate,
     drag,
     onDrop: handleDrop,
