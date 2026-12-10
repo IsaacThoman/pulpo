@@ -6,12 +6,14 @@ const mocks = vi.hoisted(() => ({
   status: undefined as undefined | ((status: { didJustFinish?: boolean; playbackState?: string; playing?: boolean }) => void),
   playing: false, lockScreen: vi.fn(), clearLockScreen: vi.fn(),
   play: vi.fn(), pause: vi.fn(), remove: vi.fn(), seekTo: vi.fn(async () => {}), setPlaybackRate: vi.fn(), deleteFile: vi.fn(), write: vi.fn(), audioMode: vi.fn(), audioActive: vi.fn(),
+  dirDelete: vi.fn(), dirCreate: vi.fn(),
   preferences: { modelId: 'speech', models: {} } as SpeechPreferences, request: vi.fn(),
 }))
 vi.mock('react-native', () => ({ AppState: { get currentState() { return mocks.appState }, addEventListener: (_event: string, fn: typeof mocks.onAppState) => { mocks.onAppState = fn } } }))
 vi.mock('expo-audio', () => ({ setAudioModeAsync: mocks.audioMode, setIsAudioActiveAsync: mocks.audioActive, createAudioPlayer: () => ({ play: mocks.play, pause: mocks.pause, remove: mocks.remove, setActiveForLockScreen: mocks.lockScreen, clearLockScreenControls: mocks.clearLockScreen, get playing() { return mocks.playing }, seekTo: mocks.seekTo, setPlaybackRate: mocks.setPlaybackRate, currentTime: 4, duration: 12, shouldCorrectPitch: false, addListener: (_event: string, listener: typeof mocks.status) => { mocks.status = listener; return { remove: vi.fn() } } }) }))
 vi.mock('expo-file-system', () => ({
-  Paths: { cache: 'cache' }, Directory: class { exists = false; delete() {} create() {} },
+  Paths: { cache: 'cache' },
+  Directory: class { exists = true; delete = mocks.dirDelete; create = mocks.dirCreate },
   File: class { exists = true; uri = 'cache/speech/audio.wav'; write = mocks.write; delete = mocks.deleteFile },
 }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => '11111111-1111-4111-8111-111111111111' }))
@@ -19,6 +21,7 @@ vi.mock('../../api/client', () => ({ apiRequest: mocks.request, apiUrl: (url: st
 vi.mock('../../store/preferences', () => ({ usePreferencesStore: { getState: () => ({ speech: mocks.preferences }) } }))
 vi.mock('../../store/session', () => ({ useSessionStore: { subscribe: (fn: typeof mocks.onSession) => { mocks.onSession = fn } } }))
 import { speechPlayback, readAloud, previewSpeech } from './playback'
+const directoryCallsOnImport = { delete: mocks.dirDelete.mock.calls.length, create: mocks.dirCreate.mock.calls.length }
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 beforeEach(() => {
   mocks.preferences = { modelId: 'speech', models: {} }
@@ -27,6 +30,15 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([1, 2, 3]))))
 })
 describe('native speech lifecycle', () => {
+  it('defers synchronous cache directory cleanup until first playback', async () => {
+    expect(directoryCallsOnImport).toEqual({ delete: 0, create: 0 })
+    const run = readAloud('chat:first-init', 'Hello')
+    await tick()
+    expect(mocks.dirDelete).toHaveBeenCalledOnce()
+    expect(mocks.dirCreate).toHaveBeenCalledOnce()
+    speechPlayback.stop(); await run
+  })
+
   it('generates previews through normal speech requests', async () => {
     const run = previewSpeech(); await tick()
     expect(fetch).toHaveBeenCalledWith('https://instance.example/api/speech', expect.objectContaining({ method: 'POST', headers: { authorization: 'Bearer session', 'content-type': 'application/json' } }))

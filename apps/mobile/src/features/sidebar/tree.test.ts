@@ -3,7 +3,7 @@ import type { FileNode, SidebarState } from '@pulpo/contracts'
 import { FILE_TREE_MAX_DEPTH } from '@pulpo/contracts'
 import { describe, expect, it } from 'vitest'
 import type { HistoryChatSummary } from '../chat/history'
-import { buildSidebarTree, folderOutline, isWithin, pinnedItemsCeiling, shownInSidebar, type SidebarRow, type SidebarTreeInput } from './tree'
+import { buildSidebarTree, descendantFolderIds, folderOutline, isWithin, pinnedItemsCeiling, shownInSidebar, type SidebarRow, type SidebarTreeInput } from './tree'
 import { sidebarIndent } from './layout'
 
 const NOW = Date.parse('2026-10-17T12:00:00Z')
@@ -276,8 +276,12 @@ describe('moving in the drawer', () => {
     expect(isWithin(state, 'work', 'work')).toBe(true)
     expect(isWithin(state, 'work', 'q9')).toBe(false)
     expect(isWithin(state, 'old', ARCHIVE)).toBe(true)
+    expect(descendantFolderIds(state, ARCHIVE)).toEqual(new Set([ARCHIVE, 'old']))
+    expect(descendantFolderIds(state, 'work')).toEqual(new Set(['work', 'q9', 'q10']))
     const loop = sidebar({ folders: [{ id: 'a', parentId: 'b', name: 'a', systemRole: null }, { id: 'b', parentId: 'a', name: 'b', systemRole: null }] })
     expect(isWithin(loop, 'a', 'c')).toBe(false)
+    expect(descendantFolderIds(loop, 'c')).toEqual(new Set())
+    expect(descendantFolderIds(loop, 'a')).toEqual(new Set(['a', 'b']))
   })
 
   it('pins chats after the pinned Files items', () => {

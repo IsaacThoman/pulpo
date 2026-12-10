@@ -117,6 +117,12 @@ describe('resolveHistoryChatExpiryMenuAction', () => {
   it('allows an existing expiry to be disabled regardless of the preference', () => {
     expect(resolveHistoryChatExpiryMenuAction(Date.now() + 60_000, 'disabled')).toEqual({ kind: 'disable' })
   })
+
+  it('returns referentially stable singleton action objects to preserve row memoization', () => {
+    expect(resolveHistoryChatExpiryMenuAction(null, '24h')).toBe(resolveHistoryChatExpiryMenuAction(null, '24h'))
+    expect(resolveHistoryChatExpiryMenuAction(null, '7d')).toBe(resolveHistoryChatExpiryMenuAction(null, '7d'))
+    expect(resolveHistoryChatExpiryMenuAction(1000, 'disabled')).toBe(resolveHistoryChatExpiryMenuAction(2000, '24h'))
+  })
 })
 
 describe('reuseHistoryChatSummaries', () => {

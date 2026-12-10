@@ -214,7 +214,7 @@ import {
   usePrototypeStore,
 } from './src/store/prototypeStore';
 import { MoveToFolderSheet } from './src/components/MoveToFolderSheet';
-import type { ActivityStep, PrototypeChat, PrototypeMessage, PrototypeModel, ResponseBranch } from './src/domain';
+import type { ActivityStep, PrototypeMessage, PrototypeModel, ResponseBranch } from './src/domain';
 import { chatRemovalBehavior } from './src/chatRemoval';
 import { modelSubtitle, reconcileComposerModelId, resolveDisplayModel } from './src/modelIdentity';
 import { useSessionStore } from '../store/session';
@@ -252,7 +252,7 @@ import { FileReferenceBar } from '../features/files/components/FileReferenceBar'
 import { FileReferenceCard, type FileReferenceCardAppearance } from '../features/files/components/FileReferenceCard';
 import { sentMessageParts, sentMessageReadableText } from '../features/files/messageReferences';
 import { useFileReferencePicker } from '../features/files/scopePicker';
-import { addComposerReferences, composerMessageText, composerReferences, mediaMimeType, removeComposerReference } from '@pulpo/client-core/files';
+import { addComposerReferences, composerMessageText, mediaMimeType, removeComposerReference } from '@pulpo/client-core/files';
 import { appendComposerText, composerTextEnd, draftPreviewText, draftReferenceNames, withComposerText } from '../features/files/composerDraft';
 import { fileReferenceHref, type FileReference } from '@pulpo/contracts';
 import { useOpenFileItem } from '../features/files/open';
@@ -317,7 +317,6 @@ import {
 import {
   historyChatSections,
   historyChatAccessibilityLabel,
-  historyChatSummary,
   resolveHistoryChatExpiryMenuAction,
   createHistoryProjector,
   topChatSortOrder,
@@ -674,7 +673,6 @@ type Message = {
   agentMode?: boolean;
   presetSelections?: GenerationSelections;
 };
-type Chat = { id: string; title: string; modelId: string; time: string; section: string; messages: Message[] };
 type SendOptions = {
   presetSelections: GenerationSelections; agentEnabled: boolean; temporary: boolean; autoExpire: boolean;
   /** Dictation produced some of the message text (analytics only). */
@@ -734,7 +732,6 @@ function prototypeModelToLegacy(model: PrototypeModel, isDark: boolean): Model {
 }
 
 const legacyMessageCache = new WeakMap<PrototypeMessage, { chatId: string; chatModelId: string; value: Message }>();
-const legacyChatCache = new WeakMap<PrototypeChat, Chat>();
 
 function prototypeMessageToLegacy(message: PrototypeMessage, chatId: string, chatModelId: string): Message {
   const cached = legacyMessageCache.get(message);
@@ -778,22 +775,6 @@ function prototypeMessageToLegacy(message: PrototypeMessage, chatId: string, cha
     presetSelections: message.presetSelections,
   };
   legacyMessageCache.set(message, { chatId, chatModelId, value });
-  return value;
-}
-
-function prototypeChatToLegacy(chat: PrototypeChat): Chat {
-  const cached = legacyChatCache.get(chat);
-  if (cached) return cached;
-  const summary = historyChatSummary(chat);
-  const value = {
-    id: chat.id,
-    title: chat.title,
-    modelId: chat.modelId,
-    time: summary.time,
-    section: summary.section,
-    messages: chat.messages.map((message) => prototypeMessageToLegacy(message, chat.id, chat.modelId)),
-  };
-  legacyChatCache.set(chat, value);
   return value;
 }
 
