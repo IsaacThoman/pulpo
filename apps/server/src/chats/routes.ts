@@ -1,4 +1,4 @@
-import { historyPageQuery, loadHistoryPage } from './history-page.js'
+import { historyPageQuery, loadHistoryPage, normalizePublicResponseRow, publicResponseColumns } from './history-page.js'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from 'drizzle-orm'
 import { createHash } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
@@ -73,22 +73,23 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/chats', async (request) => {
     const user = requireUser(request)
-    const rows = await db
-      .select()
-      .from(chats)
-      .where(and(
-        eq(chats.userId, user.id), isNull(chats.deletedAt), eq(chats.temporary, false), accessibleChatCondition(),
-      ))
-      .orderBy(desc(chats.updatedAt))
-    const inFlight = rows.length
-      ? await db.select({ id: responses.id, chatId: responses.chatId })
+    const [rows, inFlight] = await Promise.all([
+      db
+        .select()
+        .from(chats)
+        .where(and(
+          eq(chats.userId, user.id), isNull(chats.deletedAt), eq(chats.temporary, false), accessibleChatCondition(),
+        ))
+        .orderBy(desc(chats.updatedAt)),
+      // Uses the partial (user_id, status) index instead of passing all chat IDs in an IN list.
+      db.select({ id: responses.id, chatId: responses.chatId })
         .from(responses)
         .where(and(
           eq(responses.userId, user.id),
-          inArray(responses.chatId, rows.map((chat) => chat.id)),
           inArray(responses.status, ['queued', 'in_progress']),
-        ))
-      : []
+          isNull(responses.deletedAt),
+        )),
+    ])
     const responseIdsByChat = new Map<string, string[]>()
     for (const response of inFlight) {
       const ids = responseIdsByChat.get(response.chatId)
@@ -589,23 +590,44 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
       }
     }
     if (query.historyLimit !== undefined) {
-      const { historyLimit, before } = historyPageQuery.parse(query)
+      const { historyLimit, before, maxBytes } = historyPageQuery.parse(query)
+      const [page, queued] = await Promise.all([
+        loadHistoryPage(id, user.id, chat.activeBranchLeafId ?? chat.activeResponseId, historyLimit, before, maxBytes),
+        listQueuedMessages(id, user.id),
+      ])
       return {
         ...toPublicChat(chat), deletedAt: null,
-        ...await loadHistoryPage(id, user.id, chat.activeBranchLeafId ?? chat.activeResponseId, historyLimit, before),
-        queuedMessages: queuedMessagesForViewer(request, await listQueuedMessages(id, user.id)),
+        ...page,
+        queuedMessages: queuedMessagesForViewer(request, queued),
       }
     }
-    const allTurns = await db.select()
-      .from(responses)
-      .where(and(eq(responses.chatId, id), isNull(responses.deletedAt)))
-      .orderBy(asc(responses.createdAt), asc(responses.id))
-    const costRows = allTurns.length ? await db.select({
-      responseId: usageEvents.responseId,
-      costMicros: usageEvents.costMicros,
-      inferenceReferenceCostMicros: usageEvents.inferenceReferenceCostMicros,
-      subscriptionCoveredMicros: sql<number>`${usageEvents.weeklyCostMicros} + ${usageEvents.sharedCostMicros} + ${usageEvents.customCostMicros}`,
-    }).from(usageEvents).where(inArray(usageEvents.responseId, allTurns.map((response) => response.id))) : []
+    const [rawTurns, queued] = await Promise.all([
+      db.select(publicResponseColumns)
+        .from(responses)
+        .where(and(eq(responses.chatId, id), isNull(responses.deletedAt)))
+        .orderBy(asc(responses.createdAt), asc(responses.id)),
+      listQueuedMessages(id, user.id),
+    ])
+    const allTurns = rawTurns.map(normalizePublicResponseRow)
+    const referencedAttachmentIds = [...new Set(allTurns.flatMap((response) => responseAttachmentIds(response.input)))]
+    const [costRows, attachmentRows] = await Promise.all([
+      allTurns.length ? db.select({
+        responseId: usageEvents.responseId,
+        costMicros: usageEvents.costMicros,
+        inferenceReferenceCostMicros: usageEvents.inferenceReferenceCostMicros,
+        subscriptionCoveredMicros: sql<number>`${usageEvents.weeklyCostMicros} + ${usageEvents.sharedCostMicros} + ${usageEvents.customCostMicros}`,
+      }).from(usageEvents).where(inArray(usageEvents.responseId, allTurns.map((response) => response.id))) : Promise.resolve([]),
+      referencedAttachmentIds.length ? db.select({
+        id: attachments.id,
+        originalName: attachments.originalName,
+        mimeType: attachments.mimeType,
+        sizeBytes: attachments.sizeBytes,
+      }).from(attachments).where(and(
+        eq(attachments.userId, user.id),
+        eq(attachments.status, 'ready'),
+        inArray(attachments.id, referencedAttachmentIds),
+      )) : Promise.resolve([]),
+    ])
     const usageCostsByResponseId = new Map(costRows.flatMap((row) => (
       row.responseId ? [[row.responseId, {
         costMicros: Number(row.costMicros),
@@ -613,18 +635,7 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
         subscriptionCoveredMicros: Number(row.subscriptionCoveredMicros),
       }] as const] : []
     )))
-    const referencedAttachmentIds = [...new Set(allTurns.flatMap((response) => responseAttachmentIds(response.input)))]
-    const attachmentRows = referencedAttachmentIds.length ? await db.select({
-      id: attachments.id,
-      originalName: attachments.originalName,
-      mimeType: attachments.mimeType,
-      sizeBytes: attachments.sizeBytes,
-    }).from(attachments).where(and(
-      eq(attachments.userId, user.id),
-      eq(attachments.status, 'ready'),
-      inArray(attachments.id, referencedAttachmentIds),
-    )) : []
-    const queue = queuedMessagesForViewer(request, await listQueuedMessages(id, user.id))
+    const queue = queuedMessagesForViewer(request, queued)
     return {
       ...toPublicChat(chat),
       deletedAt: null,

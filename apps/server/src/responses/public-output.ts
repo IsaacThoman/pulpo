@@ -12,9 +12,19 @@ function sanitizeValue(value: unknown, ancestors: WeakSet<object>): unknown {
   if (Array.isArray(value)) {
     if (ancestors.has(value)) return '[Circular context omitted]'
     ancestors.add(value)
-    const sanitized = value.map((entry) => sanitizeValue(entry, ancestors))
+    let copy: unknown[] | undefined
+    for (let i = 0; i < value.length; i += 1) {
+      const entry = value[i]
+      const next = sanitizeValue(entry, ancestors)
+      if (copy) {
+        copy[i] = next
+      } else if (next !== entry) {
+        copy = value.slice(0, i)
+        copy.push(next)
+      }
+    }
     ancestors.delete(value)
-    return sanitized
+    return copy ?? value
   }
 
   const item = record(value)
@@ -33,11 +43,18 @@ function sanitizeValue(value: unknown, ancestors: WeakSet<object>): unknown {
   }
 
   ancestors.add(item)
-  const sanitized = Object.fromEntries(
-    Object.entries(item).map(([key, entry]) => [key, sanitizeValue(entry, ancestors)]),
-  )
+  let copy: Record<string, unknown> | undefined
+  for (const key of Object.keys(item)) {
+    const entry = item[key]
+    const next = sanitizeValue(entry, ancestors)
+    if (copy) {
+      copy[key] = next
+    } else if (next !== entry) {
+      copy = { ...item, [key]: next }
+    }
+  }
   ancestors.delete(item)
-  return sanitized
+  return copy ?? item
 }
 
 /** Remove transient binary model context before it reaches durable JSON state. */
@@ -48,13 +65,21 @@ export function sanitizeContextForStorage<T>(value: T): T {
 /** Withhold server-only continuation context while preserving display metadata. */
 export function sanitizeOutputForClient(output: unknown[]): unknown[] {
   const sanitized = sanitizeContextForStorage(output)
-  return sanitized.map((raw) => {
+  let copy: unknown[] | undefined
+  for (let i = 0; i < sanitized.length; i += 1) {
+    const raw = sanitized[i]
     const item = record(raw)
-    if (item?.type !== 'pulpo_compaction') return raw
-    return {
-      ...item,
-      retained_context: [],
-      retained_context_turns: [],
-    } satisfies Partial<CompactionItem>
-  })
+    if (item?.type === 'pulpo_compaction') {
+      const next = {
+        ...item,
+        retained_context: [],
+        retained_context_turns: [],
+      } satisfies Partial<CompactionItem>
+      if (!copy) copy = sanitized.slice(0, i)
+      copy.push(next)
+    } else if (copy) {
+      copy.push(raw)
+    }
+  }
+  return copy ?? sanitized
 }

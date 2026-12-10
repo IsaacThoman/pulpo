@@ -11,6 +11,7 @@ import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { generationQueue } from '../jobs.js'
 import { parseAgentSettings, parseAuthSettings, parseLoggingSettings } from '../settings/application-settings.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { publishAdminUsage } from '../admin/usage-events.js'
 import { parseResponseUsage } from './usage.js'
 import { PresetResolutionError, resolvePresetActions, type PresetResolutionModel } from './presets.js'
@@ -230,8 +231,7 @@ export async function createResponse(options: CreateResponseOptions) {
     throw new AppError(400, 'agent_web_only', 'Agent mode is only available in Pulpo web chat')
   }
   if (options.input.agentMode || options.input.phone) {
-    const [agentRow] = await db.select().from(applicationSettings).where(eq(applicationSettings.key, 'agent')).limit(1)
-    const agentSettings = parseAgentSettings(agentRow?.value)
+    const agentSettings = parseAgentSettings(await getApplicationSetting('agent'))
     phone = admitPhone({
       phone: options.input.phone, origin, clientFeatures: options.client?.features,
       phoneToolsAccess: agentSettings.phoneToolsAccess, model,
@@ -283,8 +283,7 @@ export async function createResponse(options: CreateResponseOptions) {
     ))
     if (ownedAttachments.length !== attachmentIds.length) throw new AppError(400, 'attachment_not_ready', 'One or more attachments are unavailable')
     attachmentMimeTypes = ownedAttachments.map((attachment) => attachment.mimeType)
-    const [attachmentSettings] = await db.select().from(applicationSettings).where(eq(applicationSettings.key, 'auth')).limit(1)
-    if (!options.input.agentMode && attachmentsRequireAgentMode(ownedAttachments, parseAuthSettings(attachmentSettings?.value).maxInlineImages)) {
+    if (!options.input.agentMode && attachmentsRequireAgentMode(ownedAttachments, parseAuthSettings(await getApplicationSetting('auth')).maxInlineImages)) {
       throw new AppError(400, 'attachment_requires_agent', 'These attachments require Agent mode: non-image files, large images, or too many images for a prompt')
     }
     await db.update(attachments).set({ chatId: chat.id, updatedAt: new Date() }).where(and(

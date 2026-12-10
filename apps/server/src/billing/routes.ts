@@ -6,13 +6,13 @@ import { requireUser } from '../auth/service.js'
 import { appStoreBillingEnabled, getConfig } from '../config.js'
 import { db } from '../database/client.js'
 import {
-  applicationSettings,
   billingCheckouts,
   billingOrders,
   billingSubscriptions,
 } from '../database/schema.js'
 import { AppError } from '../lib/errors.js'
 import { parseBillingSettings } from '../settings/application-settings.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { getBillingEntitlements, type BillingEntitlements } from './entitlements.js'
 import { loadDailySpend, type DailySpend } from './usage-tiers.js'
 import { customLimitModelNames, loadCustomAllowances, type CustomAllowance } from './custom-limits.js'
@@ -251,12 +251,13 @@ export function usageLimitsPlans(settings: Pick<ReturnType<typeof parseBillingSe
   }
 }
 
+type ReadDb = Parameters<typeof loadDailySpend>[0]
+
 export async function loadCustomLimitSummaries(userId: string, plan: BillingEntitlements['plan']) {
-  return db.transaction(async (tx) => {
-    const usage = await loadCustomAllowances(tx, { userId, plan })
-    const modelNames = await customLimitModelNames(tx, usage)
-    return usage.map((limit) => customLimitSummary(limit, modelNames))
-  })
+  const readDb = db as unknown as ReadDb
+  const usage = await loadCustomAllowances(readDb, { userId, plan })
+  const modelNames = await customLimitModelNames(readDb, usage)
+  return usage.map((limit) => customLimitSummary(limit, modelNames))
 }
 
 export async function registerBillingRoutes(app: FastifyInstance): Promise<void> {
@@ -265,17 +266,18 @@ export async function registerBillingRoutes(app: FastifyInstance): Promise<void>
 
   app.get('/api/billing/summary', async (request) => {
     const user = requireUser(request)
-    const [entitlements, subscriptions, orders, poolBalance, autoTopUp, [billingSetting]] = await Promise.all([
+    const readDb = db as unknown as ReadDb
+    const [entitlements, subscriptions, orders, poolBalance, autoTopUp, billingSettingValue] = await Promise.all([
       getBillingEntitlements(user.id),
       db.select().from(billingSubscriptions).where(eq(billingSubscriptions.userId, user.id))
         .orderBy(desc(billingSubscriptions.updatedAt)),
       db.select().from(billingOrders).where(eq(billingOrders.userId, user.id))
         .orderBy(desc(billingOrders.createdAt)).limit(50),
-      db.transaction(async (tx) => {
-        const membership = await activePoolMembership(tx, user.id)
+      (async () => {
+        const membership = await activePoolMembership(readDb, user.id)
         if (!membership) return null
-        const members = await activePoolMembers(tx, membership.pool.id)
-        const pending = await pendingFundingByUser(tx, members.map((row) => row.user.id))
+        const members = await activePoolMembers(readDb, membership.pool.id)
+        const pending = await pendingFundingByUser(readDb, members.map((row) => row.user.id))
         const balanceMicros = members.reduce((sum, row) => sum + row.user.balanceMicros, 0)
         const pendingMicros = members.reduce((sum, row) => sum + (pending.get(row.user.id) ?? 0), 0)
         return {
@@ -283,15 +285,16 @@ export async function registerBillingRoutes(app: FastifyInstance): Promise<void>
           pendingMicros,
           availableMicros: availableBillingBalanceMicros(balanceMicros, pendingMicros),
         }
-      }),
+      })(),
       getAutoTopUpSummary(user.id),
-      db.select({ value: applicationSettings.value }).from(applicationSettings)
-        .where(eq(applicationSettings.key, 'billing')).limit(1),
+      getApplicationSetting('billing'),
     ])
-    const settings = parseBillingSettings(billingSetting?.value)
-    const dailySpend = await db.transaction((tx) => loadDailySpend(tx, { userId: user.id, role: user.role, weeklyLimitMicros: entitlements.weeklyLimitMicros }))
-    const sharedAllowance = poolBalance ? await db.transaction((tx) => loadOwnerSharedAllowance(tx, user.id, entitlements, settings)) : null
-    const customLimits = await loadCustomLimitSummaries(user.id, entitlements.plan)
+    const settings = parseBillingSettings(billingSettingValue)
+    const [dailySpend, sharedAllowance, customLimits] = await Promise.all([
+      loadDailySpend(readDb, { userId: user.id, role: user.role, weeklyLimitMicros: entitlements.weeklyLimitMicros }),
+      poolBalance ? loadOwnerSharedAllowance(readDb, user.id, entitlements, settings) : Promise.resolve(null),
+      loadCustomLimitSummaries(user.id, entitlements.plan),
+    ])
     const subscription = selectSummarySubscription(subscriptions, entitlements.subscriptionPlan)
     return {
       plan: entitlements.plan,
@@ -348,19 +351,18 @@ export async function registerBillingRoutes(app: FastifyInstance): Promise<void>
   // mobile config's `credits` capability allows, the iOS app also reads balances from /summary.
   app.get('/api/billing/limits', async (request) => {
     const user = requireUser(request)
-    const [entitlements, subscriptions, [billingSetting]] = await Promise.all([
+    const [entitlements, subscriptions, billingSettingValue] = await Promise.all([
       getBillingEntitlements(user.id),
       db.select().from(billingSubscriptions).where(eq(billingSubscriptions.userId, user.id))
         .orderBy(desc(billingSubscriptions.updatedAt)),
-      db.select({ value: applicationSettings.value }).from(applicationSettings)
-        .where(eq(applicationSettings.key, 'billing')).limit(1),
+      getApplicationSetting('billing'),
     ])
     return usageLimitsResponse(
       entitlements,
       await loadCustomLimitSummaries(user.id, entitlements.plan),
       {
         subscription: usageLimitsSubscription(subscriptions, entitlements.subscriptionPlan),
-        plans: usageLimitsPlans(parseBillingSettings(billingSetting?.value)),
+        plans: usageLimitsPlans(parseBillingSettings(billingSettingValue)),
       },
     )
   })

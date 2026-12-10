@@ -15,11 +15,12 @@ import type { Api, AssistantMessage, Context, Message, Model, SimpleStreamOption
 import { agentCostLimitMicros, findCostLimitItem, findCostLimitItems, findFilesPermissionItems, findPhoneConfirmationItems, isComputerFolderMode, toolImagePreviewSchema, type ClientFeature, type FilesPermissionItem, type ToolImagePreview, type CompactionItem, type ComputerChangesItem, type CostLimitItem, type FileChangesItem, type PhoneConfirmationItem, type RecallItem, type ResponseSnapshot } from '@pulpo/contracts'
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { db } from '../database/client.js'
-import { agentRuns, applicationSettings, attachments, chats, generationAttempts, models, providerConnections, requestLogs, responses, toolExecutions, userPreferences } from '../database/schema.js'
+import { agentRuns, attachments, chats, generationAttempts, models, providerConnections, requestLogs, responses, toolExecutions, userPreferences } from '../database/schema.js'
 import { decryptSecret } from '../lib/crypto.js'
 import { getConfig } from '../config.js'
 import { newId } from '../lib/ids.js'
 import { parseAgentSettings, parseAuthSettings, parsePersonalizationSettings, parseWebToolsSettings } from '../settings/application-settings.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { composeCustomInstructions } from '../settings/instruction-presets.js'
 import { isCancellationRequested, createResponseEventPublisher, publishSnapshot } from '../responses/events.js'
 import { toSnapshot } from '../responses/service.js'
@@ -210,16 +211,16 @@ async function runAgentGeneration(record: {
 }, initialCodexAllowed: boolean | undefined, startedAt: number, preloaded?: AgentGenerationPreloaded): Promise<void> {
   const responseId = record.response.id
   const config = getConfig()
-  const [settingsRow, webToolsRow, personalizationRow, preferencesRow, episodicMemorySettings, attachmentSettingsRow] = await Promise.all([
-    db.select().from(applicationSettings).where(eq(applicationSettings.key, 'agent')).limit(1).then((rows) => rows[0]),
-    db.select().from(applicationSettings).where(eq(applicationSettings.key, 'webTools')).limit(1).then((rows) => rows[0]),
-    db.select().from(applicationSettings).where(eq(applicationSettings.key, 'personalization')).limit(1).then((rows) => rows[0]),
+  const [settingsValue, webToolsValue, personalizationValue, preferencesRow, episodicMemorySettings, attachmentSettingsValue] = await Promise.all([
+    getApplicationSetting('agent'),
+    getApplicationSetting('webTools'),
+    getApplicationSetting('personalization'),
     db.select({ values: userPreferences.values }).from(userPreferences)
       .where(eq(userPreferences.userId, record.response.userId)).limit(1).then((rows) => rows[0]),
     readEpisodicMemorySettings(),
-    db.select().from(applicationSettings).where(eq(applicationSettings.key, 'auth')).limit(1).then((rows) => rows[0]),
+    getApplicationSetting('auth'),
   ])
-  const settings = parseAgentSettings(settingsRow?.value)
+  const settings = parseAgentSettings(settingsValue)
   const phoneSelection = record.response.phone ?? null
   const phoneOnly = phoneSelection !== null && !record.response.agentMode
   if (phoneSelection && (!settings.phoneToolsAccess || !record.model.agentEnabled)) throw new Error('Phone tools are no longer available')
@@ -227,12 +228,12 @@ async function runAgentGeneration(record: {
   const quickAnswer = record.response.idempotencyScope === searchQuickAnswerScope
   const workspaceDesktop = settings.workspaceDesktop && !quickAnswer
   const answerInstructions = quickAnswer ? searchQuickAnswerInstructions : ''
-  const webToolsSettings = parseWebToolsSettings(webToolsRow?.value)
+  const webToolsSettings = parseWebToolsSettings(webToolsValue)
   const preferenceValues = (preferencesRow?.values ?? {}) as Record<string, unknown>
   const costLimitMicros = agentCostLimitMicros(preferenceValues)
   const quizzes = quizzesEnabled(preferenceValues)
   const customInstructions = composeCustomInstructions(
-    parsePersonalizationSettings(personalizationRow?.value),
+    parsePersonalizationSettings(personalizationValue),
     preferenceValues,
   )
   // "This computer": with full access the tools run on the user's computer instead of a cloud
@@ -255,7 +256,7 @@ async function runAgentGeneration(record: {
   // Files attached to the chat, reached only through `pulpo files` in the shell and only while Files
   // is on; a full-access reply has them when the computer's app can run `pulpo files`.
   const filesAccess = replyFilesAccess({
-    filesEnabled: parseAuthSettings(attachmentSettingsRow?.value).filesEnabled,
+    filesEnabled: parseAuthSettings(attachmentSettingsValue).filesEnabled,
     adminChat: record.response.origin === 'admin_chat',
     temporary: isolatedChat,
     computer: computerFullAccess ? { description: computerDescription } : undefined,
@@ -1514,7 +1515,7 @@ async function runAgentGeneration(record: {
     const initialPrompt = (manager
       ? buildAgentUserPrompt(record.response.input, attachedFiles, manager.paths.attachment)
       : responseInputText(record.response.input)) || 'How can I help?'
-    const promptImages = await loadAgentPromptImages(attachedFiles, undefined, parseAuthSettings(attachmentSettingsRow?.value).maxInlineImages)
+    const promptImages = await loadAgentPromptImages(attachedFiles, undefined, parseAuthSettings(attachmentSettingsValue).maxInlineImages)
     const initialMessage: AgentMessage = {
       role: 'user',
       content: [{ type: 'text', text: initialPrompt }, ...promptImages],

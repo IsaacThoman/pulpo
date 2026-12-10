@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, gt, isNull, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import {
   beginTwoFactorEnrollmentInputSchema,
@@ -23,12 +23,13 @@ import { db } from '../database/client.js'
 import { getWhisperConnection } from '../dictation/whisper.js'
 import { getConfig } from '../config.js'
 import { hasDatabaseErrorCode } from '../database/errors.js'
-import { applicationSettings, auditEvents, passwordCredentials, passwordResetTokens, sessions, users } from '../database/schema.js'
+import { auditEvents, passwordCredentials, passwordResetTokens, sessions, users } from '../database/schema.js'
 import { AppError, unauthorized } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { hashToken, randomToken } from '../lib/crypto.js'
 import { sendPasswordReset } from '../lib/mail.js'
 import { dictationProviderConfigured, parseAuthSettings, parseCodexSettings, parseDictationSettings, parseWebToolsSettings } from '../settings/application-settings.js'
+import { getApplicationSetting, getApplicationSettings } from '../settings/cache.js'
 import { webExtractAvailable } from '../agent/web-tools.js'
 import { newUserStorageLimit } from '../billing/storage-entitlements.js'
 import { poolPeerIds } from '../pools/service.js'
@@ -98,10 +99,7 @@ async function recordTwoFactorChange(
 
 export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/auth/settings', async () => {
-    const rows = await db.select({ key: applicationSettings.key, value: applicationSettings.value })
-      .from(applicationSettings)
-      .where(inArray(applicationSettings.key, ['auth', 'dictation', 'codex', 'webTools']))
-    const byKey = new Map(rows.map((row) => [row.key, row.value]))
+    const byKey = await getApplicationSettings(['auth', 'dictation', 'codex', 'webTools'])
     const { accountDeletionEnabled, signupEnabled, pendingDetails, adminEmail, pendingMessage, apiKeysEnabled, filesEnabled, maxAttachmentBytes, maxInlineImages, inviteCodesEnabled, messageReportsEnabled } = parseAuthSettings(byKey.get('auth'))
     const dictation = parseDictationSettings(byKey.get('dictation'))
     const config = getConfig()
@@ -193,8 +191,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/api/auth/signup', async (request, reply) => {
     const input = signupInputSchema.parse(request.body)
-    const [setting] = await db.select().from(applicationSettings).where(eq(applicationSettings.key, 'auth')).limit(1)
-    const authSettings = parseAuthSettings(setting?.value)
+    const authSettings = parseAuthSettings(await getApplicationSetting('auth'))
     if (!authSettings.signupEnabled) throw new AppError(403, 'signup_disabled', 'New signups are disabled')
     const userId = newId()
     await db.transaction(async (tx) => {

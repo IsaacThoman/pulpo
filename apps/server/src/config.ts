@@ -107,6 +107,7 @@ const configSchema = z.object({
     return environments as Array<'production' | 'sandbox'>
   }),
   DATABASE_URL: z.string().min(1).optional(),
+  DATABASE_POOL_MAX: optionalEnvironmentValue(z.coerce.number().int().positive()),
   POSTGRES_HOST: z.string().min(1).default('localhost'),
   POSTGRES_PORT: z.coerce.number().int().positive().default(5432),
   POSTGRES_USER: z.string().min(1).default('pulpo'),

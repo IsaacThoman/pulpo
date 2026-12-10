@@ -11,15 +11,14 @@ import { applicationSettings, auditEvents, episodicMemoryGenerations } from '../
 import { embeddingQueue } from '../jobs.js'
 import { newId } from '../lib/ids.js'
 import { parseEpisodicMemorySettings } from '../settings/application-settings.js'
+import { getApplicationSetting, invalidateApplicationSetting } from '../settings/cache.js'
 import { OllamaClient } from './ollama.js'
 import { EPISODIC_MEMORY_PROFILE_LIST } from './profiles.js'
 import { EPISODIC_MEMORY_AUDIT_ACTIONS, settingsAuditEvents } from './audit.js'
 import { readEpisodicMemoryStatistics } from './statistics.js'
 
 export async function readEpisodicMemorySettings(): Promise<EpisodicMemorySettings> {
-  const [row] = await db.select({ value: applicationSettings.value }).from(applicationSettings)
-    .where(eq(applicationSettings.key, 'episodicMemory')).limit(1)
-  return parseEpisodicMemorySettings(row?.value)
+  return parseEpisodicMemorySettings(await getApplicationSetting('episodicMemory'))
 }
 
 function generationDto(row: typeof episodicMemoryGenerations.$inferSelect): EpisodicMemoryGeneration {
@@ -89,6 +88,7 @@ export async function updateEpisodicMemorySettings(
         .where(and(eq(episodicMemoryGenerations.active, false), inArray(episodicMemoryGenerations.status, ['pending', 'pulling', 'indexing'])))
     }
   })
+  invalidateApplicationSetting('episodicMemory')
   if (next.enabled && (!previous.enabled || previous.profile !== next.profile)) await enqueueEpisodicReconciliation()
   return next
 }

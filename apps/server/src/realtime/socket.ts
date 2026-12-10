@@ -21,6 +21,7 @@ import { resolveAdminChatSocketAccess } from '../admin/chat-access.js'
 import { db } from '../database/client.js'
 import { chats, responses, users, userPreferences } from '../database/schema.js'
 import { readResponseEvents, REALTIME_FANOUT_GROUP, REALTIME_FANOUT_STREAM } from '../responses/events.js'
+import { APPLICATION_SETTINGS_INVALIDATION_CHANNEL, handleApplicationSettingInvalidationMessage } from '../settings/cache.js'
 import { newId } from '../lib/ids.js'
 import { toSnapshot } from '../responses/service.js'
 import { accessibleChatCondition } from '../chats/temporary.js'
@@ -436,6 +437,7 @@ export async function createSocketServer(httpServer: HttpServer) {
   await subscriber.subscribe(
     'pulpo:chat-started',
     'pulpo:session-revocations',
+    APPLICATION_SETTINGS_INVALIDATION_CHANNEL,
     DOC_CLOSED_CHANNEL,
     DOC_UPDATE_CHANNEL,
     COMPUTER_REQUESTS_CHANNEL,
@@ -463,6 +465,8 @@ export async function createSocketServer(httpServer: HttpServer) {
       const parsed = phoneRequestMessageSchema.safeParse(JSON.parse(message))
       // Local delivery bypasses the durable stream and connection recovery replay.
       if (parsed.success) io.to(phoneRoom(parsed.data.userId, parsed.data.request.sessionId)).local.emit('phone.request', parsed.data.request)
+    } else if (channel === APPLICATION_SETTINGS_INVALIDATION_CHANNEL) {
+      handleApplicationSettingInvalidationMessage(message)
     } else if (channel === 'pulpo:session-revocations') {
       const event = JSON.parse(message) as { userId: string }
       const room = io.of('/').adapter.rooms.get(`session-actor:${event.userId}`)

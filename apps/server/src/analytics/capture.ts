@@ -2,10 +2,11 @@ import { and, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
 import type { FastifyRequest } from 'fastify'
 import { CLIENT_FEATURES_HEADER, CLIENT_PLATFORM_HEADER, parseClientFeaturesHeader, parseClientPlatformHeader, type ClientFeature, type ClientPlatform } from '@pulpo/contracts'
 import { db } from '../database/client.js'
-import { applicationSettings, billingAccounts, billingSubscriptions, requestAnalytics, responses, userPreferences } from '../database/schema.js'
+import { billingAccounts, billingSubscriptions, requestAnalytics, responses, userPreferences } from '../database/schema.js'
 import { getConfig } from '../config.js'
 import { resolvePlanEntitlement } from '../billing/plans.js'
 import { parsePersonalizationSettings } from '../settings/application-settings.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { newId } from '../lib/ids.js'
 
 export interface ClientAttribution {
@@ -69,13 +70,13 @@ async function planForUser(userId: string): Promise<string | null> {
 }
 
 async function personalizationSnapshot(userId: string) {
-  const [[preferences], [personalizationRow]] = await Promise.all([
+  const [[preferences], personalizationValue] = await Promise.all([
     db.select({ values: userPreferences.values }).from(userPreferences).where(eq(userPreferences.userId, userId)).limit(1),
-    db.select({ value: applicationSettings.value }).from(applicationSettings).where(eq(applicationSettings.key, 'personalization')).limit(1),
+    getApplicationSetting('personalization'),
   ])
   const values = record(preferences?.values)
   const selections = record(values.instructionPresetSelections)
-  const instructionPresetIds = parsePersonalizationSettings(personalizationRow?.value).instructionPresets
+  const instructionPresetIds = parsePersonalizationSettings(personalizationValue).instructionPresets
     .filter((preset) => typeof selections[preset.id] === 'boolean' ? selections[preset.id] : preset.defaultEnabled)
     .map((preset) => preset.id)
   return {

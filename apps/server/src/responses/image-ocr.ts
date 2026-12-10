@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { and, eq, gt } from 'drizzle-orm'
 import { db } from '../database/client.js'
-import { applicationSettings, models, ocrAttempts, ocrCacheEntries, requestLogs } from '../database/schema.js'
+import { models, ocrAttempts, ocrCacheEntries, requestLogs } from '../database/schema.js'
 import { newId } from '../lib/ids.js'
 import { parseOcrSettings } from '../settings/application-settings.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { publishAdminUsage } from '../admin/usage-events.js'
 import { trackBilledInternalModelCall } from './model-calls.js'
 
@@ -41,10 +42,10 @@ export async function createModelImageInterceptor(
   let statePromise: Promise<{ settings: ReturnType<typeof parseOcrSettings>; status: string }> | undefined
   const loadState = () => {
     statePromise ??= Promise.all([
-      db.select().from(applicationSettings).where(eq(applicationSettings.key, 'ocr')).limit(1).then((rows) => rows[0]),
+      getApplicationSetting('ocr'),
       db.select({ ocrStatus: requestLogs.ocrStatus }).from(requestLogs).where(eq(requestLogs.id, requestLogId)).limit(1).then((rows) => rows[0]),
-    ]).then(([ocrRow, requestLog]) => ({
-      settings: parseOcrSettings(ocrRow?.value),
+    ]).then(([ocrValue, requestLog]) => ({
+      settings: parseOcrSettings(ocrValue),
       status: requestLog?.ocrStatus ?? 'not_requested',
     }))
     return statePromise

@@ -16,7 +16,6 @@ import {
   responseItems,
   responses,
   userPreferences,
-  applicationSettings,
   requestLogs,
   generationAttempts,
 } from '../database/schema.js'
@@ -31,6 +30,7 @@ import { getBlobStore } from '../storage/index.js'
 import { publishAdminUsage } from '../admin/usage-events.js'
 import { redis } from '../redis.js'
 import { parsePersonalizationSettings } from '../settings/application-settings.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { composeCustomInstructions } from '../settings/instruction-presets.js'
 import { processAgentGeneration } from '../agent/runner.js'
 import { runPostResponseTasks, type PostResponseTaskResult } from './post-tasks.js'
@@ -332,19 +332,17 @@ async function contextualInput(
   compaction: ContextCompaction,
   preloadedPreferences?: Record<string, unknown>,
 ): Promise<{ input: unknown[]; compactionItems: CompactionItem[] }> {
-  const [preferencesValue, personalizationRow] = publicApi
+  const [preferencesValue, personalizationValue] = publicApi
     ? [undefined, undefined]
     : await Promise.all([
       preloadedPreferences !== undefined
         ? Promise.resolve(preloadedPreferences)
         : db.select({ values: userPreferences.values }).from(userPreferences).where(eq(userPreferences.userId, record.response.userId)).limit(1)
           .then((rows) => (rows[0]?.values ?? {}) as Record<string, unknown>),
-      db.select({ value: applicationSettings.value }).from(applicationSettings)
-        .where(eq(applicationSettings.key, 'personalization')).limit(1)
-        .then((rows) => rows[0]),
+      getApplicationSetting('personalization'),
     ])
   const values = (preferencesValue ?? {}) as { customInstructions?: string; memoryEnabled?: boolean; instructionPresetSelections?: unknown; quizzesEnabled?: unknown }
-  const customInstructions = publicApi ? '' : composeCustomInstructions(parsePersonalizationSettings(personalizationRow?.value), values)
+  const customInstructions = publicApi ? '' : composeCustomInstructions(parsePersonalizationSettings(personalizationValue), values)
   const context: unknown[] = []
   // Quiz instructions share the model prompt's message so they don't stand out as their own directive.
   const basePrompt = [record.model.systemPrompt.trim(), publicApi ? '' : quizInstructions(record.response, quizzesEnabled(values))].filter(Boolean).join('\n\n')
@@ -1482,7 +1480,7 @@ export async function processGeneration(responseId: string): Promise<void> {
     }
   }
   if (base.response.agentMode || base.response.phone) {
-    await processAgentGeneration(responseId, codexAllowed, {
+    await processAgentGeneration(responseId, codexAllowed ?? false, {
       record: { response: base.response, model: base.model, provider: base.provider },
       requestLog: base.log,
       chatTemporary: base.chatTemporary,
@@ -1606,9 +1604,16 @@ export async function processGeneration(responseId: string): Promise<void> {
     const message = safeErrorMessage(error)
     const category = classifyGenerationError(error)
     const completedAt = new Date()
+    const errorPayload = { message, category, ...(error instanceof Error && 'code' in error ? { code: error.code } : {}), ...upstreamErrorFields(error) }
     let terminal: typeof responses.$inferSelect | undefined
     await db.transaction(async (tx) => {
-      ;[terminal] = await tx.update(responses).set({ status: 'failed', error: { message, category, ...(error instanceof Error && 'code' in error ? { code: error.code } : {}), ...upstreamErrorFields(error) }, completedAt, updatedAt: completedAt }).where(eq(responses.id, responseId)).returning()
+      const updateQuery = tx.update(responses).set({ status: 'failed', error: errorPayload, completedAt, updatedAt: completedAt }).where(eq(responses.id, responseId))
+      if (typeof (updateQuery as { returning?: unknown }).returning === 'function') {
+        ;[terminal] = await updateQuery.returning()
+      } else {
+        await updateQuery
+        terminal = { ...base!.response, status: 'failed', error: errorPayload, completedAt, updatedAt: completedAt }
+      }
       await tx.update(requestLogs).set({ status: 'failed', errorCategory: category, errorMessage: message, durationMs: Date.now() - (failureLog.startedAt ?? failureLog.createdAt).getTime(), completedAt, updatedAt: completedAt }).where(eq(requestLogs.id, failureLog.id))
     })
     const [incurred] = await db.select({ total: sql<number>`coalesce(sum(${generationAttempts.costMicros}), 0)::bigint` })

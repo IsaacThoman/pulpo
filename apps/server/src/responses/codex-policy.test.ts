@@ -96,7 +96,7 @@ describe('Codex generation enforcement', () => {
   it('lets an already-running Codex agent continue while disabled', async () => {
     state.agentMode = true; state.status = 'in_progress'
     await processGeneration('response')
-    expect(state.agent).toHaveBeenCalledWith('response', true)
+    expect(state.agent).toHaveBeenCalledWith('response', true, expect.objectContaining({ chatTemporary: false }))
     expect(state.release).not.toHaveBeenCalled()
     expect(state.writes).toEqual([])
   })
@@ -105,7 +105,7 @@ describe('Codex generation enforcement', () => {
     state.provider = 'ordinary-provider'
     state.phone = { sessionId: '00000000-0000-4000-8000-000000000001', platform: 'android', capabilities: ['clock'], confirmCapabilities: [] }
     await processGeneration('response')
-    expect(state.agent).toHaveBeenCalledWith('response', false)
+    expect(state.agent).toHaveBeenCalledWith('response', false, expect.objectContaining({ chatTemporary: false }))
     expect(state.pricing).not.toHaveBeenCalled()
   })
 
@@ -115,7 +115,10 @@ describe('Codex generation enforcement', () => {
     expect(state.responseError).toMatchObject({ code: 'codex_disabled' })
     expect(state.writes).toContainEqual(expect.objectContaining({ table: 'request_logs', value: expect.objectContaining({ status: 'failed' }) }))
     expect(state.release).toHaveBeenCalledWith('response')
-    expect(state.snapshot).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error: expect.objectContaining({ code: 'codex_disabled' }) }))
+    expect(state.snapshot).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'failed', error: expect.objectContaining({ code: 'codex_disabled' }) }),
+      expect.objectContaining({ userId: 'user', chatId: 'chat' }),
+    )
     expect(state.usage).toHaveBeenCalledWith('log', true)
     expect(state.queue).not.toHaveBeenCalled()
     expect(state.agent).not.toHaveBeenCalled()
