@@ -25,7 +25,8 @@ import {
 import type { Attachment, Chat, Message, QueuedMessage } from '@/lib/types'
 import { apiRequest, ApiError, isNetworkError } from '@/lib/api'
 import { enqueueMutation } from '@/lib/local-first/outbox'
-import { localAccountKey, flushQueryPersistence } from '@/lib/local-first/database'
+import { localAccountKey, flushDeferredStreamingPersistence, flushQueryPersistence, registerStreamingPersistenceGuard } from '@/lib/local-first/database'
+import { chatById, markNonSummaryChats } from '@/lib/chat-index'
 import { queryClient } from '@/lib/query-client'
 import { chatOptionsFor, resolveGeneration, useModelConfig } from '@/stores/modelConfig'
 import { useSettings } from '@/stores/settings'
@@ -120,6 +121,7 @@ function commitChatPlacement(id: string, nextIds: string[], patch: Partial<Pick<
   const orders = applySortOrders(nextIds)
   const sortOrder = orders.get(id) ?? nextIds.length - 1
   useChat.setState((state) => ({
+    summaryVersion: state.summaryVersion + 1,
     chats: state.chats.map((chat) => {
       if (chat.id === id) return { ...chat, ...patch, ...'folderId' in patch ? { inFilesRoot: false } : {}, sortOrder }
       const nextOrder = orders.get(chat.id)
@@ -146,6 +148,7 @@ function placeInChatList(
   if (!(position && destIds.includes(position.targetId))) {
     const sortOrder = topOrderIn(chats.filter((chat) => chat.id !== id), folderId)
     useChat.setState((state) => ({
+      summaryVersion: state.summaryVersion + 1,
       chats: state.chats.map((chat) => chat.id === id ? { ...chat, ...patch, folderId, inFilesRoot: false, sortOrder } : chat),
     }))
     // The server places it above everything in the folder, Files items included.
@@ -160,6 +163,7 @@ function reorderChatList(ids: string[], fromId: string, toId: string, edge: 'bef
   if (nextIds.join() === ids.join()) return
   const orders = applySortOrders(nextIds)
   useChat.setState((state) => ({
+    summaryVersion: state.summaryVersion + 1,
     chats: state.chats.map((chat) => {
       const sortOrder = orders.get(chat.id)
       return sortOrder === undefined ? chat : { ...chat, sortOrder }
@@ -294,6 +298,7 @@ export interface ResponseGenerationSelection {
 
 interface ChatState {
   chats: Chat[]
+  summaryVersion: number
   activeChatId: string | null
   activeTemporaryChatId: string | null
   adminAccessRequiredChatId: string | null
@@ -846,18 +851,113 @@ function cacheOptimisticBranch(input: {
   return { chat: updated, selectionVersion: selectionIntent.version }
 }
 
+const MAX_COMPLETED_RESPONSE_SNAPSHOTS = 24
+const MAX_RETAINED_CHAT_MESSAGES = 6
+
 const pendingResponseEvents = new Map<string, {
   chatId: string
   events: ResponseEvent[]
   timer: number
 }>()
 const accumulatedResponseSnapshots = new Map<string, ResponseSnapshot>()
+const visitedChatOrder: string[] = []
+
+function isInFlightStatus(status: ResponseSnapshot['status']): boolean {
+  return status === 'queued' || status === 'in_progress'
+}
+
+function recordVisitedChat(chatId: string | null | undefined): void {
+  if (!chatId) return
+  const index = visitedChatOrder.indexOf(chatId)
+  if (index >= 0) visitedChatOrder.splice(index, 1)
+  visitedChatOrder.push(chatId)
+  if (visitedChatOrder.length > MAX_RETAINED_CHAT_MESSAGES * 4) {
+    visitedChatOrder.splice(0, visitedChatOrder.length - MAX_RETAINED_CHAT_MESSAGES * 2)
+  }
+}
+
+function pruneInactiveChatMessages(
+  chats: Chat[],
+  activeChatId: string | null,
+  activeTemporaryChatId: string | null,
+  streamingIds: readonly string[],
+  responseChatIds: Record<string, string>,
+): Chat[] {
+  const keepIds = new Set<string>(visitedChatOrder.slice(-MAX_RETAINED_CHAT_MESSAGES))
+  if (activeChatId) keepIds.add(activeChatId)
+  if (activeTemporaryChatId) keepIds.add(activeTemporaryChatId)
+  for (const responseId of streamingIds) {
+    const chatId = responseChatIds[responseId]
+    if (chatId) keepIds.add(chatId)
+  }
+  let changed = false
+  for (const chat of chats) {
+    if (chat.messages.length > 0 && !chat.temporary && !chat.provisional && !keepIds.has(chat.id)) {
+      changed = true
+      break
+    }
+  }
+  if (!changed) return chats
+  return chats.map((chat) => (
+    chat.messages.length > 0 && !chat.temporary && !chat.provisional && !keepIds.has(chat.id)
+      ? { ...chat, messages: [] }
+      : chat
+  ))
+}
+
+function trimCompletedResponseSnapshots(): void {
+  let completedCount = 0
+  for (const snapshot of accumulatedResponseSnapshots.values()) {
+    if (!isInFlightStatus(snapshot.status)) completedCount++
+  }
+  if (completedCount <= MAX_COMPLETED_RESPONSE_SNAPSHOTS) return
+  for (const [responseId, snapshot] of accumulatedResponseSnapshots) {
+    if (completedCount <= MAX_COMPLETED_RESPONSE_SNAPSHOTS) break
+    if (isInFlightStatus(snapshot.status)) continue
+    accumulatedResponseSnapshots.delete(responseId)
+    completedCount--
+  }
+}
 
 function rememberResponseSnapshot(snapshot: ResponseSnapshot): ResponseSnapshot {
   const current = accumulatedResponseSnapshots.get(snapshot.responseId)
   const merged = current ? mergeResponseSnapshots(current, snapshot) : snapshot
+  // Refresh LRU insertion order.
+  accumulatedResponseSnapshots.delete(snapshot.responseId)
   accumulatedResponseSnapshots.set(snapshot.responseId, merged)
+  trimCompletedResponseSnapshots()
   return merged
+}
+
+/** Exposed for memory-lifecycle regression tests. */
+export function getAccumulatedResponseSnapshotCount(): number {
+  return accumulatedResponseSnapshots.size
+}
+
+/** Releases all module-level chat caches, pending timers, and store state on logout / session reset. */
+export function resetChatMemory(): void {
+  for (const pending of pendingResponseEvents.values()) {
+    clearTimeout(pending.timer)
+  }
+  pendingResponseEvents.clear()
+  accumulatedResponseSnapshots.clear()
+  pendingOptimisticResponses.clear()
+  pendingOptimisticQueuedMessages.clear()
+  userStoppedResponseIds.clear()
+  branchSelectionIntents.clearAll()
+  branchHistories.clear()
+  visitedChatOrder.length = 0
+  useChat.setState({
+    chats: [],
+    summaryVersion: 0,
+    activeChatId: null,
+    activeTemporaryChatId: null,
+    adminAccessRequiredChatId: null,
+    unavailableChatId: null,
+    streamingIds: [],
+    responseSequences: {},
+    responseChatIds: {},
+  })
 }
 
 function hydratedResponseSnapshot(response: ServerResponse): ResponseSnapshot {
@@ -1015,7 +1115,7 @@ function saveChatFileScope(
     await optimisticRequest('PATCH', `/api/chats/${id}`, patch)
   }).catch(() => {
     useChat.setState((state) => ({
-      chats: state.chats.map((chat) => chat.id === id && current(chat) ? { ...chat, ...revert } : chat),
+      chats: markNonSummaryChats(state.chats.map((chat) => chat.id === id && current(chat) ? { ...chat, ...revert } : chat)),
     }))
     void queryClient.invalidateQueries({ queryKey: chatsKey() })
     void queryClient.invalidateQueries({ queryKey: chatKey(id) })
@@ -1104,6 +1204,7 @@ function dropLocalResponse(chatId: string, responseId: string): ServerChat | und
 
 export const useChat = create<ChatState>()((set, get) => ({
   chats: [],
+  summaryVersion: 0,
   activeChatId: null,
   activeTemporaryChatId: null,
   adminAccessRequiredChatId: null,
@@ -1132,9 +1233,10 @@ export const useChat = create<ChatState>()((set, get) => ({
       state.streamingIds,
       responseChatIndex(chats, state.responseChatIds),
     )
-    return { chats, ...tracking }
+    return { chats, summaryVersion: state.summaryVersion + 1, ...tracking }
   }),
   setDetailedChat: (incoming) => {
+    recordVisitedChat(incoming.id)
     if (incoming.responses) observeComputerResponses(incoming.responses)
     const key = chatKey(incoming.id)
     const cached = queryClient.getQueryData<ServerChat>(key)
@@ -1154,7 +1256,10 @@ export const useChat = create<ChatState>()((set, get) => ({
     }
     const row = mergePendingOptimisticResponses(detailed)
     if (row !== incoming) queryClient.setQueryData(chatKey(row.id), row)
+    let hadStreaming = false
+    let nextStreamingLength = 0
     set((state) => {
+      hadStreaming = state.streamingIds.length > 0
       const responseSequences = { ...state.responseSequences }
       for (const response of row.responses ?? []) {
         rememberResponseSnapshot(hydratedResponseSnapshot(response))
@@ -1168,21 +1273,37 @@ export const useChat = create<ChatState>()((set, get) => ({
           .filter(([, chatId]) => chatId === row.id)
           .map(([responseId]) => responseId),
       )
-      const current = state.chats.find((item) => item.id === row.id)
+      const current = chatById(state.chats, row.id)
       const fromDetail = toChat(row, current, responseSequences, state.streamingIds, durableResponseIds)
       // Detail rows are often served from a cache that predates reorders, pins, or folder moves, so
       // the summary list and local mutations stay authoritative for where a known chat sits in the sidebar.
       const chat = current
         ? { ...fromDetail, pinned: current.pinned, folderId: current.folderId, inFilesRoot: current.inFilesRoot, sortOrder: current.sortOrder }
         : fromDetail
-      const chats = current ? state.chats.map((item) => item.id === row.id ? chat : item) : [chat, ...state.chats]
+      const rawChats = current ? state.chats.map((item) => item.id === row.id ? chat : item) : [chat, ...state.chats]
+      const streamingIds = reconcileStreamingResponseIds(rawChats, state.streamingIds, row)
+      const responseChatIds = reindexDetailedChatResponses(state.responseChatIds, chat, row)
+      nextStreamingLength = streamingIds.length
+      const summaryChanged = !current
+        || current.title !== chat.title
+        || current.pinned !== chat.pinned
+        || current.folderId !== chat.folderId
+        || current.modelId !== chat.modelId
+        || current.sortOrder !== chat.sortOrder
+        || current.temporary !== chat.temporary
+        || current.expiresAt !== chat.expiresAt
+        || current.updatedAt !== chat.updatedAt
+      const prunedChats = pruneInactiveChatMessages(rawChats, state.activeChatId, state.activeTemporaryChatId, streamingIds, responseChatIds)
+      const chats = summaryChanged ? prunedChats : markNonSummaryChats(prunedChats)
       return {
         chats,
-        streamingIds: reconcileStreamingResponseIds(chats, state.streamingIds, row),
+        summaryVersion: summaryChanged ? state.summaryVersion + 1 : state.summaryVersion,
+        streamingIds,
         responseSequences,
-        responseChatIds: reindexDetailedChatResponses(state.responseChatIds, chat, row),
+        responseChatIds,
       }
     })
+    if (hadStreaming && nextStreamingLength === 0) flushDeferredStreamingPersistence()
   },
 
   applyResponseEvents: (events) => {
@@ -1192,13 +1313,13 @@ export const useChat = create<ChatState>()((set, get) => ({
     const freshEvents = events.filter((event) => event.responseId === responseId && event.sequence > currentSequence)
     if (freshEvents.length === 0) return false
     const affectedChatId = get().responseChatIds[responseId]
-    const affectedChat = get().chats.find((chat) => chat.id === affectedChatId)
+    const affectedChat = chatById(get().chats, affectedChatId)
     if (!affectedChat) return false
     let nextSequence = currentSequence
     for (const event of freshEvents) nextSequence = Math.max(nextSequence, event.sequence)
     set((state) => ({
       responseSequences: { ...state.responseSequences, [responseId]: nextSequence },
-      chats: state.chats.map((chat) => chat.id !== affectedChat.id ? chat : {
+      chats: markNonSummaryChats(state.chats.map((chat) => chat.id !== affectedChat.id ? chat : {
             ...chat,
             messages: chat.messages.map((message) => {
               if (message.id !== responseId) return message
@@ -1224,7 +1345,7 @@ export const useChat = create<ChatState>()((set, get) => ({
                 outputItems: projected.output,
               }
             }),
-          }),
+          })),
     }))
     for (const event of freshEvents) persistResponseEvent(affectedChat.id, event)
     return true
@@ -1234,7 +1355,7 @@ export const useChat = create<ChatState>()((set, get) => ({
     const currentSnapshot = accumulatedResponseSnapshots.get(snapshot.responseId)
     const acceptedSnapshot = currentSnapshot ? mergeResponseSnapshots(currentSnapshot, snapshot) : snapshot
     if (currentSnapshot && acceptedSnapshot === currentSnapshot) return
-    accumulatedResponseSnapshots.set(snapshot.responseId, acceptedSnapshot)
+    rememberResponseSnapshot(acceptedSnapshot)
     snapshot = acceptedSnapshot
     const affectedChatId = get().responseChatIds[snapshot.responseId]
     const terminal = !['queued', 'in_progress'].includes(snapshot.status)
@@ -1247,7 +1368,7 @@ export const useChat = create<ChatState>()((set, get) => ({
         streamingIds: inFlight
           ? addStreamingId(state.streamingIds, snapshot.responseId)
           : removeStreamingId(state.streamingIds, snapshot.responseId),
-        chats: state.chats.map((chat) => chat.id !== affectedChatId ? chat : ({
+        chats: markNonSummaryChats(state.chats.map((chat) => chat.id !== affectedChatId ? chat : ({
           ...chat,
           messages: chat.messages.map((message) => {
             if (message.id !== snapshot.responseId) return message
@@ -1269,7 +1390,7 @@ export const useChat = create<ChatState>()((set, get) => ({
               attachments: attachmentsFromOutput(snapshot.output, new Map()),
             }
           }),
-        })),
+        }))),
       }
     })
     if (terminal && affectedChatId) {
@@ -1280,7 +1401,10 @@ export const useChat = create<ChatState>()((set, get) => ({
       void queryClient.invalidateQueries({ queryKey: chatsKey() })
       if (affectedChatId) void queryClient.invalidateQueries({ queryKey: chatKey(affectedChatId) })
     }
-    if (terminal) void flushQueryPersistence()
+    if (terminal) {
+      flushDeferredStreamingPersistence()
+      void flushQueryPersistence()
+    }
   },
 
   newChat: (modelId) => {
@@ -1288,7 +1412,15 @@ export const useChat = create<ChatState>()((set, get) => ({
     set({ activeChatId: null })
     return modelId ?? useCatalog.getState().models[0]?.id ?? ''
   },
-  setActive: (activeChatId) => set({ activeChatId }),
+  setActive: (activeChatId) => {
+    recordVisitedChat(activeChatId)
+    set((state) => {
+      const pruned = pruneInactiveChatMessages(state.chats, activeChatId, state.activeTemporaryChatId, state.streamingIds, state.responseChatIds)
+      return pruned === state.chats
+        ? { activeChatId }
+        : { activeChatId, chats: markNonSummaryChats(pruned) }
+    })
+  },
   setAdminAccessRequiredChat: (adminAccessRequiredChatId) => set({ adminAccessRequiredChatId }),
   setComposerModel: (composerModelId) => set({ composerModelId }),
 
@@ -1299,6 +1431,7 @@ export const useChat = create<ChatState>()((set, get) => ({
       }))
       const normalized: ServerChat = { ...persisted, temporary: false, expiresAt: null }
       set((state) => ({
+        summaryVersion: state.summaryVersion + 1,
         activeTemporaryChatId: state.activeTemporaryChatId === id ? null : state.activeTemporaryChatId,
         chats: state.chats.map((chat) => chat.id === id ? {
           ...chat,
@@ -1335,14 +1468,31 @@ export const useChat = create<ChatState>()((set, get) => ({
       return
     }
     const responseIds = new Set(chat.messages.filter((message) => message.role === 'assistant').map((message) => message.id))
-    for (const responseId of responseIds) pendingOptimisticResponses.delete(responseId)
-    set((state) => ({
-      activeTemporaryChatId: state.activeTemporaryChatId === id ? null : state.activeTemporaryChatId,
-      activeChatId: state.activeChatId === id ? null : state.activeChatId,
-      chats: state.chats.filter((item) => item.id !== id),
-      streamingIds: state.streamingIds.filter((responseId) => !responseIds.has(responseId)),
-      responseChatIds: Object.fromEntries(Object.entries(state.responseChatIds).filter(([, chatId]) => chatId !== id)),
-    }))
+    for (const [responseId, chatId] of Object.entries(get().responseChatIds)) {
+      if (chatId === id) responseIds.add(responseId)
+    }
+    for (const responseId of responseIds) {
+      pendingOptimisticResponses.delete(responseId)
+      accumulatedResponseSnapshots.delete(responseId)
+      const pending = pendingResponseEvents.get(responseId)
+      if (pending) {
+        clearTimeout(pending.timer)
+        pendingResponseEvents.delete(responseId)
+      }
+    }
+    set((state) => {
+      const responseSequences = { ...state.responseSequences }
+      for (const responseId of responseIds) delete responseSequences[responseId]
+      return {
+        summaryVersion: state.summaryVersion + 1,
+        activeTemporaryChatId: state.activeTemporaryChatId === id ? null : state.activeTemporaryChatId,
+        activeChatId: state.activeChatId === id ? null : state.activeChatId,
+        chats: state.chats.filter((item) => item.id !== id),
+        streamingIds: state.streamingIds.filter((responseId) => !responseIds.has(responseId)),
+        responseSequences,
+        responseChatIds: Object.fromEntries(Object.entries(state.responseChatIds).filter(([, chatId]) => chatId !== id)),
+      }
+    })
     queryClient.setQueryData<ServerChat[]>(chatsKey(), (rows) => rows?.filter((row) => row.id !== id))
     const userId = currentUserId()
     if (userId) void clearLocalChats(userId, [id]).catch(() => undefined)
@@ -1362,6 +1512,7 @@ export const useChat = create<ChatState>()((set, get) => ({
     if (enabled && expiresAt === null) return
     const expiresAtIso = expiresAt === null ? null : new Date(expiresAt).toISOString()
     set((state) => ({
+      summaryVersion: state.summaryVersion + 1,
       chats: state.chats.map((item) => item.id === id ? { ...item, expiresAt } : item),
     }))
     queryClient.setQueryData<ServerChat[]>(chatsKey(), (rows) => rows?.map((row) => (
@@ -1376,6 +1527,7 @@ export const useChat = create<ChatState>()((set, get) => ({
       .catch(() => {
         const previousIso = previous === null ? null : new Date(previous).toISOString()
         set((state) => ({
+          summaryVersion: state.summaryVersion + 1,
           chats: state.chats.map((item) => item.id === id ? { ...item, expiresAt: previous } : item),
         }))
         queryClient.setQueryData<ServerChat[]>(chatsKey(), (rows) => rows?.map((row) => (
@@ -1387,17 +1539,36 @@ export const useChat = create<ChatState>()((set, get) => ({
 
   deleteChat: (id) => {
     const userId = currentUserId()
+    let streamingCleared = false
     set((state) => {
-      const removed = state.chats.find((chat) => chat.id === id)
+      const removed = chatById(state.chats, id)
       const removedIds = new Set(
         removed?.messages.filter((message) => message.role === 'assistant').map((message) => message.id) ?? [],
       )
+      for (const [responseId, chatId] of Object.entries(state.responseChatIds)) {
+        if (chatId === id) removedIds.add(responseId)
+      }
+      const responseSequences = { ...state.responseSequences }
+      for (const responseId of removedIds) {
+        delete responseSequences[responseId]
+        accumulatedResponseSnapshots.delete(responseId)
+        const pending = pendingResponseEvents.get(responseId)
+        if (pending) {
+          clearTimeout(pending.timer)
+          pendingResponseEvents.delete(responseId)
+        }
+      }
+      const nextStreamingIds = state.streamingIds.filter((responseId) => !removedIds.has(responseId))
+      streamingCleared = state.streamingIds.length > 0 && nextStreamingIds.length === 0
       return {
+        summaryVersion: state.summaryVersion + 1,
         chats: state.chats.filter((chat) => chat.id !== id),
-        streamingIds: state.streamingIds.filter((responseId) => !removedIds.has(responseId)),
+        streamingIds: nextStreamingIds,
+        responseSequences,
         responseChatIds: Object.fromEntries(Object.entries(state.responseChatIds).filter(([, chatId]) => chatId !== id)),
       }
     })
+    if (streamingCleared) flushDeferredStreamingPersistence()
     queryClient.setQueryData(chatsKey(), (rows: ServerChat[] | undefined) => rows?.filter((row) => row.id !== id))
     if (userId && useSettings.getState().trashRetention === 'instant') {
       void clearLocalChats(userId, [id]).catch(() => undefined)
@@ -1415,41 +1586,41 @@ export const useChat = create<ChatState>()((set, get) => ({
   duplicateChat: async (id) => {
     const copy = await apiRequest<ServerChat>(`/api/chats/${id}/duplicate`, { method: 'POST' })
     queryClient.setQueryData(chatsKey(), (rows: ServerChat[] | undefined) => rows && [...rows.filter((row) => row.id !== copy.id), copy])
-    set((state) => ({ chats: [...state.chats.filter((chat) => chat.id !== copy.id), toChat(copy)] }))
+    set((state) => ({ summaryVersion: state.summaryVersion + 1, chats: [...state.chats.filter((chat) => chat.id !== copy.id), toChat(copy)] }))
     return copy.id
   },
   renameChat: (id, rawTitle) => {
     const title = truncateChatTitle(rawTitle)
     if (!title) return
-    set((state) => ({ chats: state.chats.map((chat) => chat.id === id ? { ...chat, title } : chat) }))
+    set((state) => ({ summaryVersion: state.summaryVersion + 1, chats: state.chats.map((chat) => chat.id === id ? { ...chat, title } : chat) }))
     void optimisticRequest('PATCH', `/api/chats/${id}`, { title })
   },
   setChatFileScope: (id, fileScopeIds) => {
-    const chat = get().chats.find((item) => item.id === id)
+    const chat = chatById(get().chats, id)
     if (!chat) return
     // The server drops the modes of removed items too.
     const fileScopeAccess = scopedFileAccess(fileScopeIds, chat.fileScopeAccess ?? {})
-    set((state) => ({ chats: state.chats.map((item) => item.id === id ? { ...item, fileScopeIds, fileScopeAccess } : item) }))
+    set((state) => ({ chats: markNonSummaryChats(state.chats.map((item) => item.id === id ? { ...item, fileScopeIds, fileScopeAccess } : item)) }))
     saveChatFileScope(id, { fileScopeIds }, {
       current: (item) => item.fileScopeIds === fileScopeIds,
       revert: { fileScopeIds: chat.fileScopeIds, fileScopeAccess: chat.fileScopeAccess },
     })
   },
   setChatFileChangeMode: (id, fileChangeMode) => {
-    const chat = get().chats.find((item) => item.id === id)
+    const chat = chatById(get().chats, id)
     if (!chat) return
     // The chat's mode replaces any an older client set per item.
     const fileScopeAccess = {}
-    set((state) => ({ chats: state.chats.map((item) => item.id === id ? { ...item, fileChangeMode, fileScopeAccess } : item) }))
+    set((state) => ({ chats: markNonSummaryChats(state.chats.map((item) => item.id === id ? { ...item, fileChangeMode, fileScopeAccess } : item)) }))
     saveChatFileScope(id, { fileChangeMode }, {
       current: (item) => item.fileChangeMode === fileChangeMode && item.fileScopeAccess === fileScopeAccess,
       revert: { fileChangeMode: chat.fileChangeMode, fileScopeAccess: chat.fileScopeAccess },
     })
   },
   revokeChatFilesBrowse: (id) => {
-    const chat = get().chats.find((item) => item.id === id)
+    const chat = chatById(get().chats, id)
     if (!chat?.filesBrowseAllowed) return
-    set((state) => ({ chats: state.chats.map((item) => item.id === id ? { ...item, filesBrowseAllowed: false } : item) }))
+    set((state) => ({ chats: markNonSummaryChats(state.chats.map((item) => item.id === id ? { ...item, filesBrowseAllowed: false } : item)) }))
     saveChatFileScope(id, { filesBrowseAllowed: false }, {
       current: (item) => item.filesBrowseAllowed === false,
       revert: { filesBrowseAllowed: true },
@@ -1470,6 +1641,7 @@ export const useChat = create<ChatState>()((set, get) => ({
     // Unpinned chats return to the top of their folder or the unfiled list.
     const sortOrder = nextPinned ? maxPinnedOrder + 1 : topOrderIn(others, chat.folderId)
     set((state) => ({
+      summaryVersion: state.summaryVersion + 1,
       chats: state.chats.map((item) => item.id === id ? { ...item, pinned: nextPinned, sortOrder } : item),
     }))
     // Refiled in its folder, the server places it above that folder's Files items too.
@@ -1478,7 +1650,7 @@ export const useChat = create<ChatState>()((set, get) => ({
   moveToFolder: (id, folderId, position) => {
     if (get().chats.find((chat) => chat.id === id)?.pinned) {
       // Pinned chats keep their pinned position; the folder applies once they are unpinned.
-      set((state) => ({ chats: state.chats.map((chat) => chat.id === id ? { ...chat, folderId, inFilesRoot: false } : chat) }))
+      set((state) => ({ summaryVersion: state.summaryVersion + 1, chats: state.chats.map((chat) => chat.id === id ? { ...chat, folderId, inFilesRoot: false } : chat) }))
       return settled([optimisticRequest('PATCH', `/api/chats/${id}`, { folderId })])
     }
     return placeInChatList(id, folderId, position)
@@ -1503,6 +1675,7 @@ export const useChat = create<ChatState>()((set, get) => ({
   },
   archiveChat: (id, archiveFolderId) => {
     set((state) => ({
+      summaryVersion: state.summaryVersion + 1,
       chats: state.chats.map((chat) => chat.id === id ? { ...chat, pinned: false, folderId: archiveFolderId, inFilesRoot: false } : chat),
     }))
     return settled([optimisticRequest('POST', '/api/sidebar/archive', { chatIds: [id] })])
@@ -1559,6 +1732,7 @@ export const useChat = create<ChatState>()((set, get) => ({
             awaitingSummary: !input.temporary,
           }
       return {
+        summaryVersion: state.summaryVersion + 1,
         chats: existing ? state.chats.map((chat) => chat.id === id ? updated : chat) : [updated, ...state.chats],
         activeChatId: id,
         activeTemporaryChatId: input.temporary || existing?.temporary ? id : state.activeTemporaryChatId,
@@ -1689,6 +1863,7 @@ export const useChat = create<ChatState>()((set, get) => ({
           awaitingSummary: !temporary,
         }
       return {
+        summaryVersion: state.summaryVersion + 1,
         chats: existing ? state.chats.map((chat) => chat.id === id ? updated : chat) : [updated, ...state.chats],
         activeChatId: id,
         activeTemporaryChatId: temporary || existing?.temporary ? id : state.activeTemporaryChatId,
@@ -1807,15 +1982,16 @@ export const useChat = create<ChatState>()((set, get) => ({
       const failedAt = new Date().toISOString()
       set((state) => ({
         streamingIds: removeStreamingId(state.streamingIds, responseId),
-        chats: state.chats.map((chat) => chat.id !== id ? chat : {
+        chats: markNonSummaryChats(state.chats.map((chat) => chat.id !== id ? chat : {
           ...chat,
           messages: chat.messages.map((message) => message.id !== responseId ? message : {
             ...message,
             done: true,
             error: errorMessage,
           }),
-        }),
+        })),
       }))
+      if (get().streamingIds.length === 0) flushDeferredStreamingPersistence()
       queryClient.setQueryData<ServerChat>(chatKey(id), (chat) => {
         if (!chat?.responses) return chat
         return {
@@ -2309,19 +2485,23 @@ export const useChat = create<ChatState>()((set, get) => ({
   stopStreaming: (responseId) => {
     if (!responseId) return
     userStoppedResponseIds.add(responseId)
+    let streamingCleared = false
     set((state) => {
       const affectedChatId = state.responseChatIds[responseId]
+      const nextStreamingIds = removeStreamingId(state.streamingIds, responseId)
+      streamingCleared = state.streamingIds.length > 0 && nextStreamingIds.length === 0
       return {
-        streamingIds: removeStreamingId(state.streamingIds, responseId),
-        chats: state.chats.map((chat) => chat.id !== affectedChatId ? chat : ({
+        streamingIds: nextStreamingIds,
+        chats: markNonSummaryChats(state.chats.map((chat) => chat.id !== affectedChatId ? chat : ({
           ...chat,
           messages: chat.messages.map((message) => message.id !== responseId ? message : {
             ...message,
             done: true,
           }),
-        })),
+        }))),
       }
     })
+    if (streamingCleared) flushDeferredStreamingPersistence()
     void optimisticRequest('POST', `/api/responses/${responseId}/cancel`)
   },
   continueWithoutAgent: async (responseId) => {
@@ -2333,3 +2513,5 @@ export const useChat = create<ChatState>()((set, get) => ({
     await optimisticRequest('POST', `/api/responses/${responseId}/continue-past-cost-limit`)
   },
 }))
+
+registerStreamingPersistenceGuard(() => useChat.getState().streamingIds.length > 0)

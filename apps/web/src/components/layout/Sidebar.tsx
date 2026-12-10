@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react'
+import { Virtuoso, type ListProps } from 'react-virtuoso'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -43,6 +44,7 @@ import type { FileNode, SidebarFolder, SidebarState } from '@pulpo/contracts'
 import { cn } from '@/lib/utils'
 import { reorderList } from '@/lib/model-order'
 import { useChat } from '@/stores/chat'
+import { selectSidebarSummaryVersion } from '@/lib/chat-index'
 import { useAuth } from '@/stores/auth'
 import { useSettings, type ChatSortMode } from '@/stores/settings'
 import { CHAT_TIME_GROUPS, chatTimeGroup, type ChatTimeGroup } from '@/lib/format'
@@ -716,7 +718,7 @@ function trashLabel(node: Pick<FileNode, 'kind'>, filesEnabled: boolean, deleteL
   return node.kind === 'shortcut' ? ui("Delete shortcut") : filesEnabled ? ui("Move to trash") : deleteLabel
 }
 
-export function ChatRow({
+export const ChatRow = memo(function ChatRow({
   chat,
   active,
   onNavigate,
@@ -757,6 +759,7 @@ export function ChatRow({
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [renaming, setRenaming] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   // Right-clicking the row opens the chat's menu at the pointer instead of the browser's link menu.
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
   const renameChat = useChat((state) => state.renameChat)
@@ -833,7 +836,7 @@ export function ChatRow({
         label={uit`${trashRetention === 'instant' ? t('common.delete') : t('chat.trash')} chat`}
         onClick={() => void trashSidebarSelection([chat.id])}
       />
-      <DropdownMenu>
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <button
             className={cn(
@@ -876,7 +879,7 @@ export function ChatRow({
             )}
           </button>
         </DropdownMenuTrigger>
-        <ChatMenu chat={chat} onRename={() => setRenaming(true)} />
+        {menuOpen && <ChatMenu chat={chat} onRename={() => setRenaming(true)} />}
       </DropdownMenu>
       {menuPoint && (
         <DropdownMenu key={`${menuPoint.x}:${menuPoint.y}`} open onOpenChange={(open) => { if (!open) setMenuPoint(null) }} modal={false}>
@@ -888,7 +891,29 @@ export function ChatRow({
       )}
     </div>
   )
-}
+}, (prev, next) => (
+  prev.chat.id === next.chat.id
+  && prev.chat.title === next.chat.title
+  && prev.chat.pinned === next.chat.pinned
+  && prev.chat.folderId === next.chat.folderId
+  && prev.chat.sortOrder === next.chat.sortOrder
+  && prev.chat.expiresAt === next.chat.expiresAt
+  && prev.chat.modelId === next.chat.modelId
+  && prev.active === next.active
+  && prev.draggable === next.draggable
+  && prev.droppable === next.droppable
+  && prev.dragList === next.dragList
+  && prev.dragId === next.dragId
+  && prev.dragging === next.dragging
+  && prev.showLineBefore === next.showLineBefore
+  && prev.showLineAfter === next.showLineAfter
+  && prev.selection?.selected === next.selection?.selected
+  && prev.onNavigate === next.onNavigate
+  && prev.onDragStart === next.onDragStart
+  && prev.onDragOver === next.onDragOver
+  && prev.onDrop === next.onDrop
+  && prev.onDragEnd === next.onDragEnd
+))
 
 /** Shared props for everything the sidebar's folder tree renders. */
 interface TreeProps {
@@ -1247,9 +1272,10 @@ function PointerMenu({ point, onClose, children }: { point: { x: number; y: numb
 }
 
 /** A file, or a shortcut to a file or chat, in the sidebar. Opens the way it does from Files. */
-function SidebarItemRow({ node, list, reorderable, sidebar, chatId, drag, onDrop, onNewFolder, go, ...props }: LoadedTreeProps & RowPlacement & { node: FileNode }) {
+const SidebarItemRow = memo(function SidebarItemRow({ node, list, reorderable, sidebar, chatId, drag, onDrop, onNewFolder, go, ...props }: LoadedTreeProps & RowPlacement & { node: FileNode }) {
   const { t } = useTranslation()
   const filesEnabled = useAuth((state) => state.filesEnabled)
+  const [menuOpen, setMenuOpen] = useState(false)
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
   const [renaming, setRenaming] = useState(false)
   const goMain = useMainNavigate()
@@ -1311,7 +1337,7 @@ function SidebarItemRow({ node, list, reorderable, sidebar, chatId, drag, onDrop
       )}
       {node.suggestion && !renaming && <SuggestedBadge />}
       <QuickTrashButton label={trashLabel(node, filesEnabled, t('common.delete'))} onClick={() => void trashSidebarSelection([node.id])} />
-      <DropdownMenu>
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <button
             className={cn(ROW_ACTION, ROW_ACTION_HIDDEN, 'sidebar-row-menu-trigger hover:text-foreground')}
@@ -1320,12 +1346,12 @@ function SidebarItemRow({ node, list, reorderable, sidebar, chatId, drag, onDrop
             <MoreHorizontal className="size-4" />
           </button>
         </DropdownMenuTrigger>
-        {menu(false)}
+        {menuOpen && menu(false)}
       </DropdownMenu>
       <PointerMenu point={menuPoint} onClose={() => setMenuPoint(null)}>{menu(true)}</PointerMenu>
     </div>
   )
-}
+})
 
 /** One item of a folder, whatever it is, at its place in the folder's list. */
 function SidebarEntryRow({ entry, list, reorderable, ...props }: TreeProps & RowPlacement & { entry: SidebarEntry }) {
@@ -1372,7 +1398,7 @@ function SidebarEntryRow({ entry, list, reorderable, ...props }: TreeProps & Row
  * With `shortcut`, this is a shortcut to the folder: it opens the folder, but dragging, renaming,
  * and deleting act on the shortcut.
  */
-function SidebarFolderNode({ folder, node, shortcut, list, reorderable, ...props }: LoadedTreeProps & RowPlacement & {
+const SidebarFolderNode = memo(function SidebarFolderNode({ folder, node, shortcut, list, reorderable, ...props }: LoadedTreeProps & RowPlacement & {
   folder: { id: string; name: string; systemRole: SidebarFolder['systemRole'] }
   /** The Files item this row is: the folder, or the shortcut to it. */
   node: FileNode
@@ -1387,6 +1413,7 @@ function SidebarFolderNode({ folder, node, shortcut, list, reorderable, ...props
   const setExpanded = useFolderExpansion((state) => state.setExpanded)
   const items = useSidebarItems(folder.id, expanded).data ?? []
   const [renamingState, setRenaming] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   // A new folder starts out renaming, as in Files.
   const renaming = renamingState || (!shortcut && newFolderId === folder.id)
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
@@ -1469,7 +1496,7 @@ function SidebarFolderNode({ folder, node, shortcut, list, reorderable, ...props
         {dragged && (
           <QuickTrashButton label={trashLabel(menuNode, filesEnabled, t('common.delete'))} onClick={() => void trashSidebarSelection([menuNode.id])} />
         )}
-        <DropdownMenu>
+        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger asChild>
             <button
               className={cn(ROW_ACTION, ROW_ACTION_HIDDEN, 'hover:text-foreground', dragged && 'sidebar-row-menu-trigger')}
@@ -1478,7 +1505,7 @@ function SidebarFolderNode({ folder, node, shortcut, list, reorderable, ...props
               <MoreHorizontal className="size-4" />
             </button>
           </DropdownMenuTrigger>
-          {menu(false)}
+          {menuOpen && menu(false)}
         </DropdownMenu>
         <span className="mr-2 min-w-3 text-right text-xs text-muted-foreground">{chats.length || ''}</span>
         <PointerMenu point={menuPoint} onClose={() => setMenuPoint(null)}>{menu(true)}</PointerMenu>
@@ -1505,7 +1532,48 @@ function SidebarFolderNode({ folder, node, shortcut, list, reorderable, ...props
       )}
     </div>
   )
-}
+})
+
+const SIDEBAR_VIRTUALIZE_THRESHOLD = 60
+
+const VirtualSidebarList = memo(function VirtualSidebarList({
+  entries,
+  scrollContainer,
+  ariaLabel,
+  ariaLabelledBy,
+  reorderable,
+  treeProps,
+}: {
+  entries: SidebarEntry[]
+  scrollContainer: HTMLDivElement
+  ariaLabel?: string
+  ariaLabelledBy?: string
+  reorderable: boolean
+  treeProps: TreeProps
+}) {
+  const components = useMemo(() => ({
+    List: ({ style, children, ...listProps }: ListProps) => (
+      <div {...listProps} role="list" aria-label={ariaLabel} aria-labelledby={ariaLabelledBy} style={style}>
+        {children}
+      </div>
+    ),
+  }), [ariaLabel, ariaLabelledBy])
+
+  return (
+    <Virtuoso
+      data={entries}
+      customScrollParent={scrollContainer}
+      computeItemKey={(_index, entry) => entry.id}
+      overscan={200}
+      components={components}
+      itemContent={(_index, entry) => (
+        <div role="listitem" className="pb-0.5">
+          <SidebarEntryRow entry={entry} list="loose" reorderable={reorderable} {...treeProps} />
+        </div>
+      )}
+    />
+  )
+})
 
 export function Sidebar({
   collapsed,
@@ -1530,11 +1598,9 @@ export function Sidebar({
   const navigate = useNavigate()
   const { chatId } = useParams()
   const recentOrder = useSettings((s) => s.chatSortMode === 'recent')
-  // Rows render from a non-reactive snapshot below, so this key must cover every chat field they display or sort by.
-  const chatListRevision = useChat((state) => state.chats.map((chat) => (
-    `${chat.id}:${chat.title}:${chat.pinned}:${chat.folderId ?? ''}:${chat.modelId}:${chat.sortOrder}:${chat.temporary}:${chat.expiresAt ?? ''}:${recentOrder ? chat.updatedAt : ''}`
-  )).join('|'))
-  void chatListRevision
+  // Numeric summary revision ignores streaming token updates so Sidebar never re-renders at 20-60 Hz.
+  const chatSummaryVersion = useChat(selectSidebarSummaryVersion)
+  void chatSummaryVersion
   const chats = useChat.getState().chats.filter((chat) => !chat.temporary)
   const activeTemporaryChatId = useChat((state) => state.activeTemporaryChatId)
   const composerModelId = useChat((state) => state.composerModelId)
@@ -1566,6 +1632,7 @@ export function Sidebar({
   const [activeTooltip, setActiveTooltip] = useState<string | null>(null)
   const [filesMenuPoint, setFilesMenuPoint] = useState<{ x: number; y: number } | null>(null)
   const [navMenu, setNavMenu] = useState<NavItemMenuState | null>(null)
+  const [scrollContainer, setScrollContainer] = useState<HTMLDivElement | null>(null)
   const asideRef = useRef<HTMLElement>(null)
   useShiftHeldAttribute(asideRef)
   const listIdBase = useId()
@@ -1589,32 +1656,38 @@ export function Sidebar({
     const chat = chats.find((candidate) => candidate.id === id)
     return chat ? chatDragItem(chat, sidebar) : findSidebarItem(id)
   }
+  const selectionStateRef = useRef({ selection, chatId, sidebar })
+  selectionStateRef.current = { selection, chatId, sidebar }
+  const handleSelectClick = useCallback((id: string, event: ReactMouseEvent) => {
+    const { selection: current, chatId: activeId } = selectionStateRef.current
+    const toggle = event.metaKey || event.ctrlKey
+    if (!toggle && !event.shiftKey) {
+      if (current.ids.size) setSelection(EMPTY_SELECTION)
+      return false
+    }
+    event.preventDefault()
+    window.getSelection()?.removeAllRanges()
+    const order = selectableIds()
+    // Starting from nothing, the open chat counts as selected, so Shift-click spans from it.
+    const base = current.ids.size === 0 && activeId && order.includes(activeId) ? selectOnly(activeId) : current
+    setSelection(clickSelect(base, order, id, { toggle, range: event.shiftKey }))
+    return true
+  }, [])
+  const handleSelectContextMenu = useCallback((id: string, event: ReactMouseEvent) => {
+    const { selection: current, sidebar: currentSidebar } = selectionStateRef.current
+    if (currentSidebar && current.ids.has(id) && current.ids.size > 1) {
+      event.preventDefault()
+      setSelectionMenu({ x: event.clientX, y: event.clientY, ids: selectableIds().filter((item) => current.ids.has(item)) })
+      return true
+    }
+    // Right-clicking a row outside the selection acts on that row alone.
+    if (current.ids.size) setSelection(EMPTY_SELECTION)
+    return false
+  }, [])
   const rowSelection = (id: string): RowSelection => ({
     selected: selection.ids.has(id),
-    onClick: (event) => {
-      const toggle = event.metaKey || event.ctrlKey
-      if (!toggle && !event.shiftKey) {
-        if (selection.ids.size) setSelection(EMPTY_SELECTION)
-        return false
-      }
-      event.preventDefault()
-      window.getSelection()?.removeAllRanges()
-      const order = selectableIds()
-      // Starting from nothing, the open chat counts as selected, so Shift-click spans from it.
-      const base = selection.ids.size === 0 && chatId && order.includes(chatId) ? selectOnly(chatId) : selection
-      setSelection(clickSelect(base, order, id, { toggle, range: event.shiftKey }))
-      return true
-    },
-    onContextMenu: (event) => {
-      if (sidebar && selection.ids.has(id) && selection.ids.size > 1) {
-        event.preventDefault()
-        setSelectionMenu({ x: event.clientX, y: event.clientY, ids: selectedIds() })
-        return true
-      }
-      // Right-clicking a row outside the selection acts on that row alone.
-      if (selection.ids.size) setSelection(EMPTY_SELECTION)
-      return false
-    },
+    onClick: (event) => handleSelectClick(id, event),
+    onContextMenu: (event) => handleSelectContextMenu(id, event),
   })
   useEffect(() => {
     if (!selection.ids.size) return
@@ -2045,6 +2118,7 @@ export function Sidebar({
 
       {/* The complete menu shares one scroll position; the header and account stay anchored. */}
       <div
+        ref={setScrollContainer}
         className="min-h-0 flex-1 overflow-y-auto"
         onContextMenu={(event) => {
           if (!(event.target as Element).closest('[data-sidebar-nav]')) openSpaceMenu(event, null)
@@ -2075,7 +2149,7 @@ export function Sidebar({
           />
         </nav>
 
-        {/* Secondary content stays mounted so every section animates on one timeline. */}
+        {/* Secondary content unmounts its row tree while collapsed to avoid off-screen DOM and React work. */}
         <div
           aria-hidden={collapsed}
           // Hidden while collapsed, so its links must not take focus either.
@@ -2086,7 +2160,7 @@ export function Sidebar({
             sidebarContentTransition
           )}
         >
-          {/* chat list */}
+          {!collapsed && (
           <div className="px-2 pb-4 pt-2">
             {pinnedEntries.length > 0 && (
               <div className="mb-2" ref={pinnedZoneRef} data-pinned-zone>
@@ -2141,16 +2215,27 @@ export function Sidebar({
                       {t(`sidebar.groups.${group}`)}
                     </div>
                   )}
-                  <ul
-                    role="list"
-                    aria-labelledby={group ? `${listIdBase}-${group}` : undefined}
-                    aria-label={group ? undefined : ui("Chats")}
-                    className="space-y-0.5"
-                  >
-                    {entries.map((entry) => (
-                      <li key={entry.id}><SidebarEntryRow entry={entry} list="loose" reorderable={!recentOrder} {...treeProps} /></li>
-                    ))}
-                  </ul>
+                  {entries.length >= SIDEBAR_VIRTUALIZE_THRESHOLD && scrollContainer && !recentOrder && !drag.dragKind ? (
+                    <VirtualSidebarList
+                      entries={entries}
+                      scrollContainer={scrollContainer}
+                      ariaLabel={group ? undefined : ui("Chats")}
+                      ariaLabelledBy={group ? `${listIdBase}-${group}` : undefined}
+                      reorderable={!recentOrder}
+                      treeProps={treeProps}
+                    />
+                  ) : (
+                    <ul
+                      role="list"
+                      aria-labelledby={group ? `${listIdBase}-${group}` : undefined}
+                      aria-label={group ? undefined : ui("Chats")}
+                      className="space-y-0.5"
+                    >
+                      {entries.map((entry) => (
+                        <li key={entry.id}><SidebarEntryRow entry={entry} list="loose" reorderable={!recentOrder} {...treeProps} /></li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               ))}
               {drag.dragKind !== null && drag.dragList !== 'loose' && (
@@ -2160,6 +2245,7 @@ export function Sidebar({
                 )}
               </div>
           </div>
+          )}
         </div>
       </div>
 

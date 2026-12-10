@@ -546,8 +546,8 @@ export const useAuth = create<AuthState>()((set, get) => ({
     }
     await queryClient.cancelQueries()
     queryClient.clear()
-    const { useChat } = await import('./chat')
-    useChat.setState({ chats: [], activeChatId: null, activeTemporaryChatId: null, streamingIds: [], responseSequences: {}, responseChatIds: {} })
+    const { resetSessionMemory } = await import('@/lib/session-memory')
+    await resetSessionMemory()
     if (userId) {
       clearRuntimeComposerDrafts(userId)
       clearWebShelves()
@@ -613,6 +613,8 @@ export const useAuth = create<AuthState>()((set, get) => ({
     await clearDesktopSession()
     configureDesktopRuntime({ instanceUrl: get().instanceUrl, token: null, onUnauthorized: () => { void get().handleDesktopUnauthorized() } })
     queryClient.clear()
+    const { resetSessionMemory } = await import('@/lib/session-memory')
+    await resetSessionMemory()
     clearRuntimeComposerDrafts(userId)
       clearWebShelves()
       clearWebComposerSync()

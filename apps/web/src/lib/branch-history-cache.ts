@@ -52,4 +52,8 @@ export class BranchHistoryCache {
   delete(owner: object) {
     this.entries = this.entries.filter(entry => entry.owner !== owner)
   }
+
+  clear() {
+    this.entries = []
+  }
 }

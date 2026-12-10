@@ -1,12 +1,12 @@
 export const MAX_PERSISTED_CHAT_DETAIL_BYTES = 25 * 1024 * 1024
 
+const textEncoder = new TextEncoder()
+
 export function utf8ByteLength(value: string): number {
-  let bytes = 0
-  for (const character of value) {
-    const codePoint = character.codePointAt(0) ?? 0
-    bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0x7f) return textEncoder.encode(value).byteLength
   }
-  return bytes
+  return value.length
 }
 
 interface PersistableChatQuery {

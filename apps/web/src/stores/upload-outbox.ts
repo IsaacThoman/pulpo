@@ -694,3 +694,12 @@ export const useUploadOutbox = create<UploadOutboxState>()((set, get) => ({
   releaseDraftUploads: (localIds) => releaseRecords(localIds, false),
   consumeUploads: (localIds) => releaseRecords(localIds, true),
 }))
+
+/** Clears all in-memory upload records on logout and revokes any object URLs. */
+export function resetUploadOutbox(): void {
+  const { uploads } = useUploadOutbox.getState()
+  for (const record of Object.values(uploads)) {
+    if (record.previewUrl) URL.revokeObjectURL(record.previewUrl)
+  }
+  useUploadOutbox.setState({ uploads: {}, submissions: [], preservedDrafts: {} })
+}

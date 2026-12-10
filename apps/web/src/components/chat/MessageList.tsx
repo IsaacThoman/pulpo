@@ -1,6 +1,7 @@
 import { memo, useCallback, useRef, useEffect, useLayoutEffect, useState, type ComponentProps } from 'react'
 import { Virtuoso, type ListProps, type VirtuosoHandle } from 'react-virtuoso'
 import { useChat } from '@/stores/chat'
+import { chatById } from '@/lib/chat-index'
 import type { Message } from '@/lib/types'
 import { HISTORY_PREFETCH_MESSAGES } from '@/lib/chat-history'
 import { useChatHistory } from '@/features/chat/use-chat-history'
@@ -29,7 +30,7 @@ function messageIds(chatId: string, messages: Message[]) {
 }
 
 const MessageRow = memo(function MessageRow({ id, ...props }: Omit<MessageListProps, 'viewport'> & { id: string }) {
-  const message = useChat(state => messageIndex(state.chats.find(chat => chat.id === props.chat.id)?.messages ?? EMPTY_MESSAGES).get(id))
+  const message = useChat(state => messageIndex(chatById(state.chats, props.chat.id)?.messages ?? EMPTY_MESSAGES).get(id))
   return message ? <MessageItem {...props} message={message} streaming={message.role === 'assistant' && !message.done} /> : null
 })
 
@@ -49,7 +50,7 @@ function HistoryList({ context, style, ...props }: ListProps & { context?: Histo
 const historyComponents = { Header: HistoryHeader, List: HistoryList }
 
 function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: HTMLDivElement }) {
-  const ids = useChat(state => messageIds(props.chat.id, state.chats.find(chat => chat.id === props.chat.id)?.messages ?? EMPTY_MESSAGES))
+  const ids = useChat(state => messageIds(props.chat.id, chatById(state.chats, props.chat.id)?.messages ?? EMPTY_MESSAGES))
   useEffect(() => () => { idsByChat.delete(props.chat.id) }, [props.chat.id])
   // Keep unsaved inline edits when virtual rows unmount; release them when the chat closes.
   const editState = useRef({ chatId: props.chat.id, drafts: new Map<string, string>() })
@@ -271,7 +272,7 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
 
 /** Rows subscribe by ID; token updates do not reconcile the complete transcript. */
 export const MessageList = memo(function MessageList({ viewport, ...props }: MessageListProps) {
-  const messages = useChat(state => viewport ? EMPTY_MESSAGES : state.chats.find(chat => chat.id === props.chat.id)?.messages ?? EMPTY_MESSAGES)
+  const messages = useChat(state => viewport ? EMPTY_MESSAGES : chatById(state.chats, props.chat.id)?.messages ?? EMPTY_MESSAGES)
   if (viewport) return <VirtualMessages {...props} viewport={viewport} />
   return messages.map(message => <MessageItem key={message.id} {...props} message={message} streaming={message.role === 'assistant' && !message.done} />)
 })

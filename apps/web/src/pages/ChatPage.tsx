@@ -5,6 +5,7 @@ import { useTranslation } from '@/i18n/useAppTranslation'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Ghost, Hourglass, Loader2, Save, SquarePen } from 'lucide-react'
 import { useChat, type ResponseGenerationSelection } from '@/stores/chat'
+import { chatById } from '@/lib/chat-index'
 import { filterCodexModels, getCatalogModel, useCatalog } from '@/stores/catalog'
 import { ModelSelector } from '@/components/chat/ModelSelector'
 import { Composer, type ComposerMessageEdit } from '@/components/chat/Composer'
@@ -164,7 +165,7 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
   }, [location.key])
   const chatId = routeChatId ?? activeTemporaryChatId ?? savedTemporaryChatId ?? undefined
   const chat = useChat(useShallow((state) => {
-    const current = chatId ? state.chats.find((item) => item.id === chatId) : undefined
+    const current = chatById(state.chats, chatId)
     return current ? {
       id: current.id, title: current.title, modelId: current.modelId,
       temporary: current.temporary, expired: current.expired, expiresAt: current.expiresAt,

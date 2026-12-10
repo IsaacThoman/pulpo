@@ -126,6 +126,7 @@ export function ChatDataBridge() {
     const subscribedResponseIds = subscribedResponseIdsRef.current
 
     let eventFrame: number | undefined
+    let eventFrameIsRaf = false
     let cursorTimer: number | undefined
     let revisionTimer: number | undefined
     let disposed = false
@@ -200,7 +201,10 @@ export function ChatDataBridge() {
       if (latest) rememberCursor(latest.responseId, latest.sequence)
     }
     const flushEventBatches = (responseId?: string) => {
-      if (!responseId) eventFrame = undefined
+      if (!responseId) {
+        eventFrame = undefined
+        eventFrameIsRaf = false
+      }
       const responseIds = responseId ? [responseId] : [...pendingEvents.keys()]
       for (const id of responseIds) {
         const events = pendingEvents.get(id)
@@ -217,7 +221,13 @@ export function ChatDataBridge() {
       if (events) events.push(event)
       else pendingEvents.set(event.responseId, [event])
       if (eventFrame === undefined) {
-        eventFrame = window.setTimeout(() => flushEventBatches(), 50)
+        if (typeof requestAnimationFrame === 'function' && document.visibilityState !== 'hidden') {
+          eventFrameIsRaf = true
+          eventFrame = requestAnimationFrame(() => flushEventBatches())
+        } else {
+          eventFrameIsRaf = false
+          eventFrame = window.setTimeout(() => flushEventBatches(), 50)
+        }
       }
     }
     const applySync = (result: SyncResult) => {
@@ -305,7 +315,10 @@ export function ChatDataBridge() {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('focus', wake)
       window.removeEventListener('online', online)
-      if (eventFrame !== undefined) window.clearTimeout(eventFrame)
+      if (eventFrame !== undefined) {
+        if (eventFrameIsRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(eventFrame)
+        else window.clearTimeout(eventFrame)
+      }
       if (revisionTimer !== undefined) window.clearTimeout(revisionTimer)
       flushEventBatches()
       void flushCursors()

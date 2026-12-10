@@ -77,9 +77,12 @@ interface CatalogState {
 let catalogRequestVersion = 0
 let inFlightCatalogLoad: Promise<void> | null = null
 let lastCatalogLoadedAt = 0
-const CATALOG_DEDUPE_MS = 3_000
 
-export const useCatalog = create<CatalogState>()(persist((set, get) => ({
+export function catalogRecentlyLoaded(withinMs = 5_000): boolean {
+  return lastCatalogLoadedAt > 0 && Date.now() - lastCatalogLoadedAt < withinMs
+}
+
+export const useCatalog = create<CatalogState>()(persist((set) => ({
   models: [],
   loaded: false,
   agentAvailable: false,
@@ -87,19 +90,12 @@ export const useCatalog = create<CatalogState>()(persist((set, get) => ({
   workspaceScreen: false,
   codexEnabled: false,
   setCodexEnabled: (enabled) => {
-    if (get().codexEnabled === enabled) return
     catalogRequestVersion += 1
     inFlightCatalogLoad = null
-    lastCatalogLoadedAt = 0
     set((state) => ({ codexEnabled: enabled, models: filterCodexModels(state.models, enabled) }))
   },
   load: (force = false) => {
-    if (!force) {
-      if (inFlightCatalogLoad) return inFlightCatalogLoad
-      if (lastCatalogLoadedAt > 0 && Date.now() - lastCatalogLoadedAt < CATALOG_DEDUPE_MS) {
-        return Promise.resolve()
-      }
-    }
+    if (!force && inFlightCatalogLoad) return inFlightCatalogLoad
     const version = ++catalogRequestVersion
     const request = (async () => {
       try {

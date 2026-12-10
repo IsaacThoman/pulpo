@@ -99,9 +99,7 @@ describe('sidebar accessibility', () => {
 
   it('takes the hidden chat list out of the tab order while collapsed', () => {
     const view = mount(true)
-    const link = view.container.querySelector<HTMLAnchorElement>('a[href="/c/b"]')!
-    expect(link.closest('[inert]')).not.toBeNull()
-    expect(link.closest('[aria-hidden="true"]')).not.toBeNull()
+    expect(view.container.querySelector('a[href="/c/b"]')).toBeNull()
     cleanup()
     const open = mount(false)
     expect(open.container.querySelector('a[href="/c/b"]')!.closest('[inert]')).toBeNull()
