@@ -27,7 +27,6 @@ import { createUnavailableModelCache, formatToolStepDetails, useActiveElapsedMs 
 import { responseMetaLabel } from '../features/chat/responseCost';
 import { ToolImagePreview } from '../components/ToolImagePreview';
 import { localComposerDraftId, mergePendingAttachments } from '@pulpo/client-core';
-import { DevicesScreen } from '../components/Devices';
 import { collapseIntermediateReplies, collapsedWorkDurationMs, initialActivityTiming } from '@pulpo/client-core';
 import { mobileShelf, durableShelfAttachments, shelfComposerAttachments } from '../features/chat/shelf';
 import { useAppTheme } from './src/theme';
@@ -206,18 +205,6 @@ import Reanimated, {
   withTiming,
 } from 'react-native-reanimated';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AuthExperience } from './src/screens/AuthExperience';
-import {
-  AccountScreen,
-  ChangePasswordScreen,
-  EditProfileScreen,
-  InstanceDetailsScreen,
-  MemberSettingsScreen,
-  PasskeysScreen,
-  SettingsDetailScreen,
-  TwoFactorScreen,
-  DeleteAccountScreen,
-} from './src/screens/MemberScreens';
 import type { RootStackParamList } from './src/navigation';
 import {
   EMPTY_PROTOTYPE_MESSAGES,
@@ -287,17 +274,10 @@ import { sidebarIndent } from '../features/sidebar/layout';
 import { useSidebarExpansion } from '../features/sidebar/expansion';
 import { sidebarItemsFloor, useSidebarOperations, type SidebarTarget } from '../features/sidebar/operations';
 import { useSidebarListings, useSidebarState } from '../features/sidebar/queries';
-import { buildSidebarTree, folderOutline, isWithin, type SidebarRow, type SidebarSection } from '../features/sidebar/tree';
+import { buildSidebarTree, descendantFolderIds, folderOutline, type SidebarRow, type SidebarSection } from '../features/sidebar/tree';
 import { useFilesNamespace } from '../features/files/useFilesNamespace';
 import { filesQueryKeys, lookUpFileNode } from '../features/files/queries';
 import { fileChangesItem } from '@pulpo/client-core/files';
-import { FileDocumentScreen } from '../features/files/screens/FileDocumentScreen';
-import { FileMarkdownScreen } from '../features/files/screens/FileMarkdownScreen';
-import { AudioPreviewScreen } from '../features/files/screens/AudioPreviewScreen';
-import { FileQuizScreen } from '../features/files/screens/FileQuizScreen';
-import { FilesFolderScreen } from '../features/files/screens/FilesFolderScreen';
-import { FriendsScreen } from '../features/friends/FriendsScreen';
-import { FriendProfileScreen } from '../features/friends/FriendProfileScreen';
 import { spokenTimeAgo, timeAgo } from '../features/chat/format';
 import {
   MAX_COMPOSER_ATTACHMENTS,
@@ -346,10 +326,7 @@ import {
   type HistoryChatSummary,
 } from '../features/chat/history';
 import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, pendingPhoneConfirmation, phoneConfirmationIsLive, phoneConfirmationLabel, timelineActivityIsActive, usedWorkspaceScreen, waitingPhoneConfirmation, workspaceIsActive, type TimelineSegment, type TimelineStep } from '../features/chat/timeline';
-import { PhoneShortcutScreen } from '../features/phone-tools/PhoneShortcutScreen';
-import { PhoneSmartHomeScreen } from '../features/phone-tools/PhoneSmartHomeScreen';
 import { answerPhoneConfirmation, beginPhoneSession, buildPhoneSelection, endPhoneSession, trackPhoneSessionForResponse, usePhoneToolsStore } from '../features/phone-tools';
-import { WorkspaceScreenHost } from '../features/workspace-screen/WorkspaceScreenViewer';
 import { useWorkspaceScreenViewer } from '../features/workspace-screen/store';
 import { toolActivityPresentation } from '../features/chat/toolActivityPresentation';
 import { CHAT_RESUME_FOLLOW_THRESHOLD, CHAT_SCROLL_TO_BOTTOM_THRESHOLD, type ChatViewportMetrics, chatBottomDistance, chatLandingKeyboardTranslation, chatKeyboardBlankSpace, isNearChatBottom, resolveKeyboardLayoutProgress, shouldFollowChatContent, shouldResumeChatFollow } from '../features/chat/viewport';
@@ -1794,6 +1771,40 @@ function ResponsePendingIndicator() {
 
 const RootStack = createNativeStackNavigator<RootStackParamList>();
 
+// Defer evaluating secondary screens (including the 626 KB ProseMirror editor bundle, yjs,
+// member settings, friends, and phone tools) until the user navigates to them.
+const getMemberSettingsScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).MemberSettingsScreen;
+const getAccountScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).AccountScreen;
+const getEditProfileScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).EditProfileScreen;
+const getChangePasswordScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).ChangePasswordScreen;
+const getDeleteAccountScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).DeleteAccountScreen;
+const getTwoFactorScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).TwoFactorScreen;
+const getDevicesScreen = () => (require('../components/Devices') as typeof import('../components/Devices')).DevicesScreen;
+const getPasskeysScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).PasskeysScreen;
+const getInstanceDetailsScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).InstanceDetailsScreen;
+const getSettingsDetailScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).SettingsDetailScreen;
+const getPhoneShortcutScreen = () => (require('../features/phone-tools/PhoneShortcutScreen') as typeof import('../features/phone-tools/PhoneShortcutScreen')).PhoneShortcutScreen;
+const getPhoneSmartHomeScreen = () => (require('../features/phone-tools/PhoneSmartHomeScreen') as typeof import('../features/phone-tools/PhoneSmartHomeScreen')).PhoneSmartHomeScreen;
+const getFriendsScreen = () => (require('../features/friends/FriendsScreen') as typeof import('../features/friends/FriendsScreen')).FriendsScreen;
+const getFriendProfileScreen = () => (require('../features/friends/FriendProfileScreen') as typeof import('../features/friends/FriendProfileScreen')).FriendProfileScreen;
+const getFilesFolderScreen = () => (require('../features/files/screens/FilesFolderScreen') as typeof import('../features/files/screens/FilesFolderScreen')).FilesFolderScreen;
+const getFileDocumentScreen = () => (require('../features/files/screens/FileDocumentScreen') as typeof import('../features/files/screens/FileDocumentScreen')).FileDocumentScreen;
+const getFileMarkdownScreen = () => (require('../features/files/screens/FileMarkdownScreen') as typeof import('../features/files/screens/FileMarkdownScreen')).FileMarkdownScreen;
+const getAudioPreviewScreen = () => (require('../features/files/screens/AudioPreviewScreen') as typeof import('../features/files/screens/AudioPreviewScreen')).AudioPreviewScreen;
+const getFileQuizScreen = () => (require('../features/files/screens/FileQuizScreen') as typeof import('../features/files/screens/FileQuizScreen')).FileQuizScreen;
+
+function LazyAuthExperience() {
+  const { AuthExperience } = require('./src/screens/AuthExperience') as typeof import('./src/screens/AuthExperience');
+  return <AuthExperience />;
+}
+
+const LazyWorkspaceScreenHost = memo(function LazyWorkspaceScreenHost() {
+  const chatId = useWorkspaceScreenViewer((state) => state.chatId);
+  if (!chatId) return null;
+  const { WorkspaceScreenHost } = require('../features/workspace-screen/WorkspaceScreenViewer') as typeof import('../features/workspace-screen/WorkspaceScreenViewer');
+  return <WorkspaceScreenHost />;
+});
+
 export default function App() {
   return (
     <AppPreferencesProvider><ChatStylesProvider>
@@ -1887,10 +1898,10 @@ function PrototypeRoot() {
   }, [authKeyboardHandoffPending, keyboardHandedOffToken, productionStatus, productionToken]);
   if (productionStatus === 'hydrating') return null;
   // Pending-account sign-out/deletion must discard the earlier signup form.
-  if (status !== 'signed-in') return <AuthExperience key={status === 'pending' ? 'pending' : 'auth'} />;
+  if (status !== 'signed-in') return <LazyAuthExperience key={status === 'pending' ? 'pending' : 'auth'} />;
   // Retain the focused auth input until its keyboard is fully gone. The chat
   // input can then mount and auto-focus against a clean keyboard state.
-  if (authKeyboardHandoffPending) return <AuthExperience key="auth" />;
+  if (authKeyboardHandoffPending) return <LazyAuthExperience key="auth" />;
   // Each signed-in account gets a fresh navigator, screens, and local state.
   return (
     <NavigationContainer key={productionUser?.id} theme={navigationTheme} onStateChange={() => speechPlayback.stop()}>
@@ -1899,25 +1910,25 @@ function PrototypeRoot() {
         screenOptions={{ animation: 'default', contentStyle: { backgroundColor: isDark ? '#000000' : '#F5F5F7' }, headerShown: false, headerShadowVisible: false }}
       >
         <RootStack.Screen name="Chat" component={AppContent} />
-        <RootStack.Screen name="Settings" component={MemberSettingsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Settings' }} />
-        <RootStack.Screen name="Account" component={AccountScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Account', headerBackTitle: 'Settings' }} />
-        <RootStack.Screen name="EditProfile" component={EditProfileScreen} options={{ headerShown: Platform.OS === 'ios', presentation: Platform.OS === 'ios' ? 'formSheet' : 'card', title: 'Edit Profile' }} />
-        <RootStack.Screen name="ChangePassword" component={ChangePasswordScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Change Password', headerBackTitle: 'Account' }} />
-        <RootStack.Screen name="DeleteAccount" component={DeleteAccountScreen} options={{ headerShown: false }} />
-        <RootStack.Screen name="TwoFactor" component={TwoFactorScreen} options={{ headerShown: false }} />
-        <RootStack.Screen name="Devices" component={DevicesScreen} options={{ headerShown: false }} />
-        <RootStack.Screen name="Passkeys" component={PasskeysScreen} options={{ headerShown: false }} />
-        <RootStack.Screen name="InstanceDetails" component={InstanceDetailsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Pulpo Instance', headerBackTitle: 'Account' }} />
-        <RootStack.Screen name="SettingsDetail" component={SettingsDetailScreen} options={{ headerShown: Platform.OS === 'ios', headerBackTitle: 'Settings' }} />
-        {Platform.OS !== 'ios' && <RootStack.Screen name="PhoneShortcut" component={PhoneShortcutScreen} options={{ headerShown: false, presentation: 'card', title: 'Shortcut' }} />}
-        {Platform.OS !== 'ios' && <RootStack.Screen name="PhoneSmartHome" component={PhoneSmartHomeScreen} options={{ headerShown: false, presentation: 'card', title: 'Home Assistant' }} />}
-        <RootStack.Screen name="Friends" component={FriendsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Friends', headerBackTitle: 'Settings' }} />
-        <RootStack.Screen name="FriendProfile" component={FriendProfileScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Profile' }} />
-        <RootStack.Screen name="FilesFolder" component={FilesFolderScreen} options={{ headerShown: Platform.OS === 'ios', headerLargeTitle: true, title: 'My files' }} />
-        <RootStack.Screen name="FileDocument" component={FileDocumentScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Document' }} />
-        <RootStack.Screen name="FileMarkdown" component={FileMarkdownScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Markdown' }} />
-        <RootStack.Screen name="AudioPreview" component={AudioPreviewScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Audio preview' }} />
-        <RootStack.Screen name="FileQuiz" component={FileQuizScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Quiz' }} />
+        <RootStack.Screen name="Settings" getComponent={getMemberSettingsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Settings' }} />
+        <RootStack.Screen name="Account" getComponent={getAccountScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Account', headerBackTitle: 'Settings' }} />
+        <RootStack.Screen name="EditProfile" getComponent={getEditProfileScreen} options={{ headerShown: Platform.OS === 'ios', presentation: Platform.OS === 'ios' ? 'formSheet' : 'card', title: 'Edit Profile' }} />
+        <RootStack.Screen name="ChangePassword" getComponent={getChangePasswordScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Change Password', headerBackTitle: 'Account' }} />
+        <RootStack.Screen name="DeleteAccount" getComponent={getDeleteAccountScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="TwoFactor" getComponent={getTwoFactorScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="Devices" getComponent={getDevicesScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="Passkeys" getComponent={getPasskeysScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="InstanceDetails" getComponent={getInstanceDetailsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Pulpo Instance', headerBackTitle: 'Account' }} />
+        <RootStack.Screen name="SettingsDetail" getComponent={getSettingsDetailScreen} options={{ headerShown: Platform.OS === 'ios', headerBackTitle: 'Settings' }} />
+        {Platform.OS !== 'ios' && <RootStack.Screen name="PhoneShortcut" getComponent={getPhoneShortcutScreen} options={{ headerShown: false, presentation: 'card', title: 'Shortcut' }} />}
+        {Platform.OS !== 'ios' && <RootStack.Screen name="PhoneSmartHome" getComponent={getPhoneSmartHomeScreen} options={{ headerShown: false, presentation: 'card', title: 'Home Assistant' }} />}
+        <RootStack.Screen name="Friends" getComponent={getFriendsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Friends', headerBackTitle: 'Settings' }} />
+        <RootStack.Screen name="FriendProfile" getComponent={getFriendProfileScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Profile' }} />
+        <RootStack.Screen name="FilesFolder" getComponent={getFilesFolderScreen} options={{ headerShown: Platform.OS === 'ios', headerLargeTitle: true, title: 'My files' }} />
+        <RootStack.Screen name="FileDocument" getComponent={getFileDocumentScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Document' }} />
+        <RootStack.Screen name="FileMarkdown" getComponent={getFileMarkdownScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Markdown' }} />
+        <RootStack.Screen name="AudioPreview" getComponent={getAudioPreviewScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Audio preview' }} />
+        <RootStack.Screen name="FileQuiz" getComponent={getFileQuizScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Quiz' }} />
       </RootStack.Navigator>
     </NavigationContainer>
   );
@@ -7846,7 +7857,7 @@ const ChatView = memo(function ChatView({
         resolveUri={resolvePreviewImageUri}
         visible={Boolean(imageViewer)}
       />
-      <WorkspaceScreenHost />
+      <LazyWorkspaceScreenHost />
     </Reanimated.View>
   );
 });
@@ -7900,8 +7911,106 @@ function NativeFilesRow({ onOpen }: { onOpen: () => void }) {
 
 type HistoryChatAction = HistoryChatContextMenuAction;
 const DEFAULT_HISTORY_PREVIEW = 'Start a new conversation with your selected model.';
+type SidebarNodeRowEntry = Extract<SidebarRow, { type: 'folder' | 'item' }>;
 
-const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, chat, depth = 0, expirationMenuAction, previewModelImageURI, previewModelName, previewText, removeChatLabel, onChatAction, onOpenActions, onPreviewRequest, onSelectChat }: {
+function sidebarRowKeyExtractor(row: SidebarRow): string {
+  return row.key;
+}
+
+/** Isolates keyboard visibility listeners from HistoryPanel so keyboard show/hide never re-renders the sidebar list. */
+const FloatingDrawerNewChatButton = memo(function FloatingDrawerNewChatButton({
+  bottomInset,
+  isDark,
+  width,
+  onHeightChange,
+  onPress,
+}: {
+  bottomInset: number;
+  isDark: boolean;
+  width?: number;
+  onHeightChange: (height: number) => void;
+  onPress: () => void;
+}) {
+  const { styles } = useChatStyles();
+  const [hidden, setHidden] = useState(
+    () => !(Platform.OS === 'ios' && Platform.isPad) && KeyboardController.isVisible(),
+  );
+  useEffect(() => {
+    if (Platform.OS === 'ios' && Platform.isPad) return;
+    // Restore at dismissal start, rather than waiting for keyboardDidHide.
+    const subscriptions = [
+      KeyboardEvents.addListener('keyboardWillShow', () => setHidden(true)),
+      KeyboardEvents.addListener('keyboardDidShow', () => setHidden(true)),
+      KeyboardEvents.addListener('keyboardWillHide', () => setHidden(false)),
+      KeyboardEvents.addListener('keyboardDidHide', () => setHidden(false)),
+    ];
+    setHidden(KeyboardController.isVisible());
+    return () => subscriptions.forEach((subscription) => subscription.remove());
+  }, []);
+  return (
+    <View
+      accessibilityElementsHidden={hidden}
+      importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
+      pointerEvents={hidden ? 'none' : 'auto'}
+      onLayout={(event) => onHeightChange(Math.round(event.nativeEvent.layout.height))}
+      style={[styles.drawerNewChatButton, { bottom: bottomInset + 14, opacity: hidden ? 0 : 1, ...(width ? { width, height: undefined } : {}) }]}
+    >
+      <DrawerNewChatButton isDark={isDark} onPress={onPress} />
+    </View>
+  );
+});
+
+/** Memoized wrapper keeping SidebarNodeRow callbacks & derived objects stable across sidebar renders. */
+const HistorySidebarNodeRow = memo(function HistorySidebarNodeRow({
+  row,
+  active,
+  styles: rowStyles,
+  getActions,
+  onPressRow,
+  onRowAction,
+  onRowLongPress,
+}: {
+  row: SidebarNodeRowEntry;
+  active: boolean;
+  styles: SidebarRowStyles;
+  getActions: (row: SidebarNodeRowEntry) => ReturnType<typeof sidebarItemActions>;
+  onPressRow: (row: SidebarNodeRowEntry) => void;
+  onRowAction: (row: SidebarNodeRowEntry, action: SidebarItemActionId) => void;
+  onRowLongPress: (row: SidebarNodeRowEntry, anchor?: MenuAnchor) => void;
+}) {
+  const node = row.node;
+  const folderExpanded = row.type === 'folder' ? row.expanded : undefined;
+  const folderChatCount = row.type === 'folder' ? row.chatCount : undefined;
+  const folder = useMemo(
+    () => folderExpanded !== undefined && folderChatCount !== undefined
+      ? { expanded: folderExpanded, chatCount: folderChatCount }
+      : undefined,
+    [folderChatCount, folderExpanded],
+  );
+  const actions = useMemo(() => getActions(row), [getActions, row]);
+  const handlePress = useCallback(() => onPressRow(row), [onPressRow, row]);
+  const handleAction = useCallback((_node: FileNode, action: string) => onRowAction(row, action as SidebarItemActionId), [onRowAction, row]);
+  const handleLongPress = useCallback((_node: FileNode, anchor: MenuAnchor) => onRowLongPress(row, anchor), [onRowLongPress, row]);
+  const unavailable = node.kind === 'shortcut' && !node.target?.available;
+  const subtitle = row.type === 'folder' && row.legacy ? `${row.chatCount} chat${row.chatCount === 1 ? '' : 's'}` : undefined;
+  return (
+    <SidebarNodeRow
+      node={node}
+      depth={row.depth}
+      styles={rowStyles}
+      actions={actions}
+      folder={folder}
+      active={active}
+      unavailable={unavailable}
+      subtitle={subtitle}
+      onPress={handlePress}
+      onAction={handleAction}
+      onLongPress={handleLongPress}
+    />
+  );
+});
+
+const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, chat, depth = 0, expirationMenuAction, previewModelImageURI, previewModelName, removeChatLabel, onChatAction, onOpenActions, onPreviewRequest, onSelectChat }: {
   active: boolean;
   /** Offers Move to archive. */
   archiveAvailable: boolean;
@@ -7911,7 +8020,6 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
   expirationMenuAction: HistoryChatExpiryMenuAction;
   previewModelImageURI: string;
   previewModelName: string;
-  previewText: string;
   removeChatLabel: string;
   onChatAction: (chat: HistoryChatSummary, action: HistoryChatAction) => void;
   onOpenActions: (chat: HistoryChatSummary, anchor?: MenuAnchor) => void;
@@ -7920,9 +8028,21 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
 }) {
   const { styles } = useChatStyles();
   const { fontScale } = useWindowDimensions();
+  const [previewActive, setPreviewActive] = useState(false);
   const previewLease = useRef<(() => void) | null>(null);
-  useEffect(() => () => { previewLease.current?.(); previewLease.current = null; }, [chat.id, fontScale]);
-  const endPreview = () => { previewLease.current?.(); previewLease.current = null; };
+  useEffect(() => () => { previewLease.current?.(); previewLease.current = null; setPreviewActive(false); }, [chat.id, fontScale]);
+  const endPreview = useCallback(() => {
+    previewLease.current?.();
+    previewLease.current = null;
+    setPreviewActive(false);
+  }, []);
+  // Only subscribe to this chat's messages while the user is actively long-pressing its iOS preview.
+  const previewText = usePrototypeStore((state) => {
+    if (!previewActive) return DEFAULT_HISTORY_PREVIEW;
+    if (!selectChatDetailLoaded(state, chat.id)) return 'Loading preview…';
+    const lastMessage = selectChatMessages(state, chat.id).at(-1);
+    return (lastMessage && sentMessageReadableText(lastMessage.role, lastMessage.text)) || DEFAULT_HISTORY_PREVIEW;
+  });
   // At large text sizes the title gets the row's width and the time goes under it.
   const largeText = fontScale >= (Platform.OS === 'android' ? 1.5 : 1.6);
   const expirationAction = expirationMenuAction?.kind ?? 'hidden';
@@ -7956,7 +8076,9 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
       onAction={(action) => onChatAction(chat, action)}
       onPress={() => onSelectChat(chat)}
       onPreviewRequest={() => {
-        endPreview();
+        previewLease.current?.();
+        previewLease.current = null;
+        setPreviewActive(true);
         const namespace = usePrototypeStore.getState().productionNamespace;
         if (namespace) previewLease.current = protectTranscript(namespace, chat.id);
         onPreviewRequest(chat);
@@ -8035,8 +8157,18 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
   const automaticChatExpiration = usePrototypeStore((state) => state.preferences.automaticChatExpiration);
   const chatSortMode = usePrototypeStore((state) => state.preferences.chatSortMode);
   const models = usePrototypeStore((state) => state.models);
-  const previewChats = usePrototypeStore((state) => state.chats);
-  const previewChatsById = useMemo(() => new Map(previewChats.map((chat) => [chat.id, chat])), [previewChats]);
+  const modelsById = useMemo(() => {
+    const map = new Map<string, PrototypeModel>();
+    for (const model of models) {
+      map.set(model.id, model);
+      if (model.redirectTargetModelIds) {
+        for (const alias of model.redirectTargetModelIds) {
+          if (!map.has(alias)) map.set(alias, model);
+        }
+      }
+    }
+    return map;
+  }, [models]);
   const themePreference = usePrototypeStore((state) => state.preferences.theme);
   const appearance = useColorScheme();
   const isDark = themePreference === 'dark' || (themePreference === 'system' && appearance !== 'light');
@@ -8068,21 +8200,6 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
   }, [filesNamespace]);
   const [search, setSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
-  const [hideNewChatButton, setHideNewChatButton] = useState(
-    () => !(Platform.OS === 'ios' && Platform.isPad) && KeyboardController.isVisible(),
-  );
-  useEffect(() => {
-    if (Platform.OS === 'ios' && Platform.isPad) return;
-    // Restore at dismissal start, rather than waiting for keyboardDidHide.
-    const subscriptions = [
-      KeyboardEvents.addListener('keyboardWillShow', () => setHideNewChatButton(true)),
-      KeyboardEvents.addListener('keyboardDidShow', () => setHideNewChatButton(true)),
-      KeyboardEvents.addListener('keyboardWillHide', () => setHideNewChatButton(false)),
-      KeyboardEvents.addListener('keyboardDidHide', () => setHideNewChatButton(false)),
-    ];
-    setHideNewChatButton(KeyboardController.isVisible());
-    return () => subscriptions.forEach((subscription) => subscription.remove());
-  }, []);
   // Building the drawer finds which folder listings it needs, so contents load as folders open.
   // They belong to an account: another one's are never asked of the next one's server.
   const [listed, setListed] = useState<{ namespace: string; ids: readonly string[] }>({ namespace: filesNamespace, ids: NO_FOLDERS });
@@ -8127,7 +8244,7 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
       overflow: 'hidden',
       transform: [{ translateY: interpolate(collapseProgress, [0, 1], [0, -DRAWER_ACTION_HEIGHT]) }],
     };
-  });
+  }, [searchActiveProgress]);
   const filtered = useMemo(
     () => {
       const query = search.toLowerCase();
@@ -8150,9 +8267,10 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
   const chatTarget = useCallback((chat: HistoryChatSummary): SidebarTarget => ({
     kind: 'chat', id: chat.id, name: chat.title, folderId: chat.folderId, inFilesRoot: chat.inFilesRoot, pinned: chat.pinned,
   }), []);
-  const archivedFolderIds = useMemo(() => new Set(sidebar
-    ? sidebar.folders.filter((folder) => isWithin(sidebar, folder.id, sidebar.archiveFolderId)).map((folder) => folder.id)
-    : []), [sidebar]);
+  const archivedFolderIds = useMemo(
+    () => descendantFolderIds(sidebar, sidebar?.archiveFolderId),
+    [sidebar],
+  );
   /** Whether something in this folder (null: the top of the sidebar) is already in the Archive. */
   const inArchive = useCallback((folderId: string | null) => Boolean(folderId && archivedFolderIds.has(folderId)), [archivedFolderIds]);
   const chatArchivable = useCallback((chat: HistoryChatSummary) => filesEnabled && Boolean(sidebar) && !inArchive(chat.folderId), [filesEnabled, inArchive, sidebar]);
@@ -8203,8 +8321,8 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     }
     if (action === 'duplicate') {
       void duplicateServerChat(chat.id).then((copy) => {
-        const source = usePrototypeStore.getState().chats.find((item) => item.id === chat.id);
-        upsertChat({ id: copy.id, title: copy.title, modelId: copy.modelId, pinned: copy.pinned, folderId: copy.folderId, inFilesRoot: copy.inFilesRoot ?? false, sortOrder: copy.sortOrder, temporary: copy.temporary, createdAt: Date.parse(copy.createdAt), updatedAt: Date.parse(copy.updatedAt), deletedAt: null, purgeAt: null, messages: source?.messages ?? [] });
+        const sourceMessages = selectChatMessages(usePrototypeStore.getState(), chat.id);
+        upsertChat({ id: copy.id, title: copy.title, modelId: copy.modelId, pinned: copy.pinned, folderId: copy.folderId, inFilesRoot: copy.inFilesRoot ?? false, sortOrder: copy.sortOrder, temporary: copy.temporary, createdAt: Date.parse(copy.createdAt), updatedAt: Date.parse(copy.updatedAt), deletedAt: null, purgeAt: null, messages: sourceMessages });
       }).catch((error) => Alert.alert('Couldn’t duplicate chat', error instanceof Error ? error.message : undefined));
     }
   }, [chatTarget, renameChat, requiresConfirmation, sidebarOperations, trashChat, upsertChat]);
@@ -8345,30 +8463,18 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     if (row.type === 'empty') return <SidebarMessageRow label={row.label} depth={row.depth} style={row.key === 'root/empty' ? styles.noResults : styles.sidebarMessage} />;
     if (row.type === 'folder' || row.type === 'item') {
       const node = row.node;
-      return <SidebarNodeRow
-        node={node}
-        depth={row.depth}
-        styles={sidebarRowStyles}
-        actions={itemActions(row)}
-        folder={row.type === 'folder' ? { expanded: row.expanded, chatCount: row.chatCount } : undefined}
+      return <HistorySidebarNodeRow
+        row={row}
         active={node.kind === 'shortcut' && node.target?.kind === 'chat' && node.target.id === activeChatId}
-        unavailable={node.kind === 'shortcut' && !node.target?.available}
-        // A chat folder from /api/folders has no date of its own.
-        subtitle={row.type === 'folder' && row.legacy ? `${row.chatCount} chat${row.chatCount === 1 ? '' : 's'}` : undefined}
-        onPress={() => pressSidebarRow(row)}
-        onAction={(_node, action) => runItemAction(row, action as SidebarItemActionId)}
-        onLongPress={(_node, anchor) => showItemActions(row, anchor)}
+        styles={sidebarRowStyles}
+        getActions={itemActions}
+        onPressRow={pressSidebarRow}
+        onRowAction={runItemAction}
+        onRowLongPress={showItemActions}
       />;
     }
     const item = row.chat;
-    const source = previewChatsById.get(item.id);
-    const lastMessage = source?.messages.at(-1);
-    const previewText = source?.detailLoaded === false
-      ? 'Loading preview…'
-      : (lastMessage && sentMessageReadableText(lastMessage.role, lastMessage.text)) || DEFAULT_HISTORY_PREVIEW;
-    const previewModel = models.find((model) => (
-      model.id === item.modelId || model.redirectTargetModelIds?.includes(item.modelId)
-    ));
+    const previewModel = modelsById.get(item.modelId);
     const previewModelName = previewModel?.name ?? item.modelId;
     const previewModelImageURI = Image.resolveAssetSource(aiIconSource(
       previewModel?.modelLogo ?? previewModel?.labLogo,
@@ -8383,14 +8489,13 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
       expirationMenuAction={resolveHistoryChatExpiryMenuAction(item.expiresAt, automaticChatExpiration)}
       previewModelImageURI={previewModelImageURI}
       previewModelName={previewModelName}
-      previewText={previewText}
       removeChatLabel={removeChatLabel}
       onChatAction={runChatAction}
       onOpenActions={showChatActions}
       onPreviewRequest={requestHistoryPreview}
       onSelectChat={selectHistoryChat}
     />;
-  }, [activeChatId, automaticChatExpiration, chatArchivable, isDark, itemActions, models, pressSidebarRow, requestHistoryPreview, previewChatsById, removeChatLabel, runChatAction, runItemAction, selectHistoryChat, showChatActions, showItemActions, sidebarRowStyles, styles]);
+  }, [activeChatId, automaticChatExpiration, chatArchivable, isDark, itemActions, modelsById, pressSidebarRow, requestHistoryPreview, removeChatLabel, runChatAction, runItemAction, selectHistoryChat, showChatActions, showItemActions, sidebarRowStyles, styles]);
   const renderSectionHeader = useCallback(({ section }: { section: SidebarSection }) => section.heading ? <SidebarHeading
     title={section.title}
     titleStyle={styles.sectionLabel}
@@ -8419,9 +8524,17 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     return source === undefined ? null : source ?? sidebar?.chatsFolderId ?? null;
   };
   const moveBlocked = useMemo(() => moveTarget?.kind === 'node' && moveTarget.node.kind === 'folder'
-    ? new Set(outline.filter((folder) => isWithin(sidebar, folder.id, moveTarget.node.id)).map((folder) => folder.id))
-    : undefined, [moveTarget, outline, sidebar]);
+    ? descendantFolderIds(sidebar, moveTarget.node.id)
+    : undefined, [moveTarget, sidebar]);
   const moveTo = (target: SidebarTarget, folderId: string | null) => { void sidebarOperations.move(target, folderId); };
+  const sectionListContentStyle = useMemo(
+    () => [styles.chatList, { paddingBottom: insets.bottom + 33 + newChatHeight }],
+    [insets.bottom, newChatHeight, styles.chatList],
+  );
+  const handleNewChatPress = useCallback(() => {
+    dismissSearch();
+    onNewChat();
+  }, [dismissSearch, onNewChat]);
 
   return (
     <View style={styles.panelRoot}>
@@ -8462,10 +8575,14 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
         </Reanimated.View>
 
         <SectionList<SidebarRow, SidebarSection>
-          contentContainerStyle={[styles.chatList, { paddingBottom: insets.bottom + 33 + newChatHeight }]}
+          contentContainerStyle={sectionListContentStyle}
+          initialNumToRender={16}
+          maxToRenderPerBatch={10}
+          updateCellsBatchingPeriod={16}
+          windowSize={7}
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
-          keyExtractor={(row) => row.key}
+          keyExtractor={sidebarRowKeyExtractor}
           ListEmptyComponent={loading && !search ? (
             <View accessibilityLabel="Loading chats" accessibilityRole="progressbar" style={styles.historyLoading}>
               <ActivityIndicator color={COLORS.muted} size="small" />
@@ -8480,15 +8597,13 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
           style={styles.flex}
           onTouchStart={dismissSearch}
         />
-        <View
-          accessibilityElementsHidden={hideNewChatButton}
-          importantForAccessibility={hideNewChatButton ? 'no-hide-descendants' : 'auto'}
-          pointerEvents={hideNewChatButton ? 'none' : 'auto'}
-          onLayout={(event) => setNewChatHeight(Math.round(event.nativeEvent.layout.height))}
-          style={[styles.drawerNewChatButton, { bottom: insets.bottom + 14, opacity: hideNewChatButton ? 0 : 1, ...(newChatWidth ? { width: newChatWidth, height: undefined } : {}) }]}
-        >
-          <DrawerNewChatButton isDark={isDark} onPress={() => { dismissSearch(); onNewChat(); }} />
-        </View>
+        <FloatingDrawerNewChatButton
+          bottomInset={insets.bottom}
+          isDark={isDark}
+          width={newChatWidth}
+          onHeightChange={setNewChatHeight}
+          onPress={handleNewChatPress}
+        />
       </SafeAreaView>
       {/* Only while the drawer is what's on screen: Files screens show (and announce) their own. */}
       {drawerOpen && sidebarFocused ? <FilesToastHost bottomOffset={64} glass={false} /> : null}

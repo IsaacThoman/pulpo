@@ -17,7 +17,7 @@ import {
   PasskeyCancelledError,
   runSafariPasskeyAuthentication,
 } from '../auth/passkeys'
-import { cacheNamespace, clearNamespace, getValue, setValue } from '../data/database'
+import { cacheNamespace, clearNamespace, getValue, getValues, kvLookupKey, setValue } from '../data/database'
 import { runAccountCleanups } from './accountCleanup'
 
 const SESSION_TOKEN_KEY = 'pulpo.native.session'
@@ -91,10 +91,28 @@ async function forgetSignedInAccount(instanceUrl: string, userId: string): Promi
   await writeSignedInUserIds(instanceUrl, (await signedInUserIds(instanceUrl)).filter((id) => id !== userId))
 }
 
+async function readKvBatch(pairs: ReadonlyArray<readonly [string, string]>): Promise<Map<string, unknown>> {
+  if (typeof getValues === 'function') return getValues(pairs)
+  const map = new Map<string, unknown>()
+  await Promise.all(pairs.map(async ([namespace, key]) => {
+    const value = await getValue(namespace, key)
+    if (value !== null) map.set(`${namespace}\u0000${key}`, value)
+  }))
+  return map
+}
+
+function kvFromBatch<T>(batch: Map<string, unknown>, namespace: string, key: string): T | null {
+  const lookup = typeof kvLookupKey === 'function' ? kvLookupKey(namespace, key) : `${namespace}\u0000${key}`
+  return batch.has(lookup) ? batch.get(lookup) as T : null
+}
+
 async function loadAccounts(instanceUrl: string): Promise<User[]> {
-  const users = await Promise.all((await signedInUserIds(instanceUrl))
-    .map((userId) => getValue<User>(cacheNamespace(instanceUrl, userId), 'user')))
-  return users.filter((user): user is User => user !== null)
+  const userIds = await signedInUserIds(instanceUrl)
+  if (!userIds.length) return []
+  const batch = await readKvBatch(userIds.map((userId) => [cacheNamespace(instanceUrl, userId), 'user'] as const))
+  return userIds
+    .map((userId) => kvFromBatch<User>(batch, cacheNamespace(instanceUrl, userId), 'user'))
+    .filter((user): user is User => user !== null)
 }
 
 async function clearAccountData(instanceUrl: string, userId: string): Promise<void> {
@@ -135,20 +153,22 @@ async function persistSession(instanceUrl: string, user: User, token: string): P
   await persistAccount(instanceUrl, user)
 }
 
-async function cachedAccount(instanceUrl: string): Promise<{ namespace: string; user: User } | null> {
+function resolveCachedAccountFromBatch(
+  instanceUrl: string,
+  preferredNamespace: string | null,
+  knownNamespaces: readonly string[],
+  batch: Map<string, unknown>,
+): { namespace: string; user: User } | null {
   const expectedOrigin = new URL(instanceUrl).origin
-  const preferredNamespace = await getValue<string>(GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY)
   if (preferredNamespace?.startsWith(`${expectedOrigin}|`)) {
-    const user = await getValue<User>(preferredNamespace, 'user')
+    const user = kvFromBatch<User>(batch, preferredNamespace, 'user')
     if (user && cacheNamespace(instanceUrl, user.id) === preferredNamespace) {
       return { namespace: preferredNamespace, user }
     }
   }
-
-  const namespaces = await getValue<string[]>(GLOBAL_NAMESPACE, 'knownNamespaces') ?? []
-  const candidates = (await Promise.all(namespaces
+  const candidates = knownNamespaces
     .filter((namespace) => namespace.startsWith(`${expectedOrigin}|`))
-    .map(async (namespace) => ({ namespace, user: await getValue<User>(namespace, 'user') }))))
+    .map((namespace) => ({ namespace, user: kvFromBatch<User>(batch, namespace, 'user') }))
     .filter((candidate): candidate is { namespace: string; user: User } => Boolean(
       candidate.user && cacheNamespace(instanceUrl, candidate.user.id) === candidate.namespace,
     ))
@@ -275,13 +295,48 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
     hydrate: async () => {
       try {
-        const [storedInstance, token] = await Promise.all([
-          getValue<string>(GLOBAL_NAMESPACE, 'instanceUrl'),
+        const [bootBatch, token] = await Promise.all([
+          readKvBatch([
+            [GLOBAL_NAMESPACE, 'instanceUrl'],
+            [GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY],
+            [GLOBAL_NAMESPACE, SIGNED_IN_ACCOUNTS_KEY],
+            [GLOBAL_NAMESPACE, 'knownNamespaces'],
+          ]),
           SecureStore.getItemAsync(SESSION_TOKEN_KEY),
         ])
+        const storedInstance = kvFromBatch<string>(bootBatch, GLOBAL_NAMESPACE, 'instanceUrl')
+        const preferredNamespace = kvFromBatch<string>(bootBatch, GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY)
+        const signedInIndex = kvFromBatch<{ instanceUrl: string; userIds: string[] }>(bootBatch, GLOBAL_NAMESPACE, SIGNED_IN_ACCOUNTS_KEY)
+        const knownNamespaces = kvFromBatch<string[]>(bootBatch, GLOBAL_NAMESPACE, 'knownNamespaces') ?? []
         const instanceUrl = normalizeInstanceUrl(storedInstance ?? DEFAULT_INSTANCE, allowLocalhost())
+        const expectedOrigin = new URL(instanceUrl).origin
+        const signedInIds = signedInIndex?.instanceUrl === instanceUrl ? signedInIndex.userIds : []
+
+        // Deduplicate all user profile & config reads into one batched SQLite SELECT so the
+        // active user record is never queried twice during cold start.
+        const secondPairs: Array<readonly [string, string]> = []
+        const seenPairs = new Set<string>()
+        const addPair = (namespace: string, key: string) => {
+          const id = `${namespace}\u0000${key}`
+          if (seenPairs.has(id)) return
+          seenPairs.add(id)
+          secondPairs.push([namespace, key])
+        }
+        for (const userId of signedInIds) addPair(cacheNamespace(instanceUrl, userId), 'user')
+        if (token) {
+          if (preferredNamespace?.startsWith(`${expectedOrigin}|`)) addPair(preferredNamespace, 'user')
+          for (const namespace of knownNamespaces) {
+            if (namespace.startsWith(`${expectedOrigin}|`)) addPair(namespace, 'user')
+          }
+          addPair(GLOBAL_NAMESPACE, configKey(instanceUrl))
+        }
+        const detailBatch = secondPairs.length ? await readKvBatch(secondPairs).catch(() => new Map<string, unknown>()) : new Map<string, unknown>()
+        const accounts = signedInIds
+          .map((userId) => kvFromBatch<User>(detailBatch, cacheNamespace(instanceUrl, userId), 'user'))
+          .filter((user): user is User => user !== null)
+
         configureApi({ instanceUrl, token, onUnauthorized })
-        set({ instanceUrl, token, status: token ? 'hydrating' : 'anonymous', accounts: await loadAccounts(instanceUrl).catch(() => []) })
+        set({ instanceUrl, token, status: token ? 'hydrating' : 'anonymous', accounts })
         if (!token) {
           void mobileApi.config()
             .then((config) => {
@@ -295,19 +350,19 @@ export const useSessionStore = create<SessionState>((set, get) => {
           return
         }
 
-        const cached = await cachedAccount(instanceUrl)
+        const cached = resolveCachedAccountFromBatch(instanceUrl, preferredNamespace, knownNamespaces, detailBatch)
         if (cached) {
+          // Until the server answers (or while offline), the instance offers what it did last time,
+          // e.g. Files, whose folders and documents seen before still open.
+          const remembered = kvFromBatch<MobileConfig>(detailBatch, GLOBAL_NAMESPACE, configKey(instanceUrl))
           set({
             user: cached.user,
             status: sessionStatus(cached.user),
             error: null,
+            ...(remembered && !get().config ? { config: remembered } : {}),
           })
           void rememberActiveNamespace(cached.namespace)
           void rememberSignedInAccount(instanceUrl, cached.user.id)
-          // Until the server answers (or while offline), the instance offers what it did last time,
-          // e.g. Files, whose folders and documents seen before still open.
-          const remembered = await getValue<MobileConfig>(GLOBAL_NAMESPACE, configKey(instanceUrl)).catch(() => null)
-          if (remembered && !get().config && get().token === token && get().instanceUrl === instanceUrl) set({ config: remembered })
         }
 
         const refreshFromServer = async () => {

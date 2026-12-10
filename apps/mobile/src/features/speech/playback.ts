@@ -10,10 +10,17 @@ import { useSessionStore } from '../../store/session'
 
 import { speechPlayback } from './state'
 export { speechPlayback } from './state'
-const directory = new Directory(Paths.cache, 'speech')
-// Clear files left behind if the OS killed the preceding playback session.
-if (directory.exists) directory.delete()
-directory.create({ intermediates: true, idempotent: true })
+let speechDirectory: Directory | undefined
+
+/** Clear files left behind by a killed session on first playback rather than synchronously at cold start. */
+function ensureSpeechDirectory(): Directory {
+  if (speechDirectory) return speechDirectory
+  const directory = new Directory(Paths.cache, 'speech')
+  if (directory.exists) directory.delete()
+  directory.create({ intermediates: true, idempotent: true })
+  speechDirectory = directory
+  return directory
+}
 /**
  * `fromVisibleWindow`: the caller shows its own window while the app itself is in the background (the
  * Android assistant panel), so playing is allowed even though the app is not active.
@@ -69,7 +76,7 @@ useSessionStore.subscribe((state, previous) => {
 
 function nativeSpeechAudio(bytes: Uint8Array, format: string, signal: AbortSignal, metadata: AudioMetadata) {
   if (signal.aborted) throw new Error('Cancelled')
-  const file = new File(directory, `${randomUUID()}.${format}`)
+  const file = new File(ensureSpeechDirectory(), `${randomUUID()}.${format}`)
   file.write(bytes)
   let player: ReturnType<typeof createAudioPlayer>
   try { player = createAudioPlayer(file.uri) } catch (error) { file.delete(); throw error }

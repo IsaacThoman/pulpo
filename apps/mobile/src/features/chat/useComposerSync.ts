@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { composerPatch, sameComposerContent } from '@pulpo/client-core'
 import type { ComposerState } from '@pulpo/contracts'
 import { usePreferencesStore } from '../../store/preferences'
@@ -56,7 +56,7 @@ export function useComposerSync(userId: string | null, draftId: string, state: C
     })
     return () => { disposed = true; opened.current = null; close?.() }
   }, [sync, draftId, hydrated, identity])
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!hydrated || opened.current !== identity || !sync) return
     if (editing && !wasEditing.current) deferred.current ??= baseline.current
     wasEditing.current = editing
@@ -72,7 +72,7 @@ export function useComposerSync(userId: string | null, draftId: string, state: C
     if (!sameComposerContent(baseline.current, state)) hiddenSubmission.current = null
     baseline.current = state
     sync.edit(draftId, patch)
-  })
+  }, [draftId, editing, hydrated, identity, initialized, paused, state, sync])
   return {
     sync,
     ready: hydrated && (!sync || (initialized?.identity === identity && initialized.sync === sync)),
