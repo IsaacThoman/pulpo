@@ -865,19 +865,20 @@ export function Composer({
   const suggestionSubmitted = useRef(false)
   useImperativeHandle(suggestionControlRef, () => ({
     submit: (message: string) => {
-      if (chatId || !modelId || !message.trim() || !desktopCanMutate || !draftHydrated
+      if (streamingResponseId || !modelId || !message.trim() || !desktopCanMutate || !draftHydrated
         || handoffBusyRef.current || shelfBusyRef.current || submitting || editingExisting || recovery
         || dictationState !== 'idle' || suggestionSubmitted.current) return
-      suggestionSubmitted.current = true
-      // Suggestions send only their own text. Keep any typed draft and uploads
-      // in the new-chat slot, and do not issue a sync clear for that draft.
+      // Existing chats can submit again once the previous response finishes.
+      suggestionSubmitted.current = !chatId
+      // Send only this text, leaving the composer draft and uploads untouched.
       if (!computer.active || !generationSelection.agentMode) {
         stageMessage(message.trim(), [])
         return
       }
+      suggestionSubmitted.current = true
       void computer.prepare(generationSelection.agentMode).then((prepared) => {
+        suggestionSubmitted.current = prepared.ok && !chatId
         if (prepared.ok) stageMessage(message.trim(), [], undefined, undefined, false, prepared.selection)
-        else suggestionSubmitted.current = false
       })
     },
   }))

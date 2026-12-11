@@ -111,7 +111,7 @@ const esES = {
     expiresIn: 'Caduca en {{period}}',
     newTemporaryChat: 'Nuevo chat temporal',
     openingNewChat: 'Abriendo un chat nuevo…',
-    copyShareLink: 'Copiar enlace para compartir',
+    copyShareLink: 'Compartir chat',
     deleteMessage: 'Eliminar mensaje',
     deleteMessageConfirm: '¿Eliminar este mensaje del usuario y todas las respuestas posteriores?',
     deleteVersion: 'Eliminar esta versión',

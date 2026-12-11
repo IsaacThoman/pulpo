@@ -64,7 +64,7 @@ vi.mock('@/features/sidebar/api', async (importOriginal) => ({
   pinSidebarItems,
 }))
 
-const chatActions = vi.hoisted(() => ({ duplicateChats: vi.fn(async () => []), copyChatShareLink: vi.fn(async () => undefined) }))
+const chatActions = vi.hoisted(() => ({ duplicateChats: vi.fn(async () => []), openShareDialog: vi.fn(async () => undefined) }))
 vi.mock('@/features/chat/chat-actions', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/features/chat/chat-actions')>(),
   ...chatActions,
@@ -341,8 +341,8 @@ describe('chats in Files', () => {
   it('offers what the chat menu does: a share link and duplicating', async () => {
     showFiles()
     fireEvent.contextMenu(await screen.findByRole('option', { name: /Trip/ }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Copy share link' }))
-    expect(chatActions.copyChatShareLink).toHaveBeenCalledWith('trip')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Share chat' }))
+    expect(chatActions.openShareDialog).toHaveBeenCalledWith('trip')
 
     fireEvent.contextMenu(await screen.findByRole('option', { name: /Trip/ }))
     fireEvent.click(await screen.findByRole('menuitem', { name: /^Duplicate/ }))
@@ -368,7 +368,7 @@ describe('chats in Files', () => {
     useSidePanel.setState({ content: { kind: 'folder', id: null } })
     showFiles(true)
     fireEvent.contextMenu(await screen.findByRole('option', { name: /Trip/ }))
-    expect(await screen.findByRole('menuitem', { name: 'Copy share link' })).toBeTruthy()
+    expect(await screen.findByRole('menuitem', { name: 'Share chat' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: /^Open to the left/ })).toBeNull()
   })
 
@@ -482,7 +482,7 @@ describe('Files tabs from the browser', () => {
   it('has no tab for a chat', async () => {
     showFiles()
     fireEvent.contextMenu(await screen.findByRole('option', { name: /Trip/ }))
-    await screen.findByRole('menuitem', { name: /Copy share link/ })
+    await screen.findByRole('menuitem', { name: /Share chat/ })
     expect(screen.queryByRole('menuitem', { name: 'Open in new tab' })).toBeNull()
   })
 

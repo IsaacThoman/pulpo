@@ -1,21 +1,36 @@
 import { describe, expect, it } from 'vitest'
+import { prepareShare, sharedChatSchema } from '@pulpo/contracts'
 import { projectSharedMessages } from './shared'
 
-describe('projectSharedMessages', () => {
-  it('preserves markdown output order while excluding reasoning from public shares', () => {
-    const messages = projectSharedMessages([{
-      id: 'response-1', modelId: 'gpt-5',
-      input: [{ role: 'developer', content: 'secret' }, { role: 'user', content: [{ type: 'input_text', text: '**Question**' }] }],
-      output: [
-        { type: 'reasoning', summary: [{ text: 'private thought' }] },
-        { type: 'message', content: [{ text: '# Answer\n\n$E=mc^2$' }] },
-        { type: 'message', content: [{ text: '| A | B |\n| - | - |' }] },
-      ],
-    }])
+const response = {
+  id: 'first', modelId: 'model-id', model: { id: 'model-id', name: 'Test assistant', logo: 'pulpo' },
+  createdAt: '2026-08-20T12:00:01.000Z', status: 'completed',
+  input: [{ role: 'user', content: '**Question**' }],
+  output: [
+    { type: 'message', content: [{ type: 'output_text', text: '# Answer\n\n$E=mc^2$', annotations: ['private'] }] },
+    { type: 'message', content: [{ type: 'output_text', text: '| A | B |\n| - | - |' }] },
+  ],
+}
+const preview = sharedChatSchema.parse({
+  chat: { id: 'chat', title: 'Title', modelId: 'Pulpo', createdAt: response.createdAt },
+  responses: [response, { ...response, id: 'second', input: [{ role: 'user', content: 'Later' }] }],
+})
 
-    expect(messages).toEqual([
-      { id: 'response-1:input', role: 'user', text: '**Question**', modelId: 'gpt-5' },
-      { id: 'response-1', role: 'assistant', text: '# Answer\n\n$E=mc^2$\n\n| A | B |\n| - | - |', modelId: 'gpt-5' },
+describe('mobile shared chat', () => {
+  it('publishes only the selected replies and renders their visible markdown in order', () => {
+    const draft = prepareShare({ preview, revision: 'r' }, 'snapshot', 'first')!
+    expect(draft.selection).toEqual({ mode: 'snapshot', throughResponseId: 'first', revision: 'r' })
+    expect(projectSharedMessages(draft.transcript.responses)).toEqual([
+      { id: 'first:input', role: 'user', text: '**Question**', modelId: 'Test assistant' },
+      { id: 'first', role: 'assistant', text: '# Answer\n\n$E=mc^2$\n\n| A | B |\n| - | - |', modelId: 'Test assistant' },
     ])
+    expect(JSON.stringify(draft.transcript)).not.toContain('private')
+  })
+
+  it('requires explicit live mode for future updates and never broadens a missing selection', () => {
+    const state = { preview, revision: 'r' }
+    expect(prepareShare(state, 'snapshot', 'missing')).toBeNull()
+    expect(prepareShare(state, 'live', 'first')).toEqual({ transcript: preview, selection: { mode: 'live', revision: 'r' } })
+    expect(sharedChatSchema.safeParse({ ...preview, responses: [{ ...response, output: [{ type: 'reasoning' }] }] }).success).toBe(false)
   })
 })

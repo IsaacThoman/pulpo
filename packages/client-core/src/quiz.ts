@@ -1,3 +1,5 @@
+import { splitFencedBlocks, type FencedSegment } from './fenced-blocks.js'
+
 /**
  * Interactive quizzes and flashcards. A model writes one as JSON in a ```quiz fenced block, and the
  * same JSON saved with a `.quiz` extension is a quiz file. Parsing is lenient: unusable questions or
@@ -290,54 +292,8 @@ export function quizResultsMessage(quiz: Quiz, answers: QuizAnswers): string {
   return `${heading}\n\nThe ones I missed:\n${missed.join('\n')}\n\nCan you explain these?`
 }
 
-export type QuizMarkdownSegment =
-  | { kind: 'markdown'; text: string }
-  /** `closed` is false while the fence is still streaming in. */
-  | { kind: 'quiz'; source: string; closed: boolean }
+export type QuizMarkdownSegment = FencedSegment<typeof QUIZ_LANGUAGE>
 
-const QUIZ_NEEDLE = /quiz/i
-
-/**
- * Splits Markdown around its ```quiz blocks, for renderers that cannot embed components inside
- * Markdown. Other fenced blocks stay in the Markdown, so a quiz example inside one is left alone.
- */
 export function splitQuizBlocks(markdown: string): QuizMarkdownSegment[] {
-  if (!QUIZ_NEEDLE.test(markdown)) {
-    return markdown.trim() ? [{ kind: 'markdown', text: markdown }] : []
-  }
-  const lines = markdown.split('\n')
-  const segments: QuizMarkdownSegment[] = []
-  let buffer: string[] = []
-  const flush = () => {
-    const joined = buffer.join('\n')
-    if (joined.trim()) segments.push({ kind: 'markdown', text: joined })
-    buffer = []
-  }
-  let index = 0
-  while (index < lines.length) {
-    const line = lines[index]!
-    const fence = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/.exec(line)
-    if (!fence) {
-      buffer.push(line)
-      index += 1
-      continue
-    }
-    const marker = fence[1]!
-    const closing = new RegExp(`^ {0,3}${marker[0] === '`' ? '`' : '~'}{${marker.length},}\\s*$`)
-    let end = index + 1
-    while (end < lines.length && !closing.test(lines[end]!)) end += 1
-    const closed = end < lines.length
-    if (fence[2]!.toLowerCase() === QUIZ_LANGUAGE) {
-      flush()
-      segments.push({ kind: 'quiz', source: lines.slice(index + 1, end).join('\n'), closed })
-    } else {
-      const limit = closed ? end + 1 : end
-      for (let lineIndex = index; lineIndex < limit; lineIndex += 1) {
-        buffer.push(lines[lineIndex]!)
-      }
-    }
-    index = end + 1
-  }
-  flush()
-  return segments
+  return splitFencedBlocks(markdown, [QUIZ_LANGUAGE])
 }

@@ -54,7 +54,7 @@ Object.assign(folderItems, {
 const trashOps = vi.hoisted(() => ({ restore: vi.fn(async () => []), deleteForever: vi.fn(), empty: vi.fn() }))
 vi.mock('@/features/trash/use-trash-operations', () => ({ useTrashOperations: () => trashOps }))
 
-const chatActions = vi.hoisted(() => ({ duplicateChats: vi.fn(), copyChatShareLink: vi.fn() }))
+const chatActions = vi.hoisted(() => ({ duplicateChats: vi.fn(), openShareDialog: vi.fn() }))
 vi.mock('@/features/chat/chat-actions', async (importActual) => ({
   ...await importActual<typeof import('@/features/chat/chat-actions')>(),
   ...chatActions,

@@ -1,10 +1,12 @@
-import { parseQuiz, splitQuizBlocks, type Quiz } from '@pulpo/client-core/quiz'
+import { parseCalculator, splitInteractiveBlocks, type Calculator } from '@pulpo/client-core/calculator'
+import { parseQuiz, type Quiz } from '@pulpo/client-core/quiz'
 
-/** A reply's text as rendered: Markdown, with each quiz block as a card of its own. */
+/** A reply's text as rendered: Markdown, with each interactive block as a card of its own. */
 export type AssistantMarkdownPart =
   | { kind: 'markdown'; text: string }
   | { kind: 'quiz'; source: string; quiz: Quiz }
-  /** A quiz block still streaming in. */
+  | { kind: 'calculator'; source: string; calculator: Calculator }
+  | { kind: 'calculating' }
   | { kind: 'building' }
 
 const MAX_PARSED = 50
@@ -19,15 +21,16 @@ function cachedQuiz(source: string): Quiz | null {
   return quiz
 }
 
-/** The block as it was written, for a quiz that can't be shown. */
-function fence(source: string): string {
-  const longest = Math.max(2, ...Array.from(source.matchAll(/`+/g), (match) => match[0].length))
+/** The block as it was written, for a block that can't be shown. */
+function fence(source: string, language = 'quiz'): string {
+  let longest = 2
+  for (const match of source.matchAll(/`+/g)) longest = Math.max(longest, match[0].length)
   const marker = '`'.repeat(longest + 1)
-  return `${marker}quiz\n${source}\n${marker}`
+  return `${marker}${language}\n${source}\n${marker}`
 }
 
 /**
- * Splits a reply around its quiz blocks. A block still streaming in is a placeholder; one that
+ * Splits a reply around interactive blocks. A block still streaming in is a placeholder; one that
  * doesn't parse once complete stays in the Markdown as a code block.
  */
 export function assistantMarkdownParts(markdown: string, streaming: boolean): AssistantMarkdownPart[] {
@@ -37,13 +40,19 @@ export function assistantMarkdownParts(markdown: string, streaming: boolean): As
     if (last?.kind === 'markdown') last.text = `${last.text}\n${text}`
     else parts.push({ kind: 'markdown', text })
   }
-  for (const segment of splitQuizBlocks(markdown)) {
+  for (const segment of splitInteractiveBlocks(markdown)) {
     if (segment.kind === 'markdown') {
       pushMarkdown(segment.text)
       continue
     }
     if (!segment.closed && streaming) {
-      parts.push({ kind: 'building' })
+      parts.push({ kind: segment.kind === 'quiz' ? 'building' : 'calculating' })
+      continue
+    }
+    if (segment.kind === 'calculator') {
+      const calculator = parseCalculator(segment.source)
+      if (calculator) parts.push({ kind: 'calculator', source: segment.source, calculator })
+      else pushMarkdown(fence(segment.source, segment.kind))
       continue
     }
     const quiz = cachedQuiz(segment.source)

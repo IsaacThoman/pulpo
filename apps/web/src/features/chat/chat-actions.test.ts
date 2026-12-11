@@ -16,7 +16,7 @@ const apiRequest = vi.hoisted(() => vi.fn(async () => undefined))
 vi.mock('@/stores/chat', () => ({ useChat: { getState: () => store } }))
 vi.mock('@/lib/api', async (importOriginal) => ({ ...await importOriginal<typeof import('@/lib/api')>(), apiRequest }))
 
-const { copyChatShareLink, duplicateChats } = await import('./chat-actions')
+const { openShareDialog, useShareDialog, duplicateChats } = await import('./chat-actions')
 const { useFileToasts } = await import('@/features/files/browser/toasts')
 const { ApiError } = await import('@/lib/api')
 
@@ -42,12 +42,9 @@ describe('chat actions', () => {
     expect(toasts()).toEqual([expect.objectContaining({ tone: 'error' })])
   })
 
-  it('copies a share link and says so', async () => {
-    const writeText = vi.fn(async () => undefined)
-    vi.stubGlobal('navigator', { clipboard: { writeText } })
-    await copyChatShareLink('a')
-    expect(writeText).toHaveBeenCalledWith('https://pulpo.example/share/token')
-    expect(toasts()).toEqual([expect.objectContaining({ message: 'Copied share link' })])
-    vi.unstubAllGlobals()
+  it('opens a review without creating a public link', () => {
+    openShareDialog('a')
+    expect(useShareDialog.getState().chatId).toBe('a')
+    expect(store.shareChat).not.toHaveBeenCalled()
   })
 })

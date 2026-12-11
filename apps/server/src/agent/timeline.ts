@@ -1,5 +1,5 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core'
-import type { CompactionItem, ComputerChangesItem, CostLimitItem, FileChangesItem, FilesPermissionItem, PhoneConfirmationItem, RecallItem, ToolImagePreview } from '@pulpo/contracts'
+import type { CompactionItem, ComputerChangesItem, CostLimitItem, FileChangesItem, FilesPermissionItem, PhoneConfirmationItem, RecallItem, ToolImagePreview, WebSource } from '@pulpo/contracts'
 
 export type ToolTimelineItem = {
   id: string
@@ -8,6 +8,7 @@ export type ToolTimelineItem = {
   arguments: unknown
   status: string
   output: string
+  sources?: WebSource[]
   imagePreview?: ToolImagePreview
   isError?: boolean
   startedAt?: string

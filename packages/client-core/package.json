@@ -15,6 +15,10 @@
       "types": "./dist/code-preview.d.ts",
       "import": "./dist/code-preview.js"
     },
+    "./calculator": {
+      "types": "./dist/calculator.d.ts",
+      "import": "./dist/calculator.js"
+    },
     "./quiz": {
       "types": "./dist/quiz.d.ts",
       "import": "./dist/quiz.js"

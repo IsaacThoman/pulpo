@@ -190,3 +190,28 @@ it('follows a remote start with focus and preserves remaining text and uploads i
   expect((view.getByRole('textbox') as HTMLTextAreaElement).value).toBe('remaining edits')
   expect(view.getAllByText('remaining.txt').length).toBeGreaterThan(0)
 })
+
+it('submits calculator edits as a separate turn without sending or clearing an existing draft', async () => {
+  const chatId = '11111111-1111-4111-8111-111111111111'
+  const control = createRef<{ submit: (message: string) => void }>()
+  const original = useUploadOutbox.getState().stageSubmission
+  const stageSubmission = vi.fn(() => ({ chatId, submissionId: 'submitted' }))
+  fixture.sync = null
+  useUploadOutbox.setState({ stageSubmission })
+  try {
+    rememberRuntimeComposerDraft('account', chatId, { content: 'Private draft', attachments: [], attachmentIds: [] })
+    const view = render(<MemoryRouter><TooltipProvider>
+      <Composer chatId={chatId} modelId="model" suggestionControlRef={control} />
+    </TooltipProvider></MemoryRouter>)
+    const input = view.getByRole('textbox') as HTMLTextAreaElement
+    await waitFor(() => expect(input.value).toBe('Private draft'))
+    const content = 'Use these numbers and update your recommendation.\n- Time saved: 10 min'
+    await act(async () => control.current!.submit(content))
+    expect(stageSubmission).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      chatId, content, composerDraft: undefined, attachmentIds: [],
+    }))
+    expect(input.value).toBe('Private draft')
+  } finally {
+    useUploadOutbox.setState({ stageSubmission: original })
+  }
+})

@@ -106,7 +106,7 @@ async function chatIdForScopedRequest(request: FastifyRequest): Promise<string |
     return row?.chatId ?? null
   }
 
-  if (pathname === '/api/chat-shares' && request.method === 'POST') {
+  if ((pathname === '/api/chat-shares' || pathname === '/api/chat-shares/create') && request.method === 'POST') {
     const value = (request.body as { chatId?: unknown } | null)?.chatId
     return typeof value === 'string' ? value : null
   }

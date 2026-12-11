@@ -1,8 +1,9 @@
 import { handleSessionConnectionError } from '@/lib/session-revocation'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { io, type Socket } from 'socket.io-client'
 import type { ClientToServerEvents, ServerToClientEvents } from '@pulpo/contracts'
+import { dismissShareDialog, openShareDialog } from '@/features/chat/chat-actions'
 import { Copy, DoorOpen, Loader2, Pin, PinOff, Share2, Trash2 } from 'lucide-react'
 import { ChatPage } from '@/pages/ChatPage'
 import { apiRequest, ApiError } from '@/lib/api'
@@ -91,6 +92,7 @@ export function AdminChatPage() {
   const [clock, setClock] = useState(() => Date.now())
   const [rename, setRename] = useState('')
   const [shareIds, setShareIds] = useState<string[]>([])
+  useLayoutEffect(() => dismissShareDialog, [grant?.accessId, chatId])
   const savedState = useRef<ReturnType<typeof useChat.getState> | null>(null)
   const savedUploadState = useRef<ReturnType<typeof useUploadOutbox.getState> | null>(null)
   const cleanupTimer = useRef<number | null>(null)
@@ -200,14 +202,6 @@ export function AdminChatPage() {
     const copy = await apiRequest<{ id: string }>(`/api/chats/${chatId}/duplicate`, { method: 'POST' })
     setNotice(ui('Chat duplicated as {{chatId}}. Opening the copy requires a new access session.', { chatId: copy.id }))
   }
-  const share = async () => {
-    if (!confirm(ui('Create a public link to this user chat? Anyone with the link can view the shared content.'))) return
-    const result = await apiRequest<{ token: string }>('/api/chat-shares', { method: 'POST', body: { chatId, expiresAt: null }, idempotencyKey: crypto.randomUUID() })
-    const url = `${location.origin}/share/${result.token}`
-    await navigator.clipboard?.writeText(url)
-    setNotice(ui('Public share link copied.'))
-    await load()
-  }
   const revokeShares = async () => {
     if (!confirm(ui('Revoke all public links for this user chat?'))) return
     await Promise.all(shareIds.map((id) => apiRequest(`/api/chat-shares/${id}`, { method: 'DELETE' })))
@@ -234,7 +228,7 @@ export function AdminChatPage() {
             <select className="h-8 max-w-40 rounded-md border bg-background px-2 text-xs" aria-label={ui('Move to folder')} value={chat.folderId ?? ''} onChange={(event) => void patchChat({ folderId: event.target.value || null })}>
               <option value="">{ui('No folder')}</option>{folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
             </select>
-            <Button size="icon-sm" variant="ghost" aria-label={ui('Copy public share link')} onClick={() => void share()}><Share2 /></Button>
+            <Button size="icon-sm" variant="ghost" aria-label={ui('Share chat')} onClick={() => openShareDialog(chatId, load)}><Share2 /></Button>
             {shareIds.length > 0 && <Button size="sm" variant="ghost" onClick={() => void revokeShares()}>{ui('Revoke shares')} ({shareIds.length})</Button>}
             <Button size="icon-sm" variant="ghost" aria-label={ui('Duplicate chat')} onClick={() => void duplicate()}><Copy /></Button>
             <Button size="icon-sm" variant="ghost" aria-label={ui('Move chat to trash')} onClick={() => { if (confirm(ui('Move this user chat to trash?'))) void apiRequest(`/api/chats/${chatId}`, { method: 'DELETE' }).then(() => setChatStatus((current) => current ? { ...current, deletedAt: new Date().toISOString() } : current)) }}><Trash2 /></Button>

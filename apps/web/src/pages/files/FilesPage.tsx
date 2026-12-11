@@ -98,7 +98,7 @@ import { SelectionAction } from '@/features/files/browser/SelectionAction'
 import { useFileOperations } from '@/features/files/browser/use-file-operations'
 import { useItemDrag } from '@/features/files/browser/use-item-drag'
 import { archiveSidebarSelection, createShortcutInteractively, pinSidebarItems, useSidebarState } from '@/features/sidebar/api'
-import { copyChatShareLink, duplicateChats } from '@/features/chat/chat-actions'
+import { openShareDialog, duplicateChats } from '@/features/chat/chat-actions'
 import { ChatExpiryMenuItem } from '@/features/chat/ChatExpiryMenuItem'
 import { useChat } from '@/stores/chat'
 import { folderPath, isBuiltInFolder, isTrashFolder, TRASH_FOLDER_ID, trashFolderNode, trashFolderRef, trashLocation } from '@/features/trash/folder'
@@ -140,7 +140,7 @@ function FilesChatMenuItems({ chatId }: { chatId: string }) {
   return (
     <>
       {chat && <ChatExpiryMenuItem chat={chat} />}
-      <DropdownMenuItem onSelect={() => void copyChatShareLink(chatId)}><Share2 /> {ui("Copy share link")}</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => openShareDialog(chatId)}><Share2 /> {ui("Share chat")}</DropdownMenuItem>
     </>
   )
 }

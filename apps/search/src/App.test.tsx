@@ -1267,6 +1267,8 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=tides')
     const first = render(<App callback={null} />)
     await screen.findByRole('link', { name: 'Result 1.0' })
+    // Cold results can render before bootstrap associates the page with this account.
+    await screen.findByLabelText('Pulpo account')
     fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
     await screen.findByRole('link', { name: 'Result 2.2' })
     Object.defineProperty(window, 'scrollY', { configurable: true, value: 640 })
@@ -1306,6 +1308,8 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=tides')
     const first = render(<App callback={null} />)
     await screen.findByRole('link', { name: 'tides field guide' })
+    // Cold results can render before bootstrap associates the page with this account.
+    await screen.findByLabelText('Pulpo account')
     const stats = document.querySelector('.result-stats')?.textContent
     expect(stats).toMatch(/^2 results from Kagi in \d+\.\d\d seconds$/)
     first.unmount()
@@ -1486,6 +1490,8 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=tides')
     render(<App callback={null} />)
     await screen.findByRole('link', { name: 'tides field guide' })
+    // Cold results can render before bootstrap associates the page with this account.
+    await screen.findByLabelText('Pulpo account')
     search.mockResolvedValueOnce({ provider: 'kagi', results: [] })
     fireEvent.change(screen.getByLabelText('Search focus'), { target: { value: 'academic' } })
     await screen.findByRole('heading', { name: 'No results found' })

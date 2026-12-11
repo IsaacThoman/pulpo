@@ -228,7 +228,9 @@ import { activateOptimisticBranch } from './src/production/optimisticBranches';
 import { cacheNamespace, cacheOpenedChat, deleteResponseCursor, loadDraft, saveDraft } from '../data/database';
 import { queryKeys } from '../data/queries';
 import { enqueueCacheWrite } from '../data/writeBehind';
-import { activateBranch as activateServerBranch, answerFilesPermission, cancelResponse, continuePastCostLimit, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, shareChat as shareServerChat, startChat as startServerChat, uploadAttachment } from '../features/chat/api';
+import { openSharePreview } from '../features/chat/shareTarget';
+import { SharePreviewModal } from '../features/chat/SharePreviewModal';
+import { activateBranch as activateServerBranch, answerFilesPermission, cancelResponse, continuePastCostLimit, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, uploadAttachment } from '../features/chat/api';
 import { attachmentUploadErrorMessage } from '../features/chat/attachmentUploadError';
 import { subscribeToResponse, useRealtimeStore } from '../providers/realtimeStore';
 import { shouldShowConnectionBanner } from '../providers/realtimeConnection';
@@ -237,6 +239,8 @@ import { usePreferencesStore } from '../store/preferences';
 import { FAVORITES_SECTION, resolveModelMenu } from '../features/chat/modelMenu';
 import { aiIconSource, useCatalogIconCacheRevision } from './src/production/AiIconAssets';
 import { SafeMarkdown } from '../components/SafeMarkdown';
+import { CalculatorSendContext } from '../features/calculator/send';
+import { citationKey, responseWebSources } from '@pulpo/contracts';
 import { AssistantMarkdown } from '../features/quiz/AssistantMarkdown';
 import { QuizComposerContext } from '../features/quiz/composer';
 import { isQuizFileName } from '@pulpo/client-core/quiz';
@@ -1791,6 +1795,7 @@ export default function App() {
     <AppPreferencesProvider><ChatStylesProvider>
       <AccessibilityPreferencesProvider>
         <PrototypeRoot />
+        <SharePreviewModal />
       </AccessibilityPreferencesProvider>
     </ChatStylesProvider></AppPreferencesProvider>
   );
@@ -3431,8 +3436,7 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
       const chatId = message.chatId;
       if (!chatId) return;
       Haptics.selectionAsync();
-      const title = usePrototypeStore.getState().chats.find((chat) => chat.id === chatId)?.title;
-      void shareServerChat(chatId).then((url) => Share.share({ message: title ? `${title}\n\n${url}` : url, url })).catch((error) => Alert.alert('Couldn’t share chat', error instanceof Error ? error.message : undefined));
+      openSharePreview(chatId, message.id.replace(/:input$/, ''));
       return;
     }
     if (action === 'delete') {
@@ -4133,6 +4137,7 @@ function RecallStepContent({ step, onOpenChat }: {
   onOpenChat: (chatId: string) => void;
 }) {
   const { styles } = useChatStyles();
+  const draftFollowUp = useContext(QuizComposerContext);
   const availabilityKey = usePrototypeStore((state) => {
     let mask = '';
     for (const source of step.recall.sources) {
@@ -4150,13 +4155,24 @@ function RecallStepContent({ step, onOpenChat }: {
       <View style={styles.recallSourceHeader}>
         <View style={styles.recallSourceIdentity}>
           <Text numberOfLines={1} style={styles.recallSourceTitle}>{source.title}</Text>
-          <Text style={styles.recallSourceDate}>{dateLabel}</Text>
+          <Text style={styles.recallSourceDate}>Updated {dateLabel}</Text>
         </View>
         {available ? <Pressable accessibilityLabel={`Open ${source.title}`} accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} onPress={() => onOpenChat(source.chat_id)}><Text style={styles.recallSourceAction}>Open</Text></Pressable> : <Text style={styles.recallSourceUnavailable}>Source unavailable</Text>}
       </View>
       <Text selectable style={styles.recallSourceExcerpt}>{source.excerpt}</Text>
     </View>;
-  })}</View>;
+  })}
+    {draftFollowUp && <View style={styles.recallFollowUps}>
+      <Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP}
+        onPress={() => draftFollowUp('Please reconsider your answer using this correction to the recalled context — ')}>
+        <Text style={styles.recallSourceAction}>Draft a correction</Text>
+      </Pressable>
+      <Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP}
+        onPress={() => draftFollowUp('Please answer again using only this conversation and ignoring recalled chats.')}>
+        <Text style={styles.recallSourceAction}>Ask to ignore recalled chats</Text>
+      </Pressable>
+    </View>}
+  </View>;
 }
 
 function WorkBlock({ steps, active, durationMs, elapsedStartTs, initialWork, onOpenChat }: {
@@ -4528,6 +4544,18 @@ const MessageRow = memo(function MessageRow({
   // A reply's Files changes are reviewed under it once it finished (see FileChangesCard).
   const filesNamespace = useFilesNamespace();
   const filesEnabled = useFilesEnabled();
+  const sources = useMemo(() => responseWebSources(message.outputItems), [message.outputItems]);
+  const previewCitation = useCallback((url: string) => {
+    const source = sources.get(citationKey(url));
+    if (!source) return false;
+    const label = source.kind === 'page' ? 'Fetched page' : 'Search snippet';
+    const details = [new URL(source.url).hostname, label, source.date, 'Retrieved ' + new Date(source.retrievedAt).toLocaleDateString()];
+    Alert.alert(source.title, [details.filter(Boolean).join(' · '), source.excerpt].filter(Boolean).join('\n\n'), [
+      { text: 'Close', style: 'cancel' },
+      { text: 'Open source', onPress: () => void Linking.openURL(url).catch(() => Alert.alert('Could not open source')) },
+    ]);
+    return true;
+  }, [sources]);
   const costLimit = useMemo(() => findCostLimitItem(message.outputItems), [message.outputItems]);
   const [costLimitPending, setCostLimitPending] = useState(false);
   const costLimitKey = costLimit ? `${costLimit.limit_micros}:${costLimit.status}` : undefined;
@@ -4679,7 +4707,7 @@ const MessageRow = memo(function MessageRow({
                         {screenChatId && index === screenActivityIndex ? <OpenScreenButton chatId={screenChatId} /> : null}
                       </Fragment>;
                     }
-                    return <AssistantMarkdown selectable={Platform.OS !== 'android'}
+                    return <AssistantMarkdown onLinkPress={sources.size ? previewCitation : undefined} selectable={Platform.OS !== 'android'}
                       containerStyle={styles.assistantMarkdown}
                       key={`text:${index}`}
                       streaming={streaming && !timeline.slice(index + 1).some((item) => item.kind === 'text')}
@@ -7141,8 +7169,11 @@ const ChatView = memo(function ChatView({
     cancelTailSettle();
   }, [cancelPendingFollow, cancelTailSettle]);
 
+  const sendCalculation = !expired && !messageEdit && !dictationBusy && !sending && !queueBusy && !shelfBusy
+    && model.id && chatLoaded && assistantStatus === 'idle' ? submitSuggestion : null;
   const renderMessage = useCallback(({ item }: { item: Message }) => (
     <View ref={item.id === latestMessageId ? latestRowRef : undefined} testID={`chat-message-${item.id}`} style={styles.transcriptColumn}>
+      <CalculatorSendContext.Provider value={sendCalculation}>
       <QuizComposerContext.Provider value={expired ? null : appendToComposer}>
         <MessageReportsContext.Provider value={!expired}>
         <MessageRow
@@ -7160,8 +7191,9 @@ const ChatView = memo(function ChatView({
         />
         </MessageReportsContext.Provider>
       </QuizComposerContext.Provider>
+      </CalculatorSendContext.Provider>
     </View>
-  ), [appendToComposer, assistantSideRail, expired, handleMessageEditAction, latestMessageId, messageEdit, dictationBusy, model, models, onActivateBranch, onOpenChat, onRegenerate, onStop, openFilePreview, openImageViewer, styles.transcriptColumn]);
+  ), [sendCalculation, appendToComposer, assistantSideRail, expired, handleMessageEditAction, latestMessageId, messageEdit, dictationBusy, model, models, onActivateBranch, onOpenChat, onRegenerate, onStop, openFilePreview, openImageViewer, styles.transcriptColumn]);
 
   const empty = isEmptyConversation && assistantStatus === 'idle';
   const headerAction = resolveChatHeaderAction(chatId, messages.length, temporary);
@@ -8273,7 +8305,7 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     }
     Haptics.selectionAsync();
     if (action === 'share') {
-      void shareServerChat(chat.id).then((url) => Share.share({ message: `${chat.title}\n\n${url}`, url })).catch((error) => Alert.alert('Couldn’t share chat', error instanceof Error ? error.message : undefined));
+      openSharePreview(chat.id);
       return;
     }
     if (action === 'pin') {
@@ -8771,6 +8803,7 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   compactionRole: { color: COLORS.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.7, textTransform: 'uppercase' },
   compactionContent: { color: COLORS.textSoft, fontSize: 12, lineHeight: 18 },
   recallSources: { gap: 8 },
+  recallFollowUps: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, paddingVertical: 6 },
   recallSource: { borderRadius: 9, backgroundColor: COLORS.fill, paddingHorizontal: 10, paddingVertical: 9, gap: 7 },
   recallSourceHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   recallSourceIdentity: { flex: 1, minWidth: 0 },

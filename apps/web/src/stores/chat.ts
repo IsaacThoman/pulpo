@@ -1,3 +1,4 @@
+import { runtimeInstanceUrl } from '@/lib/runtime'
 import { HISTORY_PAGE_TURNS, mergeHistory, type ChatHistory } from '@/lib/chat-history'
 import { create } from 'zustand'
 import { webChatStarted } from '@/lib/chat-started'
@@ -11,6 +12,7 @@ import {
   type EmbeddedResponseSnapshot,
   type FileAccessMode,
   type FilesPermissionDecision,
+  type ShareSelection,
   type ResponseEvent,
   type ResponseSnapshot,
   type UpdateChatInput,
@@ -341,7 +343,7 @@ interface ChatState {
   unpinChat: (id: string, folderId: string | null, position?: ChatListPosition) => Promise<void>
   reorderFolderChats: (folderId: string, fromId: string, toId: string, edge: 'before' | 'after') => void
   reorderLooseChats: (fromId: string, toId: string, edge: 'before' | 'after') => void
-  shareChat: (id: string) => Promise<string>
+  shareChat: (id: string, selection: ShareSelection) => Promise<string>
   /** Unpins a chat and files it in the Archive folder; resolves once the server has it. */
   archiveChat: (id: string, archiveFolderId: string) => Promise<void>
   sendMessage: (chatId: string | null, content: string, modelId: string, attachments?: Attachment[], temporary?: boolean, autoExpire?: boolean, staged?: StagedSendOptions) => string
@@ -1665,13 +1667,13 @@ export const useChat = create<ChatState>()((set, get) => ({
   reorderLooseChats: (fromId, toId, edge) => {
     reorderChatList(orderedChatIds(looseChats(get().chats)), fromId, toId, edge)
   },
-  shareChat: async (id) => {
-    const share = await apiRequest<{ token: string }>('/api/chat-shares', {
+  shareChat: async (id, selection) => {
+    const share = await apiRequest<{ token: string }>('/api/chat-shares/create', {
       method: 'POST',
-      body: { chatId: id, expiresAt: null },
+      body: { chatId: id, ...selection },
       idempotencyKey: crypto.randomUUID(),
     })
-    return `${location.origin}/share/${share.token}`
+    return `${runtimeInstanceUrl()}/share/${share.token}`
   },
   archiveChat: (id, archiveFolderId) => {
     set((state) => ({

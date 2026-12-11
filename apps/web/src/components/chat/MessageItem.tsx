@@ -1,3 +1,5 @@
+import { WebSources } from './web-sources'
+import { stripCalculatorBlocks } from '@pulpo/client-core/calculator'
 import { useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
 import { SpeechButton } from '@/features/speech/SpeechButton'
@@ -30,7 +32,7 @@ import {
   Pause,
   StepForward,
 } from 'lucide-react'
-import { findCostLimitItem, findFilesPermissionItems, splitFileReferences, workspaceContinueWithoutAgentAvailableAtMs, type CompactionItem, type CostLimitItem, type RecallItem } from '@pulpo/contracts'
+import { responseWebSources, findCostLimitItem, findFilesPermissionItems, splitFileReferences, workspaceContinueWithoutAgentAvailableAtMs, type CompactionItem, type CostLimitItem, type RecallItem } from '@pulpo/contracts'
 import { FilesPermissionIcon, FilesPermissionPrompt, FilesPermissionStepRow } from './FilesPermissionPrompt'
 import { filesPermissionStepLabel, useFilesPermissionPending } from './files-permission'
 import type { Chat, Message } from '@/lib/types'
@@ -38,6 +40,7 @@ import { hasMultipleBranches } from '@/lib/message-branches'
 import { getCatalogModel } from '@/stores/catalog'
 import { formatCost, formatDuration, formatNumber, formatSecondsLabel, timeAgo } from '@/lib/format'
 import { useChat, wasStoppedByUser } from '@/stores/chat'
+import { canInsertIntoComposer, insertIntoComposer, subscribeComposerInsert } from './composer-focus'
 import { selectAvailableChatIds } from '@/lib/chat-availability'
 import { useSettings } from '@/stores/settings'
 import { useAuth } from '@/stores/auth'
@@ -430,6 +433,7 @@ function RecallStepRow({
   onOpenChat: (chatId: string) => void
 }) {
   const availableChatIds = useChat(selectAvailableChatIds)
+  const canDraft = useSyncExternalStore(subscribeComposerInsert, canInsertIntoComposer, () => false)
   return (
     <div className="space-y-2">
       {item.sources.map((source) => {
@@ -439,7 +443,7 @@ function RecallStepRow({
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="truncate font-medium text-foreground/90">{source.title}</div>
-                <div className="mt-0.5 text-[11px] text-muted-foreground">{recallDate(source.updated_at)}</div>
+                <div className="mt-0.5 text-[11px] text-muted-foreground">{ui('Updated {{date}}', { date: recallDate(source.updated_at) })}</div>
               </div>
               {available ? (
                 <button
@@ -459,6 +463,18 @@ function RecallStepRow({
           </div>
         )
       })}
+      {canDraft && (
+        <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <button type="button" className="cursor-pointer hover:text-foreground hover:underline"
+            onClick={() => insertIntoComposer(ui('Please reconsider your answer using this correction to the recalled context') + ' — ')}>
+            {ui('Draft a correction')}
+          </button>
+          <button type="button" className="cursor-pointer hover:text-foreground hover:underline"
+            onClick={() => insertIntoComposer(ui('Please answer again using only this conversation and ignoring recalled chats.'))}>
+            {ui('Ask to ignore recalled chats')}
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -604,6 +620,7 @@ function ActivityBlock({
           <CollapsibleTrigger className="flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">
             {triggerIcon}
             <span className="min-w-0 truncate">{label}</span>
+            {recall && hasOtherActivity && <History aria-label={ui('Recalled chats')} className="size-3.5 shrink-0" />}
             <ChevronRight className={cn('size-3 shrink-0 transition-transform', open && 'rotate-90')} />
           </CollapsibleTrigger>
           {screenChatId && <OpenScreenButton chatId={screenChatId} />}
@@ -704,6 +721,7 @@ export const MessageItem = memo(function MessageItem({
   const [streamedHere, setStreamedHere] = useState(streaming)
   if (streaming && !streamedHere) setStreamedHere(true)
   const [streamingFallbackDurationMs, setStreamingFallbackDurationMs] = useState<number>()
+  const webSources = useMemo(() => responseWebSources(message.outputItems), [message.outputItems])
   const responseTimeline = useMemo(() => {
     if (message.role !== 'assistant') return [] as TimelineSegment[]
     const items = message.outputItems ?? []
@@ -947,7 +965,9 @@ export const MessageItem = memo(function MessageItem({
                 const textIsStreaming = streaming && index === timeline.length - 1
                 return (
                   <div key={`text:${index}`} className="min-w-0 max-w-full text-[15px]">
-                    <Markdown content={segment.text} streaming={textIsStreaming} caret={textIsStreaming} />
+                    <WebSources.Provider value={webSources}>
+                      <Markdown assistant content={segment.text} streaming={textIsStreaming} caret={textIsStreaming} />
+                    </WebSources.Provider>
                   </div>
                 )
               })}
@@ -1029,7 +1049,7 @@ export const MessageItem = memo(function MessageItem({
                 messageKey={`${chat.id}:${message.id}`}
                 className="flex min-w-0 flex-wrap items-center gap-0.5 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
               >
-                <CopyButton text={message.content} />
+                <CopyButton text={stripCalculatorBlocks(message.content)} />
                 {!chat.expired && (
                   <>
                     <ActionButton
@@ -1052,7 +1072,7 @@ export const MessageItem = memo(function MessageItem({
                     )}
                   </>
                 )}
-                <SpeechButton messageKey={`${chat.id}:${message.id}`} text={message.content} />
+                <SpeechButton messageKey={`${chat.id}:${message.id}`} text={stripCalculatorBlocks(message.content)} />
                 {!chat.expired && <ReportMessageButton messageId={message.id} />}
                 {(message.tokensIn !== undefined || (showResponseCost && message.cost !== undefined)) && (
                   <span className="min-w-0 break-words text-[11px] text-muted-foreground sm:ml-1">
