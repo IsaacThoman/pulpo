@@ -380,6 +380,7 @@ export interface MarkdownBlockSplit {
 }
 
 const LIST_ITEM_START = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/
+const PARTIAL_ORDERED_LIST_START = /^ {0,3}\d{1,9}$/
 const BLOCKQUOTE_START = /^ {0,3}>/
 const LINK_REF_DEF_START = /^ {0,3}\[(?!\^)(?:\\.|[^\]\\])+\]:[ \t]*(?:\S|$)/
 const LINK_REF_TITLE_LINE = /^ {0,3}(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))[ \t]*$/
@@ -518,10 +519,12 @@ function classifyBlockStart(line: string): BlockKind {
 }
 
 /** Whether `nextLine` (the first non-blank line after one or more blank lines) continues the current block. */
-function continuesBlockAfterBlank(kind: BlockKind, nextLine: string): boolean {
+function continuesBlockAfterBlank(kind: BlockKind, nextLine: string, isIncompleteFinalLine = false): boolean {
   switch (kind) {
     case 'list':
-      return LIST_ITEM_START.test(nextLine) || countLeadingSpaces(nextLine) >= 2
+      return LIST_ITEM_START.test(nextLine)
+        || countLeadingSpaces(nextLine) >= 2
+        || (isIncompleteFinalLine && PARTIAL_ORDERED_LIST_START.test(nextLine))
     case 'blockquote':
       return BLOCKQUOTE_START.test(nextLine)
     case 'indented':
@@ -687,7 +690,7 @@ export function splitMarkdownBlocks(content: string): MarkdownBlockSplit {
         break
       }
       const nextLine = getLine(next)
-      if (continuesBlockAfterBlank(blockKind, nextLine)) {
+      if (continuesBlockAfterBlank(blockKind, nextLine, next === lineCount - 1)) {
         i = next
         continue
       }

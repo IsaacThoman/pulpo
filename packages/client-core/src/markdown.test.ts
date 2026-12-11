@@ -444,6 +444,23 @@ describe('splitMarkdownBlocks', () => {
       tail: 'Final paragraph.',
       definitions: '',
     })
+
+    // Defer list-boundary decision while streaming pauses partway through an ordered-list marker.
+    expect(splitMarkdownBlocks('- first\n\n1')).toEqual({
+      stableBlocks: [],
+      tail: '- first\n\n1',
+      definitions: '',
+    })
+    expect(splitMarkdownBlocks('- first\n\n1. second')).toEqual({
+      stableBlocks: [],
+      tail: '- first\n\n1. second',
+      definitions: '',
+    })
+    expect(splitMarkdownBlocks('- first\n\n1 apple')).toEqual({
+      stableBlocks: ['- first'],
+      tail: '1 apple',
+      definitions: '',
+    })
   })
 
   it('stops multi-backtick inline-code scanning at paragraph boundaries and block interruptions', () => {
