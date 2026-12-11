@@ -516,6 +516,7 @@ function stripCodeForFileReferences(text: string): string {
   let result = ''
   let copyStart = 0
   let scanPos = 0
+  let cachedNlPos = -2
 
   while (scanPos < text.length) {
     const nextTick = hasTicks ? text.indexOf('`', scanPos) : -1
@@ -557,15 +558,17 @@ function stripCodeForFileReferences(text: string): string {
     }
 
     // Inline code span `` `[^`\n]*` ``
-    const lineEnd = text.indexOf('\n', pos + 1)
-    const limit = lineEnd === -1 ? text.length : lineEnd
+    if (cachedNlPos !== -1 && cachedNlPos <= pos) {
+      cachedNlPos = text.indexOf('\n', pos + 1)
+    }
     const closeTick = text.indexOf('`', pos + 1)
-    if (closeTick !== -1 && closeTick < limit) {
+    if (closeTick !== -1 && (cachedNlPos === -1 || closeTick < cachedNlPos)) {
       result += `${text.slice(copyStart, pos)}\n`
       copyStart = closeTick + 1
       scanPos = closeTick + 1
     } else {
-      scanPos = pos + 1
+      if (cachedNlPos === -1) break
+      scanPos = cachedNlPos + 1
     }
   }
 
