@@ -20,30 +20,69 @@ export function speechTitle(text: string, limit = 80): string {
   const line = text.trim().split(/\s+/).join(' ')
   return line.length > limit ? `${line.slice(0, limit - 1).trimEnd()}…` : line
 }
+function utf8ByteLength(codePoint: number): number {
+  return codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4
+}
+
+function isSpeechBoundary(codePoint: number): boolean {
+  // Matches /[\s.!?。！？]/u without per-character string or RegExp allocations.
+  if (
+    codePoint === 0x20 || codePoint === 0x09 || codePoint === 0x0a || codePoint === 0x0d
+    || codePoint === 0x2e || codePoint === 0x21 || codePoint === 0x3f
+  ) return true
+  if (codePoint === 0x3002 || codePoint === 0xff01 || codePoint === 0xff1f) return true
+  if (codePoint < 0x80) return codePoint === 0x0b || codePoint === 0x0c
+  return codePoint === 0xa0
+    || codePoint === 0x1680
+    || (codePoint >= 0x2000 && codePoint <= 0x200a)
+    || codePoint === 0x2028
+    || codePoint === 0x2029
+    || codePoint === 0x202f
+    || codePoint === 0x205f
+    || codePoint === 0x3000
+    || codePoint === 0xfeff
+}
+
 export function speechBytes(text: string): number {
   // A UTF-8 byte bound is a conservative token bound for byte-level tokenizers.
-  return Array.from(text).reduce((n, c) => n + (c.codePointAt(0)! <= 0x7f ? 1 : c.codePointAt(0)! <= 0x7ff ? 2 : c.codePointAt(0)! <= 0xffff ? 3 : 4), 0)
+  let bytes = 0
+  for (let index = 0; index < text.length;) {
+    const codePoint = text.codePointAt(index)!
+    bytes += utf8ByteLength(codePoint)
+    index += codePoint > 0xffff ? 2 : 1
+  }
+  return bytes
 }
 export function speechChunks(text: string, model: Pick<PublicSpeechModel, 'maxInputCharacters' | 'maxInputTokens'>, instructions = ''): string[] {
   const byteLimit = model.maxInputTokens === null ? Infinity : model.maxInputTokens - speechBytes(instructions)
   if (byteLimit < 1) throw new Error('Speech instructions are too long for this model')
+  const trimmed = text.trim()
   const result: string[] = []
-  const characters = Array.from(text.trim())
   let offset = 0
-  while (offset < characters.length) {
-    let count = 0, bytes = 0, units = 0, boundary = 0
-    while (offset + count < characters.length && count < model.maxInputCharacters) {
-      const c = characters[offset + count]!
-      const size = speechBytes(c)
-      if (bytes + size > byteLimit || units + c.length > SPEECH_REQUEST_MAX_INPUT_LENGTH) break
-      count++; bytes += size; units += c.length
-      if (/[\s.!?。！？]/u.test(c)) boundary = count
+  while (offset < trimmed.length) {
+    let count = 0
+    let bytes = 0
+    let end = offset
+    let boundaryCount = 0
+    let boundaryEnd = offset
+    while (end < trimmed.length && count < model.maxInputCharacters) {
+      const codePoint = trimmed.codePointAt(end)!
+      const unitLength = codePoint > 0xffff ? 2 : 1
+      const size = utf8ByteLength(codePoint)
+      if (bytes + size > byteLimit || (end - offset) + unitLength > SPEECH_REQUEST_MAX_INPUT_LENGTH) break
+      count += 1
+      bytes += size
+      end += unitLength
+      if (isSpeechBoundary(codePoint)) {
+        boundaryCount = count
+        boundaryEnd = end
+      }
     }
     if (!count) throw new Error('Speech input limit is too small for this text and its instructions')
-    if (offset + count < characters.length && boundary > count / 2) count = boundary
-    const chunk = characters.slice(offset, offset + count).join('').trim()
+    if (end < trimmed.length && boundaryCount > count / 2) end = boundaryEnd
+    const chunk = trimmed.slice(offset, end).trim()
     if (chunk) result.push(chunk)
-    offset += count
+    offset = end
   }
   return result
 }

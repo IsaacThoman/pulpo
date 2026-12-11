@@ -1,6 +1,6 @@
 import {
   DEFAULT_MAX_ATTACHMENT_BYTES,
-  applyResponseEventToSnapshot,
+  applyResponseEventsToSnapshot,
   mergeResponseSnapshots,
   type ChatPreset,
   type EmbeddedResponseSnapshot,
@@ -21,10 +21,19 @@ import {
   type User,
 } from '@pulpo/contracts'
 
-export { linkMarkdownImages, normalizeMathDelimiters, unwrapBoxedMinipages, type MathDelimiterOptions } from './markdown.js'
+export {
+  linkMarkdownImages,
+  normalizeMathDelimiters,
+  preprocessMarkdown,
+  splitMarkdownBlocks,
+  unwrapBoxedMinipages,
+  type MarkdownBlockSplit,
+  type MathDelimiterOptions,
+  type PreprocessMarkdownOptions,
+} from './markdown.js'
 export { deviceTimeZone } from './time-zone.js'
 export { normalizeUsername, usernameFormatError } from './profile.js'
-export { createUploadQueue, retryBusyUpload } from './upload-queue.js'
+export { createUploadQueue, retryBusyUpload, type RetryBusyUploadOptions } from './upload-queue.js'
 export { mergePendingAttachments } from './attachment-order.js'
 
 export { LatestValueQueue } from './latest-value-queue.js'
@@ -39,6 +48,94 @@ export function hydrateEmbeddedResponseSnapshot(
 export interface ChatTreeNode {
   id: string
   parentResponseId: string | null
+  createdAt?: string
+}
+
+export interface ChatTreeIndex<T extends ChatTreeNode> {
+  readonly byId: ReadonlyMap<string, T>
+  readonly newestChild: ReadonlyMap<string, string>
+  readonly childrenByParent: ReadonlyMap<string | null, readonly T[]>
+  siblingsOf(nodeId: string): readonly T[]
+}
+
+const EMPTY_NODES: readonly never[] = Object.freeze([])
+
+function buildByIdMap<T extends ChatTreeNode>(nodes: readonly T[]): Map<string, T> {
+  const map = new Map<string, T>()
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!
+    map.set(node.id, node)
+  }
+  return map
+}
+
+function compareNodeTimestamp(left: ChatTreeNode, right: ChatTreeNode): number {
+  const a = left.createdAt
+  const b = right.createdAt
+  if (a === b || a === undefined || b === undefined) return 0
+  return a < b ? -1 : 1
+}
+
+/**
+ * Builds reusable O(1) lookup indices (`byId`, `newestChild`, and `childrenByParent` / `siblingsOf`)
+ * for a chat response tree using fast lexicographic ISO-8601 timestamp comparisons.
+ */
+export function createChatTreeIndex<T extends ChatTreeNode>(nodes: readonly T[]): ChatTreeIndex<T> {
+  const byId = new Map<string, T>()
+  const newestChild = new Map<string, string>()
+  const childrenByParent = new Map<string | null, T[]>()
+  let newestCreatedAt: Map<string, string> | undefined
+  let unsortedParents: Set<string | null> | undefined
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!
+    const parentId = node.parentResponseId
+    const createdAt = node.createdAt
+    byId.set(node.id, node)
+
+    let siblings = childrenByParent.get(parentId)
+    if (!siblings) {
+      siblings = [node]
+      childrenByParent.set(parentId, siblings)
+    } else {
+      const prev = siblings[siblings.length - 1]!
+      if (createdAt !== undefined && prev.createdAt !== undefined && createdAt < prev.createdAt) {
+        unsortedParents ??= new Set()
+        unsortedParents.add(parentId)
+      }
+      siblings.push(node)
+    }
+
+    if (parentId !== null) {
+      if (createdAt !== undefined) {
+        newestCreatedAt ??= new Map()
+        const prevTime = newestCreatedAt.get(parentId)
+        if (prevTime === undefined || createdAt >= prevTime) {
+          newestCreatedAt.set(parentId, createdAt)
+          newestChild.set(parentId, node.id)
+        }
+      } else {
+        newestChild.set(parentId, node.id)
+      }
+    }
+  }
+
+  if (unsortedParents) {
+    for (const parentId of unsortedParents) {
+      childrenByParent.get(parentId)?.sort(compareNodeTimestamp)
+    }
+  }
+
+  return {
+    byId,
+    newestChild,
+    childrenByParent,
+    siblingsOf(nodeId: string): readonly T[] {
+      const node = byId.get(nodeId)
+      if (!node) return EMPTY_NODES
+      return childrenByParent.get(node.parentResponseId) ?? EMPTY_NODES
+    },
+  }
 }
 
 export interface CacheableResponseDetail extends ChatTreeNode {
@@ -65,31 +162,76 @@ export function mergeRevisionInvalidation(
   current: RevisionInvalidationBatch | undefined,
   event: { revision: number; chatId?: string; scopes?: StateInvalidationScope[] },
 ): RevisionInvalidationBatch {
-  const chatIds = new Set(current?.chatIds ?? [])
-  const scopes = new Set(current?.scopes ?? [])
-  const accountOnlyRevisions = new Set(current?.accountOnlyRevisions ?? [])
-  for (const scope of event.scopes ?? []) scopes.add(scope)
+  let chatIds = current?.chatIds ?? []
+  let scopes = current?.scopes ?? []
+  let accountOnlyRevisions = current?.accountOnlyRevisions ?? []
+
+  if (event.scopes?.length) {
+    let extra: StateInvalidationScope[] | undefined
+    for (let i = 0; i < event.scopes.length; i += 1) {
+      const scope = event.scopes[i]!
+      if (!scopes.includes(scope) && (!extra || !extra.includes(scope))) {
+        extra ??= []
+        extra.push(scope)
+      }
+    }
+    if (extra) scopes = scopes.length ? [...scopes, ...extra] : extra
+  }
+
   if (event.chatId) {
-    chatIds.add(event.chatId)
-    accountOnlyRevisions.delete(event.revision)
-  } else if (!event.scopes?.length && !accountOnlyRevisions.has(event.revision)) {
-    accountOnlyRevisions.add(event.revision)
+    if (!chatIds.includes(event.chatId)) {
+      chatIds = chatIds.length ? [...chatIds, event.chatId] : [event.chatId]
+    }
+    if (accountOnlyRevisions.length) {
+      const idx = accountOnlyRevisions.indexOf(event.revision)
+      if (idx !== -1) {
+        accountOnlyRevisions = [
+          ...accountOnlyRevisions.slice(0, idx),
+          ...accountOnlyRevisions.slice(idx + 1),
+        ]
+      }
+    }
+  } else if (!event.scopes?.length && !accountOnlyRevisions.includes(event.revision)) {
+    accountOnlyRevisions = accountOnlyRevisions.length
+      ? [...accountOnlyRevisions, event.revision]
+      : [event.revision]
   }
-  return {
-    revision: Math.max(current?.revision ?? 0, event.revision),
-    chatIds: [...chatIds],
-    scopes: [...scopes],
-    accountOnlyRevisions: [...accountOnlyRevisions],
+
+  const revision = Math.max(current?.revision ?? 0, event.revision)
+  if (
+    current
+    && revision === current.revision
+    && chatIds === current.chatIds
+    && scopes === current.scopes
+    && accountOnlyRevisions === current.accountOnlyRevisions
+  ) {
+    return current
   }
+
+  return { revision, chatIds, scopes, accountOnlyRevisions }
 }
 
-export function lineageFromLeaf<T extends ChatTreeNode>(nodes: T[], leafId: string | null, byId: ReadonlyMap<string, T> = new Map(nodes.map((node) => [node.id, node]))): T[] {
+function resolveByIdMap<T extends ChatTreeNode>(
+  nodes: readonly T[],
+  byIdOrIndex?: ReadonlyMap<string, T> | ChatTreeIndex<T>,
+): ReadonlyMap<string, T> {
+  if (!byIdOrIndex) return buildByIdMap(nodes)
+  return 'byId' in byIdOrIndex ? byIdOrIndex.byId : byIdOrIndex
+}
+
+export function lineageFromLeaf<T extends ChatTreeNode>(
+  nodes: readonly T[],
+  leafId: string | null,
+  byId?: ReadonlyMap<string, T> | ChatTreeIndex<T>,
+): T[] {
+  if (!leafId) return []
+  const lookup = resolveByIdMap(nodes, byId)
   const lineage: T[] = []
   const seen = new Set<string>()
-  let cursor = leafId
+  let cursor: string | null = leafId
   while (cursor && !seen.has(cursor)) {
     seen.add(cursor)
-    const node = byId.get(cursor)
+    const node = lookup.get(cursor)
     if (!node) break
     lineage.push(node)
     cursor = node.parentResponseId
@@ -97,11 +239,37 @@ export function lineageFromLeaf<T extends ChatTreeNode>(nodes: T[], leafId: stri
   return lineage.reverse()
 }
 
-export function newestDescendantId<T extends ChatTreeNode>(nodes: T[], selectedId: string): string {
-  // The last child in server order wins. Index once instead of scanning every response
-  // for every generation after an early version (quadratic for a long conversation).
-  const newestChild = new Map<string, string>()
-  for (const node of nodes) if (node.parentResponseId !== null) newestChild.set(node.parentResponseId, node.id)
+export function newestDescendantId<T extends ChatTreeNode>(
+  nodes: readonly T[],
+  selectedId: string,
+  index?: Pick<ChatTreeIndex<T>, 'newestChild'>,
+): string {
+  // The last child in server order (or latest createdAt) wins. Index once instead of scanning
+  // every response for every generation after an early version (quadratic for a long conversation).
+  let newestChild: ReadonlyMap<string, string>
+  if (index) {
+    newestChild = index.newestChild
+  } else {
+    const map = new Map<string, string>()
+    let newestCreatedAt: Map<string, string> | undefined
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i]!
+      const parentId = node.parentResponseId
+      if (parentId === null) continue
+      const createdAt = node.createdAt
+      if (createdAt !== undefined) {
+        newestCreatedAt ??= new Map()
+        const prevTime = newestCreatedAt.get(parentId)
+        if (prevTime === undefined || createdAt >= prevTime) {
+          newestCreatedAt.set(parentId, createdAt)
+          map.set(parentId, node.id)
+        }
+      } else {
+        map.set(parentId, node.id)
+      }
+    }
+    newestChild = map
+  }
   let leafId = selectedId
   const seen = new Set<string>()
   while (!seen.has(leafId)) {
@@ -115,13 +283,60 @@ export function newestDescendantId<T extends ChatTreeNode>(nodes: T[], selectedI
 
 /** A branch can render locally only when every response in its lineage has a cached body. */
 export function responseLineageDetailsAvailable<T extends ChatTreeNode & { detailAvailable?: boolean }>(
-  nodes: T[],
+  nodes: readonly T[],
   leafId: string | null,
+  byId?: ReadonlyMap<string, T> | ChatTreeIndex<T>,
 ): boolean {
   if (!leafId) return false
-  const lineage = lineageFromLeaf(nodes, leafId)
-  return lineage.at(-1)?.id === leafId
-    && lineage.every((response) => response.detailAvailable !== false)
+  if (byId) {
+    const lookup = 'byId' in byId ? byId.byId : byId
+    const leaf = lookup.get(leafId)
+    if (!leaf || leaf.detailAvailable === false) return false
+    let cursor = leaf.parentResponseId
+    if (!cursor) return true
+    const seen = new Set<string>([leafId])
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor)
+      const node = lookup.get(cursor)
+      if (!node) break
+      if (node.detailAvailable === false) return false
+      cursor = node.parentResponseId
+    }
+    return true
+  }
+
+  // Fast path: locate the leaf from the tail (usually the last element) and walk a linear
+  // parent chain without allocating a Map, Set, or lineage array.
+  let hint = -1
+  for (let i = nodes.length - 1; i >= 0; i -= 1) {
+    if (nodes[i]!.id === leafId) {
+      hint = i
+      break
+    }
+  }
+  if (hint < 0) return false
+  const leaf = nodes[hint]!
+  if (leaf.detailAvailable === false) return false
+  let cursor = leaf.parentResponseId
+  while (cursor && hint > 0 && nodes[hint - 1]!.id === cursor) {
+    hint -= 1
+    const node = nodes[hint]!
+    if (node.detailAvailable === false) return false
+    cursor = node.parentResponseId
+  }
+  if (!cursor) return true
+
+  // Branched or out-of-order parent: fall back to a Map lookup with cycle guard.
+  const lookup = buildByIdMap(nodes)
+  const seen = new Set<string>()
+  while (cursor && !seen.has(cursor)) {
+    seen.add(cursor)
+    const node = lookup.get(cursor)
+    if (!node) break
+    if (node.detailAvailable === false) return false
+    cursor = node.parentResponseId
+  }
+  return true
 }
 
 /**
@@ -135,30 +350,242 @@ export function mergeCachedResponseDetails<T extends CacheableResponseDetail>(
 ): T[] | undefined {
   if (!incoming) return cached
   if (!cached?.length) return [...incoming]
-  const cachedById = new Map(cached.map((response) => [response.id, response]))
-  return incoming.map((response) => {
+  const cachedById = buildByIdMap(cached)
+  let allIdenticalToCached = incoming.length === cached.length
+  const result = new Array<T>(incoming.length)
+
+  for (let i = 0; i < incoming.length; i += 1) {
+    const response = incoming[i]!
     const existing = cachedById.get(response.id)
-    if (!existing || existing.detailAvailable === false) return response
-    const incomingHasDetail = response.detailAvailable !== false
-    const currentSnapshot = hydrateEmbeddedResponseSnapshot(existing.snapshot, existing.output)
-    const incomingSnapshot = hydrateEmbeddedResponseSnapshot(
-      response.snapshot,
-      incomingHasDetail ? response.output : existing.output,
-    )
-    const mergedSnapshot = mergeResponseSnapshots(currentSnapshot, incomingSnapshot)
-    const { output, ...snapshot } = mergedSnapshot
-    return {
-      ...response,
-      input: incomingHasDetail ? response.input : existing.input,
-      output,
-      presetSelections: incomingHasDetail ? response.presetSelections : existing.presetSelections,
-      status: mergedSnapshot.status,
-      usage: mergedSnapshot.usage,
-      error: mergedSnapshot.error,
-      snapshot,
-      detailAvailable: true,
-    } as T
-  })
+    let merged: T
+
+    if (existing === response || !existing || existing.detailAvailable === false) {
+      merged = response
+    } else {
+      const incomingHasDetail = response.detailAvailable !== false
+      const currentSnapshot = hydrateEmbeddedResponseSnapshot(existing.snapshot, existing.output)
+      const incomingSnapshot = hydrateEmbeddedResponseSnapshot(
+        response.snapshot,
+        incomingHasDetail ? response.output : existing.output,
+      )
+      const mergedSnapshot = mergeResponseSnapshots(currentSnapshot, incomingSnapshot)
+
+      if (
+        incomingHasDetail
+        && mergedSnapshot === incomingSnapshot
+        && !('output' in response.snapshot)
+        && response.detailAvailable === true
+        && response.status === mergedSnapshot.status
+        && response.usage === mergedSnapshot.usage
+        && response.error === mergedSnapshot.error
+        && response.output === mergedSnapshot.output
+      ) {
+        merged = response
+      } else {
+        let output: unknown[]
+        let snapshot: EmbeddedResponseSnapshot
+        if (mergedSnapshot === currentSnapshot && !('output' in existing.snapshot)) {
+          output = existing.output
+          snapshot = existing.snapshot
+        } else if (mergedSnapshot === incomingSnapshot && !('output' in response.snapshot)) {
+          output = incomingHasDetail ? response.output : existing.output
+          snapshot = response.snapshot
+        } else {
+          const { output: mergedOutput, ...embedded } = mergedSnapshot
+          output = mergedOutput
+          snapshot = embedded
+        }
+        merged = {
+          ...response,
+          input: incomingHasDetail ? response.input : existing.input,
+          output,
+          presetSelections: incomingHasDetail ? response.presetSelections : existing.presetSelections,
+          status: mergedSnapshot.status,
+          usage: mergedSnapshot.usage,
+          error: mergedSnapshot.error,
+          snapshot,
+          detailAvailable: true,
+        } as T
+      }
+    }
+
+    result[i] = merged
+    if (allIdenticalToCached && merged !== cached[i]) allIdenticalToCached = false
+  }
+
+  return allIdenticalToCached ? cached : result
+}
+
+export function groupResponseEvents(events: readonly ResponseEvent[]): ResponseEvent[][] {
+  if (events.length === 0) return []
+  const firstId = events[0]!.responseId
+  let grouped: Map<string, ResponseEvent[]> | undefined
+  for (let i = 1; i < events.length; i += 1) {
+    const event = events[i]!
+    if (!grouped) {
+      if (event.responseId === firstId) continue
+      grouped = new Map<string, ResponseEvent[]>()
+      grouped.set(firstId, events.slice(0, i))
+    }
+    let batch = grouped.get(event.responseId)
+    if (!batch) {
+      batch = []
+      grouped.set(event.responseId, batch)
+    }
+    batch.push(event)
+  }
+  return grouped ? [...grouped.values()] : [events.slice()]
+}
+
+export function takeContiguousResponseEvents(
+  events: readonly ResponseEvent[],
+  afterSequence: number,
+): { ready: ResponseEvent[]; pending: ResponseEvent[] } {
+  if (events.length === 0) return { ready: [], pending: [] }
+
+  // Check in a single pass whether events are already sorted and strictly after `afterSequence`.
+  let alreadyOrdered = true
+  let prevSeq = afterSequence
+  for (let i = 0; i < events.length; i += 1) {
+    const seq = events[i]!.sequence
+    if (seq <= prevSeq) {
+      alreadyOrdered = false
+      break
+    }
+    prevSeq = seq
+  }
+
+  let ordered: readonly ResponseEvent[]
+  if (alreadyOrdered) {
+    ordered = events
+  } else {
+    const filtered: ResponseEvent[] = []
+    for (let i = 0; i < events.length; i += 1) {
+      const event = events[i]!
+      if (event.sequence > afterSequence) filtered.push(event)
+    }
+    filtered.sort((left, right) => left.sequence - right.sequence)
+    ordered = filtered
+  }
+
+  const ready: ResponseEvent[] = []
+  const pending: ResponseEvent[] = []
+  let expected = afterSequence + 1
+  for (let i = 0; i < ordered.length; i += 1) {
+    const event = ordered[i]!
+    if (event.sequence < expected) continue
+    if (event.sequence === expected) {
+      ready.push(event)
+      expected += 1
+    } else {
+      pending.push(event)
+    }
+  }
+  return { ready, pending }
+}
+
+function sameEventDeltaTarget(left: Record<string, unknown>, right: Record<string, unknown>): boolean {
+  return (left.item_id ?? left.itemId) === (right.item_id ?? right.itemId)
+    && (left.output_index ?? left.outputIndex) === (right.output_index ?? right.outputIndex)
+    && (left.content_index ?? left.contentIndex) === (right.content_index ?? right.contentIndex)
+    && left.agent_turn === right.agent_turn
+}
+
+function isTextDeltaEventType(type: string): boolean {
+  return type === 'response.output_text.delta' || type === 'response.reasoning_summary_text.delta'
+}
+
+/**
+ * Collapse adjacent text/reasoning deltas and consecutive `pulpo.agent.tool.delta` updates
+ * for the same tool before projecting them into durable local state.
+ * The last sequence is retained so replay cursors still advance atomically.
+ */
+export function coalesceResponseEvents(events: readonly ResponseEvent[]): ResponseEvent[] {
+  if (events.length === 0) return []
+  if (events.length === 1) return [events[0]!]
+
+  const compacted: ResponseEvent[] = []
+  for (let i = 0; i < events.length;) {
+    const first = events[i]!
+    const firstPayload = first.payload as Record<string, unknown>
+
+    if (isTextDeltaEventType(first.type) && typeof firstPayload.delta === 'string') {
+      let last = first
+      let requestReceivedAt = first.requestReceivedAt
+      let firstReplyTextAt = first.firstReplyTextAt
+      let chunks: string[] | undefined
+      let j = i + 1
+      while (j < events.length) {
+        const next = events[j]!
+        if (next.responseId !== first.responseId || next.type !== first.type) break
+        const nextPayload = next.payload as Record<string, unknown>
+        if (typeof nextPayload.delta !== 'string' || !sameEventDeltaTarget(firstPayload, nextPayload)) break
+        chunks ??= [firstPayload.delta]
+        chunks.push(nextPayload.delta)
+        requestReceivedAt = requestReceivedAt ?? next.requestReceivedAt
+        firstReplyTextAt = firstReplyTextAt ?? next.firstReplyTextAt
+        last = next
+        j += 1
+      }
+      if (!chunks) {
+        compacted.push(first)
+      } else {
+        const merged: ResponseEvent = {
+          ...last,
+          payload: { ...(last.payload as Record<string, unknown>), delta: chunks.join('') },
+        }
+        if (requestReceivedAt !== undefined && merged.requestReceivedAt === undefined) {
+          merged.requestReceivedAt = requestReceivedAt
+        }
+        if (firstReplyTextAt !== undefined && merged.firstReplyTextAt === undefined) {
+          merged.firstReplyTextAt = firstReplyTextAt
+        }
+        compacted.push(merged)
+      }
+      i = j
+      continue
+    }
+
+    if (first.type === 'pulpo.agent.tool.delta' && typeof firstPayload.id === 'string') {
+      const toolId = firstPayload.id
+      let last = first
+      let requestReceivedAt = first.requestReceivedAt
+      let firstReplyTextAt = first.firstReplyTextAt
+      let j = i + 1
+      while (j < events.length) {
+        const next = events[j]!
+        if (next.responseId !== first.responseId || next.type !== 'pulpo.agent.tool.delta') break
+        if ((next.payload as Record<string, unknown>).id !== toolId) break
+        requestReceivedAt = requestReceivedAt ?? next.requestReceivedAt
+        firstReplyTextAt = firstReplyTextAt ?? next.firstReplyTextAt
+        last = next
+        j += 1
+      }
+      if (j === i + 1) {
+        compacted.push(first)
+      } else if (
+        (requestReceivedAt !== undefined && last.requestReceivedAt === undefined)
+        || (firstReplyTextAt !== undefined && last.firstReplyTextAt === undefined)
+      ) {
+        const merged: ResponseEvent = { ...last }
+        if (requestReceivedAt !== undefined && merged.requestReceivedAt === undefined) {
+          merged.requestReceivedAt = requestReceivedAt
+        }
+        if (firstReplyTextAt !== undefined && merged.firstReplyTextAt === undefined) {
+          merged.firstReplyTextAt = firstReplyTextAt
+        }
+        compacted.push(merged)
+      } else {
+        compacted.push(last)
+      }
+      i = j
+      continue
+    }
+
+    compacted.push(first)
+    i += 1
+  }
+  return compacted
 }
 
 export function reconcileResponseEvents(
@@ -166,9 +593,18 @@ export function reconcileResponseEvents(
   events: ResponseEvent[],
   authoritative?: ResponseSnapshot,
 ): ResponseSnapshot {
-  const next = [...events]
-    .sort((left, right) => left.sequence - right.sequence)
-    .reduce(applyResponseEventToSnapshot, snapshot)
+  if (!events.length) {
+    return authoritative ? mergeResponseSnapshots(snapshot, authoritative) : snapshot
+  }
+  let sorted = true
+  for (let i = 1; i < events.length; i += 1) {
+    if (events[i]!.sequence < events[i - 1]!.sequence) {
+      sorted = false
+      break
+    }
+  }
+  const ordered = sorted ? events : [...events].sort((left, right) => left.sequence - right.sequence)
+  const next = applyResponseEventsToSnapshot(snapshot, ordered)
   return authoritative ? mergeResponseSnapshots(next, authoritative) : next
 }
 
@@ -335,8 +771,15 @@ export interface ManagementRequestOptions extends Omit<RequestInit, 'body'> {
   timeoutMs?: number
 }
 
+function combineAbortSignals(signal: AbortSignal | null | undefined, timeoutMs: number): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs)
+  if (!signal) return timeoutSignal
+  return typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeoutSignal]) : signal
+}
+
 export class PulpoManagementClient {
   private token: string | null
+  private readonly normalizedBaseUrl: string
 
   constructor(
     readonly baseUrl: string,
@@ -344,6 +787,7 @@ export class PulpoManagementClient {
     private readonly fetchImpl: typeof fetch = fetch,
   ) {
     this.token = token
+    this.normalizedBaseUrl = `${baseUrl.replace(/\/+$/, '')}/`
   }
 
   setToken(token: string | null): void {
@@ -354,10 +798,10 @@ export class PulpoManagementClient {
     const headers = new Headers(options.headers)
     if (options.body !== undefined) headers.set('content-type', 'application/json')
     if (this.token) headers.set('authorization', `Bearer ${this.token}`)
-    const response = await this.fetchImpl(new URL(path, `${this.baseUrl.replace(/\/+$/, '')}/`), {
+    const response = await this.fetchImpl(new URL(path, this.normalizedBaseUrl), {
       ...options,
       headers,
-      signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 30_000),
+      signal: combineAbortSignals(options.signal, options.timeoutMs ?? 30_000),
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
     })
     if (response.status === 204) return undefined as T
@@ -381,19 +825,21 @@ export class PulpoManagementClient {
     contentType: string
     fields?: Record<string, string>
     timeoutMs?: number
+    signal?: AbortSignal
   }): Promise<T> {
     const form = new FormData()
     for (const [name, value] of Object.entries(input.fields ?? {})) form.append(name, value)
-    const copy = new ArrayBuffer(input.bytes.byteLength)
-    new Uint8Array(copy).set(input.bytes)
-    form.append('file', new Blob([copy], { type: input.contentType }), input.filename)
+    const part: BlobPart = input.bytes.buffer instanceof ArrayBuffer
+      ? (input.bytes as Uint8Array<ArrayBuffer>)
+      : new Uint8Array(input.bytes)
+    form.append('file', new Blob([part], { type: input.contentType }), input.filename)
     const headers = new Headers()
     if (this.token) headers.set('authorization', `Bearer ${this.token}`)
-    const response = await this.fetchImpl(new URL(path, `${this.baseUrl.replace(/\/+$/, '')}/`), {
+    const response = await this.fetchImpl(new URL(path, this.normalizedBaseUrl), {
       method: 'POST',
       headers,
       body: form,
-      signal: AbortSignal.timeout(input.timeoutMs ?? 30_000),
+      signal: combineAbortSignals(input.signal, input.timeoutMs ?? 30_000),
     })
     const body = await response.json().catch(() => undefined) as {
       error?: { code?: string; message?: string }
@@ -413,7 +859,7 @@ export class PulpoManagementClient {
     const headers = new Headers()
     if (options) headers.set('content-type', 'application/json')
     if (this.token) headers.set('authorization', `Bearer ${this.token}`)
-    const response = await this.fetchImpl(new URL(path, `${this.baseUrl.replace(/\/+$/, '')}/`), {
+    const response = await this.fetchImpl(new URL(path, this.normalizedBaseUrl), {
       headers,
       ...(options ? { method: options.method, body: JSON.stringify(options.body) } : {}),
       signal: AbortSignal.timeout(timeoutMs),

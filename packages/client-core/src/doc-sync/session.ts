@@ -60,6 +60,7 @@ export class DocSessionController {
   private ready = false
   private destroyed = false
   private joinedBeforeCache = false
+  private awarenessScheduled = false
   private snapshot: DocSessionSnapshot = { session: null, status: { state: 'connecting' }, peers: [] }
 
   constructor({ docId, persistence, cacheWaitMs = LOCAL_CACHE_WAIT_MS, schemaVersion }: DocSessionOptions) {
@@ -115,12 +116,17 @@ export class DocSessionController {
     this.publish({})
   }
 
-  private readonly onAwareness = () => queueMicrotask(() => {
-    if (this.destroyed) return
-    const peers = presencePeers(this.provider.awareness, this.doc.clientID)
-    // Keep the list when nothing visible changed, e.g. this session's own cursor moving.
-    if (!samePeers(this.snapshot.peers, peers)) this.publish({ peers })
-  })
+  private readonly onAwareness = () => {
+    if (this.awarenessScheduled || this.destroyed) return
+    this.awarenessScheduled = true
+    queueMicrotask(() => {
+      this.awarenessScheduled = false
+      if (this.destroyed) return
+      const peers = presencePeers(this.provider.awareness, this.doc.clientID)
+      // Keep the list when nothing visible changed, e.g. this session's own cursor moving.
+      if (!samePeers(this.snapshot.peers, peers)) this.publish({ peers })
+    })
+  }
 
   private publish(change: Partial<Omit<DocSessionSnapshot, 'session'>>): void {
     if (this.destroyed) return

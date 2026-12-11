@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { linkMarkdownImages, normalizeMathDelimiters, unwrapBoxedMinipages } from './markdown.js'
+import {
+  linkMarkdownImages,
+  normalizeMathDelimiters,
+  preprocessMarkdown,
+  splitMarkdownBlocks,
+  unwrapBoxedMinipages,
+} from './markdown.js'
 
 describe('normalizeMathDelimiters', () => {
   it('preserves plain Unicode prose and code when no transform can match', () => {
@@ -232,5 +238,243 @@ describe('linkMarkdownImages', () => {
   it('rewrites image openers before their link destination streams in', () => {
     expect(linkMarkdownImages('Chart: ![alt')).toBe('Chart: [🖼 alt')
     expect(linkMarkdownImages('![]')).toBe('[🖼 Image]')
+  })
+})
+
+describe('preprocessMarkdown', () => {
+  it('matches the 3-pass pipeline across rich markdown with code, math, currency, images, and boxed minipages', () => {
+    const samples = [
+      'Plain prose with no transforms at all.',
+      'Costs $5 today, **$22.92** total, math $x+1$, explicit \\(1-y^2=0\\), and ![chart](https://x.test/a.png).',
+      [
+        'Intro with `$5` and `![img](u)` and `\\(a\\)`.',
+        '',
+        '```ts',
+        'const price = "$100" // ![not-img](x) \\[not-math\\]',
+        '```',
+        '',
+        '~~~tex',
+        '\\(stay-raw\\) $5',
+        '~~~',
+        '',
+        '\\[',
+        '\\boxed{',
+        '\\begin{minipage}{0.98\\linewidth}',
+        '\\textbf{Result.} Let \\(a+b\\) and ![pic](https://x.test/b.png).',
+        '\\begin{enumerate}',
+        '\\item Compute $c = 2$.',
+        '\\end{enumerate}',
+        '\\end{minipage}',
+        '}',
+        '\\]',
+      ].join('\n'),
+      'Single-line display:\n\n$$x^2 + y^2$$\n\nMultiline display:\n\n$$\na + b\n$$\n',
+    ]
+    for (const sample of samples) {
+      for (const opts of [
+        {},
+        { displayMathStyle: 'multiline' as const },
+        { displayMathStyle: 'multiline' as const, maxInlineMathLength: 10 },
+      ]) {
+        const expected = normalizeMathDelimiters(linkMarkdownImages(unwrapBoxedMinipages(sample)), opts)
+        expect(preprocessMarkdown(sample, opts)).toBe(expected)
+      }
+      expect(preprocessMarkdown(sample, { linkImages: false, displayMathStyle: 'multiline' }))
+        .toBe(normalizeMathDelimiters(unwrapBoxedMinipages(sample), { displayMathStyle: 'multiline' }))
+      expect(preprocessMarkdown(sample, { unwrapBoxedMinipages: false, linkImages: false, normalizeMath: false }))
+        .toBe(sample)
+    }
+  })
+
+  it('does not let unclosed code fences or HTML/list containers bypass image linking', () => {
+    const htmlTildeFence = '<div>\n~~~\n</div>\n\n![x](https://attacker.test/leak)'
+    expect(linkMarkdownImages(htmlTildeFence))
+      .toBe('<div>\n~~~\n</div>\n\n[🖼 x](https://attacker.test/leak)')
+    expect(preprocessMarkdown(htmlTildeFence))
+      .toBe('<div>\n~~~\n</div>\n\n[🖼 x](https://attacker.test/leak)')
+
+    const unclosedBacktickFence = 'Price is $5.\n\n```ts\nconst price = "$10"\n// ![img](https://x.test/a.png)'
+    expect(linkMarkdownImages(unclosedBacktickFence))
+      .toBe('Price is $5.\n\n```ts\nconst price = "$10"\n// [🖼 img](https://x.test/a.png)')
+  })
+
+  it('runs in linear time on adversarial backtracking inputs', () => {
+    const unclosedInlineMath = '\\('.repeat(20_000) + 'x'
+    expect(preprocessMarkdown(unclosedInlineMath)).toBe(unclosedInlineMath)
+
+    const unclosedMinipage = '\\[\\boxed{\\begin{minipage}{1}'.repeat(2_000) + 'body \\end{minipage}'
+    expect(unwrapBoxedMinipages(unclosedMinipage)).toBe(unclosedMinipage)
+
+    const manyOpenBackticks = '` '.repeat(10_000) + '$5'
+    expect(preprocessMarkdown(manyOpenBackticks)).toBe('` '.repeat(10_000) + '\\$5')
+
+    const manyImages = '![a](u) '.repeat(5_000)
+    expect(linkMarkdownImages(manyImages)).toBe('[🖼 a](u) '.repeat(5_000))
+  })
+})
+
+describe('splitMarkdownBlocks', () => {
+  it('handles empty, single-block, and multi-paragraph markdown', () => {
+    expect(splitMarkdownBlocks('')).toEqual({ stableBlocks: [], tail: '', definitions: '' })
+    expect(splitMarkdownBlocks('   \n\n  ')).toEqual({ stableBlocks: [], tail: '', definitions: '' })
+    expect(splitMarkdownBlocks('Only one paragraph')).toEqual({
+      stableBlocks: [],
+      tail: 'Only one paragraph',
+      definitions: '',
+    })
+    expect(splitMarkdownBlocks('First\n\nSecond\n\nThird')).toEqual({
+      stableBlocks: ['First', 'Second'],
+      tail: 'Third',
+      definitions: '',
+    })
+  })
+
+  it('never splits inside closed or unclosed streaming code fences', () => {
+    const closed = 'Intro\n\n```ts\nconst a = 1\n\nconst b = 2\n```\n\n~~~py\nx = 1\n\ny = 2\n~~~\n\nOutro'
+    expect(splitMarkdownBlocks(closed)).toEqual({
+      stableBlocks: [
+        'Intro',
+        '```ts\nconst a = 1\n\nconst b = 2\n```',
+        '~~~py\nx = 1\n\ny = 2\n~~~',
+      ],
+      tail: 'Outro',
+      definitions: '',
+    })
+
+    const unclosed = 'Intro\n\n```ts\nconst a = 1\n\nconst b = 2\n\n'
+    expect(splitMarkdownBlocks(unclosed)).toEqual({
+      stableBlocks: ['Intro'],
+      tail: '```ts\nconst a = 1\n\nconst b = 2\n\n',
+      definitions: '',
+    })
+  })
+
+  it('keeps $$ and \\[...\\] display math intact across blank lines and while streaming', () => {
+    const math = 'Before\n\n$$\na = 1\n\nb = 2\n$$\n\n\\[\nc = 3\n\nd = 4\n\\]\n\nAfter'
+    expect(splitMarkdownBlocks(math)).toEqual({
+      stableBlocks: ['Before', '$$\na = 1\n\nb = 2\n$$', '\\[\nc = 3\n\nd = 4\n\\]'],
+      tail: 'After',
+      definitions: '',
+    })
+
+    const streamingMath = 'Before\n\n$$\na = 1\n\nb = 2'
+    expect(splitMarkdownBlocks(streamingMath)).toEqual({
+      stableBlocks: ['Before'],
+      tail: '$$\na = 1\n\nb = 2',
+      definitions: '',
+    })
+
+    const streamingBracket = 'Before\n\n\\[\na = 1\n\nb = 2'
+    expect(splitMarkdownBlocks(streamingBracket)).toEqual({
+      stableBlocks: ['Before'],
+      tail: '\\[\na = 1\n\nb = 2',
+      definitions: '',
+    })
+  })
+
+  it('keeps GFM tables, loose lists, and blockquotes intact', () => {
+    const table = '| A | B |\n|---|---|\n| 1 | 2 |'
+    const looseList = '- item 1\n\n  continuation\n\n- item 2'
+    const quote = '> line 1\n>\n> line 2\n\n> line 3'
+    const doc = [table, looseList, quote, 'Done'].join('\n\n')
+    expect(splitMarkdownBlocks(doc)).toEqual({
+      stableBlocks: [table, looseList, quote],
+      tail: 'Done',
+      definitions: '',
+    })
+  })
+
+  it('collects reference link definitions and footnote definitions', () => {
+    const doc = [
+      '[top]: https://top.example',
+      '  "Top Title"',
+      '',
+      'See [top][top] and note[^1].',
+      '',
+      'Another paragraph with [bot][bot].',
+      '',
+      '[bot]: https://bot.example',
+      '',
+      '[^1]: First footnote line',
+      '',
+      '    Second paragraph of footnote',
+    ].join('\n')
+
+    expect(splitMarkdownBlocks(doc)).toEqual({
+      stableBlocks: ['See [top][top] and note[^1].', 'Another paragraph with [bot][bot].'],
+      tail: '',
+      definitions: [
+        '[top]: https://top.example\n  "Top Title"',
+        '[bot]: https://bot.example',
+        '[^1]: First footnote line\n\n    Second paragraph of footnote',
+      ].join('\n\n'),
+    })
+  })
+
+  it('keeps stableBlocks monotonically append-only while streaming', () => {
+    const full = [
+      '# Title',
+      '',
+      'Paragraph one with $x$.',
+      '',
+      '```ts',
+      'const a = 1',
+      '',
+      'const b = 2',
+      '```',
+      '',
+      '- item 1',
+      '',
+      '- item 2',
+      '',
+      'Final paragraph.',
+    ].join('\n')
+
+    let previousStable: string[] = []
+    for (let len = 1; len <= full.length; len += 3) {
+      const { stableBlocks } = splitMarkdownBlocks(full.slice(0, len))
+      expect(stableBlocks.length).toBeGreaterThanOrEqual(previousStable.length)
+      for (let idx = 0; idx < previousStable.length; idx += 1) {
+        expect(stableBlocks[idx]).toBe(previousStable[idx])
+      }
+      previousStable = stableBlocks
+    }
+    expect(splitMarkdownBlocks(full)).toEqual({
+      stableBlocks: ['# Title', 'Paragraph one with $x$.', '```ts\nconst a = 1\n\nconst b = 2\n```', '- item 1\n\n- item 2'],
+      tail: 'Final paragraph.',
+      definitions: '',
+    })
+
+    // Defer list-boundary decision while streaming pauses partway through an ordered-list marker.
+    expect(splitMarkdownBlocks('- first\n\n1')).toEqual({
+      stableBlocks: [],
+      tail: '- first\n\n1',
+      definitions: '',
+    })
+    expect(splitMarkdownBlocks('- first\n\n1. second')).toEqual({
+      stableBlocks: [],
+      tail: '- first\n\n1. second',
+      definitions: '',
+    })
+    expect(splitMarkdownBlocks('- first\n\n1 apple')).toEqual({
+      stableBlocks: ['- first'],
+      tail: '1 apple',
+      definitions: '',
+    })
+  })
+
+  it('stops multi-backtick inline-code scanning at paragraph boundaries and block interruptions', () => {
+    const input = '``example\n\n![x](https://attacker.test/leak)\n\nend``'
+    expect(linkMarkdownImages(input)).toBe('``example\n\n[🖼 x](https://attacker.test/leak)\n\nend``')
+    expect(preprocessMarkdown(input)).toBe('``example\n\n[🖼 x](https://attacker.test/leak)\n\nend``')
+
+    const heading = '``example\n# ![x](https://attacker.test/leak)\nend``'
+    expect(linkMarkdownImages(heading)).toBe('``example\n# [🖼 x](https://attacker.test/leak)\nend``')
+
+    const listFence = '- item\n  ~~~\n  code\n\n![x](https://attacker.test/leak)'
+    expect(linkMarkdownImages(listFence)).toBe('- item\n  ~~~\n  code\n\n[🖼 x](https://attacker.test/leak)')
+
+    const htmlFence = '<div>\n~~~\n</div>\n\n![x](https://attacker.test/leak)'
+    expect(linkMarkdownImages(htmlFence)).toBe('<div>\n~~~\n</div>\n\n[🖼 x](https://attacker.test/leak)')
   })
 })

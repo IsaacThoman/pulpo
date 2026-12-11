@@ -376,12 +376,16 @@ export const PHONE_SCREEN_TOOL_NAMES = [
 ] as const
 export type PhoneScreenToolName = typeof PHONE_SCREEN_TOOL_NAMES[number]
 
+const PHONE_CAPABILITY_SET: ReadonlySet<string> = new Set(PHONE_CAPABILITIES)
+const PHONE_TOOL_NAME_SET: ReadonlySet<string> = new Set(PHONE_TOOL_NAMES)
+const PHONE_SCREEN_TOOL_NAME_SET: ReadonlySet<string> = new Set(PHONE_SCREEN_TOOL_NAMES)
+
 export function isPhoneScreenTool(name: string | undefined): name is PhoneScreenToolName {
-  return (PHONE_SCREEN_TOOL_NAMES as readonly string[]).includes(name ?? '')
+  return name !== undefined && PHONE_SCREEN_TOOL_NAME_SET.has(name)
 }
 
 export function isPhoneTool(name: string | undefined): name is PhoneToolName {
-  return (PHONE_TOOL_NAMES as readonly string[]).includes(name ?? '')
+  return name !== undefined && PHONE_TOOL_NAME_SET.has(name)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -498,10 +502,53 @@ export const phoneConfirmationAnswerSchema = z.object({
 })
 export type PhoneConfirmationAnswer = z.infer<typeof phoneConfirmationAnswerSchema>
 
+const EMPTY_PHONE_CONFIRMATION_ITEMS: PhoneConfirmationItem[] = Object.freeze([]) as unknown as PhoneConfirmationItem[]
+
+function isPhoneConfirmationDetail(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  const detail = value as Record<string, unknown>
+  return typeof detail.label === 'string' && detail.label.length >= 1 && detail.label.length <= 60
+    && typeof detail.value === 'string' && detail.value.length >= 1 && detail.value.length <= 500
+}
+
+function isPhoneConfirmationItem(value: unknown): value is PhoneConfirmationItem {
+  if (!value || typeof value !== 'object') return false
+  const item = value as Record<string, unknown>
+  if (item.type !== 'pulpo_phone_confirmation') return false
+  if (typeof item.id !== 'string' || item.id.length === 0 || item.id.length > 200) return false
+  if (
+    item.status !== 'awaiting_decision'
+    && item.status !== 'allowed'
+    && item.status !== 'denied'
+    && item.status !== 'expired'
+  ) return false
+  if (typeof item.tool !== 'string' || !PHONE_TOOL_NAME_SET.has(item.tool)) return false
+  if (typeof item.capability !== 'string' || !PHONE_CAPABILITY_SET.has(item.capability)) return false
+  if (typeof item.title !== 'string' || item.title.length === 0 || item.title.length > 160) return false
+  if (typeof item.summary !== 'string' || item.summary.length === 0 || item.summary.length > 500) return false
+  if (item.details !== undefined) {
+    if (!Array.isArray(item.details) || item.details.length > 12) return false
+    for (let i = 0; i < item.details.length; i += 1) {
+      if (!isPhoneConfirmationDetail(item.details[i])) return false
+    }
+  }
+  if (typeof item.requested_at !== 'string' || typeof item.expires_at !== 'string') return false
+  if (item.decided_at !== undefined && typeof item.decided_at !== 'string') return false
+  if (item.agent_turn !== undefined && (typeof item.agent_turn !== 'number' || !Number.isInteger(item.agent_turn) || item.agent_turn <= 0)) {
+    return false
+  }
+  return true
+}
+
 export function findPhoneConfirmationItems(output: readonly unknown[] | undefined): PhoneConfirmationItem[] {
-  return (output ?? []).flatMap((item) => {
-    if ((item as { type?: unknown } | null)?.type !== 'pulpo_phone_confirmation') return []
-    const parsed = phoneConfirmationItemSchema.safeParse(item)
-    return parsed.success ? [parsed.data] : []
-  })
+  if (!output?.length) return EMPTY_PHONE_CONFIRMATION_ITEMS
+  let items: PhoneConfirmationItem[] | undefined
+  for (let i = 0; i < output.length; i += 1) {
+    const item = output[i]
+    if (isPhoneConfirmationItem(item)) {
+      items ??= []
+      items.push(item)
+    }
+  }
+  return items ?? EMPTY_PHONE_CONFIRMATION_ITEMS
 }

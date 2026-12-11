@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { appendFileReferences, fileNameError, fileNameSchema, fileReferenceHref, fileReferenceIds, isMarkdownName, normalizeFileName, splitFileReferences, updateFileFolderLayoutSchema, updateFileNodeSchema, updateSidebarItemSchema } from './files.js'
+import {
+  appendFileReferences,
+  fileNameError,
+  fileNameSchema,
+  fileReferenceHref,
+  fileReferenceIds,
+  filesPermissionItemSchema,
+  findFilesPermissionItems,
+  isMarkdownName,
+  normalizeFileName,
+  splitFileReferences,
+  updateFileFolderLayoutSchema,
+  updateFileNodeSchema,
+  updateSidebarItemSchema,
+} from './files.js'
 
 describe('Files names', () => {
   it('normalizes to trimmed NFC', () => {
@@ -77,5 +91,46 @@ describe('file references', () => {
     expect(fileReferenceIds(`\\[a](/files/d/${plan.id}) ](/files/f/${work.id}) a](/files/d/${plan.id})`)).toEqual([])
     expect(fileReferenceIds(`[a](/files/d/${plan.id})[Work](/files/f/${work.id})`)).toEqual([plan.id, work.id.toLowerCase()])
     expect(fileReferenceIds(appendFileReferences('Hi', [plan, work]))).toEqual([plan.id, work.id.toLowerCase()])
+  })
+
+  it('handles adversarial repeated-bracket inputs in linear time', () => {
+    expect(fileReferenceIds(`${'['.repeat(20_000)}a](/files/d/not-a-uuid)`)).toEqual([])
+    expect(fileReferenceIds(`${'['.repeat(20_000)}a](/files/d/${plan.id})`)).toEqual([plan.id])
+    expect(fileReferenceIds(`](/files/d/${plan.id}) `.repeat(2_000))).toEqual([])
+  })
+})
+
+describe('findFilesPermissionItems', () => {
+  it('returns original references and a shared frozen empty array matching Zod validation', () => {
+    const emptyA = findFilesPermissionItems([])
+    const emptyB = findFilesPermissionItems([{ type: 'message' }])
+    expect(emptyA).toBe(emptyB)
+    expect(Object.isFrozen(emptyA)).toBe(true)
+
+    const valid = {
+      id: 'perm-1',
+      type: 'pulpo_files_permission' as const,
+      status: 'awaiting_decision' as const,
+      command: 'ls',
+      path: '/docs',
+      requested_at: '2026-09-24T00:00:00.000Z',
+      expires_at: '2026-09-24T00:03:00.000Z',
+      agent_turn: 2,
+    }
+    const invalidCases = [
+      { ...valid, id: '' },
+      { ...valid, status: 'unknown' },
+      { ...valid, command: 'x'.repeat(41) },
+      { ...valid, path: 'x'.repeat(4_097) },
+      { ...valid, agent_turn: 0 },
+      { ...valid, agent_turn: 1.5 },
+      { ...valid, decided_at: 123 },
+    ]
+    const found = findFilesPermissionItems([valid, ...invalidCases])
+    expect(found).toHaveLength(1)
+    expect(found[0]).toBe(valid)
+    for (const candidate of invalidCases) {
+      expect(filesPermissionItemSchema.safeParse(candidate).success).toBe(false)
+    }
   })
 })

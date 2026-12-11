@@ -295,11 +295,16 @@ export type QuizMarkdownSegment =
   /** `closed` is false while the fence is still streaming in. */
   | { kind: 'quiz'; source: string; closed: boolean }
 
+const QUIZ_NEEDLE = /quiz/i
+
 /**
  * Splits Markdown around its ```quiz blocks, for renderers that cannot embed components inside
  * Markdown. Other fenced blocks stay in the Markdown, so a quiz example inside one is left alone.
  */
 export function splitQuizBlocks(markdown: string): QuizMarkdownSegment[] {
+  if (!QUIZ_NEEDLE.test(markdown)) {
+    return markdown.trim() ? [{ kind: 'markdown', text: markdown }] : []
+  }
   const lines = markdown.split('\n')
   const segments: QuizMarkdownSegment[] = []
   let buffer: string[] = []
@@ -326,7 +331,10 @@ export function splitQuizBlocks(markdown: string): QuizMarkdownSegment[] {
       flush()
       segments.push({ kind: 'quiz', source: lines.slice(index + 1, end).join('\n'), closed })
     } else {
-      buffer.push(...lines.slice(index, closed ? end + 1 : end))
+      const limit = closed ? end + 1 : end
+      for (let lineIndex = index; lineIndex < limit; lineIndex += 1) {
+        buffer.push(lines[lineIndex]!)
+      }
     }
     index = end + 1
   }

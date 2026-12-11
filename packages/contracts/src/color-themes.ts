@@ -48,10 +48,11 @@ const themeIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
 /** `#rrggbb` or `#rrggbbaa`, as VS Code themes write them. */
 export const themeColorValueSchema = z.string().regex(/^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/).transform((value) => value.toLowerCase())
 const themeColorKeySchema = z.enum(THEME_COLOR_KEYS)
+const THEME_COLOR_KEY_SET: ReadonlySet<string> = new Set(THEME_COLOR_KEYS)
 
 const themeColorsSchema = z.preprocess(
   (value) => (value && typeof value === 'object' && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value).filter(([key]) => themeColorKeySchema.safeParse(key).success))
+    ? Object.fromEntries(Object.entries(value).filter(([key]) => THEME_COLOR_KEY_SET.has(key)))
     : value),
   z.partialRecord(themeColorKeySchema, themeColorValueSchema),
 )
