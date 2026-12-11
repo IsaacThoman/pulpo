@@ -241,203 +241,60 @@ function linkImagesInProse(part: string): string {
   return cursor === 0 ? part : result + part.slice(cursor)
 }
 
-/** Checks if `pos` is preceded only by 0-3 ASCII spaces since the start of the line. Returns the line start or -1. */
-function fenceLineStart(content: string, pos: number): number {
-  let spaces = 0
-  let cur = pos - 1
-  while (cur >= 0 && content.charCodeAt(cur) === 32 /* ' ' */ && spaces < 3) {
-    spaces += 1
-    cur -= 1
-  }
-  if (cur < 0 || content.charCodeAt(cur) === 10 /* '\n' */) return cur + 1
-  return -1
-}
-
-/** Returns true when an indented fence at `lineStart` sits inside a preceding list item container. */
-function isInsideListContainer(content: string, lineStart: number, fenceIndent: number): boolean {
-  if (fenceIndent <= 0 || lineStart <= 0) return false
-  let curEnd = lineStart - 1
-  if (curEnd >= 0 && content.charCodeAt(curEnd) === 13) curEnd -= 1
-  // Scan preceding lines back to a list marker with indentation strictly less than `fenceIndent`.
-  let linesChecked = 0
-  while (curEnd >= 0 && linesChecked < 32) {
-    linesChecked += 1
-    const prevNl = content.lastIndexOf('\n', curEnd)
-    const prevStart = prevNl === -1 ? 0 : prevNl + 1
-    let p = prevStart
-    let spaces = 0
-    while (p <= curEnd && content.charCodeAt(p) === 32) {
-      spaces += 1
-      p += 1
-    }
-    if (p <= curEnd) {
-      if (spaces < fenceIndent) {
-        const ch = content.charCodeAt(p)
-        // Unordered list marker: `- `, `* `, `+ `
-        if ((ch === 45 || ch === 42 || ch === 43) && (p + 1 > curEnd || content.charCodeAt(p + 1) === 32 || content.charCodeAt(p + 1) === 9)) {
-          return true
-        }
-        // Ordered list marker: `1. ` or `1) `
-        if (ch >= 48 && ch <= 57) {
-          let d = p + 1
-          while (d <= curEnd && content.charCodeAt(d) >= 48 && content.charCodeAt(d) <= 57) d += 1
-          if (d <= curEnd && (content.charCodeAt(d) === 46 || content.charCodeAt(d) === 41)
-            && (d + 1 > curEnd || content.charCodeAt(d + 1) === 32 || content.charCodeAt(d + 1) === 9)) {
-            return true
-          }
-        }
-        return false
-      }
-    }
-    curEnd = prevNl - 1
-    if (curEnd >= 0 && content.charCodeAt(curEnd) === 13) curEnd -= 1
-  }
-  return false
-}
-
-/** Finds the end offset of a fenced code block starting at `lineStart` with marker char `marker` repeated `count` times. */
-function findFencedBlockEnd(content: string, openLineEnd: number, marker: number, count: number, containerIndent = 0): number {
-  let pos = openLineEnd
-  while (pos < content.length) {
-    let lineEnd = content.indexOf('\n', pos)
-    const nextPos = lineEnd === -1 ? content.length : lineEnd + 1
-    if (lineEnd === -1) lineEnd = content.length
-    const trimEnd = lineEnd > pos && content.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd
-
-    let cur = pos
-    let spaces = 0
-    while (cur < trimEnd && content.charCodeAt(cur) === 32) {
-      cur += 1
-      spaces += 1
-    }
-    // Non-blank line unindented past an enclosing list container ends the container and any unclosed fence inside it.
-    if (containerIndent > 0 && cur < trimEnd && spaces < containerIndent && content.charCodeAt(cur) !== 9) {
-      return pos
-    }
-    if (spaces <= 3) {
-      let marks = 0
-      while (cur < trimEnd && content.charCodeAt(cur) === marker) {
-        cur += 1
-        marks += 1
-      }
-      if (marks >= count) {
-        while (cur < trimEnd && (content.charCodeAt(cur) === 32 || content.charCodeAt(cur) === 9)) cur += 1
-        if (cur === trimEnd) return lineEnd
-      }
-    }
-    pos = nextPos
-  }
-  // Open streaming fence: protect all remaining content to EOF.
-  return content.length
-}
-
 /**
- * Linearly scans Markdown code fences (both closed and open streaming ``` / ~~~ fences)
- * and inline code spans once, invoking `transformProse` only on non-code regions.
+ * Linearly scans closed Markdown triple-backtick code blocks (` ```...``` `) and
+ * single-line inline code spans (` `...` `) once, invoking `transformProse` only on
+ * non-code regions. Preserves exact `/(```[\s\S]*?```|`[^`\n]+`)/g` boundaries without
+ * regex splitting or quadratic backtracking on unclosed delimiters.
  */
 function transformMarkdownProse(content: string, transformProse: (prose: string) => string): string {
-  const hasTicks = content.includes('`')
-  const hasTildes = content.includes('~~~')
-  if (!hasTicks && !hasTildes) return transformProse(content)
+  if (!content.includes('`')) return transformProse(content)
 
   let result = ''
   let proseStart = 0
   let scanPos = 0
-  let failedTickEnd: Map<number, number> | undefined
+  let noClosingTripleTick = false
 
   while (scanPos < content.length) {
-    const nextTick = hasTicks ? content.indexOf('`', scanPos) : -1
-    const nextTilde = hasTildes ? content.indexOf('~~~', scanPos) : -1
-    let pos: number
-    if (nextTick === -1 && nextTilde === -1) break
-    if (nextTick === -1) pos = nextTilde
-    else if (nextTilde === -1) pos = nextTick
-    else pos = nextTick < nextTilde ? nextTick : nextTilde
+    const pos = content.indexOf('`', scanPos)
+    if (pos === -1) break
 
-    const ch = content.charCodeAt(pos)
-    let runEnd = pos + 1
-    while (runEnd < content.length && content.charCodeAt(runEnd) === ch) runEnd += 1
-    const runLen = runEnd - pos
-
-    if (ch === 126 /* '~' */) {
-      const lineStart = fenceLineStart(content, pos)
-      if (lineStart !== -1 && runLen >= 3) {
-        const nl = content.indexOf('\n', runEnd)
-        const openLineEnd = nl === -1 ? content.length : nl + 1
-        const fenceIndent = pos - lineStart
-        const containerIndent = isInsideListContainer(content, lineStart, fenceIndent) ? fenceIndent : 0
-        const fenceEnd = findFencedBlockEnd(content, openLineEnd, 126, runLen, containerIndent)
-        if (lineStart > proseStart) result += transformProse(content.slice(proseStart, lineStart))
-        result += content.slice(lineStart, fenceEnd)
-        proseStart = fenceEnd
-        scanPos = fenceEnd
+    if (
+      !noClosingTripleTick
+      && content.charCodeAt(pos + 1) === 96 /* '`' */
+      && content.charCodeAt(pos + 2) === 96 /* '`' */
+    ) {
+      const closePos = content.indexOf('```', pos + 3)
+      if (closePos !== -1) {
+        const closeEnd = closePos + 3
+        if (pos > proseStart) result += transformProse(content.slice(proseStart, pos))
+        result += content.slice(pos, closeEnd)
+        proseStart = closeEnd
+        scanPos = closeEnd
         continue
       }
-      scanPos = runEnd
+      noClosingTripleTick = true
+    }
+
+    const nextChar = pos + 1 < content.length ? content.charCodeAt(pos + 1) : -1
+    if (nextChar !== -1 && nextChar !== 96 /* '`' */ && nextChar !== 10 /* '\n' */) {
+      const nlPos = content.indexOf('\n', pos + 1)
+      const closePos = content.indexOf('`', pos + 1)
+      if (closePos !== -1 && (nlPos === -1 || closePos < nlPos)) {
+        const closeEnd = closePos + 1
+        if (pos > proseStart) result += transformProse(content.slice(proseStart, pos))
+        result += content.slice(pos, closeEnd)
+        proseStart = closeEnd
+        scanPos = closeEnd
+        continue
+      }
+      // No closing backtick remains on this line.
+      if (nlPos === -1) break
+      scanPos = nlPos + 1
       continue
     }
 
-    // Backtick run: check for line-start fenced code block first.
-    if (runLen >= 3) {
-      const lineStart = fenceLineStart(content, pos)
-      if (lineStart !== -1) {
-        const nl = content.indexOf('\n', runEnd)
-        const openLineEnd = nl === -1 ? content.length : nl + 1
-        const infoEnd = nl === -1 ? content.length : nl
-        // CommonMark: backtick fence info strings cannot contain backticks.
-        let hasTickInInfo = false
-        for (let k = runEnd; k < infoEnd; k += 1) {
-          if (content.charCodeAt(k) === 96) { hasTickInInfo = true; break }
-        }
-        if (!hasTickInInfo) {
-          const fenceIndent = pos - lineStart
-          const containerIndent = isInsideListContainer(content, lineStart, fenceIndent) ? fenceIndent : 0
-          const fenceEnd = findFencedBlockEnd(content, openLineEnd, 96, runLen, containerIndent)
-          if (lineStart > proseStart) result += transformProse(content.slice(proseStart, lineStart))
-          result += content.slice(lineStart, fenceEnd)
-          proseStart = fenceEnd
-          scanPos = fenceEnd
-          continue
-        }
-      }
-    }
-
-    // Inline code span: match exact `runLen` closing backticks on the same line
-    // (guarantees O(N) scanning and never crosses blank lines or block-level interruptions).
-    const knownFail = failedTickEnd?.get(runLen)
-    if (knownFail !== undefined && pos < knownFail) {
-      scanPos = runEnd
-      continue
-    }
-    const lineEnd = content.indexOf('\n', runEnd)
-    const limit = lineEnd === -1 ? content.length : lineEnd
-    let search = runEnd
-    let closeEnd = -1
-    while (search < limit) {
-      const candidate = content.indexOf('`', search)
-      if (candidate === -1 || candidate >= limit) break
-      let candEnd = candidate + 1
-      while (candEnd < limit && content.charCodeAt(candEnd) === 96) candEnd += 1
-      if (candEnd - candidate === runLen) {
-        // Non-empty inline code span (preserves `[^`\n]+` semantics for single ticks).
-        if (candidate > runEnd) {
-          closeEnd = candEnd
-          break
-        }
-      }
-      search = candEnd
-    }
-
-    if (closeEnd !== -1) {
-      if (pos > proseStart) result += transformProse(content.slice(proseStart, pos))
-      result += content.slice(pos, closeEnd)
-      proseStart = closeEnd
-      scanPos = closeEnd
-    } else {
-      failedTickEnd ??= new Map()
-      failedTickEnd.set(runLen, limit)
-      scanPos = runEnd
-    }
+    scanPos = pos + 1
   }
 
   if (proseStart === 0) return transformProse(content)
@@ -460,9 +317,9 @@ export interface PreprocessMarkdownOptions extends MathDelimiterOptions {
 }
 
 /**
- * Single-pass linear Markdown preprocessor. Scans code fences (including open streaming fences)
- * and inline code spans once, applying boxed-minipage unwrapping, image linking, and math
- * normalization to prose regions in order.
+ * Single-pass linear Markdown preprocessor. Scans closed triple-backtick code blocks
+ * and single-line inline code spans once, applying boxed-minipage unwrapping, image
+ * linking, and math normalization to prose regions in order.
  */
 export function preprocessMarkdown(content: string, options: PreprocessMarkdownOptions = {}): string {
   const doBoxed = options.unwrapBoxedMinipages !== false

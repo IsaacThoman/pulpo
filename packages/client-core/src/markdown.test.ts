@@ -286,14 +286,16 @@ describe('preprocessMarkdown', () => {
     }
   })
 
-  it('protects unclosed streaming code fences without rewriting code inside them', () => {
-    const openBacktickFence = 'Price is $5.\n\n```ts\nconst price = "$10"\n// ![img](https://x.test/a.png)\n// \\(x\\)'
-    expect(preprocessMarkdown(openBacktickFence))
-      .toBe('Price is \\$5.\n\n```ts\nconst price = "$10"\n// ![img](https://x.test/a.png)\n// \\(x\\)')
+  it('does not let unclosed code fences or HTML/list containers bypass image linking', () => {
+    const htmlTildeFence = '<div>\n~~~\n</div>\n\n![x](https://attacker.test/leak)'
+    expect(linkMarkdownImages(htmlTildeFence))
+      .toBe('<div>\n~~~\n</div>\n\n[🖼 x](https://attacker.test/leak)')
+    expect(preprocessMarkdown(htmlTildeFence))
+      .toBe('<div>\n~~~\n</div>\n\n[🖼 x](https://attacker.test/leak)')
 
-    const openTildeFence = 'See ![a](u)\n\n~~~md\n![b](u) $5 \\(y\\)'
-    expect(preprocessMarkdown(openTildeFence))
-      .toBe('See [🖼 a](u)\n\n~~~md\n![b](u) $5 \\(y\\)')
+    const unclosedBacktickFence = 'Price is $5.\n\n```ts\nconst price = "$10"\n// ![img](https://x.test/a.png)'
+    expect(linkMarkdownImages(unclosedBacktickFence))
+      .toBe('Price is $5.\n\n```ts\nconst price = "$10"\n// [🖼 img](https://x.test/a.png)')
   })
 
   it('runs in linear time on adversarial backtracking inputs', () => {
@@ -454,5 +456,8 @@ describe('splitMarkdownBlocks', () => {
 
     const listFence = '- item\n  ~~~\n  code\n\n![x](https://attacker.test/leak)'
     expect(linkMarkdownImages(listFence)).toBe('- item\n  ~~~\n  code\n\n[🖼 x](https://attacker.test/leak)')
+
+    const htmlFence = '<div>\n~~~\n</div>\n\n![x](https://attacker.test/leak)'
+    expect(linkMarkdownImages(htmlFence)).toBe('<div>\n~~~\n</div>\n\n[🖼 x](https://attacker.test/leak)')
   })
 })
