@@ -95,10 +95,15 @@ export class ComposerSync {
       })
     }
     const editGeneration = entry.editGeneration
-    await entry.loaded
-    if (this.disposed) return () => undefined
-    if (entry.editGeneration === editGeneration) entry.detached = false
-    entry.listeners.add(listener)
+    entry.openingCount = (entry.openingCount ?? 0) + 1
+    try {
+      await entry.loaded
+      if (this.disposed) return () => undefined
+      if (entry.editGeneration === editGeneration) entry.detached = false
+      entry.listeners.add(listener)
+    } finally {
+      entry.openingCount = Math.max(0, (entry.openingCount ?? 1) - 1)
+    }
     this.notify(entry)
     if (this.transport && !entry.ready) await this.reconcile(entry)
     return () => {
@@ -151,7 +156,9 @@ export class ComposerSync {
     this.knownDraftIds.clear()
   }
   private isCleanForEviction(entry: Entry): boolean {
-    return entry.listeners.size === 0
+    return Boolean(entry.initialized)
+      && entry.listeners.size === 0
+      && !(entry.openingCount && entry.openingCount > 0)
       && !entry.timer
       && !entry.saveTimer
       && !entry.savePending
@@ -626,6 +633,7 @@ interface Entry extends ComposerCheckpoint {
   savePending?: boolean
   savingCount?: number
   ready: boolean
+  openingCount?: number
   reopeningCount?: number
   reconciling?: { generation: number; promise: Promise<void> }
 }
