@@ -1,7 +1,7 @@
 const FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/
 const LIST_ITEM_RE = /^ {0,3}(?:[-*+]|\d+[.)])(?:\s|$)/
 const BLOCKQUOTE_RE = /^ {0,3}>/
-const REFERENCE_DEF_RE = /^ {0,3}\[[^\]]+\]:/
+const REFERENCE_DEF_RE = /^(?:[ \t]*>[ \t]*|[ \t]*(?:[-*+]|\d+[.)])[ \t]+| {0,3})*\[[^\]]+\]:/
 const BLANK_LINE_RE = /^[ \t]*$/
 
 interface OpenFence {

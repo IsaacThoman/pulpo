@@ -419,8 +419,9 @@ export function Composer({
       autosizeStateRef.current.shortSingleLine = true
       return
     }
-    // Skip forced synchronous layout reflow while typing short single-line input.
-    const isShortSingleLine = !text.includes('\n') && text.length <= 40
+    // Skip forced synchronous layout reflow when text is guaranteed to fit on one visual line
+    // (16px/char conservatively bounds wide CJK/emoji glyphs across desktop and mobile viewports).
+    const isShortSingleLine = !text.includes('\n') && el.clientWidth > 0 && text.length * 16 < el.clientWidth
     if (isShortSingleLine && autosizeStateRef.current.shortSingleLine && autosizeStateRef.current.height === '') {
       return
     }
