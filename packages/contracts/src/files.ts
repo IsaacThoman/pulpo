@@ -517,10 +517,12 @@ function stripCodeForFileReferences(text: string): string {
   let copyStart = 0
   let scanPos = 0
   let cachedNlPos = -2
+  let nextTick = hasTicks ? text.indexOf('`', 0) : -1
+  let nextTilde = hasTildes ? text.indexOf('~~~', 0) : -1
 
   while (scanPos < text.length) {
-    const nextTick = hasTicks ? text.indexOf('`', scanPos) : -1
-    const nextTilde = hasTildes ? text.indexOf('~~~', scanPos) : -1
+    if (nextTick !== -1 && nextTick < scanPos) nextTick = text.indexOf('`', scanPos)
+    if (nextTilde !== -1 && nextTilde < scanPos) nextTilde = text.indexOf('~~~', scanPos)
     let pos: number
     if (nextTick === -1 && nextTilde === -1) break
     if (nextTick === -1) pos = nextTilde
