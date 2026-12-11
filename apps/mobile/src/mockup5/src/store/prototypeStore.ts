@@ -429,8 +429,17 @@ export const usePrototypeStore = create<PrototypeStore>()((set, get) => ({
     });
   },
   emptyTrash: () => {
-    const previousDeleted = get().chats.filter((chat) => chat.deletedAt !== null);
+    const snapshot = get();
+    const previousDeleted = snapshot.chats.filter((chat) => chat.deletedAt !== null);
     const removedIds = new Set(previousDeleted.map((chat) => chat.id));
+    const previousMessages: PrototypeStore['messagesByChatId'] = {};
+    const previousDetailLoaded: PrototypeStore['detailLoadedByChatId'] = {};
+    const previousQueued: PrototypeStore['queuedMessagesByChatId'] = {};
+    for (const chat of previousDeleted) {
+      if (snapshot.messagesByChatId[chat.id] !== undefined) previousMessages[chat.id] = snapshot.messagesByChatId[chat.id]!;
+      if (snapshot.detailLoadedByChatId[chat.id] !== undefined) previousDetailLoaded[chat.id] = snapshot.detailLoadedByChatId[chat.id]!;
+      if (snapshot.queuedMessagesByChatId[chat.id] !== undefined) previousQueued[chat.id] = snapshot.queuedMessagesByChatId[chat.id]!;
+    }
     set((state) => ({
       chats: state.chats.filter((chat) => chat.deletedAt === null),
       messagesByChatId: omitChatKeys(state.messagesByChatId, removedIds),
@@ -439,7 +448,22 @@ export const usePrototypeStore = create<PrototypeStore>()((set, get) => ({
     }));
     runOptimisticAction('trash:all:permanent', productionActions.emptyTrash(), () => set((state) => {
       const currentIds = new Set(state.chats.map((chat) => chat.id));
-      return { chats: [...state.chats, ...previousDeleted.filter((chat) => !currentIds.has(chat.id))] };
+      const restored = previousDeleted.filter((chat) => !currentIds.has(chat.id));
+      if (restored.length === 0) return state;
+      const nextMessages = { ...state.messagesByChatId };
+      const nextDetailLoaded = { ...state.detailLoadedByChatId };
+      const nextQueued = { ...state.queuedMessagesByChatId };
+      for (const chat of restored) {
+        if (previousMessages[chat.id] !== undefined && nextMessages[chat.id] === undefined) nextMessages[chat.id] = previousMessages[chat.id]!;
+        if (previousDetailLoaded[chat.id] !== undefined && nextDetailLoaded[chat.id] === undefined) nextDetailLoaded[chat.id] = previousDetailLoaded[chat.id]!;
+        if (previousQueued[chat.id] !== undefined && nextQueued[chat.id] === undefined) nextQueued[chat.id] = previousQueued[chat.id]!;
+      }
+      return {
+        chats: [...state.chats, ...restored],
+        messagesByChatId: nextMessages,
+        detailLoadedByChatId: nextDetailLoaded,
+        queuedMessagesByChatId: nextQueued,
+      };
     }));
   },
   appendMessage: (chatId, message) => set((state) => {
