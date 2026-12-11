@@ -350,33 +350,15 @@ function transformMarkdownProse(content: string, transformProse: (prose: string)
       }
     }
 
-    // Inline code span: match exact `runLen` closing backticks on the same line (single tick)
-    // or within the same Markdown paragraph (multi-tick, stopping at blank lines).
+    // Inline code span: match exact `runLen` closing backticks on the same line
+    // (guarantees O(N) scanning and never crosses blank lines or block-level interruptions).
     const knownFail = failedTickEnd?.get(runLen)
     if (knownFail !== undefined && pos < knownFail) {
       scanPos = runEnd
       continue
     }
-    let limit = content.length
-    if (runLen === 1) {
-      const lineEnd = content.indexOf('\n', runEnd)
-      if (lineEnd !== -1) limit = lineEnd
-    } else {
-      let nl = content.indexOf('\n', runEnd)
-      while (nl !== -1) {
-        let p = nl + 1
-        while (p < content.length) {
-          const ch = content.charCodeAt(p)
-          if (ch === 32 || ch === 9 || ch === 13) p += 1
-          else break
-        }
-        if (p < content.length && content.charCodeAt(p) === 10) {
-          limit = nl
-          break
-        }
-        nl = content.indexOf('\n', p)
-      }
-    }
+    const lineEnd = content.indexOf('\n', runEnd)
+    const limit = lineEnd === -1 ? content.length : lineEnd
     let search = runEnd
     let closeEnd = -1
     while (search < limit) {

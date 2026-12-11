@@ -155,6 +155,7 @@ export class ComposerSync {
       && !entry.timer
       && !entry.saveTimer
       && !entry.savePending
+      && !(entry.savingCount && entry.savingCount > 0)
       && !entry.writing
       && !entry.finishing
       && !entry.reconciling
@@ -180,11 +181,15 @@ export class ComposerSync {
     if (entry.saveTimer) clearTimeout(entry.saveTimer)
     entry.saveTimer = undefined
     entry.savePending = false
+    entry.savingCount = (entry.savingCount ?? 0) + 1
     // Serialize storage writes so a slow write cannot restore an earlier revision.
     const saved = this.saves.enqueue(entry.snapshot.draftId, checkpoint,
       (latest) => (!allowAfterDispose && this.disposed) ? Promise.resolve() : this.persistence.save(entry.snapshot.draftId, latest))
     // Background saves remain best effort; explicit handoffs await the result.
-    entry.saved = saved.catch(() => undefined)
+    entry.saved = saved.catch(() => undefined).finally(() => {
+      entry.savingCount = Math.max(0, (entry.savingCount ?? 1) - 1)
+      this.maybeEvict(entry)
+    })
     return saved
   }
   private scheduleSave(entry: Entry): void {
@@ -619,6 +624,7 @@ interface Entry extends ComposerCheckpoint {
   timer?: ReturnType<typeof setTimeout>
   saveTimer?: ReturnType<typeof setTimeout>
   savePending?: boolean
+  savingCount?: number
   ready: boolean
   reopeningCount?: number
   reconciling?: { generation: number; promise: Promise<void> }
