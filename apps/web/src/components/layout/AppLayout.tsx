@@ -29,7 +29,9 @@ import { splitFits, useSidePanel } from '@/features/side-panel/store'
 import { FileToasts } from '@/features/files/browser/FileToasts'
 import { useSidePanelUrl } from '@/features/side-panel/use-side-panel-url'
 import { DesktopTabKeys } from './DesktopTabKeys'
+import { dismissShareDialog, useShareDialog } from '@/features/chat/chat-actions'
 
+const ShareDialog = lazy(() => import('@/features/chat/ShareDialog'))
 const SearchModal = lazy(() => import('./SearchModal').then((module) => ({ default: module.SearchModal })))
 const SettingsModal = lazy(() => import('@/components/settings/SettingsModal').then((module) => ({ default: module.SettingsModal })))
 
@@ -84,6 +86,7 @@ function SkipLink({ chatView, panelFull, inert }: { chatView: boolean; panelFull
 }
 
 export function AppLayout() {
+  const shareChatId = useShareDialog((state) => state.chatId)
   const [collapsed, setCollapsed] = useState(() => window.matchMedia('(width < 750px)').matches)
   const [mobile, setMobile] = useState(() => window.matchMedia('(width < 750px)').matches)
   // The whole frame, sidebar included; unlike the content area it does not change as the sidebar animates.
@@ -107,6 +110,7 @@ export function AppLayout() {
   const animationSpeed = useSettings((state) => state.animationSpeed)
   const setDesktopSidebarVisible = useDesktopChrome((state) => state.setDesktopSidebarVisible)
   const location = useLocation()
+  useLayoutEffect(() => dismissShareDialog, [location.pathname])
   const adminChatView = location.pathname.startsWith('/admin/chats/')
   const chatView = location.pathname === '/' || location.pathname.startsWith('/c/')
   // On phones the open sidebar is a modal drawer: everything behind it is inert.
@@ -403,6 +407,9 @@ export function AppLayout() {
           {/* One host for Files undo toasts, whether Files is on the page or in the panel. */}
           {!adminChatView && <FileToasts />}
         </div>
+        {shareChatId && <Suspense fallback={null}>
+          <ShareDialog key={shareChatId} chatId={shareChatId} />
+        </Suspense>}
         {searchOpen && <Suspense fallback={null}>
           <SearchModal
             open={searchOpen}

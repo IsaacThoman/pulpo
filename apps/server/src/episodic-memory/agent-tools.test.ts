@@ -41,6 +41,29 @@ describe('episodic-memory agent tools', () => {
     expect(recordMetric).toHaveBeenCalledWith(expect.objectContaining({ metric: 'agent_search', items: 10 }))
   })
 
+  it('uses a private search hit to verify an exact turn and disclose only the bounded source', async () => {
+    const hit = { chatId: 'chat', responseId: 'turn', title: 'Route', updatedAt: '2026-08-27T00:00:00.000Z', excerpt: 'Unverified snippet', score: 0.02 }
+    const search = vi.fn().mockResolvedValue([hit])
+    const read = vi.fn().mockResolvedValue({
+      chat: { id: hit.chatId, title: hit.title, updatedAt: hit.updatedAt },
+      turns: [{ responseId: hit.responseId, text: 'User: Eight visits. ' + 'x'.repeat(500) }],
+      pagination: { returned: 1 },
+    })
+    const onReadSource = vi.fn()
+    const tools = createEpisodicMemoryTools({
+      userId: 'user', currentChatId: 'here', maxOutputBytes: 4_096, search, read, recordMetric: vi.fn(), onReadSource,
+    })
+    const result = await tools[0]!.execute('search', { query: 'route vacuum model' })
+    const [match] = JSON.parse((result.content[0] as { text: string }).text).results
+    expect(onReadSource).not.toHaveBeenCalled()
+    await tools[1]!.execute('read', { chat_id: match.chatId, response_id: match.responseId })
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ chatId: 'chat', responseId: 'turn' }))
+    expect(onReadSource).toHaveBeenCalledWith(expect.objectContaining({
+      chat_id: 'chat', response_id: 'turn', title: 'Route', updated_at: hit.updatedAt, excerpt: expect.stringMatching(/^User: Eight visits/),
+    }))
+    expect(onReadSource.mock.calls[0]![0].excerpt.length).toBeLessThanOrEqual(360)
+  })
+
   it('passes bounded pagination to read_chat and rejects unavailable chats', async () => {
     const page: EpisodicTranscriptPage = {
       chat: { id: 'source', title: 'Source', updatedAt: '2026-08-27T00:00:00.000Z' },

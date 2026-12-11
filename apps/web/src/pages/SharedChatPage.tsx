@@ -8,50 +8,14 @@ import { CodePreviewPanel } from '@/components/chat/CodePreviewPanel'
 import { timeAgo } from '@/lib/format'
 import { ui } from '@/i18n/ui'
 import { useDocumentTitle } from '@/lib/document-title'
-import { referencePreviewText } from '@pulpo/client-core/files'
+import { sharedChatSchema, type SharedChat } from '@pulpo/contracts'
 
-interface SharedModel {
-  id: string
-  name: string
-  logo: string
-}
-
-interface SharedResponse {
-  id: string
-  modelId: string
-  model: SharedModel | null
-  status: string
-  input: Array<{ role?: string; content?: string | Array<{ text?: string }> }>
-  output: Array<{ type?: string; content?: Array<{ text?: string; refusal?: string }> }>
-  createdAt: string
-}
-
-export interface SharedChat {
-  chat: { title: string; createdAt: string }
-  responses: SharedResponse[]
-}
-
-function contentText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content.map((part) => typeof part === 'string'
-    ? part
-    : ((part as { text?: string; refusal?: string }).text ?? (part as { refusal?: string }).refusal ?? '')).join('')
-}
-
-function responseText(response: SharedResponse): string {
-  return response.output
-    .filter((item) => item.type === 'message')
-    .map((item) => contentText(item.content))
-    .filter(Boolean)
-    .join('\n\n')
-}
+export type { SharedChat }
+type SharedResponse = SharedChat['responses'][number]
 
 function SharedResponseView({ response }: { response: SharedResponse }) {
-  const user = [...response.input].reverse().find((item) => item.role === 'user')
-  // Files items the sender mentioned are theirs alone: show what they typed (else the items' names), not links.
-  const prompt = referencePreviewText(contentText(user?.content))
-  const answer = responseText(response)
+  const prompt = response.input[0]?.content
+  const answer = response.output.map((item) => item.content.map((part) => part.text).join('')).join('\n\n')
   const modelName = response.model?.name ?? response.modelId
 
   return (
@@ -82,6 +46,18 @@ function SharedResponseView({ response }: { response: SharedResponse }) {
   )
 }
 
+export function SharedTranscript({ share }: { share: SharedChat }) {
+  return (
+    <section className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-7 px-4 py-6">
+      <h1 className="text-2xl font-semibold tracking-tight">{share.chat.title}</h1>
+      {share.responses.map((response) => <SharedResponseView key={response.id} response={response} />)}
+      {share.responses.length === 0 && (
+        <div className="grid flex-1 place-items-center py-24 text-sm text-muted-foreground">{ui("This shared chat has no messages.")}</div>
+      )}
+    </section>
+  )
+}
+
 export function SharedChatView({ share }: { share: SharedChat }) {
   return (
     <>
@@ -96,13 +72,7 @@ export function SharedChatView({ share }: { share: SharedChat }) {
         </div>
       </header>
 
-      <section className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-7 px-4 py-6">
-        <h1 className="text-2xl font-semibold tracking-tight">{share.chat.title}</h1>
-        {share.responses.map((response) => <SharedResponseView key={response.id} response={response} />)}
-        {share.responses.length === 0 && (
-          <div className="grid flex-1 place-items-center py-24 text-sm text-muted-foreground">{ui("This shared chat has no messages.")}</div>
-        )}
-      </section>
+      <SharedTranscript share={share} />
 
       <footer className="border-t bg-muted/20 px-4 py-4 text-center text-xs text-muted-foreground"> {ui("Public, read-only chat shared from Pulpo. Reasoning is not included.")} </footer>
       <CodePreviewPanel variant="overlay" />
@@ -121,7 +91,12 @@ export function SharedChatPage() {
     setShare(null)
     setError('')
     void apiRequest<SharedChat>(`/api/shares/${encodeURIComponent(token)}`)
-      .then((result) => { if (!cancelled) setShare(result) })
+      .then((result) => {
+        if (cancelled) return
+        const parsed = sharedChatSchema.safeParse(result)
+        if (parsed.success) setShare(parsed.data)
+        else setError(ui('Shared chat unavailable'))
+      })
       .catch((cause: unknown) => {
         if (!cancelled) setError(cause instanceof Error ? cause.message : 'Unable to load this shared chat')
       })

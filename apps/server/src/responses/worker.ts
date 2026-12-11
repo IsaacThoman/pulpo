@@ -2,7 +2,7 @@ import { diagnosticFetch } from '../logging/diagnostic-fetch.js'
 import { diagnosticContext, withDiagnosticContext, recordReconstructedDiagnostic } from '../logging/provider-diagnostics.js'
 import { safeErrorMessage } from '../database/errors.js'
 import { toFile } from 'openai'
-import { isContextOverflow, type AssistantMessage, type Context, type Message, type ThinkingLevel } from '@earendil-works/pi-ai'
+import { isContextOverflow, type AssistantMessage, type Context, type Message } from '@earendil-works/pi-ai'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { applyResponseEventToSnapshot, type CompactionItem, type RecallItem, type ResponseEvent, type ResponseSnapshot, type ResponseUsage } from '@pulpo/contracts'
 import { db } from '../database/client.js'
@@ -15,7 +15,6 @@ import {
   responseContentParts,
   responseItems,
   responses,
-  userPreferences,
   requestLogs,
   generationAttempts,
 } from '../database/schema.js'
@@ -29,9 +28,6 @@ import { parseResponseUsage } from './usage.js'
 import { getBlobStore } from '../storage/index.js'
 import { publishAdminUsage } from '../admin/usage-events.js'
 import { redis } from '../redis.js'
-import { parsePersonalizationSettings } from '../settings/application-settings.js'
-import { getApplicationSetting } from '../settings/cache.js'
-import { composeCustomInstructions } from '../settings/instruction-presets.js'
 import { processAgentGeneration } from '../agent/runner.js'
 import { runPostResponseTasks, type PostResponseTaskResult } from './post-tasks.js'
 import { EMPTY_USAGE, providerReportedCostMicros, trackBilledInternalModelCall } from './model-calls.js'
@@ -62,8 +58,8 @@ import { backgroundRequestParameter, promptCacheKeyParameter, publicOutputTokenL
 import { browserChatOutputError, generationOutputHasStarted } from './output-text.js'
 import { firstTokenTimeout } from './first-token-timeout.js'
 import { responseAttachmentIds, responseInputText } from '../messages/input.js'
-import { recalledChatContext } from '../episodic-memory/automatic-recall.js'
-import { loadGenerationMemory } from './memory-context.js'
+import { recallDiagnostics } from './memory-context.js'
+import { loadGenerationContext, responsePromptParts, type GenerationContext } from './generation-context.js'
 import {
   ContextOverflowError,
   GenerationAttemptError,
@@ -86,8 +82,6 @@ import { codexErrorRequiresReauthentication, createCodexModels, markCodexReauthe
 import { codexInferenceReferenceCostMicros } from '../codex/reference-cost.js'
 import { agentThinkingLevel } from '../agent/model-parameters.js'
 import { calculateCostMicros, calculateRollingReservationMicros } from '../accounting/pricing.js'
-import { generationTimeContext, TIME_CONTEXT_INSTRUCTIONS, withGenerationTimeContext } from './time-context.js'
-import { quizInstructions, quizzesEnabled } from './quiz-instructions.js'
 
 type UpstreamEvent = { type: string; [key: string]: unknown }
 
@@ -325,37 +319,13 @@ async function contextualInput(
   history: Array<typeof responses.$inferSelect>,
   priorUserMessagesCompaction: boolean,
   requestLogId: string,
-  recallItem: RecallItem | null,
-  memoryContext: string,
-  publicApi: boolean,
+  generation: GenerationContext,
   startedAt: number,
   compaction: ContextCompaction,
-  preloadedPreferences?: Record<string, unknown>,
 ): Promise<{ input: unknown[]; compactionItems: CompactionItem[] }> {
-  const [preferencesValue, personalizationValue] = publicApi
-    ? [undefined, undefined]
-    : await Promise.all([
-      preloadedPreferences !== undefined
-        ? Promise.resolve(preloadedPreferences)
-        : db.select({ values: userPreferences.values }).from(userPreferences).where(eq(userPreferences.userId, record.response.userId)).limit(1)
-          .then((rows) => (rows[0]?.values ?? {}) as Record<string, unknown>),
-      getApplicationSetting('personalization'),
-    ])
-  const values = (preferencesValue ?? {}) as { customInstructions?: string; memoryEnabled?: boolean; instructionPresetSelections?: unknown; quizzesEnabled?: unknown }
-  const customInstructions = publicApi ? '' : composeCustomInstructions(parsePersonalizationSettings(personalizationValue), values)
-  const context: unknown[] = []
-  // Quiz instructions share the model prompt's message so they don't stand out as their own directive.
-  const basePrompt = [record.model.systemPrompt.trim(), publicApi ? '' : quizInstructions(record.response, quizzesEnabled(values))].filter(Boolean).join('\n\n')
-  if (basePrompt) context.push({ role: 'developer', content: basePrompt })
-  if (customInstructions) context.push({ role: 'developer', content: `User-provided custom instructions:\n${customInstructions}` })
-  if (memoryContext) context.push({ role: 'developer', content: memoryContext })
-  const recallContext = recalledChatContext(recallItem)
-  if (recallContext) context.push({ role: 'developer', content: recallContext })
-  const timeContext = publicApi ? '' : generationTimeContext(record.response, startedAt)
-  if (timeContext) {
-    context.push({ role: 'developer', content: TIME_CONTEXT_INSTRUCTIONS })
-    context.push({ role: 'developer', content: timeContext })
-  }
+  const { recallItem } = generation.memory
+  const context = responsePromptParts(record.response, record.model.systemPrompt, generation, startedAt)
+    .map(content => ({ role: 'developer', content }))
   const existingItem = preResponseCompactionItem(record.response.output)
   // Only a head Pulpo built is folded; public API input reaches the model as the client sent it.
   const priorHead = priorUserMessagesCompaction || hasUserMessagesCompaction(history.map((turn) => turn.output))
@@ -649,12 +619,41 @@ type GenerationAttemptPreloaded = {
   isFirstAttempt: boolean
 }
 
+async function publishGenerationRecall(
+  response: typeof responses.$inferSelect,
+  publishResponseEvent: ReturnType<typeof createResponseEventPublisher>,
+  memory: GenerationContext['memory'],
+  effort: unknown,
+) {
+  // Diagnostic context already identifies the effective provider and model for this attempt.
+  const metadata = diagnosticContext.getStore()?.metadata
+  if (metadata) metadata.recall = recallDiagnostics(memory, effort)
+  const { recallItem } = memory
+  const recallItems: RecallItem[] = recallItem ? [recallItem] : []
+  let sequence = response.lastSequence
+  if (recallItem && !memory.reusedRecall) {
+    sequence += 1
+    const emittedAt = new Date().toISOString()
+    await publishResponseEvent({ responseId: response.id, sequence, type: 'pulpo.recall.completed', payload: recallItem, emittedAt })
+    const checkpoint = preResponseCompactionItem(response.output)
+    await db.update(responses).set({
+      status: 'in_progress',
+      output: checkpoint ? [...recallItems, checkpoint] : recallItems,
+      lastSequence: sequence,
+      startedAt: response.startedAt ?? new Date(emittedAt),
+      updatedAt: new Date(emittedAt),
+    }).where(eq(responses.id, response.id))
+  }
+  return { sequence, recallItems }
+}
+
 async function processCodexGenerationAttempt(
   record: { response: typeof responses.$inferSelect; model: typeof models.$inferSelect; provider: typeof providerConnections.$inferSelect },
   startedAt: number,
   options: {
     forceCompaction?: boolean
-    requestLog?: { id: string }
+    requestLog?: Pick<GenerationAttemptPreloaded['requestLog'], 'id' | 'apiKeyId'>
+    chatTemporary?: boolean
     pricing?: ActivePricing
     isFirstAttempt?: boolean
   } = {},
@@ -663,33 +662,33 @@ async function processCodexGenerationAttempt(
   const routing = { userId: record.response.userId, chatId: record.response.chatId }
   const snapshotIntervalMs = getConfig().RESPONSE_SNAPSHOT_INTERVAL_MS
   const publishResponseEvent = createResponseEventPublisher(record.response)
-  const [[preferences], lineageResult, currentMessage] = await Promise.all([
-    db.select({ values: userPreferences.values }).from(userPreferences).where(eq(userPreferences.userId, record.response.userId)).limit(1),
+  const requestLog = options.requestLog ?? (await db.select({ id: requestLogs.id, apiKeyId: requestLogs.apiKeyId })
+    .from(requestLogs).where(eq(requestLogs.responseId, responseId)).limit(1))[0]
+  if (!requestLog) throw new Error('Request log is missing')
+  const [generation, lineageResult, currentMessage] = await Promise.all([
+    loadGenerationContext(record.response, options.chatTemporary, requestLog.apiKeyId),
     responseLineage(record.response, { codexLegacyCovered: true }),
     codexCurrentUserMessage(record.response),
   ])
   const lineage = lineageResult.history
-  const basePrompt = [
-    record.model.systemPrompt.trim(),
-    quizInstructions(record.response, quizzesEnabled(preferences?.values as Record<string, unknown> | undefined)),
-  ].filter(Boolean).join('\n\n')
-  const systemPrompt = withGenerationTimeContext(basePrompt, record.response, startedAt) || undefined
+  const systemPrompt = responsePromptParts(record.response, record.model.systemPrompt, generation, startedAt).join('\n\n') || undefined
   const codex = createCodexModels(record.response.userId)
   const piModel = codex.getModel('openai-codex', record.model.upstreamModelId)
   if (!piModel) throw new Error('The pinned Pi Codex catalog no longer contains this model')
   // The summarizer shares the main stream's session so both reuse one prompt cache.
   const sessionId = `pulpo:${record.response.userId}:${record.response.chatId}`
-  let sequence = record.response.lastSequence
-  const requestLog = options.requestLog ?? (await db.select({ id: requestLogs.id }).from(requestLogs).where(eq(requestLogs.responseId, responseId)).limit(1))[0]
+  const effort = agentThinkingLevel(record.response.parameters as Record<string, unknown>)
+  const recall = await publishGenerationRecall(record.response, publishResponseEvent, generation.memory, effort)
+  let sequence = recall.sequence
   // Compaction billed by an earlier attempt is reused, not re-billed, so carry its cost forward.
-  const [priorSidecars] = !options.isFirstAttempt && requestLog
+  const [priorSidecars] = !options.isFirstAttempt
     ? await db.select({ total: sql<number>`coalesce(sum(${generationAttempts.costMicros}), 0)::bigint` })
       .from(generationAttempts).where(and(eq(generationAttempts.requestLogId, requestLog.id), eq(generationAttempts.source, 'tool')))
     : []
   let sidecarCostMicros = Number(priorSidecars?.total ?? 0)
   const conversation = codexConversation(lineage)
   // Runs before the try below so compaction errors never reach the reauthentication check.
-  const compacted = requestLog ? await compactCodexConversation({
+  const compacted = await compactCodexConversation({
     responseId,
     model: record.model,
     parent: lineage.at(-1),
@@ -726,11 +725,11 @@ async function processCodexGenerationAttempt(
       return billed.result.output_text
     },
     onUpdate: async (item) => {
-      sequence = await publishCompactionUpdate(record.response, publishResponseEvent, sequence, item, [])
+      sequence = await publishCompactionUpdate(record.response, publishResponseEvent, sequence, item, recall.recallItems)
     },
-  }) : { conversation }
+  })
   const context: Context = { systemPrompt, messages: [...compacted.conversation, currentMessage] }
-  const contextItems: unknown[] = compacted.item ? [compacted.item] : []
+  const contextItems: unknown[] = [...recall.recallItems, ...(compacted.item ? [compacted.item] : [])]
   const controller = new AbortController()
   const cancellationPoll = setInterval(() => {
     void isCancellationRequested(responseId).then((cancelled) => { if (cancelled) controller.abort() }).catch(() => undefined)
@@ -756,7 +755,7 @@ async function processCodexGenerationAttempt(
       pricing,
     })
     const stream = codex.streamSimple(piModel, context, {
-      reasoning: agentThinkingLevel(record.response.parameters as Record<string, unknown>) as ThinkingLevel,
+      reasoning: effort,
       maxTokens: reservation.maxOutputTokens,
       maxRetries: 0,
       timeoutMs: record.provider.requestTimeoutMs,
@@ -907,6 +906,7 @@ async function processGenerationAttempt(
     return processCodexGenerationAttempt(record, startedAt, {
       forceCompaction: options.forceCompaction,
       requestLog: options.preloaded?.requestLog,
+      chatTemporary: options.preloaded?.chatTemporary,
       pricing: options.preloaded?.pricing,
       isFirstAttempt: options.preloaded?.isFirstAttempt,
     })
@@ -1021,13 +1021,10 @@ async function processGenerationAttempt(
     payloadExpiresAt: requestLogs.payloadExpiresAt,
   }).from(requestLogs).where(eq(requestLogs.responseId, responseId)).limit(1))[0]
   if (!requestLog) throw new Error('Request log is missing')
-  const publicApi = Boolean(requestLog.apiKeyId)
   const isFirstAttempt = options.preloaded?.isFirstAttempt === true
-  const [lineageResult, chatState, pricing, priorCosts, preferencesRow] = await Promise.all([
+  const [lineageResult, generation, pricing, priorCosts] = await Promise.all([
     responseLineage(record.response),
-    options.preloaded !== undefined
-      ? Promise.resolve({ temporary: options.preloaded.chatTemporary })
-      : db.select({ temporary: chats.temporary }).from(chats).where(eq(chats.id, record.response.chatId)).limit(1).then((rows) => rows[0]),
+    loadGenerationContext(record.response, options.preloaded?.chatTemporary, requestLog.apiKeyId),
     options.preloaded?.pricing ? Promise.resolve(options.preloaded.pricing) : getActivePricing(record.model.id),
     isFirstAttempt
       ? Promise.resolve({ sidecarCostMicros: 0, priorGenerationCostMicros: 0 })
@@ -1040,12 +1037,8 @@ async function processGenerationAttempt(
         sidecarCostMicros: Number(sidecars?.total ?? 0),
         priorGenerationCostMicros: Number(priorGen?.total ?? 0),
       })),
-    publicApi
-      ? Promise.resolve(undefined)
-      : db.select({ values: userPreferences.values }).from(userPreferences)
-        .where(eq(userPreferences.userId, record.response.userId)).limit(1)
-        .then((rows) => (rows[0]?.values ?? {}) as Record<string, unknown>),
   ])
+  const { publicApi, chat: chatState } = generation
   const { history, priorUserMessagesCompaction } = lineageResult
   let sidecarCostMicros = priorCosts.sidecarCostMicros
   const priorGenerationCostMicros = priorCosts.priorGenerationCostMicros
@@ -1070,32 +1063,11 @@ async function processGenerationAttempt(
     onBilledCost: (costMicros) => { sidecarCostMicros += costMicros },
     beforeBilledCall: ensurePreprocessingHeadroom,
   })
-  let sequence = record.response.lastSequence
-  const memory = await loadGenerationMemory({
-    chat: chatState,
-    memoryEnabled: (preferencesRow as { memoryEnabled?: unknown } | undefined)?.memoryEnabled,
-    publicApi,
-    responseId,
-    userId: record.response.userId,
-    currentChatId: record.response.chatId,
-    query: responseInputText(record.response.input),
-    output: record.response.output,
-  })
-  const { recallItem } = memory
-  const recallItems = recallItem ? [recallItem] : []
-  if (recallItem && !memory.reusedRecall) {
-    sequence += 1
-    const emittedAt = new Date().toISOString()
-    await publishResponseEvent({ responseId, sequence, type: 'pulpo.recall.completed', payload: recallItem, emittedAt })
-    await db.update(responses).set({
-      status: 'in_progress',
-      output: recallItems,
-      lastSequence: sequence,
-      startedAt: record.response.startedAt ?? new Date(emittedAt),
-      updatedAt: new Date(emittedAt),
-    }).where(eq(responses.id, responseId))
-  }
   const parameters = resolveModelParameters(record.model, record.response.parameters, { publicApi })
+  const effort = (parameters.reasoning as { effort?: unknown } | null)?.effort ?? parameters.reasoning_effort
+  const recall = await publishGenerationRecall(record.response, publishResponseEvent, generation.memory, effort)
+  let sequence = recall.sequence
+  const { recallItems } = recall
   const cacheOptions = providerCacheRequestOptions(record.provider, {
     userId: record.response.userId,
     chatId: record.response.chatId,
@@ -1107,7 +1079,7 @@ async function processGenerationAttempt(
     ...promptCacheKeyParameter(publicApi ? parameters : {}, cacheOptions.promptCacheKey),
   }
   const prepareInput = (items: unknown[]) => prepareInputFiles(client, record.response.userId, items, record.model, imageInterceptor, record.provider)
-  const contextual = await contextualInput(client, record, history, priorUserMessagesCompaction, requestLog.id, recallItem, memory.memoryContext, publicApi, startedAt, {
+  const contextual = await contextualInput(client, record, history, priorUserMessagesCompaction, requestLog.id, generation, startedAt, {
     force: options.forceCompaction === true,
     requestParameters,
     headers: cacheOptions.headers,
@@ -1117,7 +1089,7 @@ async function processGenerationAttempt(
     },
     onBilledCost: (costMicros) => { sidecarCostMicros += costMicros },
     beforeSummarize: ensurePreprocessingHeadroom,
-  }, preferencesRow)
+  })
   const input = await prepareInput(contextual.input)
   const contextItems: unknown[] = [...recallItems, ...contextual.compactionItems]
   let output: unknown[] = [...contextItems]
@@ -1534,11 +1506,12 @@ export async function processGeneration(responseId: string): Promise<void> {
         db.update(requestLogs).set({ status: 'in_progress', startedAt: base.log.startedAt ?? new Date(), currentModelId: model.id, currentRetryAttempt: attempt + 1, currentTurnNumber: null, retryCount: sql`${requestLogs.retryCount} + ${attempt > 0 ? 1 : 0}`, fallbackUsed: fallbackFrom !== null, updatedAt: new Date() }).where(eq(requestLogs.id, base.log.id)),
       ])
       void publishAdminUsage(base.log.id, true).catch(() => undefined)
+      const attemptMetadata = { retryAttempt: attempt + 1, fallbackFromModelId: fallbackFrom }
       try {
         const pricing = (actualPricing ??= await getActivePricing(model.id))
         await db.update(responses).set({ pricingVersionId: pricing.id, actualModelId: model.id }).where(eq(responses.id, responseId))
         const completed = await withDiagnosticContext(
-          { requestLogId: base.log.id, modelCallId: attemptId, purpose: 'generation', metadata: { retryAttempt: attempt + 1, fallbackFromModelId: fallbackFrom } },
+          { requestLogId: base.log.id, modelCallId: attemptId, purpose: 'generation', metadata: attemptMetadata },
           () => processGenerationAttempt(responseId, model!.id, {
             willRetry: true,
             forceCompaction: overflowCompactionModelId === model!.id,
@@ -1556,7 +1529,7 @@ export async function processGeneration(responseId: string): Promise<void> {
         const terminal = completed ?? (await db.select({
           status: responses.status, output: responses.output, usage: responses.usage, openaiResponseId: responses.openaiResponseId,
         }).from(responses).where(eq(responses.id, responseId)).limit(1))[0]
-        if (model.providerConnectionId === CODEX_PROVIDER_ID) await recordReconstructedDiagnostic({ requestLogId: base.log.id, modelCallId: attemptId, purpose: 'generation', providerId: CODEX_PROVIDER_ID, modelId: model.id, upstreamModelId: model.upstreamModelId }, { input: base.response.input, parameters: base.response.parameters }, { output: terminal?.output, usage: terminal?.usage }, { retryAttempt: attempt + 1 }, terminal?.status ?? 'completed')
+        if (model.providerConnectionId === CODEX_PROVIDER_ID) await recordReconstructedDiagnostic({ requestLogId: base.log.id, modelCallId: attemptId, purpose: 'generation', providerId: CODEX_PROVIDER_ID, modelId: model.id, upstreamModelId: model.upstreamModelId }, { input: base.response.input, parameters: base.response.parameters }, { output: terminal?.output, usage: terminal?.usage }, attemptMetadata, terminal?.status ?? 'completed')
         const usage = terminal?.usage as ResponseUsage | null
         const durationMs = Date.now() - (base.log.startedAt ?? base.log.createdAt).getTime()
         const [costRow] = await db.execute<{ cost: string }>(sql`select coalesce(sum(cost_micros), 0)::text as cost from usage_events where response_id = ${responseId}`)
@@ -1581,7 +1554,7 @@ export async function processGeneration(responseId: string): Promise<void> {
         await publishAdminUsage(base.log.id, true)
         return
       } catch (error) {
-        if (model.providerConnectionId === CODEX_PROVIDER_ID) await recordReconstructedDiagnostic({ requestLogId: base.log.id, modelCallId: attemptId, purpose: 'generation', providerId: CODEX_PROVIDER_ID, modelId: model.id, upstreamModelId: model.upstreamModelId }, { input: base.response.input }, { error: safeErrorMessage(error) }, { failureStage: 'application', retryAttempt: attempt + 1 }, 'failed')
+        if (model.providerConnectionId === CODEX_PROVIDER_ID) await recordReconstructedDiagnostic({ requestLogId: base.log.id, modelCallId: attemptId, purpose: 'generation', providerId: CODEX_PROVIDER_ID, modelId: model.id, upstreamModelId: model.upstreamModelId }, { input: base.response.input }, { error: safeErrorMessage(error) }, { failureStage: 'application', ...attemptMetadata }, 'failed')
         lastError = error
         const category = classifyGenerationError(error)
         await db.update(generationAttempts).set({ status: 'failed', errorCategory: category, errorMessage: safeErrorMessage(error), durationMs: Date.now() - attemptStarted, completedAt: new Date() }).where(eq(generationAttempts.id, attemptId))

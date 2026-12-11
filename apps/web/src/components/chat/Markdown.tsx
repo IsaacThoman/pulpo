@@ -1,3 +1,4 @@
+import { WebCitation } from './WebCitation'
 import { Fragment, createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import ReactMarkdown, { type Components, type Options, type UrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -5,6 +6,8 @@ import remarkMath from 'remark-math'
 import { Check, Copy, Download, FileText, Folder, ImageIcon, Play } from 'lucide-react'
 import { Link, useInRouterContext } from 'react-router-dom'
 import { normalizeMathDelimiters, unwrapBoxedMinipages } from '@pulpo/client-core'
+import { CALCULATOR_LANGUAGE } from '@pulpo/client-core/calculator'
+import { CalculatorBlock } from './CalculatorBlock'
 import { QUIZ_LANGUAGE } from '@pulpo/client-core/quiz'
 import { HighlightedCode } from '@/components/chat/HighlightedCode'
 import { hasMathSyntax, isPlainTextMarkdown, splitMarkdownBlocks } from '@/components/chat/markdown-blocks'
@@ -137,7 +140,7 @@ function MarkdownImage({ src, alt }: ComponentProps<'img'>) {
 }
 
 // Stable renderer identities preserve DOM nodes and in-progress interactions during streaming.
-const markdownComponents: Components = {
+const markdownComponents = {
   pre: ({ children }) => <>{children}</>,
   code({ className, children, 'data-stream-caret': caret, ...props }: ComponentProps<'code'> & { 'data-stream-caret'?: unknown }) {
     const match = /language-([\w+#.-]+)/.exec(className || '')
@@ -178,14 +181,7 @@ const markdownComponents: Components = {
   a: ({ children, href }) => {
     const filesPath = filesItemPath(href)
     if (filesPath) return <FilesItemLink path={filesPath}>{children}</FilesItemLink>
-    return <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      className="font-medium [overflow-wrap:anywhere] underline underline-offset-2 hover:text-muted-foreground"
-    >
-      {children}
-    </a>
+    return <WebCitation href={href}>{children}</WebCitation>
   },
   table: ({ children }) => (
     <div tabIndex={0} role="region" aria-label={ui("Table")} className="my-3 max-w-full overflow-x-auto rounded-lg border outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
@@ -199,6 +195,18 @@ const markdownComponents: Components = {
   hr: () => <hr className="my-4 border-border" />,
   strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
   img: MarkdownImage,
+} satisfies Components
+
+// Calculator actions belong only to assistant replies, never to pasted code or file previews.
+const assistantComponents: Components = {
+  ...markdownComponents,
+  code(props) {
+    const DefaultCode = markdownComponents.code!
+    const fallback = <DefaultCode {...props} />
+    return props.className?.toLowerCase() === `language-${CALCULATOR_LANGUAGE}`
+      ? <CalculatorBlock source={String(props.children).replace(/\n$/, '')} fallback={fallback} />
+      : fallback
+  },
 }
 
 const BASE_REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [remarkGfm]
@@ -337,6 +345,7 @@ export const Markdown = memo(function Markdown({
   streaming = false,
   caret = false,
   breaks = false,
+  assistant = false,
   components,
   urlTransform,
 }: {
@@ -346,12 +355,14 @@ export const Markdown = memo(function Markdown({
   caret?: boolean
   /** Renders single newlines as line breaks, for user-typed text. */
   breaks?: boolean
+  assistant?: boolean
   /** Element overrides layered over the chat defaults. */
   components?: Components
   urlTransform?: UrlTransform
 }) {
   const rendered = useRenderedContent(content, streaming)
-  const mergedComponents = useMemo(() => components ? { ...markdownComponents, ...components } : markdownComponents, [components])
+  const defaults = assistant ? assistantComponents : markdownComponents
+  const mergedComponents = useMemo(() => components ? { ...defaults, ...components } : defaults, [components, defaults])
 
   const usePlainFastPath = !streaming
     && !caret

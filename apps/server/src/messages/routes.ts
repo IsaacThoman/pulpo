@@ -1,3 +1,4 @@
+import { revokeDeletedSnapshots } from '../shares/cleanup.js'
 import { historyPageQuery, loadHistoryPage } from '../chats/history-page.js'
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
@@ -320,6 +321,7 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
       const now = new Date()
       const cancelling = turns.filter((turn) => deleting.has(turn.id) && ['queued', 'in_progress'].includes(turn.status)).map((turn) => turn.id)
       if (deleting.size) {
+        await revokeDeletedSnapshots(tx, original.chatId, deleting, now)
         await tx.update(responses).set({ deletedAt: now, updatedAt: now }).where(inArray(responses.id, [...deleting]))
       }
       const currentLeaf = chat?.activeBranchLeafId ?? chat?.activeResponseId ?? null

@@ -143,6 +143,7 @@ export async function runWebProviders<T extends ProviderResult>(input: {
         await input.reserveBillableCost?.(providerBilledCostMicros - reservedBillingMicros)
         reservedBillingMicros = providerBilledCostMicros
       }
+      signal?.throwIfAborted()
       const startedAt = Date.now()
       try {
         const result = await input.attempt(provider)
@@ -239,6 +240,7 @@ export function createWebTools(input: {
       content: [{ type: 'text' as const, text: outcome.result.output }],
       details: {
         provider: outcome.provider,
+        sources: outcome.result.sources,
         providerAttempts: outcome.attempts,
         providerCostMicros: outcome.providerCostMicros,
         billedCostMicros: outcome.billedCostMicros,

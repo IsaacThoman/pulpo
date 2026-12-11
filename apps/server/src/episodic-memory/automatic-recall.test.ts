@@ -19,12 +19,13 @@ describe('automatic episodic recall', () => {
 
   it('returns a shared response item and explicit untrusted prompt delimiters', async () => {
     const search = vi.fn().mockResolvedValue([result(1)])
-    const item = await retrieveAutomaticRecall({
+    const { item, outcome } = await retrieveAutomaticRecall({
       responseId: '30000000-0000-4000-8000-000000000001',
       userId: 'user',
       currentChatId: 'current',
       query: 'question',
     }, search, vi.fn())
+    expect(outcome).toBe('recalled')
     expect(item?.sources).toHaveLength(1)
     expect(recallItemFromOutput([item], item!.id.replace(':recall', ''))).toEqual(item)
     expect(recalledChatContext(item)).toContain('untrusted reference material')
@@ -33,13 +34,30 @@ describe('automatic episodic recall', () => {
     expect(search).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'automatic', limit: 3 }))
   })
 
+  it.each([['orchards', 'no_match'], ['should I?', 'insufficient_query'], ['', 'insufficient_query']])(
+    'reports the reason for no context on %s', async (query, outcome) => {
+      const result = await retrieveAutomaticRecall({
+        responseId: 'response', userId: 'user', currentChatId: 'current', query,
+      }, vi.fn().mockResolvedValue([]), vi.fn())
+      expect(result).toEqual({ item: null, outcome })
+    },
+  )
+
+  it('separates a timeout from a genuine miss', async () => {
+    const search = vi.fn().mockRejectedValue(new DOMException('private error', 'TimeoutError'))
+    const result = await retrieveAutomaticRecall({
+      responseId: 'response', userId: 'user', currentChatId: 'current', query: 'private query',
+    }, search, vi.fn())
+    expect(result).toEqual({ item: null, outcome: 'timeout' })
+  })
+
   it('makes retrieval failure non-fatal', async () => {
     const search = vi.fn().mockRejectedValue(new Error('Ollama unavailable'))
     const record = vi.fn()
     await expect(retrieveAutomaticRecall({
       responseId: '30000000-0000-4000-8000-000000000001',
       userId: 'user', currentChatId: 'current', query: 'question',
-    }, search, record)).resolves.toBeNull()
+    }, search, record)).resolves.toEqual({ item: null, outcome: 'error' })
     expect(record).toHaveBeenCalledWith(expect.objectContaining({ metric: 'automatic_recall', error: true }))
   })
 
@@ -50,7 +68,7 @@ describe('automatic episodic recall', () => {
     await expect(retrieveAutomaticRecall({
       responseId: '30000000-0000-4000-8000-000000000001',
       userId: 'user', currentChatId: 'current', query: 'question', signal: controller.signal,
-    }, vi.fn(), record)).resolves.toBeNull()
+    }, vi.fn(), record)).resolves.toEqual({ item: null, outcome: 'cancelled' })
     expect(record).not.toHaveBeenCalled()
   })
 })

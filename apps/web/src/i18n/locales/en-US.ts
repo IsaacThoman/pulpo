@@ -105,7 +105,7 @@ const enUS = {
     expiresIn: 'Expires in {{period}}',
     newTemporaryChat: 'New temporary chat',
     openingNewChat: 'Opening a new chat…',
-    copyShareLink: 'Copy share link',
+    copyShareLink: 'Share chat',
     deleteMessage: 'Delete message',
     deleteMessageConfirm: 'Delete this user message and every response that follows from it?',
     deleteVersion: 'Delete this version',

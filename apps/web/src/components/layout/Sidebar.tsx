@@ -91,7 +91,7 @@ import { openBeside, useMainNavigate } from '@/features/side-panel/use-panel-act
 import { OpenChatToLeftItem } from '@/features/side-panel/AgentActions'
 import { isPeoplePath, ownProfilePath } from '@/lib/profile'
 import { usePendingSocialCount } from '@/lib/pending-social'
-import { copyChatShareLink, duplicateChats } from '@/features/chat/chat-actions'
+import { openShareDialog, duplicateChats } from '@/features/chat/chat-actions'
 import { ChatExpiryMenuItem } from '@/features/chat/ChatExpiryMenuItem'
 import { sidebarChatGroups } from '@/features/sidebar/chat-groups'
 import {
@@ -516,7 +516,7 @@ function ChatMenu({ chat, onRename, atPointer = false }: { chat: Chat; onRename:
         <CopyPlus />
         {ui("Duplicate")}
       </DropdownMenuItem>
-      <DropdownMenuItem onClick={() => void copyChatShareLink(chat.id)}>
+      <DropdownMenuItem onClick={() => openShareDialog(chat.id)}>
         <Share2 />
         {t('chat.copyShareLink')}
       </DropdownMenuItem>

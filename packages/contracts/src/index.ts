@@ -2758,3 +2758,5 @@ export * from "./workspace-screen.js"
 export * from "./trash.js"
 export * from "./message-reports.js"
 export * from "./audio-transcription.js"
+export * from "./shares.js"
+export * from './web-sources.js'

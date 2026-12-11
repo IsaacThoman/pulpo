@@ -80,6 +80,22 @@ jobs:
       - name: ${{ matrix.name }}
         run: ${{ matrix.command }}
 
+      - name: Exercise answer controls and sharing on desktop and narrow screens
+        if: matrix.name == 'Test' && github.event_name == 'pull_request'
+        env:
+          PULPO_SCREENSHOT_DIR: ${{ runner.temp }}/answer-screenshots
+        run: |
+          npx --no-install playwright install chromium --only-shell
+          node apps/web/tests/answer-quality.browser.mjs
+
+      - name: Attach synthetic answer and sharing screenshots for review
+        if: matrix.name == 'Test' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: answer-screenshots
+          path: ${{ runner.temp }}/answer-screenshots
+          retention-days: 7
+
       - name: Validate Compose runtime environment precedence
         if: matrix.name == 'Build'
         run: bash .github/scripts/validate-compose-runtime-env.sh
@@ -153,6 +169,8 @@ jobs:
         run: npm clean-install --ignore-scripts
       - name: Build contracts
         run: npm run build -w @pulpo/contracts
+      - name: Build client-core for database tests
+        run: npm run build -w @pulpo/client-core
       - name: Apply database migrations
         run: npm run db:migrate -w @pulpo/server
       - name: Test chat retrieval against PostgreSQL
@@ -163,8 +181,6 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:search-test@localhost:5432/pulpo_account_test
         run: npm run db:migrate -w @pulpo/server
-      - name: Build account deletion test dependencies
-        run: npm run build -w @pulpo/client-core
       - name: Test account deletion against PostgreSQL
         env:
           DATABASE_URL: postgres://postgres:search-test@localhost:5432/pulpo_account_test
@@ -210,6 +226,15 @@ jobs:
         run: |
           npm run db:migrate -w @pulpo/server
           npm run test -w @pulpo/server -- src/message-reports
+      - name: Create disposable share database
+        run: node --input-type=module -e 'import postgres from "postgres"; const sql = postgres(process.env.DATABASE_URL); await sql.unsafe("CREATE DATABASE pulpo_share_test"); await sql.end();'
+      - name: Verify public shares against PostgreSQL
+        env:
+          DATABASE_URL: postgres://postgres:search-test@localhost:5432/pulpo_share_test
+          PULPO_SHARE_POSTGRES_TEST: '1'
+        run: |
+          npm run db:migrate -w @pulpo/server
+          npm run test -w @pulpo/server -- src/shares/routes.postgres.test.ts
       - name: Create disposable friends database
         run: node --input-type=module -e 'import postgres from "postgres"; const sql = postgres(process.env.DATABASE_URL); await sql.unsafe("CREATE DATABASE pulpo_friends_test"); await sql.end();'
       - name: Verify friend suggestions against PostgreSQL

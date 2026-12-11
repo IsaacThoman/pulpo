@@ -4,7 +4,7 @@ import { diagnosticFetch } from '../logging/diagnostic-fetch.js'
 import { recordReconstructedDiagnostic } from '../logging/provider-diagnostics.js'
 import { createImageGenerationTools } from '../image-generation/tool.js'
 import { selectedImageModel, executeImageGeneration, recoverSavedImageGenerations } from '../image-generation/service.js'
-import { Agent, type AgentMessage } from '@earendil-works/pi-agent-core'
+import { Agent, type AgentEvent, type AgentMessage } from '@earendil-works/pi-agent-core'
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
@@ -12,16 +12,15 @@ import { mistralConversationsApi } from '@earendil-works/pi-ai/api/mistral-conve
 import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy'
 import { anthropicAgentReasoning, chatCompletionsSamplingParameters, explicitReasoningEffort, googleAgentPayload, googleAgentReasoning, mistralAgentPayload, piModelForProvider } from '../upstream/pi-model.js'
 import type { Api, AssistantMessage, Context, Message, Model, SimpleStreamOptions, ThinkingLevel, ToolChoice } from '@earendil-works/pi-ai'
-import { agentCostLimitMicros, findCostLimitItem, findCostLimitItems, findFilesPermissionItems, findPhoneConfirmationItems, isComputerFolderMode, toolImagePreviewSchema, type ClientFeature, type FilesPermissionItem, type ToolImagePreview, type CompactionItem, type ComputerChangesItem, type CostLimitItem, type FileChangesItem, type PhoneConfirmationItem, type RecallItem, type ResponseSnapshot } from '@pulpo/contracts'
+import { agentCostLimitMicros, findCostLimitItem, findCostLimitItems, findFilesPermissionItems, findPhoneConfirmationItems, isComputerFolderMode, toolImagePreviewSchema, webSourceSchema, type ClientFeature, type FilesPermissionItem, type ToolImagePreview, type CompactionItem, type ComputerChangesItem, type CostLimitItem, type FileChangesItem, type PhoneConfirmationItem, type RecallItem, type ResponseSnapshot } from '@pulpo/contracts'
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { db } from '../database/client.js'
-import { agentRuns, attachments, chats, generationAttempts, models, providerConnections, requestLogs, responses, toolExecutions, userPreferences } from '../database/schema.js'
+import { agentRuns, attachments, generationAttempts, models, providerConnections, requestLogs, responses, toolExecutions } from '../database/schema.js'
 import { decryptSecret } from '../lib/crypto.js'
 import { getConfig } from '../config.js'
 import { newId } from '../lib/ids.js'
-import { parseAgentSettings, parseAuthSettings, parsePersonalizationSettings, parseWebToolsSettings } from '../settings/application-settings.js'
+import { parseAgentSettings, parseAuthSettings, parseWebToolsSettings } from '../settings/application-settings.js'
 import { getApplicationSetting } from '../settings/cache.js'
-import { composeCustomInstructions } from '../settings/instruction-presets.js'
 import { isCancellationRequested, createResponseEventPublisher, publishSnapshot } from '../responses/events.js'
 import { toSnapshot } from '../responses/service.js'
 import { responseCompactionStrategy, responseSearchVectorSql } from '../responses/search-vector.js'
@@ -39,7 +38,6 @@ import { createWorkspaceTools } from './tools.js'
 import { createAppTools, toolShowsImage } from './app-tools.js'
 import { publishAdminUsage } from '../admin/usage-events.js'
 import { buildAgentSystemPrompt, buildAgentUserPrompt, buildToolsDisabledSystemPrompt, cloudAgentPrompt, computerAgentPrompt, withoutAgentTools } from './policy.js'
-import { quizzesEnabled } from '../responses/quiz-instructions.js'
 import { runPostResponseTasks, type PostResponseTaskResult } from '../responses/post-tasks.js'
 import { calculateCostMicros, workspaceBillableMinutes, workspaceHoldMicros, workspaceUsageMicros } from '../accounting/pricing.js'
 import { truncateUtf8 } from './output.js'
@@ -49,11 +47,12 @@ import { basename, win32 } from 'node:path'
 import { storeToolImagePreview } from '../attachments/tool-image-preview.js'
 import { storeGeneratedAttachment } from '../attachments/generated.js'
 import type { AttachmentTimelineItem } from './timeline.js'
+import { prepareResearchBatch, serialOperations } from './research-batch.js'
 import { createWebProviderClients, createWebTools, type WebProviderExecution } from './web-tools.js'
 import { createModelImageInterceptor, interceptAgentContextImages } from '../responses/image-ocr.js'
 import { renderCompactedPiHistory } from '../compaction/pi-history.js'
 import { hasUserMessagesCompaction } from '../compaction/checkpoint.js'
-import { agentSummaryContext, agentSummaryText, completeAgentSummary, createAgentCompactor, interruptedCompactionItems, type AgentRequestFrame } from './compaction.js'
+import { agentSummaryContext, agentSummaryText, completeAgentSummary, createAgentCompactor, interruptedCompactionItems, llmMessages, type AgentRequestFrame } from './compaction.js'
 import { hardContextLimit, summaryMaxOutputTokens } from '../compaction/policy.js'
 import { CompactionError, CompactionOverflowError } from '../compaction/summarize.js'
 import { piContextTokens } from '../compaction/tokens.js'
@@ -71,10 +70,11 @@ import { createFilesRelay } from '../files/agent/relay.js'
 import { replyFilesAccess } from './reply-files.js'
 import { loadChatFileScope } from '../files/agent/scope.js'
 import { filesPermissionRequest, redisFilesPermissionAnswers, waitForFilesPermissionDecision } from '../files/agent/permission.js'
-import { readEpisodicMemorySettings } from '../episodic-memory/settings.js'
-import { generationSystemPrompt, loadGenerationMemory } from '../responses/memory-context.js'
+import { HISTORY_LOOKUP_GUIDANCE, recallDiagnostics } from '../responses/memory-context.js'
+import { agentAttemptMessages, refreshAgentAttempt } from './attempt-context.js'
+import { loadGenerationContext, type GenerationContext } from '../responses/generation-context.js'
 import { withGenerationTimeContext } from '../responses/time-context.js'
-import { agentRunDisplayState, INTERRUPTED_TOOL_RESULT_TEXT, messagesFromAgentContext, resolveAgentParentMessages, resumableAgentMessages, resumedRunContinues, systemPromptFromAgentContext, withoutMemoryToolMessages } from './history.js'
+import { agentRunDisplayState, INTERRUPTED_TOOL_RESULT_TEXT, messagesFromAgentContext, resolveAgentParentMessages, resumableAgentMessages, resumedRunContinues } from './history.js'
 import { agentSamplingParameters, resolveAgentModelParameters } from './model-parameters.js'
 import { redis } from '../redis.js'
 import {
@@ -211,13 +211,12 @@ async function runAgentGeneration(record: {
 }, initialCodexAllowed: boolean | undefined, startedAt: number, preloaded?: AgentGenerationPreloaded): Promise<void> {
   const responseId = record.response.id
   const config = getConfig()
-  const [settingsValue, webToolsValue, personalizationValue, preferencesRow, episodicMemorySettings, attachmentSettingsValue] = await Promise.all([
+  const requestLog = preloaded?.requestLog ?? (await db.select().from(requestLogs).where(eq(requestLogs.responseId, responseId)).limit(1))[0]
+  if (!requestLog) throw new Error('Request log is missing')
+  const [settingsValue, webToolsValue, generation, attachmentSettingsValue] = await Promise.all([
     getApplicationSetting('agent'),
     getApplicationSetting('webTools'),
-    getApplicationSetting('personalization'),
-    db.select({ values: userPreferences.values }).from(userPreferences)
-      .where(eq(userPreferences.userId, record.response.userId)).limit(1).then((rows) => rows[0]),
-    readEpisodicMemorySettings(),
+    loadGenerationContext(record.response, preloaded?.chatTemporary, requestLog.apiKeyId),
     getApplicationSetting('auth'),
   ])
   const settings = parseAgentSettings(settingsValue)
@@ -229,13 +228,10 @@ async function runAgentGeneration(record: {
   const workspaceDesktop = settings.workspaceDesktop && !quickAnswer
   const answerInstructions = quickAnswer ? searchQuickAnswerInstructions : ''
   const webToolsSettings = parseWebToolsSettings(webToolsValue)
-  const preferenceValues = (preferencesRow?.values ?? {}) as Record<string, unknown>
-  const costLimitMicros = agentCostLimitMicros(preferenceValues)
-  const quizzes = quizzesEnabled(preferenceValues)
-  const customInstructions = composeCustomInstructions(
-    parsePersonalizationSettings(personalizationValue),
-    preferenceValues,
-  )
+  let currentGeneration = generation
+  const { chat: chatState, memory } = generation
+  const { recallItem } = memory
+  const costLimitMicros = agentCostLimitMicros(generation.values)
   // "This computer": with full access the tools run on the user's computer instead of a cloud
   // workspace; the folder modes keep the cloud workspace and reach the folder through `pulpo computer`.
   const computerSelection = record.response.agentMode ? record.response.computer ?? null : null
@@ -247,10 +243,6 @@ async function runAgentGeneration(record: {
   const computerDescribed = computerSelection?.access === 'full' && computerSession ? describeComputer(computerSession) : undefined
   const computerDescription = await computerDescribed?.catch(() => undefined)
   const computerFullAccess = computerDescribed !== undefined
-  const chatState = preloaded?.chatTemporary !== undefined
-    ? { temporary: preloaded.chatTemporary }
-    : (await db.select({ temporary: chats.temporary, fileScopeIds: chats.fileScopeIds }).from(chats)
-      .where(eq(chats.id, record.response.chatId)).limit(1))[0]
   // Saving the chat in Pulpo does not grant the original inline run more access.
   const isolatedChat = quickAnswer || Boolean(chatState?.temporary)
   // Files attached to the chat, reached only through `pulpo files` in the shell and only while Files
@@ -266,35 +258,31 @@ async function runAgentGeneration(record: {
   // Only an app that said it can show the request is asked; otherwise the reply would wait for nobody.
   const canAskToBrowseFiles = record.response.clientFeatures.includes('files-permission' satisfies ClientFeature)
   const fileScopeContext = fileScope ? describeFileScope(fileScope, { canAskToBrowse: canAskToBrowseFiles, mirror: filesAccess.mirror }) : ''
-  const memory = await loadGenerationMemory({
-    chat: chatState,
-    memoryEnabled: !isolatedChat && preferenceValues.memoryEnabled,
-    responseId,
-    userId: record.response.userId,
-    currentChatId: record.response.chatId,
-    query: responseInputText(record.response.input),
-    output: record.response.output,
-  })
-  const { memoryContext, recallContext, recallItem } = memory
   let toolsDisabled = record.response.agentMode && record.response.agentCapacityAction === 'continue_without_agent'
-  const toolsDisabledSystemPrompt = () => withGenerationTimeContext(
-    [buildToolsDisabledSystemPrompt(record.model.systemPrompt, customInstructions, memoryContext, { quizzes }), recallContext, answerInstructions].filter(Boolean).join('\n\n'),
-    record.response, Date.now(),
-  )
-  const baseAgentSystemPrompt = buildAgentSystemPrompt(
-    record.model.systemPrompt,
-    record.model.agentInstructions,
-    customInstructions,
-    memoryContext,
-    phoneOnly ? phoneAssistantPrompt(phoneSelection, { quizzes })
-      : computerFullAccess ? computerAgentPrompt(computerDescription, { quizzes })
-        : cloudAgentPrompt({ screen: workspaceDesktop, quizzes }),
-  )
   const computerFolderContext = computerFolderMode && computerSelection?.folder
     ? describeComputerFolder({ folder: computerSelection.folder, mode: computerFolderMode })
     : ''
   const phoneContext = phoneSelection && !phoneOnly ? phoneToolsAddendum(phoneSelection) : ''
-  const currentAgentSystemPrompt = [baseAgentSystemPrompt, fileScopeContext, computerFolderContext, phoneContext, recallContext, answerInstructions].filter(Boolean).join('\n\n')
+  const attemptPrompt = (context: GenerationContext, now = Date.now()) => {
+    const { customInstructions, quizzes, memory, episodicEnabled } = context
+    const { memoryContext, recallContext } = memory
+    const interactive = !quickAnswer && !phoneSelection?.voiceReply
+    const base = toolsDisabled
+      ? buildToolsDisabledSystemPrompt(record.model.systemPrompt, customInstructions, memoryContext, { quizzes, interactive })
+      : buildAgentSystemPrompt(
+        record.model.systemPrompt,
+        record.model.agentInstructions,
+        customInstructions,
+        memoryContext,
+        phoneOnly ? phoneAssistantPrompt(phoneSelection, { quizzes })
+          : computerFullAccess ? computerAgentPrompt(computerDescription, { quizzes, interactive })
+            : cloudAgentPrompt({ screen: workspaceDesktop, quizzes, interactive }),
+      )
+    const prompt = toolsDisabled ? [base, recallContext, answerInstructions]
+      : [base, fileScopeContext, computerFolderContext, phoneContext, recallContext,
+          memory.enabled && episodicEnabled && HISTORY_LOOKUP_GUIDANCE, answerInstructions]
+    return withGenerationTimeContext(prompt.filter(Boolean).join('\n\n'), record.response, now)
+  }
   const [existingRun] = await db.select().from(agentRuns).where(eq(agentRuns.responseId, responseId)).limit(1)
   const resumedDisplay = existingRun ? agentRunDisplayState(existingRun.context) : undefined
   const needParentMessages = !existingRun || resumedDisplay?.displayStart === undefined
@@ -431,12 +419,12 @@ async function runAgentGeneration(record: {
     }
   }
   const runId = existingRun?.id ?? newId()
-  let agentSystemPrompt = toolsDisabled ? toolsDisabledSystemPrompt() : withGenerationTimeContext(
-    generationSystemPrompt(memory.enabled, currentAgentSystemPrompt, systemPromptFromAgentContext(existingRun?.context)),
-    record.response, startedAt,
+  // A saved prompt can contain stale profile content even when memory is still enabled.
+  let agentSystemPrompt = attemptPrompt(generation, startedAt)
+  const checkpoint = boundToolResultMessages(existingRun ? messagesFromAgentContext(existingRun.context) : parentMessages)
+  let { messages: resumedMessages, displayStart: skipMessageCount } = agentAttemptMessages(
+    generation, checkpoint, existingRun ? resumedDisplay?.displayStart ?? parentMessages.length : checkpoint.length,
   )
-  let resumedMessages = boundToolResultMessages(existingRun ? messagesFromAgentContext(existingRun.context) : parentMessages)
-  if (!memory.enabled) resumedMessages = withoutMemoryToolMessages(resumedMessages)
   await db.insert(agentRuns).values({
     id: runId,
     responseId,
@@ -445,8 +433,6 @@ async function runAgentGeneration(record: {
     hasMessages: resumedMessages.length > 0,
     startedAt: new Date(),
   }).onConflictDoUpdate({ target: agentRuns.responseId, set: { status: 'running', updatedAt: new Date() } })
-  const requestLog = preloaded?.requestLog ?? (await db.select().from(requestLogs).where(eq(requestLogs.responseId, responseId)).limit(1))[0]
-  if (!requestLog) throw new Error('Request log is missing')
   const detailedPayloadsEnabled = detailedPayloadCaptureIsActive(requestLog)
   let sidecarCostMicros = 0
   const imageInterceptor = await createModelImageInterceptor(requestLog.id, {
@@ -571,6 +557,7 @@ async function runAgentGeneration(record: {
   const turnPricing = new Map<number, ActivePricing>()
   const turnProviderCosts = new Map<number, () => Promise<number | undefined>>()
   const turnRequestPayloads = new Map<number, unknown>()
+  const turnRecall = new Map<number, ReturnType<typeof recallDiagnostics>>()
   const turnFirstTokenMs = new Map<number, number>()
   const turnRetryAttempts = new Map<number, number>()
   let currentRetryAttempt = 1
@@ -638,19 +625,19 @@ async function runAgentGeneration(record: {
   let workspaceHoldMicrosAmount = 0
   let workspaceCostMicros = 0
   // Leading agent.state.messages that are not this run's output, and this run's messages compaction removed.
-  let skipMessageCount = existingRun ? resumedDisplay?.displayStart ?? parentMessages.length : resumedMessages.length
   const archivedDisplayMessages: AgentMessage[] = [...resumedDisplay?.archivedMessages ?? []]
   // Whether agent.state.messages holds this run's prompt; a resumed run then continues instead of prompting again.
   let promptRecorded = resumedDisplay?.promptRecorded ?? false
   let lastSnapshotAt = 0
   let emissionQueue = Promise.resolve()
-  const emit = (type: string, payload: Record<string, unknown>): Promise<void> => {
+  const emit = (type: string, payload: Record<string, unknown>, persist?: (projection: ResponseSnapshot) => Promise<void>): Promise<void> => {
     const emission = emissionQueue.then(async () => {
       const next = projectNextAgentResponseEvent(streamProjection, {
         type,
         payload,
         emittedAt: new Date().toISOString(),
       })
+      await persist?.(next.projection)
       await publishResponseEvent(next.event)
       streamProjection = next.projection
     })
@@ -669,11 +656,13 @@ async function runAgentGeneration(record: {
     }).where(eq(responses.id, responseId))
   }
   let agent!: Agent
+  let refreshBeforeNextTurn = false
   const activateFallbackRuntime = async (fromIndex: number): Promise<boolean> => {
     if (fromIndex + 1 >= runtimes.length) return false
     const resolved = await resolveStickyRuntimeIndex(fromIndex + 1)
     activeIndex = resolved.index
     active = runtimes[activeIndex]!
+    refreshBeforeNextTurn = true
     currentRetryAttempt = 1
     if (agent) agent.state.model = active.piModel
     const pricing = await getActivePricing(active.model.id)
@@ -778,6 +767,7 @@ async function runAgentGeneration(record: {
     await snapshot()
     const decision = await waitForCostLimitDecision({ limitMicros: paused.limit_micros, approval: redisCostLimitApproval(responseId), signal })
     if (decision === 'stopped') return false
+    refreshBeforeNextTurn = true
     const continued: CostLimitItem = { ...paused, status: 'continued' }
     setCostLimitItem(continued)
     await emit('pulpo.agent.cost_limit', continued)
@@ -917,8 +907,12 @@ async function runAgentGeneration(record: {
   /** One billed summarizer attempt: the real history sent like a normal turn, with low reasoning and no tool use. */
   const summarizeAgentHistory = async (history: Message[], frame: AgentRequestFrame): Promise<string> => {
     const maxTokens = summaryMaxTokens()
-    // Rendered before the prompt is appended, so the head reads as it did in the main requests.
-    const request = await prepareProviderContext(agentSummaryContext(wireHistory(history), frame))
+    // The summarizer can retry internally after dropping older turns. It holds a
+    // separate, trimmed history and frame, so update those as well as the agent.
+    const fresh = await refreshAttempt()
+    const beforeSummary = currentGeneration
+    const filtered = agentAttemptMessages(beforeSummary, history, 0)
+    const request = await prepareProviderContext(agentSummaryContext(wireHistory(llmMessages(filtered.messages)), fresh))
     const { parameters } = resolveAgentModelParameters(active.model, record.response.parameters)
     const billed = await trackBilledInternalModelCall({
       responseId,
@@ -955,6 +949,12 @@ async function runAgentGeneration(record: {
     })
     if ('skipped' in billed) throw new CompactionError('Insufficient balance for conversation compaction')
     sidecarCostMicros += billed.costMicros
+    await refreshAttempt()
+    // A summary can blend quoted tool results into prose. Never reuse it after revocation.
+    if (beforeSummary.memory.enabled && (!currentGeneration.memory.enabled
+        || (beforeSummary.episodicEnabled && !currentGeneration.episodicEnabled))) {
+      throw new CompactionError('Memory access changed during compaction. Retry the message with the new settings.')
+    }
     return billed.result.output_text
   }
   const compactAgentContext = createAgentCompactor({
@@ -982,7 +982,7 @@ async function runAgentGeneration(record: {
   const nextDisplayTurn = () => nextAgentDisplayTurn([...archivedDisplayMessages, ...agent.state.messages.slice(skipMessageCount)])
   const disableAgentTools = () => {
     toolsDisabled = true
-    agentSystemPrompt = toolsDisabledSystemPrompt()
+    agentSystemPrompt = attemptPrompt(currentGeneration)
     agent.state.systemPrompt = agentSystemPrompt
     agent.state.tools = []
   }
@@ -1040,14 +1040,15 @@ async function runAgentGeneration(record: {
     await emit('pulpo.agent.tool.started', item)
     await snapshotIfDue()
   }
+  const webOperations = serialOperations()
   const webProviderExecutions = new Map<string, WebProviderExecution>()
   const configuredWebTools = createWebTools({
     clients: createWebProviderClients(webToolsSettings, config.ENCRYPTION_KEY),
     settings: webToolsSettings,
     maxOutputBytes: settings.maxToolOutputBytes,
-    onOperationStarted: markToolStarted,
+    onOperationStarted: id => webOperations(() => markToolStarted(id)),
     onProviderAttempts: (operationId, execution) => { webProviderExecutions.set(operationId, execution) },
-    reserveBillableCost: (amountMicros) => extendBudgetReservationFixedCost(responseId, amountMicros),
+    reserveBillableCost: amount => webOperations(() => extendBudgetReservationFixedCost(responseId, amount)),
   })
   const imageTools = manager ? createImageGenerationTools({
     model: (await selectedImageModel(record.response.userId))?.model ?? null,
@@ -1064,9 +1065,19 @@ async function runAgentGeneration(record: {
       .from(toolExecutions).where(eq(toolExecutions.agentRunId, runId))
     return Number(row?.total ?? 0)
   }
-  const memoryTools = createGenerationMemoryTools({
+  const memoryTools = ({ memory, episodicEnabled }: GenerationContext) => createGenerationMemoryTools({
     memoryEnabled: memory.enabled,
-    episodicMemoryEnabled: episodicMemorySettings.enabled,
+    episodicMemoryEnabled: episodicEnabled,
+    onReadSource: async (source) => {
+      const current = recallItems[0]
+      if (current && (current.sources.length >= 5 || current.sources.some(item => item.chat_id === source.chat_id))) return
+      const updated: RecallItem = {
+        id: `${responseId}:recall`, type: 'pulpo_recall', status: 'completed',
+        sources: [...(current?.sources ?? []), source],
+      }
+      recallItems[0] = updated
+      await emit('pulpo.recall.completed', updated)
+    },
     userId: record.response.userId,
     responseId,
     currentChatId: record.response.chatId,
@@ -1194,33 +1205,58 @@ async function runAgentGeneration(record: {
   }), 500)
   const initialParameters = resolveAgentModelParameters(active.model, record.response.parameters)
   let firstTokenTimeout: FirstTokenTimeout | undefined
+  const attemptTools = (context: GenerationContext) => toolsDisabled ? [] : [
+    ...(manager ? createWorkspaceTools(
+      manager, settings.commandTimeoutSeconds * 1000, markToolStarted,
+      (operationId, path, name, signal) => attachFile(manager, operationId, path, name, signal),
+      storeImagePreview, relay, manager.kind === 'computer' ? computerDescription ?? null : undefined,
+    ) : []),
+    // Other apps' windows, where the computer's app can show and control them.
+    ...(manager instanceof ComputerWorkspace && computerDescription?.apps ? createAppTools(manager, computerDescription, markToolStarted, storeImagePreview) : []),
+    // The windows on a cloud workspace's screen, where the instance gives workspaces one.
+    ...(manager instanceof WorkspaceManager && workspaceDesktop ? createAppTools(manager, 'workspace', markToolStarted, storeImagePreview) : []),
+    ...configuredWebTools,
+    ...imageTools,
+    ...memoryTools(context),
+    ...phoneTools.map(tool => ({ ...tool, executionMode: 'sequential' as const })),
+  ]
+  const refreshAttempt = async () => {
+    const { generation: fresh, context, displayStart } = await refreshAgentAttempt({
+      response: record.response, apiKeyId: requestLog.apiKeyId, isolatedChat, recallItems,
+      previousRecallOutcome: currentGeneration.memory.outcome,
+      messages: agent.state.messages, displayStart: skipMessageCount,
+      prompt: attemptPrompt, tools: attemptTools,
+    })
+    currentGeneration = fresh
+    refreshBeforeNextTurn = false
+    agentSystemPrompt = context.systemPrompt
+    agent.state.systemPrompt = context.systemPrompt
+    agent.state.tools = context.tools
+    agent.state.messages = context.messages
+    skipMessageCount = displayStart
+    recallItems.length = 0
+    if (fresh.memory.recallItem) {
+      recallItems.push(fresh.memory.recallItem)
+      if (!fresh.memory.reusedRecall) await emit('pulpo.recall.completed', fresh.memory.recallItem)
+    }
+    return context
+  }
   agent = new Agent({
     initialState: {
       systemPrompt: agentSystemPrompt,
       model: active.piModel,
-      tools: toolsDisabled ? [] : [
-        ...(manager ? createWorkspaceTools(
-          manager, settings.commandTimeoutSeconds * 1000, markToolStarted,
-          (operationId, path, name, signal) => attachFile(manager, operationId, path, name, signal),
-          storeImagePreview, relay, manager.kind === 'computer' ? computerDescription ?? null : undefined,
-        ) : []),
-        // Other apps' windows, where the computer's app can show and control them.
-        ...(manager instanceof ComputerWorkspace && computerDescription?.apps ? createAppTools(manager, computerDescription, markToolStarted, storeImagePreview) : []),
-        // The windows on a cloud workspace's screen, where the instance gives workspaces one.
-        ...(manager instanceof WorkspaceManager && workspaceDesktop ? createAppTools(manager, 'workspace', markToolStarted, storeImagePreview) : []),
-        ...configuredWebTools,
-        ...imageTools,
-        ...memoryTools,
-        ...phoneTools,
-      ],
+      tools: attemptTools(generation),
       messages: resumedMessages,
       thinkingLevel: initialParameters.reasoning,
     },
     prepareNextTurnWithContext: async ({ context }, signal) => {
       if (!await waitAtCostLimit(signal)) return undefined
       if (manager?.continuedWithoutAgent) disableAgentTools()
-      if (toolsDisabled) context = withoutAgentTools(context, agentSystemPrompt)
-      // pi-agent-core calls this only when another model turn is about to run.
+      // Pi holds its own snapshot between tool turns. Replace it after a provider
+      // switch or a pause for approval, before the next summary or generation.
+      const previous = currentGeneration
+      if (refreshBeforeNextTurn) context = await refreshAttempt()
+      else if (toolsDisabled) context = withoutAgentTools(context, agentSystemPrompt)
       const compacted = await compactAgentContext({
         phase: 'agent_mid_run',
         systemPrompt: context.systemPrompt,
@@ -1229,11 +1265,13 @@ async function runAgentGeneration(record: {
         beforeAgentTurn: nextDisplayTurn(),
         signal,
       })
-      if (compacted) {
-        adoptCompactedContext(compacted)
-        return { context: { ...context, messages: compacted } }
+      if (compacted) adoptCompactedContext(compacted)
+      if (compacted || currentGeneration !== previous) {
+        return {
+          model: active.piModel,
+          context: { systemPrompt: agent.state.systemPrompt, tools: agent.state.tools, messages: agent.state.messages.slice() },
+        }
       }
-      // Return the updated snapshot even when no compaction was needed.
       return toolsDisabled ? { context } : undefined
     },
     streamFn: async (_model, context, options) => {
@@ -1266,13 +1304,15 @@ async function runAgentGeneration(record: {
       )
       const providerCostCapture = active.model.useProviderCost ? createProviderCostCapture() : undefined
       if (providerCostCapture) turnProviderCosts.set(modelTurns, providerCostCapture.costMicros)
+      const recall = recallDiagnostics(currentGeneration.memory, resolvedParameters.reasoning)
+      turnRecall.set(modelTurns, recall)
       return streamActiveProvider(preparedContext, {
         loopOptions: options,
         parameters: resolvedParameters.parameters,
         reasoning: resolvedParameters.reasoning,
         maxTokens: reservation.maxOutputTokens,
         signal: firstTokenTimeout.signal,
-        fetch: diagnosticFetch({ purpose: 'generation', userId: record.response.userId, requestLogId: requestLog.id, modelCallId: turnAttemptIds.get(modelTurns), modelId: active.model.id, upstreamModelId: active.model.upstreamModelId, providerId: active.provider.id, metadata: { turnNumber: modelTurns, retryAttempt: currentRetryAttempt } }, providerCostCapture?.fetch),
+        fetch: diagnosticFetch({ purpose: 'generation', userId: record.response.userId, requestLogId: requestLog.id, modelCallId: turnAttemptIds.get(modelTurns), modelId: active.model.id, upstreamModelId: active.model.upstreamModelId, providerId: active.provider.id, metadata: { turnNumber: modelTurns, retryAttempt: currentRetryAttempt, recall } }, providerCostCapture?.fetch),
         onPayload: detailedPayloadsEnabled && (active.codex || active.piModel.api === 'google-generative-ai')
           ? async (payload: unknown, model: Model<Api>) => {
               const transformed = await options?.onPayload?.(payload, model)
@@ -1282,11 +1322,12 @@ async function runAgentGeneration(record: {
           : options?.onPayload,
       })
     },
-    toolExecution: 'sequential',
+    toolExecution: 'parallel',
     beforeToolCall: async (_context, signal) => {
       if (manager?.kind === 'computer' && manager.continuedWithoutAgent) return { block: true, reason: COMPUTER_UNAVAILABLE_MESSAGE }
       if (toolsDisabled || manager?.continuedWithoutAgent) return { block: true, reason: 'Agent tools were disabled at the user’s request' }
-      if (toolCalls >= settings.maxToolCalls) return { block: true, reason: `Tool call limit (${settings.maxToolCalls}) reached` }
+      // The start event already counted this call.
+      if (toolCalls > settings.maxToolCalls) return { block: true, reason: `Tool call limit (${settings.maxToolCalls}) reached` }
       return await waitAtCostLimit(signal) ? undefined : { block: true, reason: 'Stopped at the cost limit' }
     },
     afterToolCall: async ({ toolCall, result }) => {
@@ -1317,7 +1358,7 @@ async function runAgentGeneration(record: {
       updatedAt: new Date(),
     }).where(eq(agentRuns.id, runId))
   }
-  agent.subscribe(async (event) => {
+  const handleAgentEvent = async (event: AgentEvent) => {
     // The only user message pi-agent-core records during a run is the prompt; it is in agent.state.messages by now.
     if (event.type === 'message_end' && event.message.role === 'user') promptRecorded = true
     if (event.type === 'turn_start') {
@@ -1365,8 +1406,9 @@ async function runAgentGeneration(record: {
       firstTokenTimeout?.clear()
       const message = event.message as AssistantMessage
       const completedTurnNumber = modelTurns
-      if (active.codex || active.piModel.api === 'google-generative-ai') await recordReconstructedDiagnostic({ requestLogId: requestLog.id, modelCallId: turnAttemptIds.get(modelTurns), purpose: 'generation', providerId: active.provider.id, modelId: active.model.id, upstreamModelId: active.model.upstreamModelId }, turnRequestPayloads.get(modelTurns), message, { turnNumber: modelTurns, firstTokenMs: turnFirstTokenMs.get(modelTurns) }, message.stopReason === 'error' ? 'failed' : 'completed')
+      if (active.codex || active.piModel.api === 'google-generative-ai') await recordReconstructedDiagnostic({ requestLogId: requestLog.id, modelCallId: turnAttemptIds.get(modelTurns), purpose: 'generation', providerId: active.provider.id, modelId: active.model.id, upstreamModelId: active.model.upstreamModelId }, turnRequestPayloads.get(modelTurns), message, { turnNumber: modelTurns, firstTokenMs: turnFirstTokenMs.get(modelTurns), recall: turnRecall.get(modelTurns) }, message.stopReason === 'error' ? 'failed' : 'completed')
       turnRequestPayloads.delete(completedTurnNumber)
+      turnRecall.delete(completedTurnNumber)
       const completedRuntime = turnRuntime.get(completedTurnNumber) ?? { runtime: active, index: activeIndex }
       const turnUsage = { inputTokens: message.usage.input + message.usage.cacheRead + message.usage.cacheWrite, cachedInputTokens: message.usage.cacheRead, cacheWriteTokens: message.usage.cacheWrite, outputTokens: message.usage.output, reasoningTokens: message.usage.reasoning ?? 0, totalTokens: message.usage.totalTokens }
       usage = { inputTokens: usage.inputTokens + turnUsage.inputTokens, cachedInputTokens: usage.cachedInputTokens + turnUsage.cachedInputTokens, cacheWriteTokens: usage.cacheWriteTokens + turnUsage.cacheWriteTokens, outputTokens: usage.outputTokens + turnUsage.outputTokens, reasoningTokens: usage.reasoningTokens + turnUsage.reasoningTokens, totalTokens: usage.totalTokens + turnUsage.totalTokens }
@@ -1433,6 +1475,11 @@ async function runAgentGeneration(record: {
         await markModelSticky(redis, completedRuntime.runtime.model, 'slow_completion')
         if (completedRuntime.index === activeIndex) await activateFallbackRuntime(completedRuntime.index)
       }
+      prepareResearchBatch(configuredWebTools, message.content.filter(part => part.type === 'toolCall'), webToolsSettings,
+        additional => Boolean(costLimitPause({
+          responseId, thresholdMicros: costLimitMicros, costMicros: currentCostMicros() + additional,
+          current: findCostLimitItem(costLimitItems),
+        })))
       await snapshotIfDue()
     } else if (event.type === 'tool_execution_start') {
       toolCalls += 1
@@ -1459,16 +1506,19 @@ async function runAgentGeneration(record: {
       const imagePreview = toolShowsImage(event.toolName) && !event.isError
         ? toolImagePreviewSchema.safeParse(details.imagePreview).data
         : undefined
+      const sources = !event.isError && (event.toolName === 'web_search' || event.toolName === 'web_fetch')
+        ? webSourceSchema.array().max(20).safeParse(details.sources).data : undefined
+      const evidence = sources?.length ? { sources } : {}
       const providerExecution = webProviderExecutions.get(event.toolCallId)
       const providerCostMicros = nonNegativeMicros(details.providerCostMicros ?? providerExecution?.providerCostMicros)
       const billedCostMicros = event.isError ? 0 : nonNegativeMicros(details.billedCostMicros)
       const item = toolItems.get(event.toolCallId)
       if (item) {
         const durationMs = item.startedAt ? Math.max(0, Date.now() - Date.parse(item.startedAt)) : undefined
-        Object.assign(item, { ...(imagePreview ? { imagePreview } : {}), output, status: event.isError ? 'failed' : 'completed', isError: event.isError, ...(durationMs !== undefined ? { durationMs } : {}) })
+        Object.assign(item, { ...evidence, ...(imagePreview ? { imagePreview } : {}), output, status: event.isError ? 'failed' : 'completed', isError: event.isError, ...(durationMs !== undefined ? { durationMs } : {}) })
       }
       await recordReconstructedDiagnostic({ requestLogId: requestLog.id, operationId: event.toolCallId, purpose: 'tool', metadata: { toolName: event.toolName } }, item?.arguments, { output }, { durationMs: item?.durationMs, ...(event.isError ? { failureStage: 'tool' } : {}) }, event.isError ? 'failed' : 'completed')
-      await db.update(toolExecutions).set({
+      const settle = (connection: Pick<typeof db, 'update'>) => connection.update(toolExecutions).set({
         workspaceLeaseId: manager?.leaseId,
         status: event.isError ? 'failed' : 'completed',
         output: null,
@@ -1479,9 +1529,20 @@ async function runAgentGeneration(record: {
         completedAt: new Date(),
         updatedAt: new Date(),
       }).where(and(eq(toolExecutions.agentRunId, runId), eq(toolExecutions.operationId, event.toolCallId)))
+      const web = event.toolName === 'web_search' || event.toolName === 'web_fetch'
+      if (!web) await settle(db)
+      // Commit web receipts and their charges together, even when another call in the
+      // batch hasn't returned yet. A restarted worker can reconstruct the missing messages.
+      await emit('pulpo.agent.tool.completed', {
+        id: event.toolCallId, ...evidence, output, isError: event.isError, durationMs: item?.durationMs,
+        ...(imagePreview ? { imagePreview } : {}),
+      }, web ? projection => db.transaction(async tx => {
+        await settle(tx)
+        await tx.update(responses).set({ output: projection.output, lastSequence: projection.sequence, updatedAt: new Date() })
+          .where(eq(responses.id, responseId))
+      }) : undefined)
       accruedToolCostMicros = await readToolCost()
       webProviderExecutions.delete(event.toolCallId)
-      await emit('pulpo.agent.tool.completed', { id: event.toolCallId, output, isError: event.isError, durationMs: item?.durationMs, ...(imagePreview ? { imagePreview } : {}) })
       if (manager?.continuedWithoutAgent) disableAgentTools()
       await snapshotIfDue()
     }
@@ -1489,7 +1550,10 @@ async function runAgentGeneration(record: {
     if (event.type !== 'message_update' && event.type !== 'tool_execution_update') {
       await persistRunContext(true)
     }
-  })
+  }
+  agent.subscribe(event => event.type === 'tool_execution_end'
+    ? webOperations(() => handleAgentEvent(event))
+    : handleAgentEvent(event))
   await db.update(responses).set({ status: 'in_progress', startedAt: new Date(), updatedAt: new Date() }).where(eq(responses.id, responseId))
   try {
     if (quickAnswer && await isCancellationRequested(responseId)) throw new Error('Generation cancelled')
@@ -1529,15 +1593,15 @@ async function runAgentGeneration(record: {
         tools: agent.state.tools,
         messages: resumedMessages,
         pending: [initialMessage],
-      }) ?? resumedMessages
+      }) ?? agent.state.messages
       agent.state.messages = resumedMessages
       agent.state.model = active.piModel
       skipMessageCount = resumedMessages.length
     }
     if (existingRun && resumedRunContinues({ promptRecorded }, resumedMessages.length, skipMessageCount)) {
       // A crash mid-tool saves the tool-call message last; pi-agent-core cannot continue from it.
-      const resumable = resumableAgentMessages(agent.state.messages)
-      if (resumable.interruptedToolCalls.length) {
+      const resumable = resumableAgentMessages(agent.state.messages, Date.now(), toolItems)
+      if (resumable.messages !== agent.state.messages) {
         agent.state.messages = resumable.messages
         const completedAt = new Date()
         for (const call of resumable.interruptedToolCalls) {
@@ -1556,10 +1620,6 @@ async function runAgentGeneration(record: {
     // Any context recovery disables ordinary retries and fallback for the rest of the run.
     let contextRecovered = false
     let successfulTurnsAtRecovery: number | undefined
-    const refreshTimeContext = () => {
-      agentSystemPrompt = withGenerationTimeContext(agentSystemPrompt, record.response, Date.now())
-      agent.state.systemPrompt = agentSystemPrompt
-    }
     while (last?.role === 'assistant' && (last.stopReason === 'error' || last.stopReason === 'aborted')) {
       const failedTurnNumber = modelTurns
       const failedRuntime = turnRuntime.get(failedTurnNumber) ?? { runtime: active, index: activeIndex }
@@ -1572,8 +1632,9 @@ async function runAgentGeneration(record: {
       if (overflow === 'stop') break
       if (overflow === 'recover') {
         const failedMessage = last
-        const originalMessages = agent.state.messages.slice(0, -1)
-        agent.state.messages = originalMessages
+        agent.state.messages = agent.state.messages.slice(0, -1)
+        // The forced summary is itself a provider request.
+        const { messages: originalMessages } = await refreshAttempt()
         const compactedMessages = await compactAgentContext({
           phase: 'agent_mid_run',
           systemPrompt: agent.state.systemPrompt,
@@ -1583,13 +1644,12 @@ async function runAgentGeneration(record: {
           beforeAgentTurn: nextDisplayTurn(),
         })
         if (!compactedMessages) {
-          agent.state.messages = [...originalMessages, failedMessage]
+          agent.state.messages = [...agent.state.messages, failedMessage]
           break
         }
         adoptCompactedContext(compactedMessages)
         contextRecovered = true
         successfulTurnsAtRecovery = successfulModelTurns
-        refreshTimeContext()
         await agent.continue()
         last = agent.state.messages.at(-1)
         continue
@@ -1612,7 +1672,7 @@ async function runAgentGeneration(record: {
         currentRetryAttempt = retryAttempt
         agent.state.messages = agent.state.messages.slice(0, -1)
         await db.update(requestLogs).set({ retryCount: sql`${requestLogs.retryCount} + 1`, updatedAt: new Date() }).where(eq(requestLogs.id, requestLog.id))
-        refreshTimeContext()
+        await refreshAttempt()
         await agent.continue()
         last = agent.state.messages.at(-1)
         continue
@@ -1622,7 +1682,7 @@ async function runAgentGeneration(record: {
       await markModelSticky(redis, failedRuntime.runtime.model, classifyGenerationError(new Error(last.errorMessage || 'Agent model turn failed')))
       agent.state.messages = agent.state.messages.slice(0, -1)
       if (!await activateFallbackRuntime(failedRuntime.index)) break
-      refreshTimeContext()
+      await refreshAttempt()
       await agent.continue()
       last = agent.state.messages.at(-1)
     }

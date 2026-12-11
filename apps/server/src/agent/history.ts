@@ -20,12 +20,6 @@ export function messagesFromAgentContext(context: unknown): AgentMessage[] {
   return Array.isArray(messages) ? messages as AgentMessage[] : []
 }
 
-export function systemPromptFromAgentContext(context: unknown): string | undefined {
-  if (!context || typeof context !== 'object') return undefined
-  const systemPrompt = (context as { systemPrompt?: unknown }).systemPrompt
-  return typeof systemPrompt === 'string' && systemPrompt ? systemPrompt : undefined
-}
-
 /**
  * Display bookkeeping saved with a run: where this run's own messages start in `messages`,
  * the run's messages that compaction removed, and whether `messages` already holds the run's prompt.
@@ -117,14 +111,16 @@ export function resolveAgentParentMessages(
   ]
 }
 
-const MEMORY_TOOL_NAMES = new Set(['search_chats', 'read_chat', 'update_memory'])
-
-/** Remove explicit memory operations from checkpoints created before memory was disabled. */
-export function withoutMemoryToolMessages(messages: AgentMessage[]): AgentMessage[] {
+/** When only history is disabled, keep profile writes and their receipts together. */
+export function withoutMemoryToolMessages(messages: AgentMessage[], { preserveProfile = false } = {}): AgentMessage[] {
+  const remove = (name: string) => name === 'search_chats' || name === 'read_chat' || (!preserveProfile && name === 'update_memory')
   return messages.flatMap((message): AgentMessage[] => {
-    if (message.role === 'toolResult' && MEMORY_TOOL_NAMES.has(message.toolName)) return []
+    if (message.role === 'toolResult' && remove(message.toolName)) return []
     if (message.role !== 'assistant') return [message]
-    const content = message.content.filter((part) => part.type !== 'toolCall' || !MEMORY_TOOL_NAMES.has(part.name))
+    if (!message.content.some(part => part.type === 'toolCall' && remove(part.name))) return [message]
+    // Commentary and reasoning may quote the removed request. Leaving either by itself
+    // also creates an assistant tail that pi refuses to continue after a provider error.
+    const content = message.content.filter((part) => part.type === 'toolCall' && !remove(part.name))
     return content.length ? [{ ...message, content }] : []
   })
 }
@@ -137,27 +133,41 @@ export const INTERRUPTED_TOOL_RESULT_TEXT = 'This tool call was interrupted befo
  * each unanswered call gets an error result. Any other assistant tail is a finished or failed model turn
  * that the caller's completion and retry handling resolves without continuing.
  */
-export function resumableAgentMessages(messages: AgentMessage[], now = Date.now()): {
+export function resumableAgentMessages(
+  messages: AgentMessage[],
+  now = Date.now(),
+  toolItems?: ReadonlyMap<string, { tool: string; status: string; output: string }>,
+): {
   messages: AgentMessage[]
   interruptedToolCalls: Array<{ id: string; name: string }>
   continues: boolean
 } {
-  const last = messages.at(-1)
+  // Pi emits completion events as calls finish, then appends receipts in request order. A
+  // restart can leave no receipts or a prefix, even when a later web call has already been billed.
+  let end = messages.length
+  while (messages[end - 1]?.role === 'toolResult') end--
+  const last = messages[end - 1]
   if (last?.role !== 'assistant') return { messages, interruptedToolCalls: [], continues: true }
-  const interruptedToolCalls = last.stopReason === 'error' || last.stopReason === 'aborted'
+  const calls = last.stopReason === 'error' || last.stopReason === 'aborted'
     ? []
     : last.content.flatMap((part) => part.type === 'toolCall' ? [{ id: part.id, name: part.name }] : [])
-  if (!interruptedToolCalls.length) return { messages, interruptedToolCalls, continues: false }
-  return {
-    messages: [...messages, ...interruptedToolCalls.map((call): AgentMessage => ({
-      role: 'toolResult',
-      toolCallId: call.id,
-      toolName: call.name,
-      content: [{ type: 'text', text: INTERRUPTED_TOOL_RESULT_TEXT }],
-      isError: true,
-      timestamp: now,
-    }))],
-    interruptedToolCalls,
-    continues: true,
-  }
+  if (!calls.length) return { messages, interruptedToolCalls: [], continues: false }
+  const returned = new Map(messages.slice(end).flatMap(message =>
+    message.role === 'toolResult' ? [[message.toolCallId, message] as const] : []))
+  if (calls.every(call => returned.has(call.id))) return { messages, interruptedToolCalls: [], continues: true }
+  const interruptedToolCalls: typeof calls = []
+  const results = calls.map((call): AgentMessage => {
+    const receipt = returned.get(call.id)
+    if (receipt) return receipt
+    const recorded = toolItems?.get(call.id)
+    const completed = (call.name === 'web_search' || call.name === 'web_fetch') && recorded?.tool === call.name
+      && (recorded.status === 'completed' || recorded.status === 'failed')
+    if (!completed) interruptedToolCalls.push(call)
+    return {
+      role: 'toolResult', toolCallId: call.id, toolName: call.name,
+      content: [{ type: 'text', text: completed ? recorded.output : INTERRUPTED_TOOL_RESULT_TEXT }],
+      isError: !completed || recorded.status === 'failed', timestamp: now,
+    }
+  })
+  return { messages: [...messages.slice(0, end), ...results], interruptedToolCalls, continues: true }
 }

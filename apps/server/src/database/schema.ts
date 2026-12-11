@@ -652,6 +652,8 @@ export const responseContentParts = pgTable('response_content_parts', {
 }, (table) => [uniqueIndex('content_parts_position_unique').on(table.responseItemId, table.position)])
 
 export const chatShares = pgTable('chat_shares', {
+  // Null identifies a live link, including links issued before snapshots.
+  snapshot: losslessJson('snapshot'),
   id: uuid('id').primaryKey(),
   chatId: uuid('chat_id').notNull().references(() => chats.id, { onDelete: 'cascade' }),
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),

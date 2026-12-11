@@ -10,6 +10,7 @@ import { filterCodexModels, getCatalogModel, useCatalog } from '@/stores/catalog
 import { ModelSelector } from '@/components/chat/ModelSelector'
 import { Composer, type ComposerMessageEdit } from '@/components/chat/Composer'
 import { ExpiryCountdown } from '@/components/chat/ExpiryCountdown'
+import { CalculatorSendContext } from '@/components/chat/calculator-send'
 import { MessageList } from '@/components/chat/MessageList'
 import { GenerationStatus } from '@/components/chat/GenerationStatus'
 import { useCodePreview } from '@/stores/codePreview'
@@ -169,6 +170,7 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
     return current ? {
       id: current.id, title: current.title, modelId: current.modelId,
       temporary: current.temporary, expired: current.expired, expiresAt: current.expiresAt,
+      responding: current.messages.at(-1)?.role === 'assistant' && !current.messages.at(-1)?.done,
     } : null
   }))
   useDocumentTitle(adminMode ? null : chat?.title)
@@ -316,9 +318,9 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
     [chatId, isEmpty, promptConfig, showPromptSuggestions, t],
   )
 
-  const sendSuggestion = (s: string) => {
+  const sendSuggestion = useCallback((s: string) => {
     suggestionComposerRef.current?.submit(s)
-  }
+  }, [])
 
   const handleTemporaryControl = async () => {
     setTemporaryError(null)
@@ -529,14 +531,16 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
                   chatWidth === 'narrow' ? 'max-w-5xl' : 'max-w-[min(100%,90rem)]'
                 )}
               >
-                {viewport && <MessageList
-                  viewport={viewport}
-                  chat={chat}
-                  onRegenerate={regenerateResponse}
-                  onEditUserMessage={beginMessageEdit}
-                  onOpenChat={openChat}
-                  composerEditActive={composerEditActive || Boolean(messageEdit)}
-                />}
+                <CalculatorSendContext.Provider value={chat.expired || composerEditActive || messageEdit || chat.responding ? null : sendSuggestion}>
+                  {viewport && <MessageList
+                    viewport={viewport}
+                    chat={chat}
+                    onRegenerate={regenerateResponse}
+                    onEditUserMessage={beginMessageEdit}
+                    onOpenChat={openChat}
+                    composerEditActive={composerEditActive || Boolean(messageEdit)}
+                  />}
+                </CalculatorSendContext.Provider>
               </div>
             </ScrollArea>
             <div
@@ -549,6 +553,7 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
                 <div role="status" className="rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"> {ui("This temporary chat has expired and cannot be recovered. Its existing transcript is available only until you leave this page.")} </div>
               ) : (
                 <Composer
+                  suggestionControlRef={suggestionComposerRef}
                   generationControlRef={generationControlRef}
                   focusControlRef={focusComposerRef}
                   syncEnabled={!adminMode}
