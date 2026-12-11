@@ -531,37 +531,23 @@ export class ComposerSync {
   }
   async completeSubmission(draftId: string, submitted: ComposerState, revision?: number): Promise<void> {
     if (submitted.temporary || this.disposed) return
-    let entry = this.entries.get(draftId)
-    if (!entry) {
-      const { entry: reopened, existed } = this.loadExistingEntry(draftId)
-      reopened.reopeningCount = (reopened.reopeningCount ?? 0) + 1
-      try {
-        const found = await existed
-        if (this.disposed || this.entries.get(draftId) !== reopened) return
-        if (!found && !this.knownDraftIds.has(draftId)) return
-        entry = reopened
-        entry.submissions = [...(entry.submissions ?? []), { state: submitted, revision }]
-        this.notify(entry, false)
-        await entry.saved
-        if (this.transport && !entry.ready) {
-          await this.reconcile(entry)
-        } else {
-          await this.finishSubmission(entry)
-        }
-      } finally {
-        reopened.reopeningCount = Math.max(0, (reopened.reopeningCount ?? 1) - 1)
-        this.maybeEvict(reopened)
+    const { entry, existed } = this.loadExistingEntry(draftId)
+    entry.reopeningCount = (entry.reopeningCount ?? 0) + 1
+    try {
+      const found = await existed
+      if (this.disposed || this.entries.get(draftId) !== entry) return
+      if (!found && !this.knownDraftIds.has(draftId)) return
+      entry.submissions = [...(entry.submissions ?? []), { state: submitted, revision }]
+      this.notify(entry, false)
+      await entry.saved
+      if (this.transport && !entry.ready) {
+        await this.reconcile(entry)
+      } else {
+        await this.finishSubmission(entry)
       }
-      return
-    }
-    await entry.loaded
-    entry.submissions = [...(entry.submissions ?? []), { state: submitted, revision }]
-    this.notify(entry, false)
-    await entry.saved
-    if (this.transport && !entry.ready) {
-      await this.reconcile(entry)
-    } else {
-      await this.finishSubmission(entry)
+    } finally {
+      entry.reopeningCount = Math.max(0, (entry.reopeningCount ?? 1) - 1)
+      this.maybeEvict(entry)
     }
   }
   private async finishSubmission(entry: Entry): Promise<void> {
