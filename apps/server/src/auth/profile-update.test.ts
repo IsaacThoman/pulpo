@@ -72,12 +72,13 @@ describe('PATCH /api/me usage visibility', () => {
 
   it('stores the new visibility and refreshes friends and Pool members', async () => {
     const result = await patchProfile({ usageVisibility: 'public' })
-    // The per-user settings lock comes first so a stale management apply can't undo this write
-    // without serializing unrelated accounts.
-    expect(mocks.executed).toHaveLength(1)
+    // The per-user settings lock comes first, followed by deterministic row-order locking across
+    // caller + friend/pool peers to avoid deadlocks without serializing unrelated accounts.
+    expect(mocks.executed).toHaveLength(2)
     expect(JSON.stringify(mocks.executed[0])).toContain('pg_advisory_xact_lock(hashtext(')
     expect(JSON.stringify(mocks.executed[0])).toContain('user-settings')
     expect(JSON.stringify(mocks.executed[0])).toContain('"me"')
+    expect(JSON.stringify(mocks.executed[1])).toContain('order by id for update')
     expect(mocks.updates[0]).toMatchObject({ usageVisibility: 'public' })
     expect(result).toMatchObject({ user: { usageVisibility: 'public' } })
     expect(mocks.poolPeerIds).toHaveBeenCalledWith(expect.anything(), 'me')

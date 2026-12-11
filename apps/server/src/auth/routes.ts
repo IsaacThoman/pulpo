@@ -269,6 +269,15 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
         // Per-user lock serializes profile PATCHes against management applies for this account
         // without blocking unrelated users or response admission.
         await lockUserSettings(tx, user.id)
+        const visibilityChanged = input.usageVisibility !== undefined && input.usageVisibility !== user.usageVisibility
+        const peers = await friendPeerIds(tx, user.id)
+        const poolPeers = visibilityChanged ? await poolPeerIds(tx, user.id) : []
+        // Lock all affected user rows in deterministic ID order before any UPDATE so concurrent
+        // friend/pool profile updates cannot deadlock on A->B / B->A row-lock cycles.
+        const affectedUserIds = [...new Set([user.id, ...peers, ...poolPeers])].sort()
+        if (affectedUserIds.length > 1) {
+          await tx.execute(sql`select id from users where id in (${sql.join(affectedUserIds.map((id) => sql`${id}`), sql`, `)}) order by id for update`)
+        }
         const [updated] = await tx.update(users).set({
           ...(input.name !== undefined ? { name: input.name } : {}),
           ...(input.username !== undefined ? { username: input.username } : {}),
@@ -277,11 +286,9 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
           stateRevision: sql`${users.stateRevision} + 1`,
           updatedAt: new Date(),
         }).where(eq(users.id, user.id)).returning()
-        const peers = await friendPeerIds(tx, user.id)
         const friendChanges = await bumpAccountRevisions(tx, peers)
         // Pool members see usage regardless of friendship, so refresh their Pool and profile views too.
-        const visibilityChanged = input.usageVisibility !== undefined && input.usageVisibility !== user.usageVisibility
-        const poolChanges = visibilityChanged ? await bumpAccountRevisions(tx, await poolPeerIds(tx, user.id)) : []
+        const poolChanges = visibilityChanged ? await bumpAccountRevisions(tx, poolPeers) : []
         return { updated, friendChanges, poolChanges }
       }))
     } catch (cause) {
