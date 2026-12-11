@@ -100,6 +100,9 @@ export function ChatDataBridge() {
     if (chatsQuery.data) replaceSummaries(chatsQuery.data, activeChatIdRef.current)
   }, [chatsQuery.data, replaceSummaries])
   useLayoutEffect(() => {
+    useChat.getState().setActive?.(routeChatId ?? null)
+  }, [routeChatId])
+  useLayoutEffect(() => {
     if (chatQuery.data) setDetailedChat(chatQuery.data)
   }, [chatQuery.data, setDetailedChat])
   useEffect(() => {
