@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { Readable } from 'node:stream'
 import Fastify, { type FastifyReply } from 'fastify'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { cancelQuickAnswer, groundedQuickAnswerInput, materializeQuickAnswer, quickAnswerCapability, quickAnswerText, startQuickAnswer, streamGroundedQuickAnswer, streamQuickAnswer } from './quick-answer.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cancelQuickAnswer, groundedQuickAnswerInput, invalidateQuickAnswerCapability, materializeQuickAnswer, quickAnswerCapability, quickAnswerText, resolveSearchSynthesisModel, setQuickAnswerCacheEnabledForTests, startQuickAnswer, streamGroundedQuickAnswer, streamQuickAnswer } from './quick-answer.js'
 import { searchQuickAnswerScope } from './quick-answer-policy.js'
 
 const mocks = vi.hoisted(() => ({
@@ -108,6 +108,11 @@ beforeEach(() => {
   mocks.cancel.mockReset().mockResolvedValue(undefined)
   mocks.createResponse.mockReset().mockImplementation(async ({ chatId }) => ({ id: responseId, chatId }))
   mocks.resolveGeneration.mockReset().mockImplementation(async id => ({ effectiveModelId: id }))
+})
+
+afterEach(() => {
+  setQuickAnswerCacheEnabledForTests(null)
+  vi.useRealTimers()
 })
 
 describe('Pulpo Agent Quick Answer', () => {
@@ -308,5 +313,45 @@ describe('SERP-grounded Quick Answer', () => {
       input: [{ role: 'user', content: [{ type: 'input_text', text: grounded.query }] }] })
     expect(quickAnswerText(leaf.output)).toContain('[Tide pools](<https://ocean.example.org/pools>)')
     expect(quickAnswerText(leaf.output)).not.toContain('[99]')
+  })
+
+  it('caches quickAnswerCapability for 60s with concurrent coalescing, invalidation, and synthesis model caching', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+    setQuickAnswerCacheEnabledForTests(true)
+
+    // Concurrent calls coalesce into a single DB/resolution pass
+    const [first, second] = await Promise.all([quickAnswerCapability(userId), quickAnswerCapability(userId)])
+    expect(first).toEqual({ modelName: 'Inherited model', fastModelName: 'Inherited model', mode: 'grounded' })
+    expect(second).toEqual(first)
+    const callsAfterFirst = mocks.resolveGeneration.mock.calls.length
+    expect(callsAfterFirst).toBe(1)
+
+    // Subsequent call within 60s TTL serves from cache without hitting DB or resolveResponseGeneration
+    expect(await quickAnswerCapability(userId)).toEqual(first)
+    expect(mocks.resolveGeneration).toHaveBeenCalledTimes(callsAfterFirst)
+
+    // resolveSearchSynthesisModel also uses the 30s synthesis model cache populated above
+    const synthesis = await resolveSearchSynthesisModel(userId, 'fast')
+    expect(synthesis.model.name).toBe('Inherited model')
+    expect(mocks.resolveGeneration).toHaveBeenCalledTimes(callsAfterFirst)
+
+    // Mutating underlying models isn't seen until invalidation or TTL expiry
+    mocks.models.push({ id: 'gemini-flash', name: 'Flash', agentEnabled: false })
+    expect(await quickAnswerCapability(userId)).toEqual(first)
+    expect(mocks.resolveGeneration).toHaveBeenCalledTimes(callsAfterFirst)
+
+    // Explicit invalidation clears both capability and synthesis caches
+    invalidateQuickAnswerCapability(userId)
+    const refreshed = await quickAnswerCapability(userId)
+    expect(refreshed).toEqual({ modelName: 'Inherited model', fastModelName: 'Flash', mode: 'grounded' })
+    expect(mocks.resolveGeneration.mock.calls.length).toBeGreaterThan(callsAfterFirst)
+
+    const callsAfterRefresh = mocks.resolveGeneration.mock.calls.length
+    // Advancing past 60s TTL forces a fresh lookup
+    vi.advanceTimersByTime(60_001)
+    mocks.models = [{ id: 'only-model', name: 'Only model', agentEnabled: false }]
+    expect(await quickAnswerCapability(userId)).toEqual({ modelName: 'Only model', fastModelName: 'Only model', mode: 'grounded' })
+    expect(mocks.resolveGeneration.mock.calls.length).toBeGreaterThan(callsAfterRefresh)
   })
 })

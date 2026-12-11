@@ -105,7 +105,7 @@ describe('Codex generation enforcement', () => {
     state.provider = 'ordinary-provider'
     state.phone = { sessionId: '00000000-0000-4000-8000-000000000001', platform: 'android', capabilities: ['clock'], confirmCapabilities: [] }
     await processGeneration('response')
-    expect(state.agent).toHaveBeenCalledWith('response', false, expect.objectContaining({ chatTemporary: false }))
+    expect(state.agent).toHaveBeenCalledWith('response', undefined, expect.objectContaining({ chatTemporary: false }))
     expect(state.pricing).not.toHaveBeenCalled()
   })
 

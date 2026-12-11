@@ -35,4 +35,25 @@ describe('discussion adapters', () => {
       ? new Response(null, { status: 429 }) : Response.json({ items: [] }))
     await expect(createDiscussionsSearch({ fetch })(input)).resolves.toMatchObject([{ provider: 'stackexchange', results: [] }])
   })
+
+  it('returns after the soft grace window when one discussion source stalls', async () => {
+    let stackAborted = false
+    const fetch = vi.fn<typeof globalThis.fetch>(async (value, init) => {
+      if (new URL(String(value)).hostname === 'hn.algolia.com') {
+        return Response.json({ nbPages: 1, hits: [{ objectID: '42', title: 'Fast HN thread', points: 10, num_comments: 3 }] })
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          stackAborted = true
+          reject(init.signal?.reason)
+        }, { once: true })
+      })
+    })
+    const started = performance.now()
+    const lists = await createDiscussionsSearch({ fetch, timeoutMs: 1_500, graceMs: 40 })(input)
+    const elapsed = performance.now() - started
+    expect(lists).toMatchObject([{ provider: 'hackernews', results: [{ url: 'https://news.ycombinator.com/item?id=42' }] }])
+    expect(stackAborted).toBe(true)
+    expect(elapsed).toBeLessThan(400)
+  })
 })

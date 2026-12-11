@@ -1480,7 +1480,7 @@ export async function processGeneration(responseId: string): Promise<void> {
     }
   }
   if (base.response.agentMode || base.response.phone) {
-    await processAgentGeneration(responseId, codexAllowed ?? false, {
+    await processAgentGeneration(responseId, codexAllowed, {
       record: { response: base.response, model: base.model, provider: base.provider },
       requestLog: base.log,
       chatTemporary: base.chatTemporary,

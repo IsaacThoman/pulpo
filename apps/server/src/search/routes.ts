@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type { SearchRequestOutcome, WebToolProvider } from '@pulpo/contracts'
@@ -19,14 +20,14 @@ import { savedSearchPreferences } from '../settings/search-preferences.js'
 import type { StoredWebToolsSettings } from '../settings/application-settings.js'
 import { registerSearchAccountRoute } from './account.js'
 import { readSearchPreferenceValues, registerSearchBootstrapRoute } from './bootstrap.js'
-import { createSearchCache, searchCacheKey, searchCachePolicies, untilAborted } from './cache.js'
+import { createSearchCache, providerCacheKey, searchCacheKey, searchCachePolicies, untilAborted, type CachePolicy } from './cache.js'
 import { lookupCityTime, registerSearchClockRoute } from './clock.js'
 import { registerSearchCollectionsRoutes } from './collections.js'
 import { defineWordSchema, lookupDefinition } from './dictionary.js'
 import {
   clusterNewsResults, compileLens, createBraveAdapter, createDomainRuleLookup, createExaAdapter, createSearchOrchestrator,
-  enrichMissingNewsThumbnails, freshnessBounds, planQuery, rerankSearchResults,
-  type EngineResults, type OrchestratedSearchResponse, type ProviderInput, type ProviderResultList, type SearchAdapter,
+  enrichMissingNewsThumbnails, freshnessBounds, fuseSearchResults, planQuery, rerankSearchResults,
+  type EngineResults, type EnrichmentPatch, type OrchestratedSearchResponse, type ProviderInput, type ProviderResultList, type SearchAdapter,
 } from './engine/index.js'
 import { registerSearchCurrencyRoute } from './currency.js'
 import { fetchSearchFavicon } from './favicon.js'
@@ -230,6 +231,51 @@ async function releaseSearchBudget(request: FastifyRequest, timer: SearchTimer, 
   })
 }
 
+function settleSearchBudgetAsync(
+  request: FastifyRequest,
+  payload: {
+    reservationId: string
+    costMicros: number
+    type: 'web_search'
+    metadata: { provider: string; category: SearchCategory; resultCount: number }
+  },
+) {
+  // Initiate settlement synchronously so billing starts immediately, without blocking the response.
+  void settleMeteredBudget(payload).catch(firstError => {
+    request.log.warn({ err: firstError, provider: payload.metadata.provider, reservationId: payload.reservationId }, 'Search billing settlement failed; retrying once')
+    return new Promise<void>(resolve => setTimeout(resolve, 250))
+      .then(() => settleMeteredBudget(payload))
+      .catch(retryError => {
+        request.log.error({ err: retryError, provider: payload.metadata.provider, reservationId: payload.reservationId }, 'Search billing settlement failed after retry')
+      })
+  })
+}
+
+type ProviderCache = ReturnType<typeof createSearchCache<ProviderResultList>>
+
+async function readProviderCache(
+  cache: ProviderCache,
+  key: string,
+  policy: CachePolicy,
+  signal: AbortSignal,
+): Promise<ProviderResultList | undefined> {
+  const mem = cache.peek(key, policy.freshTtlSeconds * 1000)
+  if (mem) return mem
+  if (redis.status !== 'ready') return undefined
+  try {
+    const raw = await untilAborted(AbortSignal.any([signal, AbortSignal.timeout(40)]), () => redis.get(key))
+    if (!raw) return undefined
+    const entry = JSON.parse(raw) as { fetchedAt: number; data: ProviderResultList } | null
+    if (entry && Number.isFinite(entry.fetchedAt) && Date.now() - entry.fetchedAt < policy.freshTtlSeconds * 1000
+      && typeof entry.data?.provider === 'string' && Array.isArray(entry.data.results) && hasResults(entry.data)) {
+      return entry.data
+    }
+  } catch {
+    // Redis is optional.
+  }
+  return undefined
+}
+
 type SerpAttempt =
   | { status: 'results'; data: ProviderResultList; costMicros: number; reservationId?: string }
   | { status: 'empty'; data: ProviderResultList }
@@ -237,7 +283,7 @@ type SerpAttempt =
   | { status: 'budget'; error: AppError }
 
 const exaResultLimit = 25
-const hedgeMs: Record<SearchProvider, number> = { kagi: 850, firecrawl: 1500, brave: 650, exa: 850 }
+const hedgeMs: Record<SearchProvider, number> = { brave: 300, kagi: 350, exa: 350, firecrawl: 450 }
 
 function upstreamCategory(category: SearchCategory) {
   return category === 'academic' || category === 'discussions' ? 'web' : category
@@ -298,7 +344,7 @@ function searchCost(provider: SearchProvider, input: ProviderInput, settings: St
 }
 
 async function executeProviders({
-  request, timer, settings, input, adapters, providerHealth, userId, signal, refresh, mode, filter, expandedImages,
+  request, timer, settings, input, adapters, providerHealth, providerCache, userId, signal, refresh, mode, filter, expandedImages, onPartial, blendedGraceMs,
 }: {
   request: FastifyRequest
   timer: SearchTimer
@@ -306,12 +352,15 @@ async function executeProviders({
   input: ProviderInput
   adapters: SearchAdapter[]
   providerHealth: ProviderHealth
+  providerCache?: ProviderCache
   userId: string
   signal: AbortSignal
   refresh: boolean
   mode: 'auto' | 'single' | 'blended'
   filter: (result: EngineResults) => EngineResults
   expandedImages?: true
+  onPartial?: (lists: ProviderResultList[]) => void
+  blendedGraceMs?: number
 }) {
   const skipped: SearchProvider[] = []
   const candidates = adapters.filter((adapter, index) => {
@@ -321,6 +370,7 @@ async function executeProviders({
     return false
   })
   const attempts: Array<{ controller: AbortController; result: Promise<SerpAttempt> }> = []
+  const cachePolicy = searchCachePolicies[input.category]
 
   function start(adapter: SearchAdapter, last: boolean) {
     const provider = adapter.id as SearchProvider
@@ -330,6 +380,37 @@ async function executeProviders({
       attemptSignal.throwIfAborted()
       const publisherPrice = provider === 'firecrawl' && input.category === 'news' && firecrawlNewsPrice(settings)
       const limit = provider === 'kagi' && expandedImages ? KAGI_IMAGE_RESULT_LIMIT : input.limit
+      const provKey = providerCache ? providerCacheKey({
+        provider,
+        query: input.query,
+        category: input.category,
+        page: input.page,
+        limit,
+        region: input.region,
+        lang: input.lang,
+        safeSearch: input.safeSearch ?? true,
+        includeDomains: input.includeDomains ?? [],
+        excludeDomains: input.excludeDomains ?? [],
+        verbatim: input.verbatim,
+        expandedImages: Boolean(expandedImages && provider === 'kagi'),
+        freshness: input.freshness,
+      }) : undefined
+
+      if (providerCache && provKey && !refresh) {
+        const cachedRaw = await readProviderCache(providerCache, provKey, cachePolicy, attemptSignal)
+        if (cachedRaw) {
+          attemptSignal.throwIfAborted()
+          const finish = timer.attempt(provider)
+          const data: ProviderResultList = { ...filter(cachedRaw), provider, index: adapter.index, weight: adapter.weight }
+          if (!hasResults(data)) {
+            finish('empty', 0)
+            return { status: 'empty', data }
+          }
+          finish('success', data.results.length)
+          return { status: 'results', data, costMicros: 0 }
+        }
+      }
+
       const costMicros = searchCost(provider, { ...input, limit }, settings)
       let reservationId: string | undefined
       let keepReservation = false
@@ -349,9 +430,9 @@ async function executeProviders({
         const providerSignal = AbortSignal.any([attemptSignal, AbortSignal.timeout(timeoutMs)])
         const finish = timer.attempt(provider)
         const startedAt = performance.now()
-        let result: EngineResults
+        let rawResult: EngineResults
         try {
-          result = filter(await untilAborted(providerSignal, () => adapter.search({ ...input, limit, timeoutMs }, providerSignal)))
+          rawResult = await untilAborted(providerSignal, () => adapter.search({ ...input, limit, timeoutMs }, providerSignal))
           providerSignal.throwIfAborted()
         } catch (error) {
           if (attemptSignal.aborted) {
@@ -364,8 +445,13 @@ async function executeProviders({
           request.log.warn({ provider, timedOut }, 'Search provider failed')
           return { status: 'failed', provider }
         }
-        providerHealth.succeeded(provider, input.category)
-        const data = { ...result, provider, index: adapter.index, weight: adapter.weight }
+        const durationMs = performance.now() - startedAt
+        providerHealth.succeeded(provider, input.category, durationMs)
+        const rawList: ProviderResultList = { ...rawResult, provider, index: adapter.index, weight: adapter.weight }
+        if (providerCache && provKey && hasResults(rawList)) {
+          providerCache.put(provKey, cachePolicy, rawList)
+        }
+        const data: ProviderResultList = { ...filter(rawResult), provider, index: adapter.index, weight: adapter.weight }
         if (!hasResults(data)) {
           finish('empty', 0)
           return { status: 'empty', data }
@@ -385,15 +471,62 @@ async function executeProviders({
   const settled = new Set<string>()
   let hedgeTimer: NodeJS.Timeout | undefined
   const completed: SerpAttempt[] = []
+  let blendedPartial = false
   const won = () => completed.some(result => result.status === 'results')
   try {
     const [primary, secondary, ...rest] = candidates
     if (mode === 'blended') {
-      completed.push(...await Promise.all(candidates.map(adapter => start(adapter, candidates.length === 1).result)))
+      const running = candidates.map(adapter => start(adapter, candidates.length === 1))
+      if (running.length <= 1) {
+        if (running[0]) completed.push(await running[0].result)
+      } else {
+        const graceMs = blendedGraceMs ?? (onPartial ? 1_200 : 450)
+        const byIndex = new Map<number, SerpAttempt>()
+        let graceTimer: NodeJS.Timeout | undefined
+        let finishGrace!: () => void
+        const graceDone = new Promise<void>(resolve => { finishGrace = resolve })
+        let remaining = running.length
+        let partialEmitted = false
+        const wrapped = running.map((attempt, index) =>
+          attempt.result.then(res => {
+            byIndex.set(index, res)
+            remaining -= 1
+            if (res.status === 'results' && !partialEmitted) {
+              partialEmitted = true
+              if (onPartial && remaining > 0) {
+                try {
+                  onPartial([res.data])
+                } catch {
+                  // Stream callback errors must not break provider execution.
+                }
+              }
+              if (remaining > 0) {
+                graceTimer = setTimeout(finishGrace, graceMs)
+              }
+            }
+            if (remaining === 0) finishGrace()
+          }).catch(() => {
+            remaining -= 1
+            if (remaining === 0) finishGrace()
+          }),
+        )
+        try {
+          await untilAborted(signal, () => Promise.race([Promise.all(wrapped), graceDone]))
+        } finally {
+          clearTimeout(graceTimer)
+        }
+        for (let i = 0; i < running.length; i += 1) {
+          const res = byIndex.get(i)
+          if (res) completed.push(res)
+          else blendedPartial = true
+        }
+      }
     } else if (primary) {
       const first = start(primary, !secondary)
       if (secondary && !providerHealth.unhealthy(secondary.id, input.category)) {
-        const hedge = new Promise<'hedge'>(resolve => { hedgeTimer = setTimeout(resolve, hedgeMs[primary.id as SearchProvider], 'hedge') })
+        const primaryId = primary.id as SearchProvider
+        const delayMs = providerHealth.adaptiveHedgeMs(primaryId, input.category, hedgeMs[primaryId], secondary.id)
+        const hedge = new Promise<'hedge'>(resolve => { hedgeTimer = setTimeout(resolve, delayMs, 'hedge') })
         const firstOrHedge = await untilAborted(signal, () => Promise.race([first.result, hedge]))
         clearTimeout(hedgeTimer)
         if (firstOrHedge === 'hedge') {
@@ -427,27 +560,33 @@ async function executeProviders({
     }
 
     signal.throwIfAborted()
-    if (mode !== 'blended') for (const attempt of attempts) attempt.controller.abort()
+    for (const attempt of attempts) attempt.controller.abort()
     const failed = [...skipped, ...completed.flatMap(result => result.status === 'failed' ? [result.provider] : [])]
     const budget = completed.find(result => result.status === 'budget')?.error
     const winners = completed.filter(result => result.status === 'results')
     for (const { reservationId, costMicros, data } of winners) {
       if (!reservationId) continue
-      await timer.time('settleMs', () => settleMeteredBudget({
+      settled.add(reservationId)
+      settleSearchBudgetAsync(request, {
         reservationId, costMicros, type: 'web_search',
         metadata: { provider: data.provider, category: input.category, resultCount: data.results.length },
-      }))
-      settled.add(reservationId)
+      })
     }
     const empty = completed.flatMap(result => result.status === 'empty' ? [result.data] : [])
-    return { lists: winners.map(result => result.data), empty: empty.find(result => result.provider === candidates[0]?.id) ?? empty[0], failed, budget }
+    return {
+      lists: winners.map(result => result.data),
+      empty: empty.find(result => result.provider === candidates[0]?.id) ?? empty[0],
+      failed,
+      budget,
+      blendedPartial,
+    }
   } finally {
     clearTimeout(hedgeTimer)
     for (const attempt of attempts) attempt.controller.abort()
-    await Promise.all(attempts.map(async ({ result }) => {
-      const completed = await result.catch(() => undefined)
-      if (completed?.status === 'results' && completed.reservationId && !settled.has(completed.reservationId)) {
-        await releaseSearchBudget(request, timer, completed.data.provider, completed.reservationId)
+    void Promise.all(attempts.map(async ({ result }) => {
+      const finished = await result.catch(() => undefined)
+      if (finished?.status === 'results' && finished.reservationId && !settled.has(finished.reservationId)) {
+        await releaseSearchBudget(request, timer, finished.data.provider, finished.reservationId)
       }
     }))
   }
@@ -457,6 +596,7 @@ export function registerSearchRoutes(app: FastifyInstance) {
   let openverseRetryAt = 0
   const providerHealth = createProviderHealth(Date.now, redis)
   const serpCache = createSearchCache<SerpResponse>(redis)
+  const providerCache = createSearchCache<ProviderResultList>(redis)
   const placesCache = createSearchCache<PlaceSearchResponse>(redis)
   registerSearchBootstrapRoute(app, searchOrigin, readSearchConfig)
   registerSearchAccountRoute(app, searchUser)
@@ -687,6 +827,128 @@ export function registerSearchRoutes(app: FastifyInstance) {
     }
   })
 
+  function createEventQueue() {
+    const items: string[] = []
+    let notify: (() => void) | undefined
+    let closed = false
+    return {
+      push(event: unknown) {
+        if (closed) return
+        items.push(`data: ${JSON.stringify(event)}\n\n`)
+        notify?.()
+        notify = undefined
+      },
+      pushRaw(chunk: string) {
+        if (closed) return
+        items.push(chunk)
+        notify?.()
+        notify = undefined
+      },
+      close() {
+        closed = true
+        notify?.()
+        notify = undefined
+      },
+      async *[Symbol.asyncIterator]() {
+        while (true) {
+          while (items.length) yield items.shift()!
+          if (closed) return
+          await new Promise<void>(resolve => { notify = resolve })
+        }
+      },
+    }
+  }
+
+  async function readSerpCacheHit(key: string, policy: CachePolicy, signal: AbortSignal): Promise<SerpResponse | undefined> {
+    const hit = await serpCache.readHit(key, policy, signal)
+    return hit?.data
+  }
+
+  async function prepareSearchQuery(request: FastifyRequest, timer: SearchTimer, userId: string, input: QueryInput, filters: ReturnType<typeof searchHostFilters>, outcome: RequestOutcome) {
+    const [settings, preferences] = await timer.time('settingsMs', () => Promise.all([
+      readSearchSettings(), readSearchPreferenceValues(userId).then(savedSearchPreferences),
+    ]))
+    const variant = request.headers['x-search-eval-variant']
+    const baseline = variant === 'baseline' && !isDirectVertical(input.category)
+    const mode = baseline ? 'auto' : variant === 'blended' ? 'blended' : input.mode ?? preferences?.defaultMode ?? 'auto'
+    const available = baseline ? availableWebSearchProviders(settings) : availableSearchProviders(settings)
+    const selected = selectProviders(input, available, preferences)
+    const vertical = isDirectVertical(input.category)
+    if (!selected.length && !vertical) {
+      outcome.outcome = 'unavailable'
+      throw new AppError(503, 'search_provider_unavailable', 'No selected search provider is available', 'server_error')
+    }
+    const supported = selected.filter(provider => {
+      const capabilities = providerCapabilities[provider]
+      return capabilities.categories.includes(upstreamCategory(input.category)) && input.page <= capabilities.maxPage
+        && (!input.verbatim || provider !== 'exa')
+    })
+    const providers = mode === 'single' ? supported.slice(0, 1) : supported
+    if (!providers.length && !vertical) {
+      outcome.outcome = 'unsupported'
+      throw new AppError(400, 'search_not_supported', 'No selected provider supports this search type or page')
+    }
+
+    const lensId = input.lens ?? input.scope ?? 'all'
+    const lens = builtInSearchLenses.find(id => id === lensId) ?? preferences?.lenses.find(lens => lens.id === lensId)
+    if (!lens) throw new AppError(400, 'unknown_search_lens', 'The requested search lens does not exist.')
+    const plan = planQuery(input.query, { verbatim: input.verbatim })
+    const now = Date.now()
+    const freshness = input.date ?? input.dateRange
+    const compiled = compileLens(plan, lens, now, freshness)
+    const fallbackProvider = providers[0] ?? input.category
+    const matchesNothing = baseline ? filters.matchesNothing : compiled.matchesNothing
+
+    const region = (input.region ?? compiled.region ?? preferences?.defaultRegion ?? '').toUpperCase() || undefined
+    const lang = input.lang ?? (preferences?.defaultLanguage || undefined)
+    const safeSearch = input.safeSearch ?? preferences?.safeSearch ?? true
+    const limit = input.limit ?? preferences?.limit ?? KAGI_RESULT_LIMIT
+    // Smaller Web pages share a larger upstream window, capped at 20 for Brave/Firecrawl/Exa so Brave makes a single call.
+    const poolLimit = !baseline && input.category === 'web' && (limit === 10 || limit === 20)
+      ? (providers.includes('brave') || providers.includes('firecrawl') || providers.includes('exa') ? 20 : KAGI_RESULT_LIMIT)
+      : limit
+    const pagesPerWindow = Math.max(1, Math.floor(poolLimit / limit))
+    const page = Math.ceil(input.page / pagesPerWindow)
+    const offset = ((input.page - 1) % pagesPerWindow) * limit
+    const key = searchCacheKey({
+      ...input, kind: 'query', query: baseline ? filters.query : compiled.query, region, safeSearch, page, limit: poolLimit, providers,
+      expandedImages: input.expandedImages && providers.includes('kagi'),
+      engine: baseline ? 'baseline' : 'orchestrated', mode, lang,
+      scope: baseline ? input.scope : undefined,
+      lens: baseline ? undefined : { filetype: compiled.filetype, freshness: compiled.freshness },
+      includeDomains: baseline ? filters.includeDomains : compiled.includeDomains,
+      excludeDomains: baseline ? filters.excludeDomains : compiled.excludeDomains,
+    })
+    const domainRule = createDomainRuleLookup(preferences?.domains ?? {})
+    const allowed = (value: string) => {
+      const host = URL.parse(value)?.hostname
+      return Boolean(host && domainRule(host) !== 'block')
+    }
+    const project = (data: SerpResponse, cached: boolean) => {
+      const ranked = baseline ? data.results.filter(result => allowed(result.url))
+        : rerankSearchResults(data.results as OrchestratedSearchResponse['results'], {
+          plan, domainRule, smallWebBoost: compiled.smallWebBoost, boostDomains: compiled.boostDomains,
+        })
+      const pool = !baseline && input.category === 'news' ? clusterNewsResults(ranked) : ranked
+      const resultLimit = input.expandedImages && (data.provider === 'kagi' || data.providers?.includes('kagi'))
+        ? KAGI_IMAGE_RESULT_LIMIT : limit
+      return {
+        ...data,
+        results: pool.slice(offset, offset + resultLimit),
+        ...(!baseline ? { cached, hasMore: pool.length > offset + resultLimit || Boolean(data.hasMore) } : cached ? { cached: true } : {}),
+        answer: data.answer?.url && !allowed(data.answer.url) ? undefined : data.answer,
+        knowledge: data.knowledge && !allowed(data.knowledge.url) ? undefined : data.knowledge,
+        devCard: data.devCard?.repoUrl && !allowed(data.devCard.repoUrl) ? undefined : data.devCard,
+        podcastShows: data.podcastShows?.filter(item => allowed(item.url)),
+        discussions: data.discussions?.filter(item => allowed(item.url)),
+      }
+    }
+    return {
+      settings, baseline, mode, vertical, providers, lens, plan, now, freshness, compiled, fallbackProvider,
+      matchesNothing, region, lang, safeSearch, limit, poolLimit, page, offset, key, allowed, project,
+    }
+  }
+
   app.post('/api/search/query', { bodyLimit: 4096, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {
     const timer = new SearchTimer(request.requestReceivedAt)
     const user = searchUser(request, reply)
@@ -698,74 +960,31 @@ export function registerSearchRoutes(app: FastifyInstance) {
     const outcome: RequestOutcome = { outcome: 'error' }
     const { signal, dispose } = disconnectSignal(reply)
     try {
-      const [settings, preferences] = await timer.time('settingsMs', () => Promise.all([
-        readSearchSettings(), readSearchPreferenceValues(user.id).then(savedSearchPreferences),
-      ]))
-      const variant = request.headers['x-search-eval-variant']
-      const baseline = variant === 'baseline' && !isDirectVertical(input.category)
-      const mode = baseline ? 'auto' : variant === 'blended' ? 'blended' : input.mode ?? preferences?.defaultMode ?? 'auto'
-      const available = baseline ? availableWebSearchProviders(settings) : availableSearchProviders(settings)
-      const selected = selectProviders(input, available, preferences)
-      const vertical = isDirectVertical(input.category)
-      if (!selected.length && !vertical) {
-        outcome.outcome = 'unavailable'
-        throw new AppError(503, 'search_provider_unavailable', 'No selected search provider is available', 'server_error')
-      }
-      const supported = selected.filter(provider => {
-        const capabilities = providerCapabilities[provider]
-        return capabilities.categories.includes(upstreamCategory(input.category)) && input.page <= capabilities.maxPage
-          && (!input.verbatim || provider !== 'exa')
-      })
-      const providers = mode === 'single' ? supported.slice(0, 1) : supported
-      if (!providers.length && !vertical) {
-        outcome.outcome = 'unsupported'
-        throw new AppError(400, 'search_not_supported', 'No selected provider supports this search type or page')
-      }
-
-      const lensId = input.lens ?? input.scope ?? 'all'
-      const lens = builtInSearchLenses.find(id => id === lensId) ?? preferences?.lenses.find(lens => lens.id === lensId)
-      if (!lens) throw new AppError(400, 'unknown_search_lens', 'The requested search lens does not exist.')
-      const plan = planQuery(input.query, { verbatim: input.verbatim })
-      const now = Date.now()
-      const freshness = input.date ?? input.dateRange
-      const compiled = compileLens(plan, lens, now, freshness)
-      const fallbackProvider = providers[0] ?? input.category
-      if (baseline ? filters.matchesNothing : compiled.matchesNothing) {
+      const prepared = await prepareSearchQuery(request, timer, user.id, input, filters, outcome)
+      const {
+        settings, baseline, mode, vertical, providers, lens, plan, now, freshness, fallbackProvider,
+        matchesNothing, region, lang, safeSearch, poolLimit, page, key, project,
+      } = prepared
+      if (matchesNothing) {
         outcome.outcome = 'filtered'
         return baseline ? { provider: fallbackProvider, results: [] }
           : { provider: fallbackProvider, providers: [], blended: false, cached: false, results: [] }
       }
 
-      const region = (input.region ?? compiled.region ?? preferences?.defaultRegion ?? '').toUpperCase() || undefined
-      const lang = input.lang ?? (preferences?.defaultLanguage || undefined)
-      const safeSearch = input.safeSearch ?? preferences?.safeSearch ?? true
-      const limit = input.limit ?? preferences?.limit ?? KAGI_RESULT_LIMIT
-      // Smaller Web pages share a larger upstream window. Each logical page reads a distinct slice.
-      const poolLimit = !baseline && input.category === 'web' && (limit === 10 || limit === 20)
-        ? (providers.includes('firecrawl') || providers.includes('exa') ? 20 : KAGI_RESULT_LIMIT) : limit
-      const pagesPerWindow = Math.max(1, Math.floor(poolLimit / limit))
-      const page = Math.ceil(input.page / pagesPerWindow)
-      const offset = ((input.page - 1) % pagesPerWindow) * limit
-      const key = searchCacheKey({
-        ...input, kind: 'query', query: baseline ? filters.query : compiled.query, region, safeSearch, page, limit: poolLimit, providers,
-        expandedImages: input.expandedImages && providers.includes('kagi'),
-        engine: baseline ? 'baseline' : 'orchestrated', mode, lang,
-        scope: baseline ? input.scope : undefined,
-        lens: baseline ? undefined : { filetype: compiled.filetype, freshness: compiled.freshness },
-        includeDomains: baseline ? filters.includeDomains : compiled.includeDomains,
-        excludeDomains: baseline ? filters.excludeDomains : compiled.excludeDomains,
-      })
+      const policy = searchCachePolicies[input.category]
       const cacheStarted = performance.now()
-      const { data, cached } = await serpCache.get(key, searchCachePolicies[input.category], user.id, signal, async (flightSignal, refresh) => {
+      const { data, cached } = await serpCache.get(key, policy, user.id, signal, async (flightSignal, refresh) => {
         const adapters = providerAdapters(settings, providers)
         const flightTimer = refresh ? new SearchTimer() : timer
         const execute = (adapters: SearchAdapter[], upstream: ProviderInput, signal: AbortSignal, filter: (result: EngineResults) => EngineResults) =>
           executeProviders({
-            request, timer: flightTimer, settings, input: upstream, adapters, providerHealth, userId: user.id, signal, refresh, mode, filter,
-            expandedImages: input.expandedImages,
+            request, timer: flightTimer, settings, input: upstream, adapters, providerHealth,
+            providerCache: baseline ? undefined : providerCache,
+            userId: user.id, signal, refresh, mode, filter, expandedImages: input.expandedImages,
           })
         let execution: Awaited<ReturnType<typeof executeProviders>> | undefined
         let response: SerpResponse
+        let pendingEnrichment: Promise<EnrichmentPatch | undefined> | undefined
         if (baseline) {
           execution = await execute(adapters, {
             query: filters.query, text: filters.query, category: input.category, limit: poolLimit, page, region, safeSearch,
@@ -784,11 +1003,12 @@ export function registerSearchRoutes(app: FastifyInstance) {
               return execution.lists
             },
           })
-          const { plan: _plan, failedProviders: _failedProviders, ...result } = await search({
+          const { plan: _plan, failedProviders: _failedProviders, pendingEnrichment: pending, ...result } = await search({
             query: plan, lens, category: input.category, limit: poolLimit, page, region, lang, safeSearch, freshness, signal: flightSignal,
           })
+          pendingEnrichment = pending
           const results = input.category === 'news' && result.providers.includes('brave')
-            ? await enrichMissingNewsThumbnails(result.results, { cache: searchCache, signal: flightSignal })
+            ? await enrichMissingNewsThumbnails(result.results, { cache: searchCache, signal: flightSignal, timeoutMs: 250 })
             : result.results
           response = {
             ...result, results,
@@ -808,30 +1028,21 @@ export function registerSearchRoutes(app: FastifyInstance) {
         }
         const partial = Boolean(degraded.failed || degraded.budget)
         if (degraded.budget || (partial && !hasResults(response))) response = { ...response, degraded }
-        return { data: response, cacheable: !partial && hasResults(response) }
+        const cacheable = !partial && !execution?.blendedPartial && hasResults(response)
+        if (cacheable && pendingEnrichment) {
+          const baseResponse = response
+          void pendingEnrichment.then(patch => {
+            if (!patch) return
+            serpCache.put(key, policy, {
+              ...baseResponse,
+              ...(patch.knowledge ? { knowledge: patch.knowledge } : {}),
+              ...(patch.devCard ? { devCard: patch.devCard } : {}),
+            })
+          }).catch(() => {})
+        }
+        return { data: response, cacheable }
       })
-      const domainRule = createDomainRuleLookup(preferences?.domains ?? {})
-      const allowed = (value: string) => {
-        const host = URL.parse(value)?.hostname
-        return Boolean(host && domainRule(host) !== 'block')
-      }
-      const ranked = baseline ? data.results.filter(result => allowed(result.url))
-        : rerankSearchResults(data.results as OrchestratedSearchResponse['results'], {
-          plan, domainRule, smallWebBoost: compiled.smallWebBoost, boostDomains: compiled.boostDomains,
-        })
-      const pool = !baseline && input.category === 'news' ? clusterNewsResults(ranked) : ranked
-      const resultLimit = input.expandedImages && (data.provider === 'kagi' || data.providers?.includes('kagi'))
-        ? KAGI_IMAGE_RESULT_LIMIT : limit
-      const result = {
-        ...data,
-        results: pool.slice(offset, offset + resultLimit),
-        ...(!baseline ? { cached, hasMore: pool.length > offset + resultLimit || Boolean(data.hasMore) } : cached ? { cached: true } : {}),
-        answer: data.answer?.url && !allowed(data.answer.url) ? undefined : data.answer,
-        knowledge: data.knowledge && !allowed(data.knowledge.url) ? undefined : data.knowledge,
-        devCard: data.devCard?.repoUrl && !allowed(data.devCard.repoUrl) ? undefined : data.devCard,
-        podcastShows: data.podcastShows?.filter(item => allowed(item.url)),
-        discussions: data.discussions?.filter(item => allowed(item.url)),
-      }
+      const result = project(data, cached)
       Object.assign(outcome, { outcome: hasResults(result) ? 'success' : 'empty', provider: result.provider, resultCount: result.results.length })
       if (cached) timer.cacheHit(performance.now() - cacheStarted)
       return result
@@ -851,5 +1062,256 @@ export function registerSearchRoutes(app: FastifyInstance) {
         queryLength: input.query.length, filters: queryFilters(input, filters.explicit),
       })
     }
+  })
+
+  app.post('/api/search/query/stream', { bodyLimit: 4096, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {
+    const timer = new SearchTimer(request.requestReceivedAt)
+    const user = searchUser(request, reply)
+    const input = searchInputSchema.parse(request.body)
+    const filters = searchHostFilters(input.query, input.scope)
+    if (filters.includeDomains.length > 20 || filters.excludeDomains.length > 20) {
+      throw new AppError(400, 'too_many_search_domains', 'Use up to 20 included and 20 excluded sites.')
+    }
+    const outcome: RequestOutcome = { outcome: 'error' }
+    const { signal, dispose } = disconnectSignal(reply)
+    let prepared: Awaited<ReturnType<typeof prepareSearchQuery>>
+    try {
+      prepared = await prepareSearchQuery(request, timer, user.id, input, filters, outcome)
+    } catch (error) {
+      dispose()
+      const durationMs = timer.elapsed()
+      reply.header('server-timing', timer.serverTiming(durationMs))
+      recordSearchRequest(request.log, {
+        userId: user.id, kind: 'query', category: input.category, page: input.page, ...outcome, durationMs, timer,
+        queryLength: input.query.length, filters: queryFilters(input, filters.explicit),
+      })
+      throw error
+    }
+
+    const {
+      settings, baseline, mode, vertical, providers, lens, plan, now, freshness, fallbackProvider,
+      matchesNothing, region, lang, safeSearch, poolLimit, page, key, allowed, project,
+    } = prepared
+    const policy = searchCachePolicies[input.category]
+    const queue = createEventQueue()
+    const onAbort = () => queue.close()
+    signal.addEventListener('abort', onAbort, { once: true })
+
+    void (async () => {
+      try {
+        if (matchesNothing) {
+          outcome.outcome = 'filtered'
+          timer.firstResult()
+          const empty = baseline
+            ? { provider: fallbackProvider, results: [] }
+            : { provider: fallbackProvider, providers: [], blended: false, cached: false, results: [] }
+          queue.pushRaw(`data: ${JSON.stringify({ type: 'results', data: empty, final: true })}\n\ndata: ${JSON.stringify({ type: 'done' })}\n\n`)
+          return
+        }
+
+        const cacheStarted = performance.now()
+        const cachedData = await readSerpCacheHit(key, policy, signal)
+        if (cachedData) {
+          timer.cacheHit(performance.now() - cacheStarted)
+          timer.firstResult()
+          const result = project(cachedData, true)
+          Object.assign(outcome, { outcome: hasResults(result) ? 'success' : 'empty', provider: result.provider, resultCount: result.results.length })
+          queue.pushRaw(`data: ${JSON.stringify({ type: 'results', data: result, final: true })}\n\ndata: ${JSON.stringify({ type: 'done' })}\n\n`)
+          return
+        }
+
+        const adapters = providerAdapters(settings, providers)
+        let execution: Awaited<ReturnType<typeof executeProviders>> | undefined
+        let response: SerpResponse
+        let pendingEnrichment: Promise<EnrichmentPatch | undefined> | undefined
+        let emittedInitial = false
+
+        const handlePartial = (partialLists: ProviderResultList[]) => {
+          if (signal.aborted || emittedInitial || !partialLists.length) return
+          const fused = fuseSearchResults(partialLists, { category: input.category })
+          const partialResponse: SerpResponse = {
+            ...fused,
+            provider: partialLists[0]!.provider,
+            providers: partialLists.map(list => list.provider),
+            blended: partialLists.length > 1,
+          }
+          const projected = project(partialResponse, false)
+          if (!hasResults(projected)) return
+          emittedInitial = true
+          timer.firstResult()
+          queue.push({ type: 'results', data: projected, final: false })
+        }
+
+        const execute = (
+          adapters: SearchAdapter[], upstream: ProviderInput, execSignal: AbortSignal,
+          filter: (result: EngineResults) => EngineResults,
+        ) => executeProviders({
+          request, timer, settings, input: upstream, adapters, providerHealth,
+          providerCache: baseline ? undefined : providerCache,
+          userId: user.id, signal: execSignal, refresh: false, mode, filter, expandedImages: input.expandedImages,
+          onPartial: !baseline && mode === 'blended' ? handlePartial : undefined,
+        })
+
+        if (baseline) {
+          execution = await execute(adapters, {
+            query: filters.query, text: filters.query, category: input.category, limit: poolLimit, page, region, safeSearch,
+            includeDomains: filters.includeDomains, excludeDomains: filters.excludeDomains, freshness, verbatim: false,
+          }, signal, result => filterSearchHosts(result, filters))
+          response = execution.lists[0] ?? execution.empty ?? { provider: fallbackProvider, results: [] }
+        } else {
+          const search = createSearchOrchestrator({
+            providers: adapters, cache: searchCache, timeoutMs: 45_000, deferRanking: true,
+            enricherWaitMs: 0, clock: () => now, enrichers: { news: false },
+            async executeProviders(adapters, upstream, orchestratorSignal, filter) {
+              execution = await execute(adapters, upstream, orchestratorSignal, result => {
+                const scoped = filter(result)
+                return filters.explicit ? { ...scoped, related: undefined } : scoped
+              })
+              return execution.lists
+            },
+          })
+          const { plan: _plan, failedProviders: _failedProviders, pendingEnrichment: pending, ...result } = await search({
+            query: plan, lens, category: input.category, limit: poolLimit, page, region, lang, safeSearch, freshness, signal,
+          })
+          pendingEnrichment = pending
+          response = {
+            ...result,
+            provider: result.providers[0] ?? execution?.empty?.provider ?? fallbackProvider,
+            blended: result.providers.length > 1,
+          }
+        }
+
+        if (signal.aborted) {
+          outcome.outcome = 'cancelled'
+          return
+        }
+
+        if (!hasResults(response)) {
+          if (execution?.budget && !execution.empty) throw execution.budget
+          if (execution?.failed.length && !execution.empty && !vertical) {
+            throw new AppError(502, 'search_failed', 'Search is temporarily unavailable. Try again.', 'server_error')
+          }
+        }
+
+        const degraded: SearchDegraded = {
+          ...(execution?.failed.length ? { failed: execution.failed } : {}),
+          ...(execution?.budget ? { budget: true } : {}),
+        }
+        const partial = Boolean(degraded.failed || degraded.budget)
+        if (degraded.budget || (partial && !hasResults(response))) response = { ...response, degraded }
+        const cacheable = !partial && !execution?.blendedPartial && hasResults(response)
+        if (cacheable) serpCache.put(key, policy, response)
+
+        const projected = project(response, false)
+        Object.assign(outcome, { outcome: hasResults(projected) ? 'success' : 'empty', provider: projected.provider, resultCount: projected.results.length })
+
+        const hasPendingNewsThumbs = !baseline && input.category === 'news'
+          && Boolean(response.providers?.includes('brave'))
+          && response.results.some(item => !item.thumbnailUrl && !item.imageUrl)
+        const hasPendingAsync = Boolean((pendingEnrichment || hasPendingNewsThumbs) && !signal.aborted)
+
+        if (!emittedInitial) {
+          timer.firstResult()
+          queue.push({ type: 'results', data: projected, final: !hasPendingAsync })
+        } else {
+          queue.push({
+            type: 'patch',
+            patch: {
+              results: projected.results,
+              providers: projected.providers,
+              blended: projected.blended,
+              hasMore: projected.hasMore,
+              ...(projected.related ? { related: projected.related } : {}),
+              ...(projected.knowledge ? { knowledge: projected.knowledge } : {}),
+              ...(projected.devCard ? { devCard: projected.devCard } : {}),
+            },
+          })
+        }
+
+        if (hasPendingAsync) {
+          let enrichedResponse = response
+          const asyncTasks: Array<Promise<void>> = []
+
+          if (pendingEnrichment) {
+            const enrichDeadline = AbortSignal.any([signal, AbortSignal.timeout(2_500)])
+            asyncTasks.push(
+              untilAborted(enrichDeadline, () => pendingEnrichment!).then(patch => {
+                if (!patch || signal.aborted) return
+                enrichedResponse = {
+                  ...enrichedResponse,
+                  ...(patch.knowledge ? { knowledge: patch.knowledge } : {}),
+                  ...(patch.devCard ? { devCard: patch.devCard } : {}),
+                }
+                if (cacheable) serpCache.put(key, policy, enrichedResponse)
+                const allowedKnowledge = patch.knowledge && allowed(patch.knowledge.url) ? patch.knowledge : undefined
+                const allowedDevCard = patch.devCard && (!patch.devCard.repoUrl || allowed(patch.devCard.repoUrl)) ? patch.devCard : undefined
+                if (allowedKnowledge || allowedDevCard) {
+                  queue.push({
+                    type: 'patch',
+                    patch: {
+                      ...(allowedKnowledge ? { knowledge: allowedKnowledge } : {}),
+                      ...(allowedDevCard ? { devCard: allowedDevCard } : {}),
+                    },
+                  })
+                }
+              }).catch(() => {}),
+            )
+          }
+
+          if (hasPendingNewsThumbs) {
+            const thumbDeadline = AbortSignal.any([signal, AbortSignal.timeout(1_200)])
+            asyncTasks.push(
+              enrichMissingNewsThumbnails(response.results, { cache: searchCache, signal: thumbDeadline, timeoutMs: 1_200 }).then(enrichedResults => {
+                if (signal.aborted) return
+                const thumbnails: Record<string, string> = {}
+                for (let i = 0; i < enrichedResults.length; i += 1) {
+                  const before = response.results[i]
+                  const after = enrichedResults[i]
+                  if (before && after && !before.thumbnailUrl && !before.imageUrl && after.thumbnailUrl) {
+                    thumbnails[after.url] = after.thumbnailUrl
+                  }
+                }
+                if (Object.keys(thumbnails).length) {
+                  enrichedResponse = { ...enrichedResponse, results: enrichedResults }
+                  if (cacheable) serpCache.put(key, policy, enrichedResponse)
+                  queue.push({ type: 'patch', patch: { thumbnails } })
+                }
+              }).catch(() => {}),
+            )
+          }
+
+          await Promise.all(asyncTasks)
+        }
+
+        if (!signal.aborted) queue.push({ type: 'done' })
+      } catch (error) {
+        if (signal.aborted) {
+          outcome.outcome = 'cancelled'
+          return
+        }
+        if (error instanceof AppError) {
+          if (error.statusCode === 402) outcome.outcome = 'budget'
+          queue.push({ type: 'error', status: error.statusCode, code: error.code, message: error.message })
+        } else {
+          queue.push({ type: 'error', status: 500, code: 'search_failed', message: 'Search is temporarily unavailable. Try again.' })
+        }
+      } finally {
+        signal.removeEventListener('abort', onAbort)
+        queue.close()
+        dispose()
+        recordSearchRequest(request.log, {
+          userId: user.id, kind: 'query', category: input.category, page: input.page, ...outcome,
+          durationMs: timer.elapsed(), timer,
+          queryLength: input.query.length, filters: queryFilters(input, filters.explicit),
+        })
+      }
+    })()
+
+    const stream = Readable.from(queue, { objectMode: false })
+    return reply
+      .header('content-type', 'text/event-stream; charset=utf-8')
+      .header('cache-control', 'no-store, no-transform')
+      .header('x-accel-buffering', 'no')
+      .send(stream)
   })
 }

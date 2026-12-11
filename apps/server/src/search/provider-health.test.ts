@@ -55,3 +55,65 @@ describe('Category-specific provider health', () => {
     expect(replica.unhealthy('kagi', 'news')).toBe(false)
   })
 })
+
+describe('Adaptive latency tracking and hedging', () => {
+  it('estimates median latency once at least 2 valid samples exist and ignores invalid durations', () => {
+    const health = createProviderHealth()
+    expect(health.estimatedLatencyMs('kagi', 'web')).toBeUndefined()
+
+    health.succeeded('kagi', 'web')
+    health.succeeded('kagi', 'web', -10)
+    health.succeeded('kagi', 'web', Number.NaN)
+    health.succeeded('kagi', 'web', Number.POSITIVE_INFINITY)
+    expect(health.estimatedLatencyMs('kagi', 'web')).toBeUndefined()
+
+    health.succeeded('kagi', 'web', 200)
+    expect(health.estimatedLatencyMs('kagi', 'web')).toBeUndefined()
+
+    health.succeeded('kagi', 'web', 400)
+    expect(health.estimatedLatencyMs('kagi', 'web')).toBe(300)
+    expect(health.estimatedLatencyMs('kagi', 'news')).toBeUndefined()
+
+    health.succeeded('kagi', 'web', 260)
+    expect(health.estimatedLatencyMs('kagi', 'web')).toBe(260)
+  })
+
+  it('computes adaptiveHedgeMs from p75 * 1.1 clamped to [150, defaultMs] once 3 samples exist', () => {
+    const health = createProviderHealth()
+    // Fewer than 3 samples -> fallback to defaultMs.
+    expect(health.adaptiveHedgeMs('kagi', 'web', 1000)).toBe(1000)
+    health.succeeded('kagi', 'web', 200)
+    health.succeeded('kagi', 'web', 300)
+    expect(health.adaptiveHedgeMs('kagi', 'web', 1000)).toBe(1000)
+
+    // 3 samples: sorted [200, 300, 400] -> p75 = 400 -> round(400 * 1.1) = 440.
+    health.succeeded('kagi', 'web', 400)
+    expect(health.adaptiveHedgeMs('kagi', 'web', 1000)).toBe(440)
+
+    // Category isolation: 'news' still uses defaultMs.
+    expect(health.adaptiveHedgeMs('kagi', 'news', 1000)).toBe(1000)
+
+    // Fast provider clamped to minimum 150ms.
+    health.succeeded('brave', 'web', 40)
+    health.succeeded('brave', 'web', 50)
+    health.succeeded('brave', 'web', 60)
+    expect(health.adaptiveHedgeMs('brave', 'web', 1000)).toBe(150)
+
+    // Slow provider clamped to defaultMs (never longer than defaultMs).
+    health.succeeded('slow', 'web', 1500)
+    health.succeeded('slow', 'web', 2000)
+    health.succeeded('slow', 'web', 2500)
+    expect(health.adaptiveHedgeMs('slow', 'web', 900)).toBe(900)
+  })
+
+  it('evicts stale latency samples via a rolling window of 24 samples', () => {
+    const health = createProviderHealth()
+    for (let i = 0; i < 6; i += 1) health.succeeded('kagi', 'web', 2000)
+    expect(health.adaptiveHedgeMs('kagi', 'web', 1500)).toBe(1500)
+
+    // Push 24 fast samples so all old 2000ms samples rotate out of the ring buffer.
+    for (let i = 0; i < 24; i += 1) health.succeeded('kagi', 'web', 200)
+    expect(health.estimatedLatencyMs('kagi', 'web')).toBe(200)
+    expect(health.adaptiveHedgeMs('kagi', 'web', 1500)).toBe(220)
+  })
+})

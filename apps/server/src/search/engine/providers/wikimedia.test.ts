@@ -49,4 +49,45 @@ describe('Wikimedia resolver', () => {
     await expect(resolve('Ada')).resolves.toMatchObject({ title: ada.title, facts: [] })
     await expect(resolve('Ada Cambridge')).resolves.toBeUndefined()
   })
+
+  it('negative-caches 404 and disambiguation misses in L1 and Redis', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async () => new Response(null, { status: 404 }))
+      .mockImplementationOnce(async () => Response.json({ ...ada, type: 'disambiguation' }))
+    const store = new Map<string, string>()
+    const cache = {
+      get: vi.fn(async (key: string) => store.get(key) ?? null),
+      set: vi.fn(async (key: string, value: string) => { store.set(key, value) }),
+    }
+    const resolve = createWikimediaResolver({ fetch, cache })
+    await expect(resolve('Nonexistent Topic')).resolves.toBeUndefined()
+    await expect(resolve('Nonexistent Topic')).resolves.toBeUndefined()
+    await expect(resolve('Mercury')).resolves.toBeUndefined()
+    await expect(resolve('Mercury')).resolves.toBeUndefined()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(cache.set).toHaveBeenCalledWith('search:wikimedia:v2:Nonexistent Topic', 'null', 'EX', 21_600)
+    expect(cache.set).toHaveBeenCalledWith('search:wikimedia:v2:Mercury', 'null', 'EX', 21_600)
+    // Repeat calls are served from L1 without hitting Redis again.
+    expect(cache.get).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns the Wikipedia summary promptly when Wikidata enrichment stalls', async () => {
+    let wikidataAborted = false
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      if (String(input).includes('wikipedia.org')) return Response.json(ada)
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          wikidataAborted = true
+          reject(init.signal?.reason)
+        }, { once: true })
+      })
+    })
+    const started = performance.now()
+    const resolve = createWikimediaResolver({ fetch, timeoutMs: 2_000, wikidataTimeoutMs: 40 })
+    const result = await resolve('Ada Lovelace')
+    const elapsed = performance.now() - started
+    expect(result).toMatchObject({ title: 'Ada Lovelace', summary: 'English mathematician.', facts: [] })
+    expect(wikidataAborted).toBe(true)
+    expect(elapsed).toBeLessThan(400)
+  })
 })

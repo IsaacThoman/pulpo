@@ -74,4 +74,21 @@ describe('news clustering and thumbnails', () => {
     const input = [row('one.com')]
     await expect(enrichMissingNewsThumbnails(input, { fetch, signal: controller.signal })).resolves.toEqual(input)
   })
+
+  it('negative-caches pages without og:image and respects custom timeoutMs', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('<head><title>No image</title></head>', {
+      headers: { 'content-type': 'text/html' },
+    }))
+    const memo = new Map<string, string>()
+    const cache = {
+      get: vi.fn(async (key: string) => memo.get(key) ?? null),
+      set: vi.fn(async (key: string, value: string) => { memo.set(key, value) }),
+    }
+    const input = [row('noimage.example.com')]
+    await expect(enrichMissingNewsThumbnails(input, { fetch, cache, timeoutMs: 200 })).resolves.toEqual(input)
+    await expect(enrichMissingNewsThumbnails(input, { fetch, cache, timeoutMs: 200 })).resolves.toEqual(input)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(dns).toHaveBeenCalledOnce()
+    expect(cache.set).toHaveBeenCalledWith('search:og:v1:https://noimage.example.com/story', 'null', 'EX', 1_800)
+  })
 })

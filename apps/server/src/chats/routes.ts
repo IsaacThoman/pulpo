@@ -131,6 +131,7 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
     const query = String((request.query as { q?: string }).q ?? '').trim().slice(0, 200)
     if (!query) return { data: [] }
     const tsQuery = sql`plainto_tsquery('simple', ${query})`
+    const anyTermQuery = sql`to_tsquery('simple', replace(plainto_tsquery('simple', ${query})::text, ' & ', ' | '))`
     const result = await db
       .select({ chat: chats })
       .from(chats)
@@ -140,13 +141,18 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
         eq(chats.temporary, false),
         accessibleChatCondition(),
         sql`(
-          to_tsvector('simple', ${chats.title}) @@ ${tsQuery}
-          or ${chats.id} in (
-            select ${responses.chatId}
+          to_tsvector('simple', coalesce(${chats.title}, '')) @@ ${tsQuery}
+          or exists (
+            select 1
             from ${responses}
-            where ${responses.userId} = ${user.id}
+            where ${responses.chatId} = ${chats.id}
+              and ${responses.userId} = ${user.id}
               and ${responses.deletedAt} is null
-              and ${responses.searchVector} @@ ${tsQuery}
+              and (
+                ${responses.searchVector} @@ ${anyTermQuery}
+                or to_tsvector('simple', coalesce(${chats.title}, '')) @@ ${anyTermQuery}
+              )
+              and (to_tsvector('simple', coalesce(${chats.title}, '')) || coalesce(${responses.searchVector}, ''::tsvector)) @@ ${tsQuery}
           )
         )`,
       ))

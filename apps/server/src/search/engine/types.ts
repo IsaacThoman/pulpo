@@ -26,18 +26,85 @@ export function requestSignal(signal: AbortSignal | undefined, timeoutMs: number
   return signal ? AbortSignal.any([signal, timeout]) : timeout
 }
 
-/** Read through an optional cache without making search availability depend on Redis. */
-export async function cached<T>(cache: SearchCache | undefined, key: string, ttl: number, load: () => Promise<T>): Promise<T> {
+const L1_MAX_ENTRIES = 1_000
+interface L1Entry {
+  raw: string
+  expiresAt: number
+}
+const l1Caches = new WeakMap<SearchCache, Map<string, L1Entry>>()
+
+function l1Get(cache: SearchCache, key: string): string | undefined {
+  const map = l1Caches.get(cache)
+  if (!map) return undefined
+  const entry = map.get(key)
+  if (!entry) return undefined
+  if (entry.expiresAt <= Date.now()) {
+    map.delete(key)
+    return undefined
+  }
+  map.delete(key)
+  map.set(key, entry)
+  return entry.raw
+}
+
+function l1Set(cache: SearchCache, key: string, raw: string, ttlSeconds: number): void {
+  if (ttlSeconds <= 0) return
+  let map = l1Caches.get(cache)
+  if (!map) {
+    map = new Map()
+    l1Caches.set(cache, map)
+  }
+  if (map.has(key)) map.delete(key)
+  else if (map.size >= L1_MAX_ENTRIES) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, { raw, expiresAt: Date.now() + ttlSeconds * 1_000 })
+}
+
+export interface CachedOptions {
+  /** TTL in seconds when load() returns null (negative caching). Undefined returns remain uncached. */
+  negativeTtl?: number
+}
+
+/** Read through an optional cache with a per-instance L1 LRU without making search availability depend on Redis. */
+export async function cached<T>(
+  cache: SearchCache | undefined,
+  key: string,
+  ttl: number,
+  load: () => Promise<T>,
+  options?: CachedOptions,
+): Promise<T> {
   if (cache) {
+    const hit = l1Get(cache, key)
+    if (hit !== undefined) {
+      try {
+        return JSON.parse(hit) as T
+      } catch {
+        l1Caches.get(cache)?.delete(key)
+      }
+    }
     try {
       const raw = await cache.get(key)
-      if (raw !== null) return JSON.parse(raw) as T
+      if (raw !== null) {
+        const parsed = JSON.parse(raw) as T
+        const effectiveTtl = parsed === null && options?.negativeTtl !== undefined ? options.negativeTtl : ttl
+        l1Set(cache, key, raw, Math.min(effectiveTtl, 300))
+        return parsed
+      }
     } catch {
       // Cache outages and old entries are treated as misses.
     }
   }
   const value = await load()
-  if (cache && value !== undefined) await cache.set(key, JSON.stringify(value), 'EX', ttl).catch(() => {})
+  if (cache && value !== undefined) {
+    const effectiveTtl = value === null && options?.negativeTtl !== undefined ? options.negativeTtl : ttl
+    if (effectiveTtl > 0) {
+      const raw = JSON.stringify(value)
+      l1Set(cache, key, raw, effectiveTtl)
+      await cache.set(key, raw, 'EX', effectiveTtl).catch(() => {})
+    }
+  }
   return value
 }
 
@@ -142,4 +209,42 @@ export function untilAborted<T>(operation: Promise<T>, signal: AbortSignal): Pro
       error => { signal.removeEventListener('abort', cancel); reject(error) },
     )
   })
+}
+
+/** Run concurrent tasks with a soft grace period once any task produces usable output. */
+export async function settledWithGrace<T>(
+  tasks: ReadonlyArray<(signal: AbortSignal) => Promise<T>>,
+  deadline: AbortSignal,
+  graceMs: number,
+  hasPayload: (value: T) => boolean,
+): Promise<Array<PromiseSettledResult<T>>> {
+  const controller = new AbortController()
+  const signal = AbortSignal.any([deadline, controller.signal])
+  let graceTimer: ReturnType<typeof setTimeout> | undefined
+  const clearGrace = () => {
+    if (graceTimer !== undefined) {
+      clearTimeout(graceTimer)
+      graceTimer = undefined
+    }
+  }
+  const startGrace = () => {
+    if (graceTimer !== undefined || signal.aborted) return
+    if (graceMs <= 0) {
+      controller.abort(new DOMException('Grace period elapsed', 'AbortError'))
+      return
+    }
+    graceTimer = setTimeout(() => {
+      graceTimer = undefined
+      controller.abort(new DOMException('Grace period elapsed', 'AbortError'))
+    }, graceMs)
+  }
+  try {
+    return await Promise.allSettled(tasks.map(async task => {
+      const value = await untilAborted(task(signal), signal)
+      if (hasPayload(value)) startGrace()
+      return value
+    }))
+  } finally {
+    clearGrace()
+  }
 }

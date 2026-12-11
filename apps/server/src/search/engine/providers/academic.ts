@@ -1,7 +1,7 @@
 import { normalizeResult, resultText, resultUrl } from '../../../agent/search-results.js'
 import { titleTokens } from '../canonical.js'
 import { freshnessBounds } from '../lenses.js'
-import { requestSignal, type AcademicPaperResult, type AdapterOptions, type ProviderInput } from '../types.js'
+import { requestSignal, settledWithGrace, type AcademicPaperResult, type AdapterOptions, type ProviderInput } from '../types.js'
 
 type PaperMetadata = Omit<AcademicPaperResult['academic'], 'bibtex'>
 interface OpenAlexWork {
@@ -129,28 +129,29 @@ export function mergeAcademicPapers(papers: AcademicPaperResult[]): AcademicPape
 }
 
 /** Run three direct paper indexes. Results from responsive sources survive failures in peers. */
-export function createAcademicSearch(options: AdapterOptions & { openAlexApiKey?: string; ncbiApiKey?: string; userAgent?: string } = {}) {
+export function createAcademicSearch(options: AdapterOptions & { openAlexApiKey?: string; ncbiApiKey?: string; userAgent?: string; graceMs?: number } = {}) {
   const fetcher = options.fetch ?? globalThis.fetch
+  const graceMs = options.graceMs ?? 450
   return async (input: ProviderInput, signal?: AbortSignal): Promise<PaperPage> => {
     if (!input.text.trim()) return { results: [], hasMore: false }
     const deadline = requestSignal(signal, options.timeoutMs ?? 2_500)
     const date = input.freshness ? freshnessBounds(input.freshness) : undefined
     const limit = Math.min(50, input.limit)
     const start = (input.page - 1) * limit
-    async function get(endpoint: string, params: Record<string, string>) {
+    async function get(endpoint: string, params: Record<string, string>, sourceSignal: AbortSignal) {
       const url = new URL(endpoint)
       url.search = new URLSearchParams(params).toString()
       const response = await fetcher(url, {
-        signal: deadline, headers: { 'User-Agent': options.userAgent ?? 'PulpoSearch/1.0 (https://search.pulpo.baby)' },
+        signal: sourceSignal, headers: { 'User-Agent': options.userAgent ?? 'PulpoSearch/1.0 (https://search.pulpo.baby)' },
       })
       if (!response.ok) throw new Error(url.hostname + ' returned HTTP ' + response.status)
       return response
     }
 
-    async function openAlex(): Promise<PaperPage> {
+    async function openAlex(sourceSignal: AbortSignal): Promise<PaperPage> {
       const filter = [date?.from && 'from_publication_date:' + date.from, date?.to && 'to_publication_date:' + date.to].filter(Boolean).join(',')
       const params = { search: input.text, page: String(input.page), per_page: String(limit), ...(filter && { filter }) }
-      const response = await get('https://api.openalex.org/works', options.openAlexApiKey ? { ...params, api_key: options.openAlexApiKey } : params)
+      const response = await get('https://api.openalex.org/works', options.openAlexApiKey ? { ...params, api_key: options.openAlexApiKey } : params, sourceSignal)
       const data = await response.json() as { results?: OpenAlexWork[]; meta?: { count?: number } }
       const results = (data.results ?? []).flatMap(work => paper({
         title: work.title ?? work.display_name, url: resultUrl(work.primary_location?.landing_page_url) ?? resultUrl(work.doi) ?? work.id,
@@ -164,12 +165,12 @@ export function createAcademicSearch(options: AdapterOptions & { openAlexApiKey?
       return { results, hasMore: start + limit < (data.meta?.count ?? 0) }
     }
 
-    async function arxiv(): Promise<PaperPage> {
+    async function arxiv(sourceSignal: AbortSignal): Promise<PaperPage> {
       const term = input.text.replace(/["\\]/g, ' ')
       const from = date?.from ? date.from.replaceAll('-', '') + '0000' : '*'
       const to = date?.to ? date.to.replaceAll('-', '') + '2359' : '*'
       const query = 'all:"' + term + '"' + (date ? ' AND submittedDate:[' + from + ' TO ' + to + ']' : '')
-      const response = await get('https://export.arxiv.org/api/query', { search_query: query, start: String(start), max_results: String(limit) })
+      const response = await get('https://export.arxiv.org/api/query', { search_query: query, start: String(start), max_results: String(limit) }, sourceSignal)
       const feed = await response.text()
       const results = elements(feed, 'entry').flatMap(entry => {
         const url = element(entry, 'id')?.replace(/^http:/, 'https:')
@@ -186,7 +187,7 @@ export function createAcademicSearch(options: AdapterOptions & { openAlexApiKey?
       return { results, hasMore: start + limit < Number(element(feed, 'opensearch:totalResults') ?? 0) }
     }
 
-    async function pubmed(): Promise<PaperPage> {
+    async function pubmed(sourceSignal: AbortSignal): Promise<PaperPage> {
       const base = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/'
       const credentials: Record<string, string> = options.ncbiApiKey ? { api_key: options.ncbiApiKey } : {}
       const dates: Record<string, string> = date ? {
@@ -195,11 +196,11 @@ export function createAcademicSearch(options: AdapterOptions & { openAlexApiKey?
       } : {}
       const response = await get(base + 'esearch.fcgi', {
         ...credentials, ...dates, db: 'pubmed', term: input.text, retmode: 'json', retmax: String(limit), retstart: String(start), sort: 'relevance',
-      })
+      }, sourceSignal)
       const data = await response.json() as { esearchresult?: { idlist?: string[]; count?: string } }
       const ids = (data.esearchresult?.idlist ?? []).filter(id => /^\d+$/.test(id))
       if (!ids.length) return { results: [], hasMore: false }
-      const feed = await (await get(base + 'efetch.fcgi', { ...credentials, db: 'pubmed', id: ids.join(','), retmode: 'xml' })).text()
+      const feed = await (await get(base + 'efetch.fcgi', { ...credentials, db: 'pubmed', id: ids.join(','), retmode: 'xml' }, sourceSignal)).text()
       const results = elements(feed, 'PubmedArticle').flatMap(entry => {
         const pmid = element(entry, 'PMID')
         if (!pmid || !/^\d+$/.test(pmid)) return []
@@ -223,7 +224,7 @@ export function createAcademicSearch(options: AdapterOptions & { openAlexApiKey?
       return { results, hasMore: start + limit < Number(data.esearchresult?.count ?? 0) }
     }
 
-    const settled = await Promise.allSettled([openAlex(), arxiv(), pubmed()])
+    const settled = await settledWithGrace([openAlex, arxiv, pubmed], deadline, graceMs, page => page.results.length > 0)
     const pages = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
     if (!pages.length) throw new AggregateError(settled.flatMap(result => result.status === 'rejected' ? [result.reason] : []), 'Academic indexes unavailable')
     // Interleave independent ranks before deduplication so one archive cannot occupy the entire page.

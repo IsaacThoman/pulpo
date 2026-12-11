@@ -12,10 +12,15 @@ import { AppError, forbidden, notFound, unauthorized } from '../lib/errors.js'
 import { patchAccountPreferences } from '../settings/account-preferences.js'
 import { parseInstanceColorThemes } from '../settings/instance-color-themes.js'
 import { getBlobStore } from '../storage/index.js'
+import { invalidateSearchPreferences } from '../search/bootstrap.js'
 import { savedSearchPreferences, searchPreferencesAccountQuery, searchPreferencesUpdate } from '../settings/search-preferences.js'
-import { authenticateSession, authenticateSessionToken, currentSessionId, newSessionCredentials, requireUser } from './service.js'
+import { authenticateSession, authenticateSessionToken, currentSessionId, invalidateSessionCache, newSessionCredentials, requireUser } from './service.js'
 
 const SEARCH_API_PATH = '/api/search'
+const SKIP_LAST_SEEN_SEARCH_ROUTES = new Set([
+  '/api/search/favicon/:host',
+  '/api/search/suggest',
+])
 const CODE_TTL_MS = 60_000
 const exchangeInputSchema = z.object({
   code: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
@@ -63,7 +68,13 @@ export async function authenticateApplicationRequest(request: FastifyRequest) {
   const origin = searchOrigin()
   verifyBrowserOrigin(request, origin)
   const token = request.cookies[searchCookie(origin).name]
-  return authenticateSessionToken(token, resolveClientIp(request.raw, getConfig()), 'search')
+  const skipLastSeen = route !== undefined && SKIP_LAST_SEEN_SEARCH_ROUTES.has(route)
+  return authenticateSessionToken(
+    token,
+    resolveClientIp(request.raw, getConfig()),
+    'search',
+    skipLastSeen ? { skipLastSeen: true } : undefined,
+  )
 }
 
 /**
@@ -132,15 +143,17 @@ export function registerSearchAuthRoutes(app: FastifyInstance) {
       if (!row || row.user.blocked || row.user.role === 'pending') return null
 
       const previousToken = request.cookies[cookie.name]
-      if (previousToken) await tx.delete(sessions).where(and(
-        eq(sessions.tokenHash, hashToken(previousToken)),
+      const previousTokenHash = previousToken ? hashToken(previousToken) : undefined
+      if (previousTokenHash) await tx.delete(sessions).where(and(
+        eq(sessions.tokenHash, previousTokenHash),
         eq(sessions.appType, 'search'),
       ))
       const { token, session } = newSessionCredentials(row.user.id, request)
       await tx.insert(sessions).values({ ...session, appType: 'search', deviceLabel: 'Pulpo Search' })
-      return { token, expires: session.expiresAt, user: sessionUser(row.user, row.user.avatarObjectKey ? row.user.avatarVersion : null) }
+      return { token, expires: session.expiresAt, previousTokenHash, user: sessionUser(row.user, row.user.avatarObjectKey ? row.user.avatarVersion : null) }
     })
     if (!result) throw unauthorized('Search sign-in has expired. Start again from Pulpo Search.')
+    if (result.previousTokenHash) invalidateSessionCache(result.previousTokenHash)
 
     reply.setCookie(cookie.name, result.token, { ...cookie.options, expires: result.expires })
     reply.header('cache-control', 'no-store')
@@ -209,13 +222,18 @@ export function registerSearchAuthRoutes(app: FastifyInstance) {
       if (!changed && (saved || !initial)) return
       return { [SEARCH_ACCOUNT_PREFERENCES_KEY]: { ...(saved ?? initial ?? defaultSearchAccountPreferences), ...patch } }
     })
+    invalidateSearchPreferences(user.id)
     return { preferences: savedSearchPreferences(values) }
   })
 
   app.post('/api/search/auth/logout', async (request, reply) => {
     const cookie = searchCookie(searchOrigin())
     const token = request.cookies[cookie.name]
-    if (token) await db.delete(sessions).where(and(eq(sessions.tokenHash, hashToken(token)), eq(sessions.appType, 'search')))
+    if (token) {
+      const tokenHash = hashToken(token)
+      await db.delete(sessions).where(and(eq(sessions.tokenHash, tokenHash), eq(sessions.appType, 'search')))
+      invalidateSessionCache(tokenHash)
+    }
     reply.clearCookie(cookie.name, cookie.options)
     return reply.code(204).send()
   })
