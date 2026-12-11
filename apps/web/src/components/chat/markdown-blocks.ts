@@ -1,8 +1,48 @@
 const FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/
 const LIST_ITEM_RE = /^ {0,3}(?:[-*+]|\d+[.)])(?:\s|$)/
 const BLOCKQUOTE_RE = /^ {0,3}>/
-const REFERENCE_DEF_RE = /^(?:[ \t]*>[ \t]*|[ \t]*(?:[-*+]|\d+[.)])[ \t]+| {0,3})*\[[^\]]+\]:/
 const BLANK_LINE_RE = /^[ \t]*$/
+
+/** Linear-time check for reference link or footnote definitions (including inside blockquotes/lists). */
+function isReferenceDefLine(line: string): boolean {
+  if (!line.includes(']:')) return false
+  let i = 0
+  const len = line.length
+  while (i < len) {
+    while (i < len && (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)) i++
+    if (i >= len) return false
+    const ch = line.charCodeAt(i)
+    if (ch === 91 /* '[' */) {
+      const close = line.indexOf(']', i + 1)
+      return close > i + 1 && line.charCodeAt(close + 1) === 58 /* ':' */
+    }
+    if (ch === 62 /* '>' */) {
+      i += 1
+      continue
+    }
+    if (ch === 45 /* '-' */ || ch === 42 /* '*' */ || ch === 43 /* '+' */) {
+      const next = line.charCodeAt(i + 1)
+      if (next === 32 || next === 9) {
+        i += 2
+        continue
+      }
+      return false
+    }
+    if (ch >= 48 && ch <= 57 /* '0'..'9' */) {
+      let d = i + 1
+      while (d < len && line.charCodeAt(d) >= 48 && line.charCodeAt(d) <= 57) d++
+      const sep = line.charCodeAt(d)
+      const after = line.charCodeAt(d + 1)
+      if ((sep === 46 /* '.' */ || sep === 41 /* ')' */) && (after === 32 || after === 9)) {
+        i = d + 2
+        continue
+      }
+      return false
+    }
+    return false
+  }
+  return false
+}
 
 interface OpenFence {
   char: '`' | '~'
@@ -57,7 +97,7 @@ function hasDocumentWideDefinitions(lines: readonly string[]): boolean {
       fence = opened
       continue
     }
-    if (REFERENCE_DEF_RE.test(line)) return true
+    if (isReferenceDefLine(line)) return true
   }
   return false
 }
