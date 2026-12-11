@@ -78,6 +78,7 @@ export function splitMarkdownBlocks(content: string): string[] {
   let inDollarMath = false
   let bracketMathDepth = 0
   let inList = false
+  let inIndentedCode = false
 
   const flush = () => {
     if (current.length === 0) return
@@ -85,6 +86,7 @@ export function splitMarkdownBlocks(content: string): string[] {
     if (text.trim().length > 0) blocks.push(text)
     current = []
     inList = false
+    inIndentedCode = false
   }
 
   for (let i = 0; i < lines.length; i++) {
@@ -129,6 +131,10 @@ export function splitMarkdownBlocks(content: string): string[] {
         current.push(line)
         continue
       }
+      if (inIndentedCode && /^(?:\t| {4})/.test(nextLine)) {
+        current.push(line)
+        continue
+      }
 
       flush()
       continue
@@ -137,14 +143,19 @@ export function splitMarkdownBlocks(content: string): string[] {
     const openedFence = parseOpeningFence(line)
     if (openedFence) {
       // A top-level fence interrupts an unquoted paragraph without needing a blank line.
-      if (current.length > 0 && !inList && !BLOCKQUOTE_RE.test(current[0]!)) flush()
-      fence = openedFence
-      current.push(line)
-      continue
+      if (current.length > 0 && !inList && !inIndentedCode && !BLOCKQUOTE_RE.test(current[0]!)) flush()
+      if (!inIndentedCode) {
+        fence = openedFence
+        current.push(line)
+        continue
+      }
     }
 
     if (current.length === 0) {
       inList = LIST_ITEM_RE.test(line)
+      inIndentedCode = !inList && /^(?:\t| {4})/.test(line)
+    } else if (inIndentedCode && !/^(?:\t| {4})/.test(line)) {
+      inIndentedCode = false
     }
 
     const trimmed = line.trimStart()

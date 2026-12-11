@@ -83,6 +83,15 @@ describe('splitMarkdownBlocks', () => {
     ])
   })
 
+  it('keeps indented code blocks intact across blank lines', () => {
+    const indented = 'Intro\n\n    first line\n\n    second line\n\nAfter code'
+    expect(splitMarkdownBlocks(indented)).toEqual([
+      'Intro',
+      '    first line\n\n    second line',
+      'After code',
+    ])
+  })
+
   it('falls back to a single block when reference link or footnote definitions are present', () => {
     const withFootnote = 'Claim[^1]\n\n[^1]: Source\n\nTail'
     expect(splitMarkdownBlocks(withFootnote)).toEqual([withFootnote])

@@ -2,7 +2,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, u
 import { Virtuoso, type ListProps } from 'react-virtuoso'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   Archive,
   ArrowDownUp,
@@ -109,6 +109,7 @@ import {
   refreshSidebar,
   pickFolder,
   renameSidebarItem,
+  sidebarItemsKey,
   trashSidebarSelection,
   useFolderExpansion,
   useFolderPicker,
@@ -1563,6 +1564,62 @@ const SidebarFolderNode = memo(function SidebarFolderNode({ folder, node, shortc
 
 const SIDEBAR_VIRTUALIZE_THRESHOLD = 60
 
+function collectSelectableIds(
+  entries: SidebarEntry[],
+  inFolders: Map<string, Chat[]>,
+  expanded: Record<string, boolean>,
+  queryClient: QueryClient,
+  userId: string | undefined,
+  hasSidebar: boolean,
+  seen: Set<string>,
+  result: string[],
+  visitedFolders = new Set<string>(),
+) {
+  for (const entry of entries) {
+    if (entry.kind === 'chat') {
+      if (!seen.has(entry.chat.id)) {
+        seen.add(entry.chat.id)
+        result.push(entry.chat.id)
+      }
+      continue
+    }
+    if (!hasSidebar) continue
+    const node = entry.node
+    if (node.kind === 'folder') {
+      // Built-in folders cannot be moved or trashed, so they are not selectable.
+      if (!node.systemRole && !seen.has(node.id)) {
+        seen.add(node.id)
+        result.push(node.id)
+      }
+      if (expanded[node.id] && !visitedFolders.has(node.id)) {
+        visitedFolders.add(node.id)
+        const folderChats = inFolders.get(node.id) ?? []
+        const folderItems = queryClient.getQueryData<FileNode[]>(sidebarItemsKey(userId, node.id)) ?? []
+        collectSelectableIds(sidebarEntries(folderChats, folderItems), inFolders, expanded, queryClient, userId, hasSidebar, seen, result, visitedFolders)
+      }
+      continue
+    }
+    if (node.kind === 'shortcut' && node.target?.kind === 'folder' && node.target.available) {
+      if (!seen.has(node.id)) {
+        seen.add(node.id)
+        result.push(node.id)
+      }
+      const expansionKey = `shortcut:${node.id}`
+      if (expanded[expansionKey] && !visitedFolders.has(expansionKey)) {
+        visitedFolders.add(expansionKey)
+        const folderChats = inFolders.get(node.target.id) ?? []
+        const folderItems = queryClient.getQueryData<FileNode[]>(sidebarItemsKey(userId, node.target.id)) ?? []
+        collectSelectableIds(sidebarEntries(folderChats, folderItems), inFolders, expanded, queryClient, userId, hasSidebar, seen, result, visitedFolders)
+      }
+      continue
+    }
+    if (!seen.has(node.id)) {
+      seen.add(node.id)
+      result.push(node.id)
+    }
+  }
+}
+
 const VirtualSidebarList = memo(function VirtualSidebarList({
   entries,
   scrollContainer,
@@ -1622,6 +1679,7 @@ export function Sidebar({
   onOpenSettings: () => void
 }) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const navigate = useNavigate()
   const { chatId } = useParams()
   const recentOrder = useSettings((s) => s.chatSortMode === 'recent')
@@ -1633,6 +1691,7 @@ export function Sidebar({
   const composerModelId = useChat((state) => state.composerModelId)
   const sidebar = useSidebarState().data
   const setFolderExpanded = useFolderExpansion((s) => s.setExpanded)
+  const expandedFolders = useFolderExpansion((s) => s.expanded)
   const user = useAuth((s) => s.user)
   const instanceReady = useAuth((s) => s.instanceReady)
   const networkReady = !isDesktopRuntime() || instanceReady
@@ -1672,11 +1731,25 @@ export function Sidebar({
   // Rows selected with Cmd/Ctrl- and Shift-clicks, to drag, move, or trash together as in Files.
   const [selection, setSelection] = useState<FileSelection>(EMPTY_SELECTION)
   const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number; ids: string[] } | null>(null)
-  /** The selectable rows, top to bottom, as the sidebar shows them. */
-  const selectableIds = () => [...new Set(Array.from(
-    asideRef.current?.querySelectorAll<HTMLElement>('[data-sidebar-select]') ?? [],
-    (row) => row.dataset.sidebarSelect!,
-  ))]
+  const logicalTreeRef = useRef<{
+    pinnedEntries: SidebarEntry[]
+    rootGroups: { group: ChatTimeGroup | null; entries: SidebarEntry[] }[]
+    inFolders: Map<string, Chat[]>
+    expanded: Record<string, boolean>
+    userId: string | undefined
+    hasSidebar: boolean
+  }>({ pinnedEntries: [], rootGroups: [], inFolders: new Map(), expanded: {}, userId: undefined, hasSidebar: false })
+  /** The selectable rows, top to bottom, derived from logical sidebar entries so virtualized off-screen rows stay selectable. */
+  const selectableIds = useCallback(() => {
+    const { pinnedEntries: pinned, rootGroups: groups, inFolders: folderChats, expanded, userId, hasSidebar } = logicalTreeRef.current
+    const seen = new Set<string>()
+    const result: string[] = []
+    collectSelectableIds(pinned, folderChats, expanded, queryClient, userId, hasSidebar, seen, result)
+    for (const { entries } of groups) {
+      collectSelectableIds(entries, folderChats, expanded, queryClient, userId, hasSidebar, seen, result)
+    }
+    return result
+  }, [queryClient])
   /** The selected rows still shown, in sidebar order. */
   const selectedIds = () => selectableIds().filter((id) => selection.ids.has(id))
   const dragItem = (id: string): SidebarDragItem | undefined => {
@@ -1699,7 +1772,7 @@ export function Sidebar({
     const base = current.ids.size === 0 && activeId && order.includes(activeId) ? selectOnly(activeId) : current
     setSelection(clickSelect(base, order, id, { toggle, range: event.shiftKey }))
     return true
-  }, [])
+  }, [selectableIds])
   const handleSelectContextMenu = useCallback((id: string, event: ReactMouseEvent) => {
     const { selection: current, sidebar: currentSidebar } = selectionStateRef.current
     if (currentSidebar && current.ids.has(id) && current.ids.size > 1) {
@@ -1710,7 +1783,7 @@ export function Sidebar({
     // Right-clicking a row outside the selection acts on that row alone.
     if (current.ids.size) setSelection(EMPTY_SELECTION)
     return false
-  }, [])
+  }, [selectableIds])
   const rowSelection = (id: string): RowSelection => ({
     selected: selection.ids.has(id),
     onClick: (event) => handleSelectClick(id, event),
@@ -1926,6 +1999,14 @@ export function Sidebar({
     }
   } else if (rootEntries.length > 0) {
     rootGroups.push({ group: null, entries: rootEntries })
+  }
+  logicalTreeRef.current = {
+    pinnedEntries,
+    rootGroups,
+    inFolders,
+    expanded: expandedFolders,
+    userId: user?.id,
+    hasSidebar: Boolean(sidebar),
   }
   const toggleChatSortMode = () => setSetting('chatSortMode', recentOrder ? 'default' : 'recent')
 
