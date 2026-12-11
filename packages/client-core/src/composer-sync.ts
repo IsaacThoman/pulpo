@@ -158,7 +158,7 @@ export class ComposerSync {
       && !entry.writing
       && !entry.finishing
       && !entry.reconciling
-      && !entry.reopening
+      && !(entry.reopeningCount && entry.reopeningCount > 0)
       && !entry.handoffStaging
       && !entry.detached
       && !entry.inflight
@@ -330,14 +330,14 @@ export class ComposerSync {
   attachToInactiveDraft(draftId: string, attachment: ComposerState['attachments'][number]): void {
     if (this.disposed || draftId.startsWith('temporary:')) return
     const entry = this.entries.get(draftId)
-    if (entry) {
+    if (entry && entry.initialized && !entry.reopeningCount) {
       if (entry.listeners.size > 0) return
       const current = entry.pending.attachments ?? entry.snapshot.state.attachments
       if (!current.some((item) => item.id === attachment.id)) this.edit(draftId, { attachments: [...current, attachment] })
       return
     }
     const { entry: reopened, existed } = this.loadExistingEntry(draftId)
-    reopened.reopening = true
+    reopened.reopeningCount = (reopened.reopeningCount ?? 0) + 1
     void existed.then(async (found) => {
       try {
         if (this.disposed || this.entries.get(draftId) !== reopened) return
@@ -349,7 +349,7 @@ export class ComposerSync {
           this.edit(draftId, { attachments: [...current, attachment] })
         }
       } finally {
-        reopened.reopening = false
+        reopened.reopeningCount = Math.max(0, (reopened.reopeningCount ?? 1) - 1)
         this.maybeEvict(reopened)
       }
     })
@@ -522,7 +522,7 @@ export class ComposerSync {
     let entry = this.entries.get(draftId)
     if (!entry) {
       const { entry: reopened, existed } = this.loadExistingEntry(draftId)
-      reopened.reopening = true
+      reopened.reopeningCount = (reopened.reopeningCount ?? 0) + 1
       try {
         const found = await existed
         if (this.disposed || this.entries.get(draftId) !== reopened) return
@@ -537,7 +537,7 @@ export class ComposerSync {
           await this.finishSubmission(entry)
         }
       } finally {
-        reopened.reopening = false
+        reopened.reopeningCount = Math.max(0, (reopened.reopeningCount ?? 1) - 1)
         this.maybeEvict(reopened)
       }
       return
@@ -620,6 +620,6 @@ interface Entry extends ComposerCheckpoint {
   saveTimer?: ReturnType<typeof setTimeout>
   savePending?: boolean
   ready: boolean
-  reopening?: boolean
+  reopeningCount?: number
   reconciling?: { generation: number; promise: Promise<void> }
 }
