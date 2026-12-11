@@ -1028,7 +1028,7 @@ export function registerSearchRoutes(app: FastifyInstance) {
         }
         const partial = Boolean(degraded.failed || degraded.budget)
         if (degraded.budget || (partial && !hasResults(response))) response = { ...response, degraded }
-        const cacheable = !partial && !execution?.blendedPartial && hasResults(response)
+        const cacheable = !partial && hasResults(response)
         if (cacheable && pendingEnrichment) {
           const baseResponse = response
           void pendingEnrichment.then(patch => {
@@ -1125,6 +1125,7 @@ export function registerSearchRoutes(app: FastifyInstance) {
         let response: SerpResponse
         let pendingEnrichment: Promise<EnrichmentPatch | undefined> | undefined
         let emittedInitial = false
+        let emittedProviderCount = 0
 
         const handlePartial = (partialLists: ProviderResultList[]) => {
           if (signal.aborted || emittedInitial || !partialLists.length) return
@@ -1138,6 +1139,7 @@ export function registerSearchRoutes(app: FastifyInstance) {
           const projected = project(partialResponse, false)
           if (!hasResults(projected)) return
           emittedInitial = true
+          emittedProviderCount = projected.providers?.length ?? 0
           timer.firstResult()
           queue.push({ type: 'results', data: projected, final: false })
         }
@@ -1199,8 +1201,11 @@ export function registerSearchRoutes(app: FastifyInstance) {
         }
         const partial = Boolean(degraded.failed || degraded.budget)
         if (degraded.budget || (partial && !hasResults(response))) response = { ...response, degraded }
-        const cacheable = !partial && !execution?.blendedPartial && hasResults(response)
-        if (cacheable) serpCache.put(key, policy, response)
+        const cacheable = !partial && hasResults(response)
+        const cachePolicy = execution?.blendedPartial
+          ? { freshTtlSeconds: Math.min(policy.freshTtlSeconds, 120), staleTtlSeconds: Math.min(policy.staleTtlSeconds, 300) }
+          : policy
+        if (cacheable) serpCache.put(key, cachePolicy, response)
 
         const projected = project(response, false)
         Object.assign(outcome, { outcome: hasResults(projected) ? 'success' : 'empty', provider: projected.provider, resultCount: projected.results.length })
@@ -1213,7 +1218,7 @@ export function registerSearchRoutes(app: FastifyInstance) {
         if (!emittedInitial) {
           timer.firstResult()
           queue.push({ type: 'results', data: projected, final: !hasPendingAsync })
-        } else {
+        } else if ((projected.providers?.length ?? 0) > emittedProviderCount || projected.knowledge || projected.devCard) {
           queue.push({
             type: 'patch',
             patch: {
@@ -1242,7 +1247,7 @@ export function registerSearchRoutes(app: FastifyInstance) {
                   ...(patch.knowledge ? { knowledge: patch.knowledge } : {}),
                   ...(patch.devCard ? { devCard: patch.devCard } : {}),
                 }
-                if (cacheable) serpCache.put(key, policy, enrichedResponse)
+                if (cacheable) serpCache.put(key, cachePolicy, enrichedResponse)
                 const allowedKnowledge = patch.knowledge && allowed(patch.knowledge.url) ? patch.knowledge : undefined
                 const allowedDevCard = patch.devCard && (!patch.devCard.repoUrl || allowed(patch.devCard.repoUrl)) ? patch.devCard : undefined
                 if (allowedKnowledge || allowedDevCard) {
@@ -1273,7 +1278,7 @@ export function registerSearchRoutes(app: FastifyInstance) {
                 }
                 if (Object.keys(thumbnails).length) {
                   enrichedResponse = { ...enrichedResponse, results: enrichedResults }
-                  if (cacheable) serpCache.put(key, policy, enrichedResponse)
+                  if (cacheable) serpCache.put(key, cachePolicy, enrichedResponse)
                   queue.push({ type: 'patch', patch: { thumbnails } })
                 }
               }).catch(() => {}),
