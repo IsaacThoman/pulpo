@@ -1519,7 +1519,15 @@ export async function processGeneration(responseId: string): Promise<void> {
     for (let attempt = 0; attempt < attemptLimit; attempt += 1) {
       const attemptId = newId()
       const attemptStarted = Date.now()
-      const isFirstAttempt = attempt === 0 && fallbackFrom === null && overflowCompactionModelId === undefined && base.response.lastSequence === 0
+      const isFirstAttempt = attempt === 0
+        && fallbackFrom === null
+        && overflowCompactionModelId === undefined
+        && base.response.status === 'queued'
+        && base.log.status === 'queued'
+        && base.log.startedAt === null
+        && base.log.currentRetryAttempt === 0
+        && !base.log.ocrStatus
+        && base.response.lastSequence === 0
       await Promise.all([
         db.insert(generationAttempts).values({ id: attemptId, requestLogId: base.log.id, modelId: model.id, upstreamModelId: model.upstreamModelId, source: base.log.origin, purpose: 'generation', retryAttempt: attempt + 1, fallbackFromModelId: fallbackFrom }),
         db.update(requestLogs).set({ status: 'in_progress', startedAt: base.log.startedAt ?? new Date(), currentModelId: model.id, currentRetryAttempt: attempt + 1, currentTurnNumber: null, retryCount: sql`${requestLogs.retryCount} + ${attempt > 0 ? 1 : 0}`, fallbackUsed: fallbackFrom !== null, updatedAt: new Date() }).where(eq(requestLogs.id, base.log.id)),
