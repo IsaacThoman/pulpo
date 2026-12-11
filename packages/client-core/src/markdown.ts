@@ -254,6 +254,7 @@ function transformMarkdownProse(content: string, transformProse: (prose: string)
   let proseStart = 0
   let scanPos = 0
   let noClosingTripleTick = false
+  let cachedNlPos = -2
 
   while (scanPos < content.length) {
     const pos = content.indexOf('`', scanPos)
@@ -278,9 +279,11 @@ function transformMarkdownProse(content: string, transformProse: (prose: string)
 
     const nextChar = pos + 1 < content.length ? content.charCodeAt(pos + 1) : -1
     if (nextChar !== -1 && nextChar !== 96 /* '`' */ && nextChar !== 10 /* '\n' */) {
-      const nlPos = content.indexOf('\n', pos + 1)
+      if (cachedNlPos !== -1 && cachedNlPos <= pos) {
+        cachedNlPos = content.indexOf('\n', pos + 1)
+      }
       const closePos = content.indexOf('`', pos + 1)
-      if (closePos !== -1 && (nlPos === -1 || closePos < nlPos)) {
+      if (closePos !== -1 && (cachedNlPos === -1 || closePos < cachedNlPos)) {
         const closeEnd = closePos + 1
         if (pos > proseStart) result += transformProse(content.slice(proseStart, pos))
         result += content.slice(pos, closeEnd)
@@ -289,8 +292,8 @@ function transformMarkdownProse(content: string, transformProse: (prose: string)
         continue
       }
       // No closing backtick remains on this line.
-      if (nlPos === -1) break
-      scanPos = nlPos + 1
+      if (cachedNlPos === -1) break
+      scanPos = cachedNlPos + 1
       continue
     }
 
