@@ -94,13 +94,17 @@ export type HistoryChatExpiryMenuAction =
   | { kind: 'disable' }
   | null
 
+const EXPIRY_DISABLE_ACTION: HistoryChatExpiryMenuAction = { kind: 'disable' }
+const EXPIRY_ENABLE_24H_ACTION: HistoryChatExpiryMenuAction = { kind: 'enable', periodLabel: '24h' }
+const EXPIRY_ENABLE_7D_ACTION: HistoryChatExpiryMenuAction = { kind: 'enable', periodLabel: '7d' }
+
 export function resolveHistoryChatExpiryMenuAction(
   expiresAt: number | null,
   automaticChatExpiration: 'disabled' | '24h' | '7d',
 ): HistoryChatExpiryMenuAction {
-  if (expiresAt !== null) return { kind: 'disable' }
+  if (expiresAt !== null) return EXPIRY_DISABLE_ACTION
   if (automaticChatExpiration === 'disabled') return null
-  return { kind: 'enable', periodLabel: automaticChatExpiration }
+  return automaticChatExpiration === '24h' ? EXPIRY_ENABLE_24H_ACTION : EXPIRY_ENABLE_7D_ACTION
 }
 
 /** A drawer row's spoken label: its title and the time shown beside it, plus when it expires. */

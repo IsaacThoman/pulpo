@@ -58,7 +58,7 @@ describe('split transcript cache', () => {
     expect(await api.pendingOutbox('n')).toMatchObject([{ id: 'op', entityKey: 'a' }])
     expect(db.prepare('SELECT local_uri FROM attachment_cache').get()).toEqual({ local_uri: 'file:///offline.png' })
     expect(db.prepare('SELECT sequence FROM response_cursors').get()).toEqual({ sequence: 7 })
-    expect(await api.searchCachedChats('n', 'searchable')).toEqual(['a'])
+    expect(await api.searchCachedChats('n', 'café')).toEqual(['a'])
     expect(db.prepare('SELECT opened_at FROM chat_access').get()).toEqual({ opened_at: 20 })
     expect(db.prepare('SELECT version FROM migrations WHERE version = 4').get()).toEqual({ version: 4 })
   })
@@ -82,7 +82,7 @@ describe('split transcript cache', () => {
     expect(statements.some((sql) => /FROM chat_details|INTO chat_details|UPDATE chat_details|SET title = \?, body/.test(sql))).toBe(false)
     expect(db.prepare('SELECT payload FROM chat_details').get()).toEqual(payload)
     expect(await api.cachedChat('n', 'a')).toMatchObject({ title: 'Renamed', folderId: 'folder', attachments: [{ id: 'attachment' }] })
-    expect(await api.searchCachedChats('n', 'searchable')).toEqual(['a'])
+    expect(await api.searchCachedChats('n', 'renamed')).toEqual(['a'])
     statements = []
     const reopened = await api.cachedChat('n', 'a')
     await api.cacheOpenedChat('n', { ...reopened!, title: 'Renamed again' })
@@ -146,12 +146,12 @@ describe('split transcript cache', () => {
     const before = statements.length
     await api.cacheChats('n', summaries)
     const reads = statements.slice(before).filter((sql) => sql.startsWith('SELECT'))
-    expect(reads).toHaveLength(2)
+    expect(reads).toHaveLength(1)
     expect(reads.every((sql) => sql.includes('json_each'))).toBe(true)
-    expect(statements.slice(before).some((sql) => /chat_details|INSERT|UPDATE/.test(sql))).toBe(false)
+    expect(statements.slice(before).some((sql) => /chat_details|chat_fts|INSERT|UPDATE/.test(sql))).toBe(false)
     await api.cacheChats('n', [{ ...summaries[0]!, title: 'first' }, { ...summaries[0]!, title: 'latest' }])
     expect((await api.cachedChat('n', summaries[0]!.id))?.title).toBe('latest')
-    expect(db.prepare('SELECT title FROM chat_fts WHERE namespace = ? AND chat_id = ?').get('n', summaries[0]!.id)).toEqual({ title: 'latest' })
+    expect(await api.searchCachedChats('n', 'latest')).toEqual([summaries[0]!.id])
   })
 
   it('retains exact byte boundaries and evicts the oldest document beyond the aggregate quota', async () => {
@@ -168,5 +168,78 @@ describe('split transcript cache', () => {
     expect(await api.cachedChatBytes('n', '0')).toBeUndefined()
     expect(await api.cachedChatBytes('n', '5')).toBe(limit)
     expect(db.prepare('SELECT SUM(payload_bytes) AS bytes FROM chat_details').get()).toEqual({ bytes: 25 * 1024 * 1024 })
+  })
+
+  it('allows WAL reads to run concurrently without waiting behind a blocked write queue', async () => {
+    const api = await import('./database')
+    await api.cacheOpenedChat('n', chat('concurrent'))
+    await api.setValue('n', 'flag', { ok: true })
+    await api.saveDraft('n', 'concurrent', 'draft text', [])
+
+    let releaseWrite!: () => void
+    const writeBlocked = new Promise<void>((resolve) => { releaseWrite = resolve })
+    let writeEntered!: () => void
+    const writeStarted = new Promise<void>((resolve) => { writeEntered = resolve })
+
+    const slowWrite = api.withMobileDatabase(async () => {
+      writeEntered()
+      await writeBlocked
+    })
+    await writeStarted
+
+    // All read-only queries resolve while the serialized write queue is held.
+    expect(await api.getValue('n', 'flag')).toEqual({ ok: true })
+    expect((await api.cachedChat('n', 'concurrent'))?.id).toBe('concurrent')
+    expect((await api.cachedChatSummaries('n')).map((item) => item.id)).toEqual(['concurrent'])
+    expect(await api.loadDraft('n', 'concurrent')).toEqual({ body: 'draft text', attachments: [] })
+
+    releaseWrite()
+    await slowWrite
+  })
+
+  it('never issues chat_fts writes on hot cache/prune/eviction paths and creates the chat_cache index', async () => {
+    const api = await import('./database')
+    await api.mobileDatabase()
+    const indexRow = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'chat_cache_namespace_updated'").get()
+    expect(indexRow).toEqual({ name: 'chat_cache_namespace_updated' })
+
+    statements = []
+    await api.cacheChats('n', [chat('a'), chat('b')])
+    await api.cacheOpenedChat('n', chat('a'), 1)
+    await api.cacheOpenedChat('n', chat('b'), 1)
+    await api.pruneCachedChatScope('n', [chat('b')], 'all', 1)
+    await api.trimCachedChats('n', 0)
+    expect(statements.some((sql) => sql.includes('chat_fts'))).toBe(false)
+  })
+
+  it('batches multiple KV lookups into a single SQLite SELECT and skips empty outbox queries', async () => {
+    const api = await import('./database')
+    await api.setValue('global', 'instanceUrl', 'https://pulpo.test')
+    await api.setValue('global', 'activeSessionNamespace', 'https://pulpo.test|u1')
+    await api.setValue('https://pulpo.test|u1', 'user', { id: 'u1' })
+
+    statements = []
+    const batch = await api.getValues([
+      ['global', 'instanceUrl'],
+      ['global', 'activeSessionNamespace'],
+      ['https://pulpo.test|u1', 'user'],
+    ])
+    expect(statements).toHaveLength(1)
+    expect(batch.get(api.kvLookupKey('global', 'instanceUrl'))).toBe('https://pulpo.test')
+    expect(batch.get(api.kvLookupKey('https://pulpo.test|u1', 'user'))).toEqual({ id: 'u1' })
+
+    // Outbox is empty: pendingOutbox skips SQLite completely.
+    statements = []
+    expect(await api.pendingOutbox('n')).toEqual([])
+    expect(statements).toHaveLength(0)
+
+    // Once an item is enqueued, pendingOutbox queries SQLite and returns it.
+    await api.enqueueOutbox({
+      id: 'op-1', namespace: 'n', entityKey: 'chat:a', method: 'PATCH', path: '/api/chats/a',
+      body: '{}', createdAt: 1, attempts: 0, nextAttemptAt: 0,
+    })
+    statements = []
+    expect((await api.pendingOutbox('n')).map((row) => row.id)).toEqual(['op-1'])
+    expect(statements).toHaveLength(1)
   })
 })

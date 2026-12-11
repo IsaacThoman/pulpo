@@ -276,3 +276,33 @@ export function isWithin(sidebar: SidebarState | null | undefined, folderId: str
   }
   return false
 }
+
+/**
+ * Every folder ID equal to or nested inside `ancestorId`, computed in O(F) by building
+ * the parent map once instead of calling `isWithin` per folder (O(F²)).
+ */
+export function descendantFolderIds(
+  sidebar: SidebarState | null | undefined,
+  ancestorId: string | null | undefined,
+): Set<string> {
+  const result = new Set<string>()
+  if (!sidebar || !ancestorId) return result
+  const parentById = new Map<string, string | null>()
+  for (const folder of sidebar.folders) parentById.set(folder.id, folder.parentId)
+  const visited = new Map<string, boolean>()
+  const check = (folderId: string): boolean => {
+    if (folderId === ancestorId) return true
+    const cached = visited.get(folderId)
+    if (cached !== undefined) return cached
+    // Guard cycles with temporary `false` before walking upward.
+    visited.set(folderId, false)
+    const parentId = parentById.get(folderId)
+    const inside = parentId ? check(parentId) : false
+    visited.set(folderId, inside)
+    return inside
+  }
+  for (const folder of sidebar.folders) {
+    if (check(folder.id)) result.add(folder.id)
+  }
+  return result
+}

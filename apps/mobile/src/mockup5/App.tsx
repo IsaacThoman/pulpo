@@ -22,11 +22,11 @@ import { shortcutsScope } from '../shortcuts/native';
 import { useDictation } from '../features/chat/useDictation';
 import { DictationCancelButton, DictationStrip } from '../features/chat/DictationStrip';
 import { useDictationToolbarStyle } from '../features/chat/dictationMotion';
-import { setComposerSelection } from '../features/chat/composerSelection';
+import { createComposerInputStore, useComposerHasText, useComposerInputText, useComposerInputValue, useComposerReferences, type ComposerInputStore } from '../features/chat/composerInputStore';
+import { createUnavailableModelCache, formatToolStepDetails, useActiveElapsedMs } from '../features/chat/messageRenderHelpers';
 import { responseMetaLabel } from '../features/chat/responseCost';
 import { ToolImagePreview } from '../components/ToolImagePreview';
 import { localComposerDraftId, mergePendingAttachments } from '@pulpo/client-core';
-import { DevicesScreen } from '../components/Devices';
 import { collapseIntermediateReplies, collapsedWorkDurationMs, initialActivityTiming } from '@pulpo/client-core';
 import { mobileShelf, durableShelfAttachments, shelfComposerAttachments } from '../features/chat/shelf';
 import { useAppTheme } from './src/theme';
@@ -76,6 +76,7 @@ import {
   ActivityIndicator,
   Alert,
   Appearance,
+  AppState,
   BackHandler,
   type ColorValue,
   DynamicColorIOS,
@@ -204,22 +205,16 @@ import Reanimated, {
   withTiming,
 } from 'react-native-reanimated';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AuthExperience } from './src/screens/AuthExperience';
-import {
-  AccountScreen,
-  ChangePasswordScreen,
-  EditProfileScreen,
-  InstanceDetailsScreen,
-  MemberSettingsScreen,
-  PasskeysScreen,
-  SettingsDetailScreen,
-  TwoFactorScreen,
-  DeleteAccountScreen,
-} from './src/screens/MemberScreens';
 import type { RootStackParamList } from './src/navigation';
-import { usePrototypeStore } from './src/store/prototypeStore';
+import {
+  EMPTY_PROTOTYPE_MESSAGES,
+  selectChatDetailLoaded,
+  selectChatMessages,
+  selectChatQueuedMessages,
+  usePrototypeStore,
+} from './src/store/prototypeStore';
 import { MoveToFolderSheet } from './src/components/MoveToFolderSheet';
-import type { ActivityStep, PrototypeChat, PrototypeMessage, PrototypeModel, ResponseBranch } from './src/domain';
+import type { ActivityStep, PrototypeMessage, PrototypeModel, ResponseBranch } from './src/domain';
 import { chatRemovalBehavior } from './src/chatRemoval';
 import { modelSubtitle, reconcileComposerModelId, resolveDisplayModel } from './src/modelIdentity';
 import { useSessionStore } from '../store/session';
@@ -257,7 +252,7 @@ import { FileReferenceBar } from '../features/files/components/FileReferenceBar'
 import { FileReferenceCard, type FileReferenceCardAppearance } from '../features/files/components/FileReferenceCard';
 import { sentMessageParts, sentMessageReadableText } from '../features/files/messageReferences';
 import { useFileReferencePicker } from '../features/files/scopePicker';
-import { addComposerReferences, composerMessageText, composerReferences, mediaMimeType, removeComposerReference } from '@pulpo/client-core/files';
+import { addComposerReferences, composerMessageText, mediaMimeType, removeComposerReference } from '@pulpo/client-core/files';
 import { appendComposerText, composerTextEnd, draftPreviewText, draftReferenceNames, withComposerText } from '../features/files/composerDraft';
 import { fileReferenceHref, type FileReference } from '@pulpo/contracts';
 import { useOpenFileItem } from '../features/files/open';
@@ -279,17 +274,10 @@ import { sidebarIndent } from '../features/sidebar/layout';
 import { useSidebarExpansion } from '../features/sidebar/expansion';
 import { sidebarItemsFloor, useSidebarOperations, type SidebarTarget } from '../features/sidebar/operations';
 import { useSidebarListings, useSidebarState } from '../features/sidebar/queries';
-import { buildSidebarTree, folderOutline, isWithin, type SidebarRow, type SidebarSection } from '../features/sidebar/tree';
+import { buildSidebarTree, descendantFolderIds, folderOutline, type SidebarRow, type SidebarSection } from '../features/sidebar/tree';
 import { useFilesNamespace } from '../features/files/useFilesNamespace';
 import { filesQueryKeys, lookUpFileNode } from '../features/files/queries';
 import { fileChangesItem } from '@pulpo/client-core/files';
-import { FileDocumentScreen } from '../features/files/screens/FileDocumentScreen';
-import { FileMarkdownScreen } from '../features/files/screens/FileMarkdownScreen';
-import { AudioPreviewScreen } from '../features/files/screens/AudioPreviewScreen';
-import { FileQuizScreen } from '../features/files/screens/FileQuizScreen';
-import { FilesFolderScreen } from '../features/files/screens/FilesFolderScreen';
-import { FriendsScreen } from '../features/friends/FriendsScreen';
-import { FriendProfileScreen } from '../features/friends/FriendProfileScreen';
 import { spokenTimeAgo, timeAgo } from '../features/chat/format';
 import {
   MAX_COMPOSER_ATTACHMENTS,
@@ -329,7 +317,6 @@ import {
 import {
   historyChatSections,
   historyChatAccessibilityLabel,
-  historyChatSummary,
   resolveHistoryChatExpiryMenuAction,
   createHistoryProjector,
   topChatSortOrder,
@@ -338,10 +325,7 @@ import {
   type HistoryChatSummary,
 } from '../features/chat/history';
 import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, pendingPhoneConfirmation, phoneConfirmationIsLive, phoneConfirmationLabel, timelineActivityIsActive, usedWorkspaceScreen, waitingPhoneConfirmation, workspaceIsActive, type TimelineSegment, type TimelineStep } from '../features/chat/timeline';
-import { PhoneShortcutScreen } from '../features/phone-tools/PhoneShortcutScreen';
-import { PhoneSmartHomeScreen } from '../features/phone-tools/PhoneSmartHomeScreen';
 import { answerPhoneConfirmation, beginPhoneSession, buildPhoneSelection, endPhoneSession, trackPhoneSessionForResponse, usePhoneToolsStore } from '../features/phone-tools';
-import { WorkspaceScreenHost } from '../features/workspace-screen/WorkspaceScreenViewer';
 import { useWorkspaceScreenViewer } from '../features/workspace-screen/store';
 import { toolActivityPresentation } from '../features/chat/toolActivityPresentation';
 import { CHAT_RESUME_FOLLOW_THRESHOLD, CHAT_SCROLL_TO_BOTTOM_THRESHOLD, type ChatViewportMetrics, chatBottomDistance, chatLandingKeyboardTranslation, chatKeyboardBlankSpace, isNearChatBottom, resolveKeyboardLayoutProgress, shouldFollowChatContent, shouldResumeChatFollow } from '../features/chat/viewport';
@@ -502,6 +486,8 @@ type AppPreferences = {
   setHaptics: (enabled: boolean) => void;
 };
 
+const TextSizeContext = createContext<AppTextSize>('Default');
+
 const AppPreferencesContext = createContext<AppPreferences>({
   theme: 'System',
   setTheme: () => {},
@@ -548,7 +534,11 @@ function AppPreferencesProvider({ children }: { children: ReactNode }) {
     setHaptics,
   }), [haptics, setHaptics, setShowReasoning, setTextSize, setTheme, showReasoning, textSize, theme]);
 
-  return <AppPreferencesContext.Provider value={value}>{children}</AppPreferencesContext.Provider>;
+  return (
+    <TextSizeContext.Provider value={textSize}>
+      <AppPreferencesContext.Provider value={value}>{children}</AppPreferencesContext.Provider>
+    </TextSizeContext.Provider>
+  );
 }
 
 function useAppPreferences() {
@@ -556,10 +546,11 @@ function useAppPreferences() {
 }
 
 function Text({ style, ...props }: TextProps) {
-  const { textSize } = useAppPreferences();
-  const scale = textSize === 'Large' ? 1.12 : textSize === 'Extra Large' ? 1.25 : 1;
+  const textSize = useContext(TextSizeContext);
+  if (textSize === 'Default') return <RNText {...props} style={style} />;
+  const scale = textSize === 'Large' ? 1.12 : 1.25;
   const flattened = StyleSheet.flatten(style);
-  const scaledStyle = scale === 1 ? null : {
+  const scaledStyle = {
     fontSize: flattened?.fontSize ? flattened.fontSize * scale : undefined,
     lineHeight: flattened?.lineHeight ? flattened.lineHeight * scale : undefined,
   };
@@ -682,7 +673,6 @@ type Message = {
   agentMode?: boolean;
   presetSelections?: GenerationSelections;
 };
-type Chat = { id: string; title: string; modelId: string; time: string; section: string; messages: Message[] };
 type SendOptions = {
   presetSelections: GenerationSelections; agentEnabled: boolean; temporary: boolean; autoExpire: boolean;
   /** Dictation produced some of the message text (analytics only). */
@@ -742,7 +732,6 @@ function prototypeModelToLegacy(model: PrototypeModel, isDark: boolean): Model {
 }
 
 const legacyMessageCache = new WeakMap<PrototypeMessage, { chatId: string; chatModelId: string; value: Message }>();
-const legacyChatCache = new WeakMap<PrototypeChat, Chat>();
 
 function prototypeMessageToLegacy(message: PrototypeMessage, chatId: string, chatModelId: string): Message {
   const cached = legacyMessageCache.get(message);
@@ -786,22 +775,6 @@ function prototypeMessageToLegacy(message: PrototypeMessage, chatId: string, cha
     presetSelections: message.presetSelections,
   };
   legacyMessageCache.set(message, { chatId, chatModelId, value });
-  return value;
-}
-
-function prototypeChatToLegacy(chat: PrototypeChat): Chat {
-  const cached = legacyChatCache.get(chat);
-  if (cached) return cached;
-  const summary = historyChatSummary(chat);
-  const value = {
-    id: chat.id,
-    title: chat.title,
-    modelId: chat.modelId,
-    time: summary.time,
-    section: summary.section,
-    messages: chat.messages.map((message) => prototypeMessageToLegacy(message, chat.id, chat.modelId)),
-  };
-  legacyChatCache.set(chat, value);
   return value;
 }
 
@@ -1779,6 +1752,40 @@ function ResponsePendingIndicator() {
 
 const RootStack = createNativeStackNavigator<RootStackParamList>();
 
+// Defer evaluating secondary screens (including the 626 KB ProseMirror editor bundle, yjs,
+// member settings, friends, and phone tools) until the user navigates to them.
+const getMemberSettingsScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).MemberSettingsScreen;
+const getAccountScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).AccountScreen;
+const getEditProfileScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).EditProfileScreen;
+const getChangePasswordScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).ChangePasswordScreen;
+const getDeleteAccountScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).DeleteAccountScreen;
+const getTwoFactorScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).TwoFactorScreen;
+const getDevicesScreen = () => (require('../components/Devices') as typeof import('../components/Devices')).DevicesScreen;
+const getPasskeysScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).PasskeysScreen;
+const getInstanceDetailsScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).InstanceDetailsScreen;
+const getSettingsDetailScreen = () => (require('./src/screens/MemberScreens') as typeof import('./src/screens/MemberScreens')).SettingsDetailScreen;
+const getPhoneShortcutScreen = () => (require('../features/phone-tools/PhoneShortcutScreen') as typeof import('../features/phone-tools/PhoneShortcutScreen')).PhoneShortcutScreen;
+const getPhoneSmartHomeScreen = () => (require('../features/phone-tools/PhoneSmartHomeScreen') as typeof import('../features/phone-tools/PhoneSmartHomeScreen')).PhoneSmartHomeScreen;
+const getFriendsScreen = () => (require('../features/friends/FriendsScreen') as typeof import('../features/friends/FriendsScreen')).FriendsScreen;
+const getFriendProfileScreen = () => (require('../features/friends/FriendProfileScreen') as typeof import('../features/friends/FriendProfileScreen')).FriendProfileScreen;
+const getFilesFolderScreen = () => (require('../features/files/screens/FilesFolderScreen') as typeof import('../features/files/screens/FilesFolderScreen')).FilesFolderScreen;
+const getFileDocumentScreen = () => (require('../features/files/screens/FileDocumentScreen') as typeof import('../features/files/screens/FileDocumentScreen')).FileDocumentScreen;
+const getFileMarkdownScreen = () => (require('../features/files/screens/FileMarkdownScreen') as typeof import('../features/files/screens/FileMarkdownScreen')).FileMarkdownScreen;
+const getAudioPreviewScreen = () => (require('../features/files/screens/AudioPreviewScreen') as typeof import('../features/files/screens/AudioPreviewScreen')).AudioPreviewScreen;
+const getFileQuizScreen = () => (require('../features/files/screens/FileQuizScreen') as typeof import('../features/files/screens/FileQuizScreen')).FileQuizScreen;
+
+function LazyAuthExperience() {
+  const { AuthExperience } = require('./src/screens/AuthExperience') as typeof import('./src/screens/AuthExperience');
+  return <AuthExperience />;
+}
+
+const LazyWorkspaceScreenHost = memo(function LazyWorkspaceScreenHost() {
+  const chatId = useWorkspaceScreenViewer((state) => state.chatId);
+  if (!chatId) return null;
+  const { WorkspaceScreenHost } = require('../features/workspace-screen/WorkspaceScreenViewer') as typeof import('../features/workspace-screen/WorkspaceScreenViewer');
+  return <WorkspaceScreenHost />;
+});
+
 export default function App() {
   return (
     <AppPreferencesProvider><ChatStylesProvider>
@@ -1872,10 +1879,10 @@ function PrototypeRoot() {
   }, [authKeyboardHandoffPending, keyboardHandedOffToken, productionStatus, productionToken]);
   if (productionStatus === 'hydrating') return null;
   // Pending-account sign-out/deletion must discard the earlier signup form.
-  if (status !== 'signed-in') return <AuthExperience key={status === 'pending' ? 'pending' : 'auth'} />;
+  if (status !== 'signed-in') return <LazyAuthExperience key={status === 'pending' ? 'pending' : 'auth'} />;
   // Retain the focused auth input until its keyboard is fully gone. The chat
   // input can then mount and auto-focus against a clean keyboard state.
-  if (authKeyboardHandoffPending) return <AuthExperience key="auth" />;
+  if (authKeyboardHandoffPending) return <LazyAuthExperience key="auth" />;
   // Each signed-in account gets a fresh navigator, screens, and local state.
   return (
     <NavigationContainer key={productionUser?.id} theme={navigationTheme} onStateChange={() => speechPlayback.stop()}>
@@ -1884,25 +1891,25 @@ function PrototypeRoot() {
         screenOptions={{ animation: 'default', contentStyle: { backgroundColor: isDark ? '#000000' : '#F5F5F7' }, headerShown: false, headerShadowVisible: false }}
       >
         <RootStack.Screen name="Chat" component={AppContent} />
-        <RootStack.Screen name="Settings" component={MemberSettingsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Settings' }} />
-        <RootStack.Screen name="Account" component={AccountScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Account', headerBackTitle: 'Settings' }} />
-        <RootStack.Screen name="EditProfile" component={EditProfileScreen} options={{ headerShown: Platform.OS === 'ios', presentation: Platform.OS === 'ios' ? 'formSheet' : 'card', title: 'Edit Profile' }} />
-        <RootStack.Screen name="ChangePassword" component={ChangePasswordScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Change Password', headerBackTitle: 'Account' }} />
-        <RootStack.Screen name="DeleteAccount" component={DeleteAccountScreen} options={{ headerShown: false }} />
-        <RootStack.Screen name="TwoFactor" component={TwoFactorScreen} options={{ headerShown: false }} />
-        <RootStack.Screen name="Devices" component={DevicesScreen} options={{ headerShown: false }} />
-        <RootStack.Screen name="Passkeys" component={PasskeysScreen} options={{ headerShown: false }} />
-        <RootStack.Screen name="InstanceDetails" component={InstanceDetailsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Pulpo Instance', headerBackTitle: 'Account' }} />
-        <RootStack.Screen name="SettingsDetail" component={SettingsDetailScreen} options={{ headerShown: Platform.OS === 'ios', headerBackTitle: 'Settings' }} />
-        {Platform.OS !== 'ios' && <RootStack.Screen name="PhoneShortcut" component={PhoneShortcutScreen} options={{ headerShown: false, presentation: 'card', title: 'Shortcut' }} />}
-        {Platform.OS !== 'ios' && <RootStack.Screen name="PhoneSmartHome" component={PhoneSmartHomeScreen} options={{ headerShown: false, presentation: 'card', title: 'Home Assistant' }} />}
-        <RootStack.Screen name="Friends" component={FriendsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Friends', headerBackTitle: 'Settings' }} />
-        <RootStack.Screen name="FriendProfile" component={FriendProfileScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Profile' }} />
-        <RootStack.Screen name="FilesFolder" component={FilesFolderScreen} options={{ headerShown: Platform.OS === 'ios', headerLargeTitle: true, title: 'My files' }} />
-        <RootStack.Screen name="FileDocument" component={FileDocumentScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Document' }} />
-        <RootStack.Screen name="FileMarkdown" component={FileMarkdownScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Markdown' }} />
-        <RootStack.Screen name="AudioPreview" component={AudioPreviewScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Audio preview' }} />
-        <RootStack.Screen name="FileQuiz" component={FileQuizScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Quiz' }} />
+        <RootStack.Screen name="Settings" getComponent={getMemberSettingsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Settings' }} />
+        <RootStack.Screen name="Account" getComponent={getAccountScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Account', headerBackTitle: 'Settings' }} />
+        <RootStack.Screen name="EditProfile" getComponent={getEditProfileScreen} options={{ headerShown: Platform.OS === 'ios', presentation: Platform.OS === 'ios' ? 'formSheet' : 'card', title: 'Edit Profile' }} />
+        <RootStack.Screen name="ChangePassword" getComponent={getChangePasswordScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Change Password', headerBackTitle: 'Account' }} />
+        <RootStack.Screen name="DeleteAccount" getComponent={getDeleteAccountScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="TwoFactor" getComponent={getTwoFactorScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="Devices" getComponent={getDevicesScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="Passkeys" getComponent={getPasskeysScreen} options={{ headerShown: false }} />
+        <RootStack.Screen name="InstanceDetails" getComponent={getInstanceDetailsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Pulpo Instance', headerBackTitle: 'Account' }} />
+        <RootStack.Screen name="SettingsDetail" getComponent={getSettingsDetailScreen} options={{ headerShown: Platform.OS === 'ios', headerBackTitle: 'Settings' }} />
+        {Platform.OS !== 'ios' && <RootStack.Screen name="PhoneShortcut" getComponent={getPhoneShortcutScreen} options={{ headerShown: false, presentation: 'card', title: 'Shortcut' }} />}
+        {Platform.OS !== 'ios' && <RootStack.Screen name="PhoneSmartHome" getComponent={getPhoneSmartHomeScreen} options={{ headerShown: false, presentation: 'card', title: 'Home Assistant' }} />}
+        <RootStack.Screen name="Friends" getComponent={getFriendsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Friends', headerBackTitle: 'Settings' }} />
+        <RootStack.Screen name="FriendProfile" getComponent={getFriendProfileScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Profile' }} />
+        <RootStack.Screen name="FilesFolder" getComponent={getFilesFolderScreen} options={{ headerShown: Platform.OS === 'ios', headerLargeTitle: true, title: 'My files' }} />
+        <RootStack.Screen name="FileDocument" getComponent={getFileDocumentScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Document' }} />
+        <RootStack.Screen name="FileMarkdown" getComponent={getFileMarkdownScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Markdown' }} />
+        <RootStack.Screen name="AudioPreview" getComponent={getAudioPreviewScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Audio preview' }} />
+        <RootStack.Screen name="FileQuiz" getComponent={getFileQuizScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Quiz' }} />
       </RootStack.Navigator>
     </NavigationContainer>
   );
@@ -2000,8 +2007,11 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   useEffect(() => { speechPlayback.stop(); return speechPlayback.stop; }, [activeChatId]);
   const [newChatTemporary, setNewChatTemporary] = useState(false);
   const [savingTemporaryChatId, setSavingTemporaryChatId] = useState<string | null>(null);
-  const [input, setInput] = useState('');
   const [assistantStatus, setAssistantStatus] = useState<'idle' | 'thinking' | 'streaming'>('idle');
+  const assistantStatusRef = useRef(assistantStatus);
+  assistantStatusRef.current = assistantStatus;
+  const activeChatIdRef = useRef(activeChatId);
+  activeChatIdRef.current = activeChatId;
   const thinkingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeResponseId = useRef<string | null>(null);
   const activeResponseSubscription = useRef<(() => void) | null>(null);
@@ -2380,7 +2390,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     void hydrateProductionChatPreview(queryClient, namespace, chatId, localChatLimit).catch(() => undefined);
   }, [productionInstanceUrl, productionUserId, queryClient]);
   const activePrototypeChat = useMemo(() => storedChats.find((chat) => chat.id === activeChatId && chat.deletedAt === null) ?? null, [activeChatId, storedChats]);
-  const activeChat = useMemo(() => activePrototypeChat ? prototypeChatToLegacy(activePrototypeChat) : null, [activePrototypeChat]);
   useEffect(() => {
     if (!activePrototypeChat || remoteStartedChatId.current !== activePrototypeChat.id) return;
     remoteStartedChatId.current = null;
@@ -2407,16 +2416,18 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     }
     setDraftAutoExpire(enabled);
   }, [activePrototypeChat]);
-  const messages = useMemo(() => activeChat?.messages ?? [], [activeChat?.messages]);
-  const remoteAssistantStatus = selectedAssistantStatus(messages);
-  const effectiveAssistantStatus = productionUserId
-    ? remoteAssistantStatus
-    : assistantStatus === 'idle' ? remoteAssistantStatus : assistantStatus;
+  const currentAssistantStatus = useCallback((targetChatId: string | null = activeChatIdRef.current) => {
+    const remoteStatus = selectedAssistantStatus(selectChatMessages(usePrototypeStore.getState(), targetChatId));
+    if (productionUserId) return remoteStatus;
+    return assistantStatusRef.current === 'idle' ? remoteStatus : assistantStatusRef.current;
+  }, [productionUserId]);
 
   const abandonActiveTemporaryChat = useCallback(() => {
     if (!activeChatId) return;
-    const chat = usePrototypeStore.getState().chats.find((candidate) => candidate.id === activeChatId);
+    const state = usePrototypeStore.getState();
+    const chat = state.chats.find((candidate) => candidate.id === activeChatId);
     if (!chat?.temporary) return;
+    const chatMessages = selectChatMessages(state, chat.id);
     discardStoredChat(chat.id);
     if (!productionUserId) return;
     const namespace = cacheNamespace(productionInstanceUrl, productionUserId);
@@ -2426,7 +2437,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     }
     discardOptimisticChat(namespace, chat.id);
     queryClient.removeQueries({ queryKey: queryKeys.chat(namespace, chat.id), exact: true });
-    for (const message of chat.messages) {
+    for (const message of chatMessages) {
       if (message.role !== 'assistant') continue;
       useRealtimeStore.getState().removeSnapshot(message.id);
       void deleteResponseCursor(namespace, message.id);
@@ -2435,7 +2446,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
 
   const selectChat = useCallback((chat: HistoryChatSummary) => {
     timedSelection.current = chat.id;
-    recordChatSelection(chat.id, 'tap', usePrototypeStore.getState().chats.find((item) => item.id === chat.id)?.detailLoaded === true);
+    recordChatSelection(chat.id, 'tap', selectChatDetailLoaded(usePrototypeStore.getState(), chat.id));
     drawerTransition.cancel();
     if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
     thinkingTimer.current = null;
@@ -2450,8 +2461,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     pendingChatSlide.current = () => {
       // Removing an already mounted huge Markdown tree can stall UIKit too.
       // Retain that tree under the cover until the spring completes.
-      const previous = usePrototypeStore.getState().chats.find((item) => item.id === activeChatId);
-      const deferReplacement = activeChatId !== chat.id && hasLargeInitialMessage(previous?.messages ?? []);
+      const deferReplacement = activeChatId !== chat.id && hasLargeInitialMessage(selectChatMessages(usePrototypeStore.getState(), activeChatId));
       const activate = () => {
         const session = useSessionStore.getState();
         if (session.instanceUrl !== productionInstanceUrl || session.user?.id !== productionUserId) {
@@ -2790,32 +2800,36 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     if (productionUserId) {
       rejectOptimisticTurn({ queryClient, namespace: cacheNamespace(productionInstanceUrl, productionUserId), responseId, discardChat: false });
     }
-    usePrototypeStore.setState((state) => ({
-      chats: state.chats.map((chat) => chat.id === rejected.chatId
-        ? { ...chat, messages: chat.messages.filter((message) => message.id !== responseId && message.id !== rejected.inputMessageId) }
-        : chat),
-    }));
+    usePrototypeStore.setState((state) => {
+      const currentMessages = selectChatMessages(state, rejected.chatId);
+      const filtered = currentMessages.filter((message) => message.id !== responseId && message.id !== rejected.inputMessageId);
+      return {
+        messagesByChatId: { ...state.messagesByChatId, [rejected.chatId]: filtered },
+      };
+    });
   };
 
   const sendMessage = async (
-    value = input,
+    value = '',
     attachments: ComposerAttachment[] = [],
     options?: SendOptions,
     prepareAttachments?: PrepareAttachments,
   ): Promise<boolean> => {
-    if (activeChatId && remoteStartedChatId.current === activeChatId && !activeChat) return false;
+    if (activeChatId && remoteStartedChatId.current === activeChatId && !activePrototypeChat) return false;
     const trimmed = value.trim();
     if ((!trimmed && attachments.length === 0) || !selectedModel.id) return false;
-    if (activeChat && shouldQueueMessage(effectiveAssistantStatus !== 'idle', activePrototypeChat?.queuedMessages?.length ?? 0)) {
+    const storeSnapshot = usePrototypeStore.getState();
+    const activeQueuedCount = activePrototypeChat ? (selectChatQueuedMessages(storeSnapshot, activePrototypeChat.id)?.length ?? 0) : 0;
+    if (activePrototypeChat && shouldQueueMessage(currentAssistantStatus(activePrototypeChat.id) !== 'idle', activeQueuedCount)) {
       if (!productionUserId) return false;
       const prepared = prepareAttachments ? await prepareAttachments() : attachments.filter((item): item is PreparedAttachment => item.state === 'ready' && Boolean(item.serverId));
       if (prepared.length !== attachments.length) throw new Error('Some attachments are not ready to send.');
-      await enqueueMessage(queryClient, cacheNamespace(productionInstanceUrl, productionUserId), activeChat.id, {
+      await enqueueMessage(queryClient, cacheNamespace(productionInstanceUrl, productionUserId), activePrototypeChat.id, {
         input: trimmed, modelId: selectedModel.id, presetSelections: options?.presetSelections ?? presetSelections,
         attachmentIds: prepared.map((item) => item.serverId),
         agentMode: Boolean(options?.agentEnabled && agentAvailable && selectedPrototypeModel?.agentEnabled),
         ...(options?.usedDictation ? { usedDictation: true } : {}),
-      }, prepared.map((item) => ({ id: item.serverId, name: item.name, mimeType: item.mimeType, sizeBytes: item.size ?? 0 })), activePrototypeChat?.temporary ?? false);
+      }, prepared.map((item) => ({ id: item.serverId, name: item.name, mimeType: item.mimeType, sizeBytes: item.size ?? 0 })), activePrototypeChat.temporary);
       return true;
     }
     composerFollowsDefaultModel.current = false;
@@ -2823,21 +2837,22 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
     // Turns refused for a usage limit give way to the next send. If one of them was meant to start
     // this chat, the server never created it, so this send starts it under the same id.
-    const rejectedHere = activeChat ? [...rejectedSends.current.entries()].filter(([, item]) => item.chatId === activeChat.id) : [];
-    const startsChat = !activeChat || rejectedHere.some(([, item]) => item.startsChat);
+    const rejectedHere = activePrototypeChat ? [...rejectedSends.current.entries()].filter(([, item]) => item.chatId === activePrototypeChat.id) : [];
+    const startsChat = !activePrototypeChat || rejectedHere.some(([, item]) => item.startsChat);
     const rejectedIds = new Set(rejectedHere.flatMap(([responseId, item]) => [responseId, item.inputMessageId]));
     for (const [rejectedId, item] of rejectedHere) dropRejectedSend(rejectedId, item);
     const timestamp = Date.now();
     const identity = createOptimisticSendIdentity({
-      activeChatId: activeChat?.id,
+      activeChatId: activePrototypeChat?.id,
       content: trimmed,
       firstAttachmentName: attachments[0]?.name,
       createId: Crypto.randomUUID,
     });
     const { chatId: key, responseId, inputMessageId, title } = identity;
     const modelId = selectedModel.id;
+    const activeChatMessages = activePrototypeChat ? selectChatMessages(usePrototypeStore.getState(), activePrototypeChat.id) : EMPTY_PROTOTYPE_MESSAGES;
     const parentResponseId = startsChat ? null
-      : activePrototypeChat?.messages.filter((message) => message.role === 'assistant' && !rejectedIds.has(message.id)).at(-1)?.id ?? null;
+      : activeChatMessages.filter((message) => message.role === 'assistant' && !rejectedIds.has(message.id)).at(-1)?.id ?? null;
     const agentMode = Boolean(options?.agentEnabled && agentAvailable && selectedPrototypeModel?.agentEnabled);
     const selections = options?.presetSelections ?? presetSelections;
     const initialExpiresAt = options?.temporary
@@ -2849,7 +2864,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     const initialSortOrder = activePrototypeChat?.sortOrder ?? (options?.temporary ? 0 : topChatSortOrder(
       visibleHistoryChats(currentChats), null, { floor: productionNamespace ? sidebarItemsFloor(queryClient, productionNamespace, null) : undefined },
     ));
-    if (!activeChat) {
+    if (!activePrototypeChat) {
       upsertChat({
         id: key,
         title,
@@ -2863,6 +2878,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         expiresAt: initialExpiresAt,
         deletedAt: null,
         purgeAt: null,
+        detailLoaded: true,
         messages: [],
       });
       setActiveChatId(key);
@@ -2927,7 +2943,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           createdAt: timestamp,
         });
       }
-      let serverChatId = startsChat ? undefined : activeChat?.id;
+      let serverChatId = startsChat ? undefined : activePrototypeChat?.id;
       const phoneSettings = usePhoneToolsStore.getState().settings;
       const phoneToolsAvailable = Platform.OS !== 'ios' && usePrototypeStore.getState().phoneToolsAccess;
       const phoneSelection = phoneToolsAvailable && phoneSettings.enabledInChats && selectedPrototypeModel?.agentEnabled
@@ -3037,20 +3053,32 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           discardChat: startsChat && !serverChatCreated,
         });
       }
-      usePrototypeStore.setState((state) => ({
-        chats: !startsChat || serverChatCreated
-          ? state.chats.map((chat) => chat.id === key
-            ? {
-              ...chat,
-              expired: chat.temporary && error instanceof ApiError
-                && (error.code === 'temporary_chat_expired' || error.status === 404)
-                ? true
-                : chat.expired,
-              messages: chat.messages.filter((message) => message.id !== inputMessageId && message.id !== responseId),
-            }
-            : chat)
-          : state.chats.filter((chat) => chat.id !== key),
-      }));
+      usePrototypeStore.setState((state) => {
+        if (startsChat && !serverChatCreated) {
+          const nextMessages = { ...state.messagesByChatId };
+          delete nextMessages[key];
+          const nextDetailLoaded = { ...state.detailLoadedByChatId };
+          delete nextDetailLoaded[key];
+          const nextQueued = { ...state.queuedMessagesByChatId };
+          delete nextQueued[key];
+          return {
+            chats: state.chats.filter((chat) => chat.id !== key),
+            messagesByChatId: nextMessages,
+            detailLoadedByChatId: nextDetailLoaded,
+            queuedMessagesByChatId: nextQueued,
+          };
+        }
+        const filteredMessages = selectChatMessages(state, key).filter((message) => message.id !== inputMessageId && message.id !== responseId);
+        const markExpired = error instanceof ApiError && (error.code === 'temporary_chat_expired' || error.status === 404);
+        const targetChat = state.chats.find((chat) => chat.id === key);
+        const needsExpiredUpdate = Boolean(markExpired && targetChat?.temporary && !targetChat.expired);
+        return {
+          messagesByChatId: { ...state.messagesByChatId, [key]: filteredMessages },
+          ...(needsExpiredUpdate ? {
+            chats: state.chats.map((chat) => chat.id === key ? { ...chat, expired: true } : chat),
+          } : {}),
+        };
+      });
       if (startsChat && !serverChatCreated) setActiveChatId((current) => current === key ? null : current);
       throw error;
     }
@@ -3058,7 +3086,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
 
   const regenerateMessage = useCallback((message: Message) => {
     const chatId = message.chatId ?? activeChatId;
-    if (!chatId || !productionUserId || effectiveAssistantStatus !== 'idle') return;
+    if (!chatId || !productionUserId || currentAssistantStatus(chatId) !== 'idle') return;
     const modelId = selectedModel.id;
     const selections = { ...presetSelections };
     const agentMode = Boolean((usePreferencesStore.getState().agentModes[modelId] ?? true) && agentAvailable && selectedPrototypeModel?.agentEnabled);
@@ -3091,18 +3119,24 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       setAssistantStatus('idle');
       Alert.alert('Couldn’t regenerate response', error instanceof Error ? error.message : undefined);
     });
-  }, [activeChatId, agentAvailable, effectiveAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, selectedPrototypeModel?.agentEnabled, trackActiveResponse]);
+  }, [activeChatId, agentAvailable, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, selectedPrototypeModel?.agentEnabled, trackActiveResponse]);
 
   // Try again on a turn refused for a usage limit sends it again; other failed turns regenerate.
   const sendMessageRef = useRef(sendMessage);
   sendMessageRef.current = sendMessage;
+  const stableSendMessage = useCallback((
+    value?: string,
+    attachments?: ComposerAttachment[],
+    options?: SendOptions,
+    prepareAttachments?: PrepareAttachments,
+  ) => sendMessageRef.current(value, attachments, options, prepareAttachments), []);
   const regenerateOrResend = useCallback((message: Message) => {
     const rejected = rejectedSends.current.get(message.id);
     if (!rejected) return regenerateMessage(message);
-    if (effectiveAssistantStatus !== 'idle') return;
+    if (currentAssistantStatus(message.chatId ?? activeChatId) !== 'idle') return;
     void sendMessageRef.current(rejected.value, rejected.attachments, rejected.options)
       .catch((error) => Alert.alert('Couldn’t send message', error instanceof Error ? error.message : undefined));
-  }, [effectiveAssistantStatus, regenerateMessage]);
+  }, [activeChatId, currentAssistantStatus, regenerateMessage]);
 
   const editMessage = useCallback(async (
     message: Message,
@@ -3111,7 +3145,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     agentMode = Boolean(message.agentMode),
   ): Promise<boolean> => {
     const chatId = message.chatId ?? activeChatId;
-    if (!chatId || !productionUserId || (message.role !== 'user' && effectiveAssistantStatus !== 'idle')) return false;
+    if (!chatId || !productionUserId || (message.role !== 'user' && currentAssistantStatus(chatId) !== 'idle')) return false;
     const modelId = selectedModel.id;
     const selections = { ...presetSelections };
     const namespace = cacheNamespace(productionInstanceUrl, productionUserId);
@@ -3166,7 +3200,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       Alert.alert(message.role === 'user' ? 'Couldn’t edit message' : 'Couldn’t edit response', error instanceof Error ? error.message : undefined);
       return false;
     }
-  }, [activeChatId, effectiveAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, trackActiveResponse]);
+  }, [activeChatId, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, trackActiveResponse]);
 
   const activateMessageBranch = useCallback(async (message: Message, branchId: string) => {
     const chatId = message.chatId ?? activeChatId;
@@ -3189,7 +3223,9 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
     thinkingTimer.current = null;
     setAssistantStatus('idle');
-    const selectedResponseId = selectedInFlightResponseId(messages);
+    const store = usePrototypeStore.getState();
+    const activeMessages = selectChatMessages(store, activeChatIdRef.current);
+    const selectedResponseId = selectedInFlightResponseId(activeMessages);
     const responseId = selectedResponseId ?? activeResponseId.current;
     if (activeResponseId.current === responseId) {
       activeResponseId.current = null;
@@ -3197,16 +3233,31 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       activeResponseSubscription.current = null;
     }
     if (responseId) {
-      const store = usePrototypeStore.getState();
-      const chat = store.chats.find((candidate) => candidate.messages.some((message) => message.id === responseId));
-      if (chat) store.updateMessage(chat.id, responseId, { status: 'stopped' });
+      const targetChatId = activeChatIdRef.current && activeMessages.some((message) => message.id === responseId)
+        ? activeChatIdRef.current
+        : Object.entries(store.messagesByChatId).find(([, list]) => list.some((message) => message.id === responseId))?.[0]
+          ?? store.chats.find((candidate) => candidate.messages.some((message) => message.id === responseId))?.id;
+      if (targetChatId) store.updateMessage(targetChatId, responseId, { status: 'stopped' });
       void cancelResponse(responseId).catch(() => undefined).finally(() => {
         if (activeResponseId.current === responseId) activeResponseId.current = null;
       });
     }
     AccessibilityInfo.announceForAccessibility('Response stopped');
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-  }, [messages]);
+  }, []);
+
+  const handleSaveTemporary = useCallback(() => {
+    void saveActiveTemporaryChat();
+  }, [saveActiveTemporaryChat]);
+
+  const activeChatTemporary = Boolean(activePrototypeChat?.temporary);
+  const handleNewChatFromHeader = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    newChat(nextChatStartsTemporary(activeChatTemporary));
+    setComposerFocusSuppressed(false);
+    composerFocusRevision.current += 1;
+    setComposerFocusRequest({ revision: composerFocusRevision.current, target: 'composer' });
+  }, [activeChatTemporary, newChat]);
 
   return (
     <GestureDetector gesture={panelGesture}>
@@ -3254,11 +3305,9 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           <View collapsable={false} style={styles.flex} importantForAccessibility={!persistentSidebar && panelOpen ? 'no-hide-descendants' : 'auto'} accessibilityElementsHidden={!persistentSidebar && panelOpen}>
           <ChatView
             acceptIncomingFiles={!activeChatId && productionScopeReady && isFocused}
-            title={activeChat?.title}
-            messages={messages}
-            queuedMessages={activePrototypeChat?.queuedMessages ?? EMPTY_MOBILE_QUEUE}
-            chatId={activeChat?.id ?? (remoteStartedChatId.current === activeChatId ? activeChatId : null)}
-            chatLoaded={Boolean(activePrototypeChat && activePrototypeChat.detailLoaded !== false)}
+            title={activePrototypeChat?.title}
+            chatId={activePrototypeChat?.id ?? (remoteStartedChatId.current === activeChatId ? activeChatId : null)}
+            chatModelId={activePrototypeChat?.modelId ?? selectedModel.id}
             onTranscriptReady={revealSelectedChat}
             openingChatId={openingChat?.id ?? null}
             draftNamespace={productionUserId ? cacheNamespace(productionInstanceUrl, productionUserId) : null}
@@ -3268,16 +3317,15 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             models={availableModels}
             prototypeModel={selectedPrototypeModel}
             presetSelections={presetSelections}
-            input={input}
             composerInputRef={composerInputRef}
             composerFocusSuppressed={composerFocusSuppressed}
             composerFocusRequest={composerFocusRequest}
-            onChangeInput={setInput}
             onSavePresetDefault={savePresetDefault}
-            onSend={sendMessage}
+            onSend={stableSendMessage}
             onRemoteChatStarted={openStartedChat}
             onStop={stopGeneration}
-            assistantStatus={effectiveAssistantStatus}
+            localAssistantStatus={assistantStatus}
+            useRemoteAssistantStatus={Boolean(productionUserId)}
             onRegenerate={regenerateOrResend}
             onEdit={editMessage}
             onActivateBranch={activateMessageBranch}
@@ -3296,14 +3344,8 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             savingTemporary={savingTemporaryChatId === activePrototypeChat?.id}
             onTemporaryChange={setNewChatTemporary}
             onAutoExpirationChange={changeAutoExpiration}
-            onSaveTemporary={() => { void saveActiveTemporaryChat(); }}
-            onNewChat={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              newChat(nextChatStartsTemporary(Boolean(activePrototypeChat?.temporary)));
-              setComposerFocusSuppressed(false);
-              composerFocusRevision.current += 1;
-              setComposerFocusRequest({ revision: composerFocusRevision.current, target: 'composer' });
-            }}
+            onSaveTemporary={handleSaveTemporary}
+            onNewChat={handleNewChatFromHeader}
           />
           </View>
           {/* Tap catcher while the panel is open */}
@@ -3526,8 +3568,8 @@ function MessageContextMenu({
   const { styles } = useChatStyles();
   const { canDelete, canReport, canSpeak, deleteLabel, readable, runAction, speak, speaking, speechKey, speechLabel } = useMessageMenu({ message, onEdit, onRegenerate });
   useEffect(() => () => { if (speechPlayback.getSnapshot().key === speechKey) speechPlayback.stop(); }, [speechKey, message.text]);
-  const previewText = readable.length > 2_000
-    ? `${readable.slice(0, 1_999)}…`
+  const previewText = readable.length > 1_000
+    ? `${readable.slice(0, 999)}…`
     : readable;
 
   return (
@@ -3555,7 +3597,7 @@ function MessageContextMenu({
               {message.role === 'user' ? 'YOU' : model.name}
             </Text>
           </View>
-          <SafeMarkdown selectable={Platform.OS !== 'android'} containerStyle={styles.messageContextPreviewMarkdown}>{previewText}</SafeMarkdown>
+          <Text numberOfLines={12} style={[styles.messageText, styles.messageContextPreviewMarkdown]}>{previewText}</Text>
         </View>
       )}
       items={(
@@ -3918,18 +3960,35 @@ function WorkTriggerIcon({ steps, active }: { steps: TimelineStep[]; active: boo
   return <Brain color={COLORS.muted} size={14} />;
 }
 
-function useElapsedMs(startTs: number, active: boolean, finalMs?: number): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const id = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(id);
-  }, [active, startTs]);
-  if (finalMs !== undefined) return finalMs;
-  if (!active) return 0;
-  return Math.max(0, now - startTs);
-}
+/** Leaf label that isolates 1000ms elapsed-second ticks inside WorkBlock without re-rendering MessageRow. */
+const ElapsedWorkLabel = memo(function ElapsedWorkLabel({
+  steps,
+  active,
+  durationMs,
+  elapsedStartTs,
+  initialWork,
+  failed,
+  style,
+}: {
+  steps: TimelineStep[];
+  active: boolean;
+  durationMs?: number;
+  elapsedStartTs?: number;
+  initialWork?: boolean;
+  failed: boolean;
+  style: ComponentProps<typeof Text>['style'];
+}) {
+  const tickedMs = useActiveElapsedMs(
+    elapsedStartTs ?? 0,
+    active && durationMs === undefined && elapsedStartTs !== undefined,
+    durationMs,
+  );
+  const effectiveDurationMs = durationMs ?? (elapsedStartTs !== undefined ? tickedMs : undefined);
+  const label = initialWork !== undefined && !active && effectiveDurationMs !== undefined && !failed
+    ? `${initialWork ? 'Worked' : 'Thought'} for ${Math.max(0, Math.round(effectiveDurationMs / 1000))}s`
+    : workLabel(steps, active, effectiveDurationMs);
+  return <Text style={style}>{label}</Text>;
+});
 
 function useDeadlineReached(deadlineMs: number | undefined, active: boolean): boolean {
   const [reached, setReached] = useState(() => (
@@ -4001,10 +4060,10 @@ const ToolStepRow = memo(function ToolStepRow({ step }: { step: Extract<Timeline
   const failed = step.tool.status === 'failed' || step.tool.isError;
   const running = step.tool.status === 'running';
   const hasBody = step.tool.arguments !== undefined || Boolean(step.tool.output) || Boolean(step.tool.imagePreview);
-  const details = useMemo(() => [
-    step.tool.arguments === undefined ? '' : typeof step.tool.arguments === 'string' ? step.tool.arguments : JSON.stringify(step.tool.arguments, null, 2),
-    step.tool.output ?? '',
-  ].filter(Boolean).join('\n'), [step.tool.arguments, step.tool.output]);
+  const details = useMemo(
+    () => formatToolStepDetails(open, step.tool.arguments, step.tool.output),
+    [open, step.tool.arguments, step.tool.output],
+  );
   const seconds = step.tool.durationMs === undefined ? null : Math.max(0, Math.round(step.tool.durationMs / 1000));
   const ToolIcon = toolActivityPresentation(step.tool.tool, step.tool.arguments).icon;
   return (
@@ -4067,17 +4126,26 @@ function CompactionStepContent({ step }: { step: Extract<TimelineStep, { kind: '
   );
 }
 
+let recallDateFormatter: Intl.DateTimeFormat | undefined;
+
 function RecallStepContent({ step, onOpenChat }: {
   step: Extract<TimelineStep, { kind: 'recall' }>;
   onOpenChat: (chatId: string) => void;
 }) {
   const { styles } = useChatStyles();
-  const chats = usePrototypeStore((state) => state.chats);
-  const availableChatIds = useMemo(() => new Set(chats.filter((chat) => chat.deletedAt === null && !chat.expired && !chat.temporary).map((chat) => chat.id)), [chats]);
-  return <View style={styles.recallSources}>{step.recall.sources.map((source) => {
-    const available = availableChatIds.has(source.chat_id);
+  const availabilityKey = usePrototypeStore((state) => {
+    let mask = '';
+    for (const source of step.recall.sources) {
+      const chat = state.chats.find((candidate) => candidate.id === source.chat_id);
+      mask += chat && chat.deletedAt === null && !chat.expired && !chat.temporary ? '1' : '0';
+    }
+    return mask;
+  });
+  const formatter = (recallDateFormatter ??= new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }));
+  return <View style={styles.recallSources}>{step.recall.sources.map((source, index) => {
+    const available = availabilityKey[index] === '1';
     const date = new Date(source.updated_at);
-    const dateLabel = Number.isNaN(date.getTime()) ? source.updated_at : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date);
+    const dateLabel = Number.isNaN(date.getTime()) ? source.updated_at : formatter.format(date);
     return <View key={`${source.chat_id}:${source.response_id}`} style={styles.recallSource}>
       <View style={styles.recallSourceHeader}>
         <View style={styles.recallSourceIdentity}>
@@ -4091,36 +4159,54 @@ function RecallStepContent({ step, onOpenChat }: {
   })}</View>;
 }
 
-function WorkBlock({ steps, active, durationMs, initialWork, onOpenChat }: {
+function WorkBlock({ steps, active, durationMs, elapsedStartTs, initialWork, onOpenChat }: {
   steps: TimelineStep[];
   active: boolean;
   durationMs?: number;
+  elapsedStartTs?: number;
   initialWork?: boolean;
   onOpenChat: (chatId: string) => void;
 }) {
   const { styles, COLORS } = useChatStyles();
   const [open, setOpen] = useState(false);
-  if (steps.length === 0 && durationMs === undefined) return null;
+  if (steps.length === 0 && durationMs === undefined && elapsedStartTs === undefined) return null;
   const failed = steps.some((step) => (step.kind === 'compaction' && step.compaction.status === 'failed')
     || (step.kind === 'workspace' && ['expired', 'unavailable'].includes(step.workspace.state ?? '')));
-  const label = initialWork !== undefined && !active && durationMs !== undefined && !failed
+  const staticLabel = initialWork !== undefined && !active && durationMs !== undefined && !failed
     ? `${initialWork ? 'Worked' : 'Thought'} for ${Math.max(0, Math.round(durationMs / 1000))}s`
     : workLabel(steps, active, durationMs);
   if (steps.length === 0) return <View style={styles.reasoningTrigger}>
-    <WorkTriggerIcon active={false} steps={[]} /><Text style={styles.reasoningLabel}>{label}</Text>
+    <WorkTriggerIcon active={false} steps={[]} />
+    <ElapsedWorkLabel
+      active={false}
+      durationMs={durationMs}
+      elapsedStartTs={elapsedStartTs}
+      failed={failed}
+      initialWork={initialWork}
+      steps={steps}
+      style={styles.reasoningLabel}
+    />
   </View>;
   return (
     <View style={[styles.workBlock, !open && styles.workBlockCollapsed]}>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
-        accessibilityLabel={label}
+        accessibilityLabel={staticLabel}
         hitSlop={TEXT_BUTTON_HIT_SLOP}
         onPress={() => setOpen((value) => !value)}
         style={styles.reasoningTrigger}
       >
         <WorkTriggerIcon active={active} steps={steps} />
-        <Text style={styles.reasoningLabel}>{label}</Text>
+        <ElapsedWorkLabel
+          active={active}
+          durationMs={durationMs}
+          elapsedStartTs={elapsedStartTs}
+          failed={failed}
+          initialWork={initialWork}
+          steps={steps}
+          style={styles.reasoningLabel}
+        />
         <Icon name={open ? 'chevron.down' : 'chevron.right'} size={10} color={COLORS.dim} weight="semibold" />
       </Pressable>
       {open && (
@@ -4262,11 +4348,27 @@ function PhoneConfirmationPrompt({ responseId, item }: { responseId: string; ite
   );
 }
 
+const KNOWN_OUTPUT_ITEM_TYPES = new Set([
+  'message',
+  'reasoning',
+  'pulpo_tool',
+  'pulpo_workspace',
+  'pulpo_attachment',
+  'pulpo_compaction',
+  'pulpo_recall',
+  'pulpo_cost_limit',
+  'pulpo_files_permission',
+  'pulpo_phone_confirmation',
+  'pulpo_file_changes',
+  'pulpo_computer_changes',
+]);
+
+const EMPTY_FORMATTED_OUTPUT: ReadonlyArray<{ key: string; title: string; details: string }> = [];
+
 function otherOutputItems(outputItems?: unknown[]): Array<Record<string, unknown>> {
-  const known = new Set(['message', 'reasoning', 'pulpo_tool', 'pulpo_workspace', 'pulpo_attachment', 'pulpo_compaction', 'pulpo_recall', 'pulpo_cost_limit', 'pulpo_files_permission', 'pulpo_phone_confirmation', 'pulpo_file_changes', 'pulpo_computer_changes']);
   return (outputItems ?? []).filter((item): item is Record<string, unknown> => {
     const type = (item as { type?: unknown }).type;
-    return typeof type === 'string' && !known.has(type);
+    return typeof type === 'string' && !KNOWN_OUTPUT_ITEM_TYPES.has(type);
   });
 }
 
@@ -4275,17 +4377,19 @@ function outputItemTitle(item: Record<string, unknown>): string {
   return type.replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
+const getUnavailableModel = createUnavailableModelCache<Model>((unavailableModelId) => ({
+  ...UNAVAILABLE_MODEL,
+  id: unavailableModelId,
+  name: unavailableModelId,
+  lab: 'Model',
+  detail: 'No longer available in this instance',
+  agentEnabled: false,
+}));
+
 function responseModel(message: Message, models: Model[], fallback: Model): Model {
   const modelId = message.modelId ?? message.chatModelId;
   if (!modelId) return fallback;
-  return resolveDisplayModel(models, modelId, (unavailableModelId) => ({
-    ...UNAVAILABLE_MODEL,
-    id: unavailableModelId,
-    name: unavailableModelId,
-    lab: 'Model',
-    detail: 'No longer available in this instance',
-    agentEnabled: false,
-  }));
+  return resolveDisplayModel(models, modelId, getUnavailableModel);
 }
 
 function BranchControls({ branches, activeIndex, onActivate, disabled = false }: {
@@ -4411,7 +4515,16 @@ const MessageRow = memo(function MessageRow({
   const [streamingFallbackDurationMs, setStreamingFallbackDurationMs] = useState<number>();
   const streaming = message.status === 'streaming' || message.status === 'queued';
   const responseStartedAt = useMemo(() => message.requestReceivedAt ? Date.parse(message.requestReceivedAt) : message.createdAt ?? Date.now(), [message.createdAt, message.requestReceivedAt]);
-  const extraOutput = useMemo(() => otherOutputItems(message.outputItems), [message.outputItems]);
+  const formattedExtraOutput = useMemo(() => {
+    if (!showReasoning || !message.outputItems?.length) return EMPTY_FORMATTED_OUTPUT;
+    const extras = otherOutputItems(message.outputItems);
+    if (!extras.length) return EMPTY_FORMATTED_OUTPUT;
+    return extras.map((item, index) => ({
+      key: `${String(item.type)}:${index}`,
+      title: outputItemTitle(item),
+      details: JSON.stringify(item, null, 2).slice(0, 4000),
+    }));
+  }, [message.outputItems, showReasoning]);
   // A reply's Files changes are reviewed under it once it finished (see FileChangesCard).
   const filesNamespace = useFilesNamespace();
   const filesEnabled = useFilesEnabled();
@@ -4451,7 +4564,6 @@ const MessageRow = memo(function MessageRow({
     [responseTimeline, streaming],
   );
   const collapsedWork = timeline !== responseTimeline ? timeline[0] : undefined;
-  const elapsedMs = useElapsedMs(responseStartedAt, streaming && message.role === 'assistant', message.latencyMs);
   const initialActivity = initialActivityTiming(timeline);
   const initialDurationMs = collapsedWork?.kind === 'activity'
     ? collapsedWorkDurationMs(collapsedWork.steps, {
@@ -4550,13 +4662,17 @@ const MessageRow = memo(function MessageRow({
                       const useResponseDurationFallback = activitySegments.length === 1
                         && index === lastActivityTimelineIndex
                         && (!streaming || activityFinishedDuringStream);
+                      const resolvedDurationMs = initial
+                        ? initialDurationMs
+                        : segmentDurationMs ?? (useResponseDurationFallback
+                          ? streamingFallbackDurationMs ?? message.latencyMs
+                          : undefined);
                       return <Fragment key={`activity:${index}`}>
                         <WorkBlock
                           active={active}
                           initialWork={initial ? collapsedWork !== undefined || initialActivity.worked : undefined}
-                          durationMs={initial ? initialDurationMs : segmentDurationMs ?? (useResponseDurationFallback
-                            ? streamingFallbackDurationMs ?? elapsedMs
-                            : undefined)}
+                          durationMs={resolvedDurationMs}
+                          elapsedStartTs={useResponseDurationFallback && resolvedDurationMs === undefined ? responseStartedAt : undefined}
                           steps={segment.steps}
                           onOpenChat={onOpenChat}
                         />
@@ -4578,13 +4694,12 @@ const MessageRow = memo(function MessageRow({
               </MessageContextMenu>
             ) : streaming ? <ResponsePendingIndicator /> : null}
             {screenChatId && screenActivityIndex < 0 ? <OpenScreenButton chatId={screenChatId} /> : null}
-            {showReasoning && extraOutput.map((item, index) => {
-              const details = JSON.stringify(item, null, 2).slice(0, 4000);
-              return <View key={`${String(item.type)}:${index}`} style={styles.otherOutput}>
-                <View style={styles.workRow}><Icon name="doc.text.magnifyingglass" size={13} color={COLORS.muted} /><Text style={styles.workRowTitle}>{outputItemTitle(item)}</Text></View>
-                <Text selectable style={styles.workDetail}>{details}</Text>
-              </View>;
-            })}
+            {formattedExtraOutput.map((item) => (
+              <View key={item.key} style={styles.otherOutput}>
+                <View style={styles.workRow}><Icon name="doc.text.magnifyingglass" size={13} color={COLORS.muted} /><Text style={styles.workRowTitle}>{item.title}</Text></View>
+                <Text selectable style={styles.workDetail}>{item.details}</Text>
+              </View>
+            ))}
             {message.attachments && message.attachments.length > 0 && (
               <SentAttachmentWindow attachments={message.attachments} assistant>{(visible) => <>
                 {visible.map((attachment) => (
@@ -5128,17 +5243,333 @@ function ComposerQueueSection({ title, subject, visible, collapsed, onToggle, fa
   );
 }
 
-function ChatView({
-  acceptIncomingFiles, title, messages, queuedMessages, chatId, chatLoaded, onTranscriptReady, openingChatId, draftNamespace, keyboardLayoutEnabled, transcriptTransitionActive, model, models, prototypeModel, presetSelections: defaultPresetSelections, input, composerInputRef, composerFocusSuppressed, composerFocusRequest, onChangeInput, onSend, onRemoteChatStarted, assistantStatus,
+const EMPTY_MESSAGES: Message[] = [];
+const DRAFT_SAVE_DEBOUNCE_MS = 450;
+
+function notifyExpiredTemporaryChat(): void {
+  Alert.alert('Temporary chat expired', 'This conversation is read-only.');
+}
+
+async function notifyExpiredTemporaryChatAsync(): Promise<void> {
+  Alert.alert('Temporary chat expired', 'This conversation is read-only.');
+}
+
+function messageKeyExtractor(message: Message): string {
+  return message.id;
+}
+
+type ComposerDraftSyncHandle = {
+  sync: ReturnType<typeof useComposerSync>['sync'];
+  skipNextEdit: () => void;
+  sharedState: ComposerState;
+  flushDraft: () => void;
+};
+
+/**
+ * Isolated leaf owning `useComposerSync` and debounced SQLite `saveDraft` persistence.
+ * Subscribing to raw input here keeps keystrokes from re-rendering the 2,250-line ChatView.
+ */
+const ComposerDraftSync = memo(function ComposerDraftSync({
+  inputStore,
+  draftNamespace,
+  draftId,
+  attachments,
+  modelId,
+  presetSelections,
+  agentEnabled,
+  temporary,
+  autoExpire,
+  hydrated,
+  paused,
+  editing,
+  handoffBusy,
+  preservedComposerRef,
+  activeDraftRef,
+  hydratedDraftScopeRef,
+  handoffBusyRef,
+  attachmentsRef,
+  onApplyRemote,
+  onSharedModel,
+  onSyncReadyChange,
+  handleRef,
+}: {
+  inputStore: ComposerInputStore;
+  draftNamespace: string | null;
+  draftId: string;
+  attachments: ComposerAttachment[];
+  modelId: string;
+  presetSelections: GenerationSelections;
+  agentEnabled: boolean;
+  temporary: boolean;
+  autoExpire: boolean;
+  hydrated: boolean;
+  paused: boolean;
+  editing: boolean;
+  handoffBusy: boolean;
+  preservedComposerRef: RefObject<{ input: string; attachments: ComposerAttachment[]; agentEnabled: boolean; usedDictation?: boolean } | null>;
+  activeDraftRef: RefObject<ComposerDraftIdentity | null>;
+  hydratedDraftScopeRef: RefObject<string | null>;
+  handoffBusyRef: RefObject<boolean>;
+  attachmentsRef: RefObject<ComposerAttachment[]>;
+  onApplyRemote: (remote: ComposerState) => void;
+  onSharedModel: () => void;
+  onSyncReadyChange: (ready: boolean) => void;
+  handleRef: RefObject<ComposerDraftSyncHandle>;
+}) {
+  const input = useComposerInputValue(inputStore);
+  const sharedComposerState = useMemo<ComposerState>(() => ({
+    content: preservedComposerRef.current?.input ?? input,
+    attachments: (preservedComposerRef.current?.attachments ?? attachments)
+      .filter((a) => a.state === 'ready' && a.serverId)
+      .map((a) => ({ id: a.serverId!, name: a.name, mimeType: a.mimeType, size: a.size ?? 0 })),
+    model: { id: modelId, presets: presetSelections },
+    agentMode: preservedComposerRef.current?.agentEnabled ?? agentEnabled,
+    temporary,
+    autoExpire,
+  }), [agentEnabled, attachments, autoExpire, input, modelId, presetSelections, preservedComposerRef, temporary]);
+
+  const { sync, ready, skipNextEdit } = useComposerSync(
+    draftNamespace,
+    draftId,
+    sharedComposerState,
+    hydrated,
+    paused,
+    onApplyRemote,
+    editing,
+    onSharedModel,
+  );
+
+  const pendingDraftRef = useRef<{ active: ComposerDraftIdentity; body: string; attachments: ComposerAttachment[] } | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushDraft = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const pending = pendingDraftRef.current;
+    pendingDraftRef.current = null;
+    if (!pending) return;
+    if (!handoffBusyRef.current && activeDraftRef.current === pending.active && pending.active.namespace) {
+      void saveDraft(pending.active.namespace, pending.active.draftId, pending.body, pending.attachments);
+    }
+  }, [activeDraftRef, handoffBusyRef]);
+
+  handleRef.current = { sync, skipNextEdit, sharedState: sharedComposerState, flushDraft };
+
+  useEffect(() => {
+    onSyncReadyChange(ready);
+  }, [onSyncReadyChange, ready]);
+
+  useEffect(() => {
+    const active = activeDraftRef.current;
+    if (!active || hydratedDraftScopeRef.current !== active.scope || editing || handoffBusy) {
+      pendingDraftRef.current = null;
+      return;
+    }
+    const draft = { body: inputStore.get(), attachments: [...attachmentsRef.current] };
+    cacheComposerDraft(active.scope, draft);
+    if (!active.namespace) return;
+    pendingDraftRef.current = { active, body: draft.body, attachments: draft.attachments };
+    if (debounceTimerRef.current !== null) clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      const pending = pendingDraftRef.current;
+      pendingDraftRef.current = null;
+      if (pending && !handoffBusyRef.current && activeDraftRef.current === pending.active && pending.active.namespace) {
+        void saveDraft(pending.active.namespace, pending.active.draftId, pending.body, pending.attachments);
+      }
+    }, DRAFT_SAVE_DEBOUNCE_MS);
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [activeDraftRef, attachments, attachmentsRef, editing, handoffBusy, hydratedDraftScopeRef, input, inputStore, handoffBusyRef]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'background' || nextState === 'inactive') flushDraft();
+    });
+    return () => {
+      subscription.remove();
+      flushDraft();
+    };
+  }, [flushDraft]);
+
+  return null;
+});
+
+/** Leaf TextInput subscribed directly to ComposerInputStore; tracks selection in ref only. */
+const ComposerTextField = memo(function ComposerTextField({
+  inputStore,
+  composerInputRef,
+  editable,
+  fontScale,
+  placeholder,
+  placeholderTextColor,
+  onFocus,
+  onBlur,
+  onChangeComposerText,
+  onPasteFiles,
+  pasteContext,
+}: {
+  inputStore: ComposerInputStore;
+  composerInputRef: RefObject<TextInput | null>;
+  editable: boolean;
+  fontScale: number;
+  placeholder: string;
+  placeholderTextColor: ColorValue;
+  onFocus: () => void;
+  onBlur: () => void;
+  onChangeComposerText: (value: string) => void;
+  onPasteFiles: (pasted: PastedFiles, startedInScope: string | null) => void;
+  pasteContext: () => string | null;
+}) {
+  const { styles } = useChatStyles();
+  const text = useComposerInputText(inputStore);
+  const selectionRevision = useSyncExternalStore(
+    inputStore.subscribeSelection,
+    inputStore.getSelectionRevision,
+    inputStore.getSelectionRevision,
+  );
+
+  // Apply explicit cursor moves (dictation, draft restore, remote sync) imperatively once,
+  // avoiding a controlled `selection` prop and its second full re-render on every keystroke.
+  useLayoutEffect(() => {
+    const pending = inputStore.pendingSelectionRef.current;
+    if (!pending) return;
+    inputStore.pendingSelectionRef.current = null;
+    const clampedStart = Math.min(pending.start, text.length);
+    const clampedEnd = Math.min(pending.end, text.length);
+    inputStore.selectionRef.current = { start: clampedStart, end: clampedEnd };
+    composerInputRef.current?.setSelection?.(clampedStart, clampedEnd);
+  }, [composerInputRef, inputStore, selectionRevision, text.length]);
+
+  const emptyIosStyle = useMemo(() => (
+    Platform.OS === 'ios' && text.length === 0
+      ? { height: Math.max(styles.input.minHeight, Math.ceil(styles.input.lineHeight * Math.min(fontScale, COMPOSER_MAX_FONT_SIZE_MULTIPLIER))) }
+      : null
+  ), [fontScale, styles.input.lineHeight, styles.input.minHeight, text.length]);
+
+  return (
+    <ComposerPasteView onPasteFiles={onPasteFiles} pasteContext={pasteContext} style={styles.composerPasteTarget}>
+      <TextInput
+        ref={composerInputRef}
+        // iOS reads the placeholder after the label ("Message, Message…"); while it shows, it names the field.
+        accessibilityLabel={Platform.OS === 'ios' && !text ? undefined : 'Message'}
+        disableFullscreenUI
+        // Toggling editable off resigns focus and dismisses the keyboard, so stay editable during
+        // shelf actions and temporary handoffs. transferShelf checks for edits before replacing content;
+        // toggleTemporary moves draft ownership up front, so edits persist to the destination draft once it settles.
+        editable={editable}
+        maxFontSizeMultiplier={COMPOSER_MAX_FONT_SIZE_MULTIPLIER}
+        multiline
+        maxLength={1_000_000}
+        onFocus={onFocus}
+        onBlur={onBlur}
+        // The field shows the typed text; the draft's Files references follow it as chips.
+        onChangeText={onChangeComposerText}
+        onSelectionChange={(event) => {
+          inputStore.selectionRef.current = event.nativeEvent.selection;
+        }}
+        placeholder={placeholder}
+        placeholderTextColor={placeholderTextColor}
+        // iOS multiline measurement can retain the previous draft's height after a clear.
+        // Derive the reset from the controlled value so synced clears work too, without remounting.
+        style={[styles.input, styles.composerTextInput, emptyIosStyle]}
+        value={text}
+      />
+    </ComposerPasteView>
+  );
+});
+
+const ComposerShelfAction = memo(function ComposerShelfAction({
+  inputStore,
+  hasAttachments,
+  shelfBusy,
+  sending,
+  dictationBusy,
+  onTransferShelf,
+}: {
+  inputStore: ComposerInputStore;
+  hasAttachments: boolean;
+  shelfBusy: boolean;
+  sending: boolean;
+  dictationBusy: boolean;
+  onTransferShelf: () => void;
+}) {
+  const hasText = useComposerHasText(inputStore);
+  const disabled = !(hasText || hasAttachments) || shelfBusy || sending || dictationBusy;
+  return Platform.OS === 'ios'
+    ? <NativeComposerShelfButton disabled={disabled} onPress={onTransferShelf} />
+    : <MaterialIconButton label="Shelve draft" icon="archivebox" disabled={disabled} onPress={onTransferShelf} />;
+});
+
+const ComposerSubmitAction = memo(function ComposerSubmitAction({
+  inputStore,
+  hasAttachments,
+  assistantStatus,
+  editingMessage,
+  editingQueue,
+  canSendWithoutTextCheck,
+  dictationBusy,
+  shelfBusy,
+  onStop,
+  onSubmit,
+}: {
+  inputStore: ComposerInputStore;
+  hasAttachments: boolean;
+  assistantStatus: 'idle' | 'thinking' | 'streaming';
+  editingMessage: boolean;
+  editingQueue: boolean;
+  canSendWithoutTextCheck: boolean;
+  dictationBusy: boolean;
+  shelfBusy: boolean;
+  onStop: () => void;
+  onSubmit: () => void;
+}) {
+  const hasText = useComposerHasText(inputStore);
+  const hasDraft = hasText || hasAttachments;
+  const canSend = canSendWithoutTextCheck && hasDraft;
+  const composerAction = composerGenerationAction(assistantStatus, editingMessage, hasDraft);
+  const disabled = dictationBusy || shelfBusy || (composerAction === 'submit' && !canSend);
+  const label = composerAction === 'stop'
+    ? 'Stop generating'
+    : editingMessage
+      ? editingQueue ? 'Save queued message' : 'Save and resend message'
+      : 'Send message';
+  const onPress = composerAction === 'stop' ? onStop : onSubmit;
+
+  return Platform.OS === 'ios' ? (
+    <NativeComposerIconButton
+      disabled={disabled}
+      label={label}
+      onPress={onPress}
+      prominent
+      systemImage={composerAction === 'stop' ? 'stop.fill' : 'arrow.up'}
+    />
+  ) : (
+    <MaterialIconButton
+      label={label}
+      icon={composerAction === 'stop' ? 'stop.fill' : 'arrow.up'}
+      prominent
+      disabled={disabled}
+      onPress={onPress}
+    />
+  );
+});
+
+const ChatView = memo(function ChatView({
+  acceptIncomingFiles, title, chatId, chatModelId, onTranscriptReady, openingChatId, draftNamespace, keyboardLayoutEnabled, transcriptTransitionActive, model, models, prototypeModel, presetSelections: defaultPresetSelections, composerInputRef, composerFocusSuppressed, composerFocusRequest, onSend, onRemoteChatStarted, localAssistantStatus, useRemoteAssistantStatus,
   onEdit, onRegenerate, onActivateBranch, onOpenChat, onStop, onTogglePanel, onSelectModel, onSavePresetDefault, onNewChat, onSaveTemporary, persistentSidebar, sidebarVisible, sidebarWidth, foldMargin, temporary, autoExpire, expirationPeriod, showAutoExpirationControl, expired, savingTemporary, onTemporaryChange, onAutoExpirationChange,
 }: {
   acceptIncomingFiles: boolean;
   /** The open chat's title, announced as the screen's heading. */
   title?: string;
-  messages: Message[];
-  queuedMessages: MobileQueuedMessage[];
   chatId: string | null;
-  chatLoaded: boolean;
+  chatModelId: string;
   onTranscriptReady: (chatId: string) => void;
   transcriptTransitionActive: boolean;
   openingChatId: string | null;
@@ -5148,14 +5579,13 @@ function ChatView({
   models: Model[];
   prototypeModel?: PrototypeModel;
   presetSelections: GenerationSelections;
-  input: string;
   composerInputRef: RefObject<TextInput | null>;
   composerFocusSuppressed: boolean;
   composerFocusRequest: { revision: number; target: 'composer' | 'content' };
-  onChangeInput: (value: string) => void;
   onRemoteChatStarted: (chatId: string) => void;
   onSend: (value?: string, attachments?: ComposerAttachment[], options?: SendOptions, prepareAttachments?: PrepareAttachments) => Promise<boolean>;
-  assistantStatus: 'idle' | 'thinking' | 'streaming';
+  localAssistantStatus: 'idle' | 'thinking' | 'streaming';
+  useRemoteAssistantStatus: boolean;
   onEdit: (message: Message, content: string, attachments?: PreparedAttachment[], agentMode?: boolean) => Promise<boolean>;
   onRegenerate: (message: Message) => void;
   onActivateBranch: (message: Message, branchId: string) => Promise<void>;
@@ -5182,6 +5612,17 @@ function ChatView({
   onAutoExpirationChange: (value: boolean) => void;
 }) {
   const { styles, COLORS } = useChatStyles();
+  const activePrototypeMessages = usePrototypeStore((state) => selectChatMessages(state, chatId));
+  const queuedMessages = usePrototypeStore((state) => selectChatQueuedMessages(state, chatId) ?? EMPTY_MOBILE_QUEUE);
+  const chatLoaded = usePrototypeStore((state) => selectChatDetailLoaded(state, chatId));
+  const messages = useMemo(
+    () => chatId ? activePrototypeMessages.map((message) => prototypeMessageToLegacy(message, chatId, chatModelId)) : EMPTY_MESSAGES,
+    [activePrototypeMessages, chatId, chatModelId],
+  );
+  const remoteAssistantStatus = selectedAssistantStatus(activePrototypeMessages);
+  const assistantStatus = useRemoteAssistantStatus
+    ? remoteAssistantStatus
+    : localAssistantStatus === 'idle' ? remoteAssistantStatus : localAssistantStatus;
   const queueClient = useQueryClient();
   const [queueBusy, setQueueBusy] = useState(false);
   const queueEditRef = useRef<{ id: string; chatId: string; namespace: string; model: Model; presets: Record<string, GenerationSelections> } | null>(null);
@@ -5376,15 +5817,14 @@ function ChatView({
   // Whether dictation inserted text into the current draft (analytics only).
   // Client-local: not persisted or synced with the draft.
   const usedDictationRef = useRef(false);
-  useEffect(() => {
-    // Erasing the whole draft discards any dictated text with it.
-    if (!input.trim()) usedDictationRef.current = false;
-  }, [input]);
-  const inputRef = useRef(input);
-  const [inputSelection, setInputSelection] = useState({ start: input.length, end: input.length });
-  const inputSelectionRef = useRef(inputSelection);
+  const [inputStore] = useState(() => createComposerInputStore());
+  const setComposerInput = useCallback((next: string) => {
+    if (!next.trim()) usedDictationRef.current = false;
+    inputStore.set(next);
+  }, [inputStore]);
   const hydratedDraftScopeRef = useRef<string | null>(null);
   const [hydratedComposerScope, setHydratedComposerScope] = useState<string | null>(null);
+  const [composerSyncReady, setComposerSyncReady] = useState(false);
   const draftLoadRevisionRef = useRef(0);
   const messageEditChatIdRef = useRef(chatId);
   const [sending, setSending] = useState(false);
@@ -5411,42 +5851,41 @@ function ChatView({
     offline: networkOffline,
     syncError,
   });
-  inputRef.current = input;
-  // The draft keeps its Files references as a last paragraph of links (see composerReferences).
-  const composerDraft = useMemo(() => composerReferences(input), [input]);
+  // Subscribe ONLY to Files references parsed from the draft — ordinary keystrokes keep
+  // the same reference list identity and never re-render ChatView.
+  const composerFileReferences = useComposerReferences(inputStore);
   // Mentioned Files items, like attachments the model can't take inline, reach it through the agent.
   const agentRestriction = agentModeRestriction({
     attachmentsNeedAgent: attachmentsRequireAgent,
-    hasFileReferences: filesAccess.available && composerDraft.references.length > 0,
+    hasFileReferences: filesAccess.available && composerFileReferences.length > 0,
     agentEnabled: activeAgentEnabled,
     agentAvailable,
     modelAgentCapable: Boolean(model.agentEnabled),
   });
   const updateComposerDraft = useCallback((next: string) => {
-    inputRef.current = next;
-    onChangeInput(next);
-  }, [onChangeInput]);
+    setComposerInput(next);
+  }, [setComposerInput]);
   const composerScreenFocused = useIsFocused();
   const dictationEnabled = useSessionStore((state) => state.status === 'authenticated' && state.config?.capabilities.dictation === true);
   const dictationToken = useSessionStore((state) => state.token);
   const dictationInstance = useSessionStore((state) => state.instanceUrl);
+  const currentLocalDraftId = localComposerDraftId(chatId, temporary);
   const dictation = useDictation({
-    identity: JSON.stringify([dictationInstance, dictationToken, draftNamespace, localComposerDraftId(chatId, temporary), messageEdit?.message.id, composerFocusRequest.revision]),
+    identity: `${dictationInstance}\u0000${dictationToken ?? ''}\u0000${draftNamespace ?? ''}\u0000${currentLocalDraftId}\u0000${messageEdit?.message.id ?? ''}\u0000${composerFocusRequest.revision}`,
     enabled: dictationEnabled && !expired && composerScreenFocused,
     canStart: !networkOffline && !sending && !queueBusy && !shelfBusy && !composerFocusSuppressed
-      && hydratedComposerScope === `${draftNamespace ?? 'local'}\u0000${localComposerDraftId(chatId, temporary)}`,
+      && hydratedComposerScope === `${draftNamespace ?? 'local'}\u0000${currentLocalDraftId}`,
     // Dictation edits the typed text; the draft's Files references stay after it.
     read: () => {
-      const { text } = composerReferences(inputRef.current);
-      const selection = inputSelectionRef.current;
+      const text = inputStore.getText();
+      const selection = inputStore.selectionRef.current;
       return { text, selection: { start: Math.min(selection.start, text.length), end: Math.min(selection.end, text.length) } };
     },
     apply: (value, cursor) => {
       usedDictationRef.current = true;
-      const next = withComposerText(inputRef.current, value);
-      inputRef.current = next;
-      setComposerSelection(setInputSelection, inputSelectionRef, { start: cursor, end: cursor });
-      onChangeInput(next);
+      const next = withComposerText(inputStore.get(), value);
+      setComposerInput(next);
+      inputStore.setNativeSelection({ start: cursor, end: cursor });
     },
   });
   const { busy: dictationBusy, isBusy: isDictationBusy } = dictation;
@@ -5458,23 +5897,22 @@ function ChatView({
     open: onRemoteChatStarted,
   });
   const dictationDisabled = dictationBusy || !composerScreenFocused || networkOffline || sending || queueBusy || shelfBusy || expired || composerFocusSuppressed
-      || hydratedComposerScope !== `${draftNamespace ?? 'local'}\u0000${localComposerDraftId(chatId, temporary)}`;
+      || hydratedComposerScope !== `${draftNamespace ?? 'local'}\u0000${currentLocalDraftId}`;
 
   // Draft hydration owns the selection only. Navigation intent owns focus so
   // a new chat becoming persisted cannot reopen the keyboard after sending.
   const placeComposerCursorAtEnd = useCallback((body: string) => {
     // The end of what the field shows: the draft's Files references follow it as chips.
     const end = composerTextEnd(body);
-    setComposerSelection(setInputSelection, inputSelectionRef, { start: end, end });
-  }, []);
+    inputStore.setNativeSelection({ start: end, end });
+  }, [inputStore]);
   // A quiz's "Send results" leaves its message in the draft for the user to edit and send.
   const appendToComposer = useCallback((text: string) => {
-    const next = appendComposerText(inputRef.current, text);
-    inputRef.current = next;
-    onChangeInput(next);
+    const next = appendComposerText(inputStore.get(), text);
+    setComposerInput(next);
     placeComposerCursorAtEnd(next);
     requestAnimationFrame(() => composerInputRef.current?.focus());
-  }, [composerInputRef, onChangeInput, placeComposerCursorAtEnd]);
+  }, [composerInputRef, inputStore, placeComposerCursorAtEnd, setComposerInput]);
   const showPromptSuggestions = usePrototypeStore((state) => state.preferences.showPromptSuggestions);
   const isEmptyConversation = messages.length === 0;
   const suggestions = useMemo(
@@ -5528,34 +5966,38 @@ function ChatView({
     };
   }, [keyboardLayoutEnabled, showPromptSuggestions]);
   const temporaryColors = temporaryChatColors(colorScheme === 'dark');
+  const surfaceBgStart = Platform.OS === 'android' ? COLORS.background as string : colorScheme === 'dark' ? '#000000' : '#ffffff';
+  const surfaceBgEnd = Platform.OS === 'android' ? temporaryColors.surface : colorScheme === 'dark' ? '#080312' : '#f4f0ff';
+  const composerBgStart = COLORS.elevated as string;
+  const composerBgEnd = temporaryColors.composer;
   const temporarySurfaceAnimatedStyle = useAnimatedStyle(() => ({
     backgroundColor: interpolateColor(
       temporaryProgress.value,
       [0, 1],
-      Platform.OS === 'android' ? [COLORS.background as string, temporaryColors.surface] : colorScheme === 'dark' ? ['#000000', '#080312'] : ['#ffffff', '#f4f0ff'],
+      [surfaceBgStart, surfaceBgEnd],
     ),
-  }));
+  }), [surfaceBgEnd, surfaceBgStart, temporaryProgress]);
   const temporaryComposerAnimatedStyle = useAnimatedStyle(() => ({
     backgroundColor: interpolateColor(
       temporaryProgress.value,
       [0, 1],
-      [COLORS.elevated as string, temporaryColors.composer],
+      [composerBgStart, composerBgEnd],
     ),
-  }));
+  }), [composerBgEnd, composerBgStart, temporaryProgress]);
   const temporaryLabelAnimatedStyle = useAnimatedStyle(() => ({
     opacity: temporaryProgress.value,
     transform: [
       { translateY: interpolate(temporaryProgress.value, [0, 1], [6, 0]) },
       { scale: interpolate(temporaryProgress.value, [0, 1], [0.98, 1]) },
     ],
-  }));
+  }), [temporaryProgress]);
   const expirationLabelAnimatedStyle = useAnimatedStyle(() => ({
     opacity: expirationBadgeProgress.value,
     transform: [
       { translateY: interpolate(expirationBadgeProgress.value, [0, 1], [6, 0]) },
       { scale: interpolate(expirationBadgeProgress.value, [0, 1], [0.98, 1]) },
     ],
-  }));
+  }), [expirationBadgeProgress]);
 
   const presetLabel = generationSummary(prototypeModel, presetSelections);
   const hasGenerationPresets = Boolean(prototypeModel?.presets.some((preset) => preset.choices.length > 0));
@@ -5607,12 +6049,12 @@ function ChatView({
     if (!preserved) return;
     usedDictationRef.current = preserved.usedDictation ?? false;
     draftOwnerRef.current = preserved.attachments[0]?.ownerId ?? `draft:${Crypto.randomUUID()}`;
-    onChangeInput(preserved.input);
+    setComposerInput(preserved.input);
     placeComposerCursorAtEnd(preserved.input);
     setAttachments(restoreLatestDraft(preserved.attachments, latestAttachmentsRef.current));
     setAgentEnabled(preserved.agentEnabled);
     requestAnimationFrame(() => composerInputRef.current?.focus());
-  }, [composerInputRef, onChangeInput, onSelectModel, placeComposerCursorAtEnd, setAgentEnabled, setAttachments]);
+  }, [composerInputRef, onSelectModel, placeComposerCursorAtEnd, setAgentEnabled, setAttachments, setComposerInput]);
 
   const cleanupEditUploads = useCallback((session: MessageEditSession, values: ComposerAttachment[]) => {
     for (const attachment of values) {
@@ -5637,9 +6079,9 @@ function ChatView({
   }, [attachments, cleanupEditUploads, messageEdit, restoreComposer, sending, queueBusy, queueClient, isDictationBusy]);
 
   const activeDraftSnapshot = useCallback(() => ({
-    body: preservedComposerRef.current?.input ?? inputRef.current,
+    body: preservedComposerRef.current?.input ?? inputStore.get(),
     attachments: [...(preservedComposerRef.current?.attachments ?? attachmentsRef.current)],
-  }), []);
+  }), [inputStore]);
 
   useEffect(() => {
     const draftId = localComposerDraftId(chatId, temporary);
@@ -5669,8 +6111,7 @@ function ChatView({
     const runtime = cachedComposerDraft<ComposerAttachment>(scope);
     if (runtime) {
       const restored = restoredComposerAttachments(draftId, runtime.attachments, latestAttachmentsRef.current);
-      onChangeInput(runtime.body);
-      inputRef.current = runtime.body;
+      setComposerInput(runtime.body);
       attachmentsRef.current = restored;
       setAttachments(restored);
       hydratedDraftScopeRef.current = scope; setHydratedComposerScope(scope);
@@ -5678,8 +6119,7 @@ function ChatView({
       return;
     }
 
-    onChangeInput('');
-    inputRef.current = '';
+    setComposerInput('');
     attachmentsRef.current = [];
     setAttachments([]);
     if (!draftNamespace) {
@@ -5688,15 +6128,14 @@ function ChatView({
     }
     void loadDraft<ComposerAttachment>(draftNamespace, draftId).then((draft) => {
       if (draftLoadRevisionRef.current !== revision || activeDraftRef.current?.scope !== scope) return;
-      if (inputRef.current || attachmentsRef.current.length > 0) {
+      if (inputStore.get() || attachmentsRef.current.length > 0) {
         hydratedDraftScopeRef.current = scope; setHydratedComposerScope(scope);
         return;
       }
       const restored = restoredComposerAttachments(draftId, draft?.attachments ?? [], latestAttachmentsRef.current);
       const body = draft?.body ?? '';
       cacheComposerDraft(scope, { body, attachments: restored });
-      onChangeInput(body);
-      inputRef.current = body;
+      setComposerInput(body);
       attachmentsRef.current = restored;
       setAttachments(restored);
       hydratedDraftScopeRef.current = scope; setHydratedComposerScope(scope);
@@ -5707,7 +6146,7 @@ function ChatView({
         setHydratedComposerScope(scope);
       }
     });
-  }, [activeDraftSnapshot, chatId, temporary, draftNamespace, onChangeInput, placeComposerCursorAtEnd, setAttachments]);
+  }, [activeDraftSnapshot, chatId, temporary, draftNamespace, inputStore, placeComposerCursorAtEnd, setAttachments, setComposerInput]);
 
   // An uncached chat's history can arrive after its draft opens; adopt its presets until something settles them.
   useEffect(() => {
@@ -5719,73 +6158,61 @@ function ChatView({
     setDraftPresets({ ...seeded, ...chosenPresetsRef.current.get(scope) });
   }, [messageEdit, messages]);
 
-  const sharedComposerState: ComposerState = {
-    content: preservedComposerRef.current?.input ?? input,
-    attachments: (preservedComposerRef.current?.attachments ?? attachments)
-      .filter((a) => a.state === 'ready' && a.serverId)
-      .map((a) => ({ id: a.serverId!, name: a.name, mimeType: a.mimeType, size: a.size ?? 0 })),
-    model: { id: model.id, presets: presetSelections },
-    agentMode: preservedComposerRef.current?.agentEnabled ?? agentEnabled, temporary, autoExpire,
-  };
-  const currentComposerState = useRef(sharedComposerState);
-  currentComposerState.current = sharedComposerState;
-  const { sync: composerSync, ready: composerSyncReady, skipNextEdit } = useComposerSync(
-    draftNamespace, localComposerDraftId(chatId, temporary), sharedComposerState,
-    !handoffBusy && hydratedComposerScope === `${draftNamespace ?? 'local'}\u0000${localComposerDraftId(chatId, temporary)}`,
-    Boolean(messageEdit || shelfBusy),
-    (remote) => {
-      if (handoffBusyRef.current) return;
-      const current = preservedComposerRef.current?.attachments ?? attachmentsRef.current;
-      const byId = new Map(current.map((a) => [a.serverId, a]));
-      const remoteAttachments = remote.attachments.map((a): ComposerAttachment => byId.get(a.id) ?? ({
-          id: a.id, serverId: a.id, localId: `remote:${a.id}`, ownerId: draftOwnerRef.current,
-          name: a.name, mimeType: a.mimeType, size: a.size, uri: '',
-          kind: a.mimeType.startsWith('image/') ? 'image' : 'file', state: 'ready', managed: false, attempt: 0,
-        }));
-      const next = mergePendingAttachments(current, remoteAttachments, (item) => item.localId, (item) => item.state !== 'ready');
-      if (preservedComposerRef.current) {
-        preservedComposerRef.current = { input: remote.content, attachments: next, agentEnabled: remote.agentMode };
-      } else {
-        const previousSelection = inputSelectionRef.current;
-        const remoteEnd = composerTextEnd(remote.content);
-        const selection = composerInputRef.current?.isFocused()
-          ? { start: Math.min(previousSelection.start, remoteEnd), end: Math.min(previousSelection.end, remoteEnd) }
-          : { start: remoteEnd, end: remoteEnd };
-        setComposerSelection(setInputSelection, inputSelectionRef, selection);
-        inputRef.current = remote.content;
-        onChangeInput(remote.content);
-        setAttachments(next);
-        setAgentEnabled(remote.agentMode);
-        if (remote.model) {
-          const scope = activeDraftRef.current?.scope ?? null;
-          settledPresetScopeRef.current = scope;
-          // The synced draft replaced an explicit choice; remember what the user now sees.
-          const chosen = scope ? chosenPresetsRef.current.get(scope) : undefined;
-          if (scope && chosen?.[remote.model.id]) chosenPresetsRef.current.set(scope, { ...chosen, [remote.model.id]: remote.model.presets });
-          setDraftPresets((current) => ({ ...current, [remote.model!.id]: remote.model!.presets }));
-          const selected = models.find((candidate) => candidate.id === remote.model!.id);
-          if (selected && selected.id !== model.id) onSelectModel(selected);
-        }
-        if (!chatId) {
-          if (remote.autoExpire !== autoExpire) onAutoExpirationChange(remote.autoExpire);
-        }
-      }
-    }, Boolean(messageEdit),
-    // Another client's draft already chose presets, even when they match ours; history must not replace them.
-    () => { settledPresetScopeRef.current = activeDraftRef.current?.scope ?? null; },
-  );
+  const draftSyncHandleRef = useRef<ComposerDraftSyncHandle>({
+    sync: null,
+    skipNextEdit: () => {},
+    sharedState: {
+      content: '',
+      attachments: [],
+      model: { id: model.id, presets: presetSelections },
+      agentMode: agentEnabled,
+      temporary,
+      autoExpire,
+    },
+    flushDraft: () => {},
+  });
 
-  useEffect(() => {
-    const active = activeDraftRef.current;
-    if (!active || hydratedDraftScopeRef.current !== active.scope || messageEdit || handoffBusy) return;
-    const draft = { body: inputRef.current, attachments: [...attachmentsRef.current] };
-    cacheComposerDraft(active.scope, draft);
-    if (!active.namespace) return;
-    const timeout = setTimeout(() => {
-      if (!handoffBusyRef.current && activeDraftRef.current === active) void saveDraft(active.namespace!, active.draftId, draft.body, draft.attachments);
-    }, 150);
-    return () => clearTimeout(timeout);
-  }, [attachments, handoffBusy, input, messageEdit]);
+  const handleRemoteComposerState = useCallback((remote: ComposerState) => {
+    if (handoffBusyRef.current) return;
+    const current = preservedComposerRef.current?.attachments ?? attachmentsRef.current;
+    const byId = new Map(current.map((a) => [a.serverId, a]));
+    const remoteAttachments = remote.attachments.map((a): ComposerAttachment => byId.get(a.id) ?? ({
+      id: a.id, serverId: a.id, localId: `remote:${a.id}`, ownerId: draftOwnerRef.current,
+      name: a.name, mimeType: a.mimeType, size: a.size, uri: '',
+      kind: a.mimeType.startsWith('image/') ? 'image' : 'file', state: 'ready', managed: false, attempt: 0,
+    }));
+    const next = mergePendingAttachments(current, remoteAttachments, (item) => item.localId, (item) => item.state !== 'ready');
+    if (preservedComposerRef.current) {
+      preservedComposerRef.current = { input: remote.content, attachments: next, agentEnabled: remote.agentMode };
+    } else {
+      const previousSelection = inputStore.selectionRef.current;
+      const remoteEnd = composerTextEnd(remote.content);
+      const selection = composerInputRef.current?.isFocused()
+        ? { start: Math.min(previousSelection.start, remoteEnd), end: Math.min(previousSelection.end, remoteEnd) }
+        : { start: remoteEnd, end: remoteEnd };
+      setComposerInput(remote.content);
+      inputStore.setNativeSelection(selection);
+      setAttachments(next);
+      setAgentEnabled(remote.agentMode);
+      if (remote.model) {
+        const scope = activeDraftRef.current?.scope ?? null;
+        settledPresetScopeRef.current = scope;
+        // The synced draft replaced an explicit choice; remember what the user now sees.
+        const chosen = scope ? chosenPresetsRef.current.get(scope) : undefined;
+        if (scope && chosen?.[remote.model.id]) chosenPresetsRef.current.set(scope, { ...chosen, [remote.model.id]: remote.model.presets });
+        setDraftPresets((currentPresets) => ({ ...currentPresets, [remote.model!.id]: remote.model!.presets }));
+        const selected = models.find((candidate) => candidate.id === remote.model!.id);
+        if (selected && selected.id !== model.id) onSelectModel(selected);
+      }
+      if (!chatId) {
+        if (remote.autoExpire !== autoExpire) onAutoExpirationChange(remote.autoExpire);
+      }
+    }
+  }, [autoExpire, chatId, composerInputRef, inputStore, model.id, models, onAutoExpirationChange, onSelectModel, setAgentEnabled, setAttachments, setComposerInput]);
+
+  const handleSharedModelConfirmed = useCallback(() => {
+    settledPresetScopeRef.current = activeDraftRef.current?.scope ?? null;
+  }, []);
 
   useEffect(() => {
     if (messageEditChatIdRef.current === chatId) return;
@@ -5799,15 +6226,22 @@ function ChatView({
     setMessageEdit(null);
   }, [attachments, chatId, cleanupEditUploads, messageEdit, queueClient]);
 
+  const agentEnabledRef = useRef(agentEnabled);
+  agentEnabledRef.current = agentEnabled;
   const beginMessageEdit = useCallback((message: Message) => {
-    if (messageEdit || sending || isDictationBusy()) return;
-    preservedComposerRef.current = { input, attachments, agentEnabled, usedDictation: usedDictationRef.current };
+    if (messageEdit || sendingRef.current || isDictationBusy()) return;
+    preservedComposerRef.current = {
+      input: inputStore.get(),
+      attachments: [...attachmentsRef.current],
+      agentEnabled: agentEnabledRef.current,
+      usedDictation: usedDictationRef.current,
+    };
     usedDictationRef.current = false;
     const editOwnerId = `edit:${message.id}:${Crypto.randomUUID()}`;
     draftOwnerRef.current = editOwnerId;
     const existing = message.attachments ?? [];
     setMessageEdit({ message, originalAttachmentIds: new Set(existing.map((attachment) => attachment.id)) });
-    onChangeInput(message.text);
+    setComposerInput(message.text);
     placeComposerCursorAtEnd(message.text);
     setAttachments(existing.map((attachment) => ({
       ...attachment,
@@ -5820,7 +6254,7 @@ function ChatView({
     })));
     requestAnimationFrame(() => composerInputRef.current?.focus());
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-  }, [agentEnabled, attachments, composerInputRef, input, messageEdit, onChangeInput, placeComposerCursorAtEnd, sending, setAttachments, isDictationBusy]);
+  }, [composerInputRef, inputStore, isDictationBusy, messageEdit, placeComposerCursorAtEnd, setAttachments, setComposerInput]);
 
   const runQueueAction = async (operation: () => Promise<void>) => {
     if (queueBusy || sending || isDictationBusy()) return;
@@ -6205,9 +6639,9 @@ function ChatView({
   const transferShelf = (restoreId?: string) => runShelfAction(async () => {
     if (!shelf || !draftNamespace) return;
     const identity = activeDraftRef.current;
-    const before = { content: inputRef.current, attachments: durableShelfAttachments(draftNamespace, attachmentsRef.current) };
+    const before = { content: inputStore.get(), attachments: durableShelfAttachments(draftNamespace, attachmentsRef.current) };
     const old = [...attachmentsRef.current];
-    const isCurrent = () => shelfMounted.current && activeShelf.current === shelf && activeDraftRef.current === identity && inputRef.current === before.content && attachmentsRef.current.length === old.length && attachmentsRef.current.every((a, index) => a.localId === old[index]?.localId);
+    const isCurrent = () => shelfMounted.current && activeShelf.current === shelf && activeDraftRef.current === identity && inputStore.get() === before.content && attachmentsRef.current.length === old.length && attachmentsRef.current.every((a, index) => a.localId === old[index]?.localId);
     const restored = restoreId ? await shelf.restore(restoreId, before, isCurrent) : (await shelf.shelve(before.content, before.attachments, isCurrent), null);
     const after = restored ?? { content: '', attachments: [] };
     const next = shelfComposerAttachments(after.attachments);
@@ -6222,10 +6656,10 @@ function ChatView({
       if (a.localId.startsWith('import:')) releaseImportedFile(a.uri);
       latestAttachmentsRef.current.delete(a.localId); attachmentDraftOwnersRef.current.delete(a.localId);
     }
-    skipNextEdit();
+    draftSyncHandleRef.current.skipNextEdit();
     usedDictationRef.current = false;
-    inputRef.current = after.content; onChangeInput(after.content); setAttachments(next);
-    composerSync?.replaceShelfContent('new', { ...sharedComposerState, content: after.content,
+    setComposerInput(after.content); setAttachments(next);
+    draftSyncHandleRef.current.sync?.replaceShelfContent('new', { ...draftSyncHandleRef.current.sharedState, content: after.content,
       attachments: after.attachments.filter((a) => a.id).map((a) => ({ id: a.id!, name: a.name, mimeType: a.mimeType, size: a.size })) });
     setShelfCollapsed(false); Haptics.selectionAsync();
     if (restoreId) {
@@ -6262,7 +6696,7 @@ function ChatView({
       else await moveLocal();
       if (!shelfMounted.current || handoffIdentityRef.current !== identity) return;
       if (temporary) await coordinator?.returnFromTemporary('new', {
-        ...currentComposerState.current, content: draft.body, temporary: false,
+        ...draftSyncHandleRef.current.sharedState, content: draft.body, temporary: false,
         attachments: draft.attachments.map((a) => latestAttachmentsRef.current.get(a.localId) ?? a).filter((a) => a.state === 'ready' && a.serverId)
           .map((a) => ({ id: a.serverId!, name: a.name, mimeType: a.mimeType, size: a.size ?? 0 })),
       });
@@ -6413,12 +6847,12 @@ function ChatView({
     let followSnapshot: ChatFollowSnapshot | null = null;
     const starting = captureStartingPresets();
     let startToken: number | null = null;
-    const submittedDraft = { input, attachments: [...attachments], agentEnabled: activeAgentEnabled, usedDictation: usedDictationRef.current };
+    const submittedDraft = { input: inputStore.get(), attachments: [...attachments], agentEnabled: activeAgentEnabled, usedDictation: usedDictationRef.current };
     const submittedDraftIdentity = activeDraftRef.current;
+    const submittedSharedState = draftSyncHandleRef.current.sharedState;
     const restoreSubmittedDraft = () => {
       usedDictationRef.current = submittedDraft.usedDictation;
-      onChangeInput(submittedDraft.input);
-      inputRef.current = submittedDraft.input;
+      setComposerInput(submittedDraft.input);
       setAttachments(restoreLatestDraft(submittedDraft.attachments, latestAttachmentsRef.current));
       draftOwnerRef.current = submittedDraft.attachments[0]?.ownerId ?? `draft:${Crypto.randomUUID()}`;
       requestAnimationFrame(() => composerInputRef.current?.focus());
@@ -6455,8 +6889,8 @@ function ChatView({
       const sharedDraftId = submittedDraftIdentity?.draftId ?? NEW_CHAT_DRAFT_ID;
       const accepted = await submitComposerDraft({
         submitted: { scope: submittedDraftIdentity?.scope ?? null, body: submittedDraft.input, attachments: submittedDraft.attachments },
-        current: () => ({ scope: activeDraftRef.current?.scope ?? null, body: inputRef.current, attachments: attachmentsRef.current }),
-        prepare: async () => composerSync?.prepareSubmission(sharedDraftId, sharedComposerState),
+        current: () => ({ scope: activeDraftRef.current?.scope ?? null, body: inputStore.get(), attachments: attachmentsRef.current }),
+        prepare: async () => draftSyncHandleRef.current.sync?.prepareSubmission(sharedDraftId, submittedSharedState),
         send: () => {
           // Arm before onSend inserts its optimistic rows.
           if (!shouldQueueMessage(assistantStatus !== 'idle', queuedMessages.length)) followSnapshot = armSubmittedTurnFollow();
@@ -6475,10 +6909,9 @@ function ChatView({
           );
         },
         clear: () => {
-          skipNextEdit();
+          draftSyncHandleRef.current.skipNextEdit();
           usedDictationRef.current = false;
-          onChangeInput('');
-          inputRef.current = '';
+          setComposerInput('');
           attachmentsRef.current = [];
           setAttachments([]);
           draftOwnerRef.current = `draft:${Crypto.randomUUID()}`;
@@ -6487,9 +6920,9 @@ function ChatView({
             if (submittedDraftIdentity.namespace) void saveDraft(submittedDraftIdentity.namespace, sharedDraftId, '', []);
           }
         },
-        canRestore: () => !composerSync || composerSync.canRestoreSubmission(sharedDraftId, sharedComposerState),
+        canRestore: () => !draftSyncHandleRef.current.sync || draftSyncHandleRef.current.sync.canRestoreSubmission(sharedDraftId, submittedSharedState),
         restore: restoreSubmittedDraft,
-        complete: async (revision) => { await composerSync?.completeSubmission(sharedDraftId, sharedComposerState, revision ?? undefined); },
+        complete: async (revision) => { await draftSyncHandleRef.current.sync?.completeSubmission(sharedDraftId, submittedSharedState, revision ?? undefined); },
       });
       settleStart(startToken);
       if (!accepted) {
@@ -6715,13 +7148,11 @@ function ChatView({
         <MessageRow
           message={item}
           model={responseModel(item, models, model)}
-          onEdit={expired ? () => Alert.alert('Temporary chat expired', 'This conversation is read-only.') : handleMessageEditAction}
+          onEdit={expired ? notifyExpiredTemporaryChat : handleMessageEditAction}
           onPreviewFile={openFilePreview}
           onPreviewImages={openImageViewer}
-          onRegenerate={expired ? () => Alert.alert('Temporary chat expired', 'This conversation is read-only.') : onRegenerate}
-          onActivateBranch={expired
-            ? async () => { Alert.alert('Temporary chat expired', 'This conversation is read-only.'); }
-            : onActivateBranch}
+          onRegenerate={expired ? notifyExpiredTemporaryChat : onRegenerate}
+          onActivateBranch={expired ? notifyExpiredTemporaryChatAsync : onActivateBranch}
           onOpenChat={onOpenChat}
           onStop={onStop}
           sideRail={assistantSideRail}
@@ -6767,16 +7198,37 @@ function ChatView({
     </View>
   ) : null;
   const attachmentPolicy = attachmentSendPolicy(attachments, { editing: Boolean(messageEdit) });
-  const canSend = Boolean(model.id)
+  const canSendWithoutTextCheck = Boolean(model.id)
     && (!chatId || chatLoaded)
-    && (input.trim().length > 0 || attachments.length > 0)
     && !sending
     && !dictationBusy
     && !queueBusy
     && !expired
     && !agentRestriction
     && attachmentPolicy.allowed;
-  const composerAction = composerGenerationAction(assistantStatus, Boolean(messageEdit), Boolean(input.trim() || attachments.length));
+  const flatListContentContainerStyle = useMemo(() => ([styles.conversation, {
+    paddingHorizontal: horizontalPadding,
+    paddingTop: bottomAnchored ? CHAT_COMPOSER_BOTTOM_PADDING : Platform.OS === 'android' ? 16 : transcriptStart + 16,
+    paddingBottom: bottomAnchored ? Platform.OS === 'android' ? 16 : transcriptStart + 16 : CHAT_COMPOSER_BOTTOM_PADDING,
+  }]), [bottomAnchored, horizontalPadding, styles.conversation, transcriptStart]);
+  const handleComposerFocus = useCallback(() => {
+    setQueueCollapsed(true);
+    setShelfCollapsed(true);
+  }, []);
+  const handleComposerBlur = useCallback(() => {
+    setQueueCollapsed(false);
+    setShelfCollapsed(false);
+    draftSyncHandleRef.current.flushDraft();
+  }, []);
+  const handleComposerTextChange = useCallback((value: string) => {
+    updateComposerDraft(withComposerText(inputStore.get(), value));
+  }, [inputStore, updateComposerDraft]);
+  const submitMessageRef = useRef(submitMessage);
+  submitMessageRef.current = submitMessage;
+  const stableSubmitMessage = useCallback(() => { void submitMessageRef.current(); }, []);
+  const transferShelfRef = useRef(transferShelf);
+  transferShelfRef.current = transferShelf;
+  const stableTransferShelf = useCallback(() => { void transferShelfRef.current(); }, []);
   // iOS ignores alert roles and live regions, so the status and errors shown here are spoken explicitly.
   useAccessibilityAnnouncement(assistantStatus !== 'idle' && `${model.name} is responding`);
   useAccessibilityAnnouncement(showConnectionBanner && (syncError ?? (connectionState === 'offline' ? 'Offline. Messages will send when Pulpo reconnects.' : 'Reconnecting to Pulpo')));
@@ -6988,27 +7440,23 @@ function ChatView({
         <FlatList
           alwaysBounceVertical
           bounces
-          contentContainerStyle={[styles.conversation, {
-            paddingHorizontal: horizontalPadding,
-            paddingTop: bottomAnchored ? CHAT_COMPOSER_BOTTOM_PADDING : Platform.OS === 'android' ? 16 : transcriptStart + 16,
-            paddingBottom: bottomAnchored ? Platform.OS === 'android' ? 16 : transcriptStart + 16 : CHAT_COMPOSER_BOTTOM_PADDING,
-          }]}
+          contentContainerStyle={flatListContentContainerStyle}
           contentInsetAdjustmentBehavior="never"
           data={visibleMessages}
           inverted={bottomAnchored}
           // Skip the newest row: it grows in place while streaming, so anchoring
           // to it never compensates and the reader keeps being carried along.
           maintainVisibleContentPosition={bottomAnchored && maintainReaderAnchor ? { minIndexForVisible: 1 } : undefined}
-          maxToRenderPerBatch={1}
-          updateCellsBatchingPeriod={32}
-          windowSize={3}
+          maxToRenderPerBatch={4}
+          updateCellsBatchingPeriod={16}
+          windowSize={7}
           removeClippedSubviews={Platform.OS === 'android' ? false : undefined}
           initialNumToRender={INITIAL_TRANSCRIPT_ROWS}
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
           key={`${draftNamespace}:${chatId ?? 'unsaved-chat'}:${bottomAnchored}`}
           testID={`chat-transcript-${chatId ?? 'unsaved-chat'}`}
-          keyExtractor={(message) => message.id}
+          keyExtractor={messageKeyExtractor}
           ListHeaderComponent={bottomAnchored ? pendingAssistantContent : null}
           ListFooterComponent={bottomAnchored ? null : pendingAssistantContent}
           onContentSizeChange={handleContentSizeChange}
@@ -7164,9 +7612,9 @@ function ChatView({
               ) : null}
               <AttachmentStrip
                 attachments={attachments}
-                references={filesAccess.available ? composerDraft.references : undefined}
+                references={filesAccess.available ? composerFileReferences : undefined}
                 filesNamespace={filesNamespace}
-                onRemoveReference={(id) => updateComposerDraft(removeComposerReference(inputRef.current, id))}
+                onRemoveReference={(id) => updateComposerDraft(removeComposerReference(inputStore.get(), id))}
                 onPreviewFile={openFilePreview}
                 onPreviewImage={(index, origin) => {
                   const selected = attachments[index];
@@ -7177,12 +7625,12 @@ function ChatView({
               />
               <FileReferenceBar
                 namespace={filesNamespace}
-                references={composerDraft.references}
+                references={composerFileReferences}
                 available={filesAccess.available}
                 agentActive={activeAgentEnabled}
                 canUseAgent={canUseAgent}
                 onTurnOnAgent={() => setAgentEnabled(true)}
-                onAdd={(added) => updateComposerDraft(addComposerReferences(inputRef.current, added))}
+                onAdd={(added) => updateComposerDraft(addComposerReferences(inputStore.get(), added))}
               />
               {attachmentUploadError ? (
                 <Text accessibilityRole="alert" style={styles.attachmentErrorText}>
@@ -7200,39 +7648,54 @@ function ChatView({
                 </View>
               ) : null}
               {dictation.error && <Text accessibilityRole="alert" style={styles.attachmentErrorText}>{dictation.error}</Text>}
+              <ComposerDraftSync
+                inputStore={inputStore}
+                draftNamespace={draftNamespace}
+                draftId={currentLocalDraftId}
+                attachments={attachments}
+                modelId={model.id}
+                presetSelections={presetSelections}
+                agentEnabled={agentEnabled}
+                temporary={temporary}
+                autoExpire={autoExpire}
+                hydrated={!handoffBusy && hydratedComposerScope === `${draftNamespace ?? 'local'}\u0000${currentLocalDraftId}`}
+                paused={Boolean(messageEdit || shelfBusy)}
+                editing={Boolean(messageEdit)}
+                handoffBusy={handoffBusy}
+                preservedComposerRef={preservedComposerRef}
+                activeDraftRef={activeDraftRef}
+                hydratedDraftScopeRef={hydratedDraftScopeRef}
+                handoffBusyRef={handoffBusyRef}
+                attachmentsRef={attachmentsRef}
+                onApplyRemote={handleRemoteComposerState}
+                onSharedModel={handleSharedModelConfirmed}
+                onSyncReadyChange={setComposerSyncReady}
+                handleRef={draftSyncHandleRef}
+              />
               <View style={[styles.composerInputRow, showShelf && styles.composerShelfInputRow]}>
-                <ComposerPasteView onPasteFiles={pasteFiles} pasteContext={pasteContext} style={styles.composerPasteTarget}>
-                  <TextInput
-                    ref={composerInputRef}
-                    // iOS reads the placeholder after the label ("Message, Message…"); while it shows, it names the field.
-                    accessibilityLabel={Platform.OS === 'ios' && !composerDraft.text ? undefined : 'Message'}
-                    disableFullscreenUI
-                    // Toggling editable off resigns focus and dismisses the keyboard, so stay editable during
-                    // shelf actions and temporary handoffs. transferShelf checks for edits before replacing content;
-                    // toggleTemporary moves draft ownership up front, so edits persist to the destination draft once it settles.
-                    editable={!composerFocusSuppressed && !(messageEdit && sending)}
-                    maxFontSizeMultiplier={COMPOSER_MAX_FONT_SIZE_MULTIPLIER}
-                    multiline
-                    maxLength={1_000_000}
-                    onFocus={() => { setQueueCollapsed(true); setShelfCollapsed(true); }}
-                    onBlur={() => { setQueueCollapsed(false); setShelfCollapsed(false); }}
-                    // The field shows the typed text; the draft's Files references follow it as chips.
-                    onChangeText={(value) => { updateComposerDraft(withComposerText(inputRef.current, value)); }}
-                    selection={{ start: Math.min(inputSelection.start, composerDraft.text.length), end: Math.min(inputSelection.end, composerDraft.text.length) }}
-                    onSelectionChange={(event) => { setComposerSelection(setInputSelection, inputSelectionRef, event.nativeEvent.selection); }}
-                    placeholder={attachments.length > 0 ? 'Add a caption…' : messageEdit ? 'Edit message…' : temporary ? 'Temporary message…' : 'Message…'}
-                    placeholderTextColor={COLORS.muted}
-                    // iOS multiline measurement can retain the previous draft's height after a clear.
-                    // Derive the reset from the controlled value so synced clears work too, without remounting.
-                    style={[styles.input, styles.composerTextInput, Platform.OS === 'ios' && composerDraft.text.length === 0 && {
-                      height: Math.max(styles.input.minHeight, Math.ceil(styles.input.lineHeight * Math.min(fontScale, COMPOSER_MAX_FONT_SIZE_MULTIPLIER))),
-                    }]}
-                    value={composerDraft.text}
+                <ComposerTextField
+                  inputStore={inputStore}
+                  composerInputRef={composerInputRef}
+                  editable={!composerFocusSuppressed && !(messageEdit && sending)}
+                  fontScale={fontScale}
+                  placeholder={attachments.length > 0 ? 'Add a caption…' : messageEdit ? 'Edit message…' : temporary ? 'Temporary message…' : 'Message…'}
+                  placeholderTextColor={COLORS.muted}
+                  onFocus={handleComposerFocus}
+                  onBlur={handleComposerBlur}
+                  onChangeComposerText={handleComposerTextChange}
+                  onPasteFiles={pasteFiles}
+                  pasteContext={pasteContext}
+                />
+                {showShelf && (
+                  <ComposerShelfAction
+                    inputStore={inputStore}
+                    hasAttachments={attachments.length > 0}
+                    shelfBusy={shelfBusy}
+                    sending={sending}
+                    dictationBusy={dictationBusy}
+                    onTransferShelf={stableTransferShelf}
                   />
-                </ComposerPasteView>
-                {showShelf && (Platform.OS === 'ios'
-                  ? <NativeComposerShelfButton disabled={!(input.trim() || attachments.length) || shelfBusy || sending || dictationBusy} onPress={() => { void transferShelf(); }} />
-                  : <MaterialIconButton label="Shelve draft" icon="archivebox" disabled={!(input.trim() || attachments.length) || shelfBusy || sending || dictationBusy} onPress={() => { void transferShelf(); }} />)}
+                )}
               </View>
               <View style={[styles.composerBar, showShelf && styles.composerShelfBar]}>
                 <Reanimated.View
@@ -7289,7 +7752,7 @@ function ChatView({
                 ))}
                 {Platform.OS === 'ios' ? (
                   <AgentModeMenuView
-                    key={JSON.stringify([draftNamespace, chatId, temporary, model.id, messageEdit?.message.id, queueEditRef.current?.id])}
+                    key={`${draftNamespace ?? ''}:${chatId ?? ''}:${temporary ? '1' : '0'}:${model.id}:${messageEdit?.message.id ?? ''}:${queueEditRef.current?.id ?? ''}`}
                     style={styles.nativeAgentHost}
                     enabled={activeAgentEnabled}
                     revision={agentSelection.revision}
@@ -7319,17 +7782,18 @@ function ChatView({
                 {dictationEnabled && (Platform.OS === 'ios'
                   ? <NativeComposerIconButton label="Dictate" systemImage="mic" disabled={dictationDisabled} onPress={dictation.start} />
                   : <MaterialIconButton label="Dictate" icon="mic" disabled={dictationDisabled} onPress={dictation.start} />)}
-                {Platform.OS === 'ios' ? (
-                  <NativeComposerIconButton
-                    disabled={dictationBusy || shelfBusy || composerAction === 'submit' && !canSend}
-                    label={composerAction === 'stop' ? 'Stop generating' : messageEdit ? queueEditRef.current ? 'Save queued message' : 'Save and resend message' : 'Send message'}
-                    onPress={() => composerAction === 'stop' ? onStop() : submitMessage()}
-                    prominent
-                    systemImage={composerAction === 'stop' ? 'stop.fill' : 'arrow.up'}
-                  />
-                ) : (
-                  <MaterialIconButton label={composerAction === 'stop' ? 'Stop generating' : messageEdit ? queueEditRef.current ? 'Save queued message' : 'Save and resend message' : 'Send message'} icon={composerAction === 'stop' ? 'stop.fill' : 'arrow.up'} prominent disabled={dictationBusy || shelfBusy || composerAction === 'submit' && !canSend} onPress={() => composerAction === 'stop' ? onStop() : submitMessage()} />
-                )}
+                <ComposerSubmitAction
+                  inputStore={inputStore}
+                  hasAttachments={attachments.length > 0}
+                  assistantStatus={assistantStatus}
+                  editingMessage={Boolean(messageEdit)}
+                  editingQueue={Boolean(queueEditRef.current)}
+                  canSendWithoutTextCheck={canSendWithoutTextCheck}
+                  dictationBusy={dictationBusy}
+                  shelfBusy={shelfBusy}
+                  onStop={onStop}
+                  onSubmit={stableSubmitMessage}
+                />
                 </Reanimated.View>
                 {dictationBusy && (
                   <DictationStrip
@@ -7374,10 +7838,10 @@ function ChatView({
         resolveUri={resolvePreviewImageUri}
         visible={Boolean(imageViewer)}
       />
-      <WorkspaceScreenHost />
+      <LazyWorkspaceScreenHost />
     </Reanimated.View>
   );
-}
+});
 
 function NativeDrawerSearch({ value, focused, onChange, onFocusChange, fieldRef }: { value: string; focused: boolean; onChange: (value: string) => void; onFocusChange: (focused: boolean) => void; fieldRef: RefObject<SwiftUITextFieldRef | null> }) {
   const { styles } = useChatStyles();
@@ -7428,8 +7892,106 @@ function NativeFilesRow({ onOpen }: { onOpen: () => void }) {
 
 type HistoryChatAction = HistoryChatContextMenuAction;
 const DEFAULT_HISTORY_PREVIEW = 'Start a new conversation with your selected model.';
+type SidebarNodeRowEntry = Extract<SidebarRow, { type: 'folder' | 'item' }>;
 
-const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, chat, depth = 0, expirationMenuAction, previewModelImageURI, previewModelName, previewText, removeChatLabel, onChatAction, onOpenActions, onPreviewRequest, onSelectChat }: {
+function sidebarRowKeyExtractor(row: SidebarRow): string {
+  return row.key;
+}
+
+/** Isolates keyboard visibility listeners from HistoryPanel so keyboard show/hide never re-renders the sidebar list. */
+const FloatingDrawerNewChatButton = memo(function FloatingDrawerNewChatButton({
+  bottomInset,
+  isDark,
+  width,
+  onHeightChange,
+  onPress,
+}: {
+  bottomInset: number;
+  isDark: boolean;
+  width?: number;
+  onHeightChange: (height: number) => void;
+  onPress: () => void;
+}) {
+  const { styles } = useChatStyles();
+  const [hidden, setHidden] = useState(
+    () => !(Platform.OS === 'ios' && Platform.isPad) && KeyboardController.isVisible(),
+  );
+  useEffect(() => {
+    if (Platform.OS === 'ios' && Platform.isPad) return;
+    // Restore at dismissal start, rather than waiting for keyboardDidHide.
+    const subscriptions = [
+      KeyboardEvents.addListener('keyboardWillShow', () => setHidden(true)),
+      KeyboardEvents.addListener('keyboardDidShow', () => setHidden(true)),
+      KeyboardEvents.addListener('keyboardWillHide', () => setHidden(false)),
+      KeyboardEvents.addListener('keyboardDidHide', () => setHidden(false)),
+    ];
+    setHidden(KeyboardController.isVisible());
+    return () => subscriptions.forEach((subscription) => subscription.remove());
+  }, []);
+  return (
+    <View
+      accessibilityElementsHidden={hidden}
+      importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
+      pointerEvents={hidden ? 'none' : 'auto'}
+      onLayout={(event) => onHeightChange(Math.round(event.nativeEvent.layout.height))}
+      style={[styles.drawerNewChatButton, { bottom: bottomInset + 14, opacity: hidden ? 0 : 1, ...(width ? { width, height: undefined } : {}) }]}
+    >
+      <DrawerNewChatButton isDark={isDark} onPress={onPress} />
+    </View>
+  );
+});
+
+/** Memoized wrapper keeping SidebarNodeRow callbacks & derived objects stable across sidebar renders. */
+const HistorySidebarNodeRow = memo(function HistorySidebarNodeRow({
+  row,
+  active,
+  styles: rowStyles,
+  getActions,
+  onPressRow,
+  onRowAction,
+  onRowLongPress,
+}: {
+  row: SidebarNodeRowEntry;
+  active: boolean;
+  styles: SidebarRowStyles;
+  getActions: (row: SidebarNodeRowEntry) => ReturnType<typeof sidebarItemActions>;
+  onPressRow: (row: SidebarNodeRowEntry) => void;
+  onRowAction: (row: SidebarNodeRowEntry, action: SidebarItemActionId) => void;
+  onRowLongPress: (row: SidebarNodeRowEntry, anchor?: MenuAnchor) => void;
+}) {
+  const node = row.node;
+  const folderExpanded = row.type === 'folder' ? row.expanded : undefined;
+  const folderChatCount = row.type === 'folder' ? row.chatCount : undefined;
+  const folder = useMemo(
+    () => folderExpanded !== undefined && folderChatCount !== undefined
+      ? { expanded: folderExpanded, chatCount: folderChatCount }
+      : undefined,
+    [folderChatCount, folderExpanded],
+  );
+  const actions = useMemo(() => getActions(row), [getActions, row]);
+  const handlePress = useCallback(() => onPressRow(row), [onPressRow, row]);
+  const handleAction = useCallback((_node: FileNode, action: string) => onRowAction(row, action as SidebarItemActionId), [onRowAction, row]);
+  const handleLongPress = useCallback((_node: FileNode, anchor: MenuAnchor) => onRowLongPress(row, anchor), [onRowLongPress, row]);
+  const unavailable = node.kind === 'shortcut' && !node.target?.available;
+  const subtitle = row.type === 'folder' && row.legacy ? `${row.chatCount} chat${row.chatCount === 1 ? '' : 's'}` : undefined;
+  return (
+    <SidebarNodeRow
+      node={node}
+      depth={row.depth}
+      styles={rowStyles}
+      actions={actions}
+      folder={folder}
+      active={active}
+      unavailable={unavailable}
+      subtitle={subtitle}
+      onPress={handlePress}
+      onAction={handleAction}
+      onLongPress={handleLongPress}
+    />
+  );
+});
+
+const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, chat, depth = 0, expirationMenuAction, previewModelImageURI, previewModelName, removeChatLabel, onChatAction, onOpenActions, onPreviewRequest, onSelectChat }: {
   active: boolean;
   /** Offers Move to archive. */
   archiveAvailable: boolean;
@@ -7439,7 +8001,6 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
   expirationMenuAction: HistoryChatExpiryMenuAction;
   previewModelImageURI: string;
   previewModelName: string;
-  previewText: string;
   removeChatLabel: string;
   onChatAction: (chat: HistoryChatSummary, action: HistoryChatAction) => void;
   onOpenActions: (chat: HistoryChatSummary, anchor?: MenuAnchor) => void;
@@ -7448,9 +8009,21 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
 }) {
   const { styles } = useChatStyles();
   const { fontScale } = useWindowDimensions();
+  const [previewActive, setPreviewActive] = useState(false);
   const previewLease = useRef<(() => void) | null>(null);
-  useEffect(() => () => { previewLease.current?.(); previewLease.current = null; }, [chat.id, fontScale]);
-  const endPreview = () => { previewLease.current?.(); previewLease.current = null; };
+  useEffect(() => () => { previewLease.current?.(); previewLease.current = null; setPreviewActive(false); }, [chat.id, fontScale]);
+  const endPreview = useCallback(() => {
+    previewLease.current?.();
+    previewLease.current = null;
+    setPreviewActive(false);
+  }, []);
+  // Only subscribe to this chat's messages while the user is actively long-pressing its iOS preview.
+  const previewText = usePrototypeStore((state) => {
+    if (!previewActive) return DEFAULT_HISTORY_PREVIEW;
+    if (!selectChatDetailLoaded(state, chat.id)) return 'Loading preview…';
+    const lastMessage = selectChatMessages(state, chat.id).at(-1);
+    return (lastMessage && sentMessageReadableText(lastMessage.role, lastMessage.text)) || DEFAULT_HISTORY_PREVIEW;
+  });
   // At large text sizes the title gets the row's width and the time goes under it.
   const largeText = fontScale >= (Platform.OS === 'android' ? 1.5 : 1.6);
   const expirationAction = expirationMenuAction?.kind ?? 'hidden';
@@ -7484,7 +8057,9 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
       onAction={(action) => onChatAction(chat, action)}
       onPress={() => onSelectChat(chat)}
       onPreviewRequest={() => {
-        endPreview();
+        previewLease.current?.();
+        previewLease.current = null;
+        setPreviewActive(true);
         const namespace = usePrototypeStore.getState().productionNamespace;
         if (namespace) previewLease.current = protectTranscript(namespace, chat.id);
         onPreviewRequest(chat);
@@ -7563,8 +8138,18 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
   const automaticChatExpiration = usePrototypeStore((state) => state.preferences.automaticChatExpiration);
   const chatSortMode = usePrototypeStore((state) => state.preferences.chatSortMode);
   const models = usePrototypeStore((state) => state.models);
-  const previewChats = usePrototypeStore((state) => state.chats);
-  const previewChatsById = useMemo(() => new Map(previewChats.map((chat) => [chat.id, chat])), [previewChats]);
+  const modelsById = useMemo(() => {
+    const map = new Map<string, PrototypeModel>();
+    for (const model of models) {
+      map.set(model.id, model);
+      if (model.redirectTargetModelIds) {
+        for (const alias of model.redirectTargetModelIds) {
+          if (!map.has(alias)) map.set(alias, model);
+        }
+      }
+    }
+    return map;
+  }, [models]);
   const themePreference = usePrototypeStore((state) => state.preferences.theme);
   const appearance = useColorScheme();
   const isDark = themePreference === 'dark' || (themePreference === 'system' && appearance !== 'light');
@@ -7596,21 +8181,6 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
   }, [filesNamespace]);
   const [search, setSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
-  const [hideNewChatButton, setHideNewChatButton] = useState(
-    () => !(Platform.OS === 'ios' && Platform.isPad) && KeyboardController.isVisible(),
-  );
-  useEffect(() => {
-    if (Platform.OS === 'ios' && Platform.isPad) return;
-    // Restore at dismissal start, rather than waiting for keyboardDidHide.
-    const subscriptions = [
-      KeyboardEvents.addListener('keyboardWillShow', () => setHideNewChatButton(true)),
-      KeyboardEvents.addListener('keyboardDidShow', () => setHideNewChatButton(true)),
-      KeyboardEvents.addListener('keyboardWillHide', () => setHideNewChatButton(false)),
-      KeyboardEvents.addListener('keyboardDidHide', () => setHideNewChatButton(false)),
-    ];
-    setHideNewChatButton(KeyboardController.isVisible());
-    return () => subscriptions.forEach((subscription) => subscription.remove());
-  }, []);
   // Building the drawer finds which folder listings it needs, so contents load as folders open.
   // They belong to an account: another one's are never asked of the next one's server.
   const [listed, setListed] = useState<{ namespace: string; ids: readonly string[] }>({ namespace: filesNamespace, ids: NO_FOLDERS });
@@ -7655,7 +8225,7 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
       overflow: 'hidden',
       transform: [{ translateY: interpolate(collapseProgress, [0, 1], [0, -DRAWER_ACTION_HEIGHT]) }],
     };
-  });
+  }, [searchActiveProgress]);
   const filtered = useMemo(
     () => {
       const query = search.toLowerCase();
@@ -7678,9 +8248,10 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
   const chatTarget = useCallback((chat: HistoryChatSummary): SidebarTarget => ({
     kind: 'chat', id: chat.id, name: chat.title, folderId: chat.folderId, inFilesRoot: chat.inFilesRoot, pinned: chat.pinned,
   }), []);
-  const archivedFolderIds = useMemo(() => new Set(sidebar
-    ? sidebar.folders.filter((folder) => isWithin(sidebar, folder.id, sidebar.archiveFolderId)).map((folder) => folder.id)
-    : []), [sidebar]);
+  const archivedFolderIds = useMemo(
+    () => descendantFolderIds(sidebar, sidebar?.archiveFolderId),
+    [sidebar],
+  );
   /** Whether something in this folder (null: the top of the sidebar) is already in the Archive. */
   const inArchive = useCallback((folderId: string | null) => Boolean(folderId && archivedFolderIds.has(folderId)), [archivedFolderIds]);
   const chatArchivable = useCallback((chat: HistoryChatSummary) => filesEnabled && Boolean(sidebar) && !inArchive(chat.folderId), [filesEnabled, inArchive, sidebar]);
@@ -7731,8 +8302,8 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     }
     if (action === 'duplicate') {
       void duplicateServerChat(chat.id).then((copy) => {
-        const source = usePrototypeStore.getState().chats.find((item) => item.id === chat.id);
-        upsertChat({ id: copy.id, title: copy.title, modelId: copy.modelId, pinned: copy.pinned, folderId: copy.folderId, inFilesRoot: copy.inFilesRoot ?? false, sortOrder: copy.sortOrder, temporary: copy.temporary, createdAt: Date.parse(copy.createdAt), updatedAt: Date.parse(copy.updatedAt), deletedAt: null, purgeAt: null, messages: source?.messages ?? [] });
+        const sourceMessages = selectChatMessages(usePrototypeStore.getState(), chat.id);
+        upsertChat({ id: copy.id, title: copy.title, modelId: copy.modelId, pinned: copy.pinned, folderId: copy.folderId, inFilesRoot: copy.inFilesRoot ?? false, sortOrder: copy.sortOrder, temporary: copy.temporary, createdAt: Date.parse(copy.createdAt), updatedAt: Date.parse(copy.updatedAt), deletedAt: null, purgeAt: null, messages: sourceMessages });
       }).catch((error) => Alert.alert('Couldn’t duplicate chat', error instanceof Error ? error.message : undefined));
     }
   }, [chatTarget, renameChat, requiresConfirmation, sidebarOperations, trashChat, upsertChat]);
@@ -7873,30 +8444,18 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     if (row.type === 'empty') return <SidebarMessageRow label={row.label} depth={row.depth} style={row.key === 'root/empty' ? styles.noResults : styles.sidebarMessage} />;
     if (row.type === 'folder' || row.type === 'item') {
       const node = row.node;
-      return <SidebarNodeRow
-        node={node}
-        depth={row.depth}
-        styles={sidebarRowStyles}
-        actions={itemActions(row)}
-        folder={row.type === 'folder' ? { expanded: row.expanded, chatCount: row.chatCount } : undefined}
+      return <HistorySidebarNodeRow
+        row={row}
         active={node.kind === 'shortcut' && node.target?.kind === 'chat' && node.target.id === activeChatId}
-        unavailable={node.kind === 'shortcut' && !node.target?.available}
-        // A chat folder from /api/folders has no date of its own.
-        subtitle={row.type === 'folder' && row.legacy ? `${row.chatCount} chat${row.chatCount === 1 ? '' : 's'}` : undefined}
-        onPress={() => pressSidebarRow(row)}
-        onAction={(_node, action) => runItemAction(row, action as SidebarItemActionId)}
-        onLongPress={(_node, anchor) => showItemActions(row, anchor)}
+        styles={sidebarRowStyles}
+        getActions={itemActions}
+        onPressRow={pressSidebarRow}
+        onRowAction={runItemAction}
+        onRowLongPress={showItemActions}
       />;
     }
     const item = row.chat;
-    const source = previewChatsById.get(item.id);
-    const lastMessage = source?.messages.at(-1);
-    const previewText = source?.detailLoaded === false
-      ? 'Loading preview…'
-      : (lastMessage && sentMessageReadableText(lastMessage.role, lastMessage.text)) || DEFAULT_HISTORY_PREVIEW;
-    const previewModel = models.find((model) => (
-      model.id === item.modelId || model.redirectTargetModelIds?.includes(item.modelId)
-    ));
+    const previewModel = modelsById.get(item.modelId);
     const previewModelName = previewModel?.name ?? item.modelId;
     const previewModelImageURI = Image.resolveAssetSource(aiIconSource(
       previewModel?.modelLogo ?? previewModel?.labLogo,
@@ -7911,14 +8470,13 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
       expirationMenuAction={resolveHistoryChatExpiryMenuAction(item.expiresAt, automaticChatExpiration)}
       previewModelImageURI={previewModelImageURI}
       previewModelName={previewModelName}
-      previewText={previewText}
       removeChatLabel={removeChatLabel}
       onChatAction={runChatAction}
       onOpenActions={showChatActions}
       onPreviewRequest={requestHistoryPreview}
       onSelectChat={selectHistoryChat}
     />;
-  }, [activeChatId, automaticChatExpiration, chatArchivable, isDark, itemActions, models, pressSidebarRow, requestHistoryPreview, previewChatsById, removeChatLabel, runChatAction, runItemAction, selectHistoryChat, showChatActions, showItemActions, sidebarRowStyles, styles]);
+  }, [activeChatId, automaticChatExpiration, chatArchivable, isDark, itemActions, modelsById, pressSidebarRow, requestHistoryPreview, removeChatLabel, runChatAction, runItemAction, selectHistoryChat, showChatActions, showItemActions, sidebarRowStyles, styles]);
   const renderSectionHeader = useCallback(({ section }: { section: SidebarSection }) => section.heading ? <SidebarHeading
     title={section.title}
     titleStyle={styles.sectionLabel}
@@ -7947,9 +8505,17 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     return source === undefined ? null : source ?? sidebar?.chatsFolderId ?? null;
   };
   const moveBlocked = useMemo(() => moveTarget?.kind === 'node' && moveTarget.node.kind === 'folder'
-    ? new Set(outline.filter((folder) => isWithin(sidebar, folder.id, moveTarget.node.id)).map((folder) => folder.id))
-    : undefined, [moveTarget, outline, sidebar]);
+    ? descendantFolderIds(sidebar, moveTarget.node.id)
+    : undefined, [moveTarget, sidebar]);
   const moveTo = (target: SidebarTarget, folderId: string | null) => { void sidebarOperations.move(target, folderId); };
+  const sectionListContentStyle = useMemo(
+    () => [styles.chatList, { paddingBottom: insets.bottom + 33 + newChatHeight }],
+    [insets.bottom, newChatHeight, styles.chatList],
+  );
+  const handleNewChatPress = useCallback(() => {
+    dismissSearch();
+    onNewChat();
+  }, [dismissSearch, onNewChat]);
 
   return (
     <View style={styles.panelRoot}>
@@ -7990,10 +8556,14 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
         </Reanimated.View>
 
         <SectionList<SidebarRow, SidebarSection>
-          contentContainerStyle={[styles.chatList, { paddingBottom: insets.bottom + 33 + newChatHeight }]}
+          contentContainerStyle={sectionListContentStyle}
+          initialNumToRender={16}
+          maxToRenderPerBatch={10}
+          updateCellsBatchingPeriod={16}
+          windowSize={7}
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
-          keyExtractor={(row) => row.key}
+          keyExtractor={sidebarRowKeyExtractor}
           ListEmptyComponent={loading && !search ? (
             <View accessibilityLabel="Loading chats" accessibilityRole="progressbar" style={styles.historyLoading}>
               <ActivityIndicator color={COLORS.muted} size="small" />
@@ -8008,15 +8578,13 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
           style={styles.flex}
           onTouchStart={dismissSearch}
         />
-        <View
-          accessibilityElementsHidden={hideNewChatButton}
-          importantForAccessibility={hideNewChatButton ? 'no-hide-descendants' : 'auto'}
-          pointerEvents={hideNewChatButton ? 'none' : 'auto'}
-          onLayout={(event) => setNewChatHeight(Math.round(event.nativeEvent.layout.height))}
-          style={[styles.drawerNewChatButton, { bottom: insets.bottom + 14, opacity: hideNewChatButton ? 0 : 1, ...(newChatWidth ? { width: newChatWidth, height: undefined } : {}) }]}
-        >
-          <DrawerNewChatButton isDark={isDark} onPress={() => { dismissSearch(); onNewChat(); }} />
-        </View>
+        <FloatingDrawerNewChatButton
+          bottomInset={insets.bottom}
+          isDark={isDark}
+          width={newChatWidth}
+          onHeightChange={setNewChatHeight}
+          onPress={handleNewChatPress}
+        />
       </SafeAreaView>
       {/* Only while the drawer is what's on screen: Files screens show (and announce) their own. */}
       {drawerOpen && sidebarFocused ? <FilesToastHost bottomOffset={64} glass={false} /> : null}

@@ -1,9 +1,19 @@
+import { getValue, setValue } from '../data/database'
 import { usePreferencesStore } from '../store/preferences'
 import { useSessionStore } from '../store/session'
 import { purgeLegacyPrototypeSnapshots } from '../mockup5/src/store/prototypeStore'
 
+const LEGACY_PROTOTYPE_PURGED_KEY = 'legacyPrototypePurged'
+
 let inFlight: Promise<void> | null = null
 let completed = false
+
+async function purgeLegacyPrototypeSnapshotsOnce(): Promise<void> {
+  const alreadyPurged = await getValue<boolean>('global', LEGACY_PROTOTYPE_PURGED_KEY).catch(() => false)
+  if (alreadyPurged) return
+  await purgeLegacyPrototypeSnapshots()
+  await setValue('global', LEGACY_PROTOTYPE_PURGED_KEY, true).catch(() => undefined)
+}
 
 /**
  * Loads the stored session and preferences. Calls made while a load is running join it, so the app
@@ -13,7 +23,7 @@ export function hydrateAppStores(): Promise<void> {
   inFlight ??= Promise.allSettled([
     useSessionStore.getState().hydrate(),
     usePreferencesStore.getState().hydrate(),
-    purgeLegacyPrototypeSnapshots(),
+    purgeLegacyPrototypeSnapshotsOnce(),
   ]).then(() => {
     if (useSessionStore.getState().status === 'hydrating') {
       useSessionStore.setState({ status: 'anonymous', error: 'Could not finish loading the app.' })

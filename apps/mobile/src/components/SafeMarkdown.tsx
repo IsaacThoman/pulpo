@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react'
+import { memo, useCallback, useMemo } from 'react'
 import { Linking, Platform, StyleSheet, type TextStyle, type ViewStyle } from 'react-native'
 import { EnrichedMarkdownText, type MarkdownStyle } from 'react-native-enriched-markdown'
 import { openFilesLinkInApp } from '../features/files/links'
@@ -7,6 +7,20 @@ import { TEXT_SIZE_SCALE } from '../store/preferenceMapping'
 import { useSessionStore } from '../store/session'
 import { useAppTheme } from '../theme'
 import { beginsWithMarkdownHeading, linkMarkdownImages, normalizeMathDelimiters, scaleMarkdownStyle, unwrapBoxedMinipages } from './markdown'
+
+const ANDROID_MATH_OPTIONS = { maxInlineMathLength: 24 } as const
+
+function preprocessMarkdown(source: string): string {
+  if (!source) return source
+  let next = source.includes('boxed') ? unwrapBoxedMinipages(source) : source
+  if (next.includes('![')) next = linkMarkdownImages(next)
+  if (next.includes('$') || next.includes('\\')) {
+    next = Platform.OS === 'android'
+      ? normalizeMathDelimiters(next, ANDROID_MATH_OPTIONS)
+      : normalizeMathDelimiters(next)
+  }
+  return next
+}
 
 export const SafeMarkdown = memo(function SafeMarkdown({
   children,
@@ -34,9 +48,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
   const textScale = usePrototypeStore((state) => TEXT_SIZE_SCALE[state.preferences.textSize] ?? 1)
   // Android's native inline math is a single bitmap span with no horizontal
   // gesture handling. Move wide formulas into the scrollable display-math view.
-  const markdown = useMemo(() => normalizeMathDelimiters(linkMarkdownImages(unwrapBoxedMinipages(children)), {
-    maxInlineMathLength: Platform.OS === 'android' ? 24 : undefined,
-  }), [children])
+  const markdown = useMemo(() => preprocessMarkdown(children), [children])
   const markdownStyle = useMemo<MarkdownStyle>(() => {
     const fontSize = compact ? 13 : 16
     const lineHeight = compact ? 19 : 24
@@ -65,6 +77,26 @@ export const SafeMarkdown = memo(function SafeMarkdown({
     }, textScale)
   }, [compact, large, textScale, theme])
 
+  const hasTightLeadingHeading = useMemo(
+    () => Boolean(tightenLeadingHeading && markdown && beginsWithMarkdownHeading(markdown)),
+    [markdown, tightenLeadingHeading],
+  )
+  const resolvedContainerStyle = useMemo(() => {
+    if (!containerStyle && !hasTightLeadingHeading) return styles.fill
+    return StyleSheet.flatten([
+      styles.fill,
+      containerStyle,
+      hasTightLeadingHeading && styles.tightLeadingHeading,
+    ])
+  }, [containerStyle, hasTightLeadingHeading])
+
+  const handleLinkPress = useCallback(({ url }: { url: string }) => {
+    if (onLinkPress?.(url)) return
+    // Files on this instance open in the app rather than the browser.
+    if (openFilesLinkInApp(url, instanceUrl)) return
+    if (/^https?:\/\//i.test(url)) void Linking.openURL(url)
+  }, [instanceUrl, onLinkPress])
+
   if (!markdown) return null
   return <EnrichedMarkdownText
     // The native renderer can retain its attributed-string colors when its
@@ -73,21 +105,12 @@ export const SafeMarkdown = memo(function SafeMarkdown({
     key={theme.isDark ? 'markdown-dark' : 'markdown-light'}
     accessibilityRole="text"
     allowTrailingMargin={false}
-    containerStyle={StyleSheet.flatten([
-      styles.fill,
-      containerStyle,
-      tightenLeadingHeading && beginsWithMarkdownHeading(markdown) && styles.tightLeadingHeading,
-    ])}
+    containerStyle={resolvedContainerStyle}
     flavor="github"
     markdown={markdown}
     markdownStyle={markdownStyle}
     maxFontSizeMultiplier={2}
-    onLinkPress={({ url }) => {
-      if (onLinkPress?.(url)) return
-      // Files on this instance open in the app rather than the browser.
-      if (openFilesLinkInApp(url, instanceUrl)) return
-      if (/^https?:\/\//i.test(url)) void Linking.openURL(url)
-    }}
+    onLinkPress={handleLinkPress}
     selectable={selectable}
     // Socket snapshots already stream the source markdown. The renderer's
     // additional tail animation can report a stale intrinsic height on iOS,
