@@ -1515,7 +1515,7 @@ export async function processGeneration(responseId: string): Promise<void> {
       await publishAdminUsage(base.log.id, true)
       continue
     }
-    const actualPricing = await getActivePricing(model.id)
+    let actualPricing: Awaited<ReturnType<typeof getActivePricing>> | undefined
     for (let attempt = 0; attempt < attemptLimit; attempt += 1) {
       const attemptId = newId()
       const attemptStarted = Date.now()
@@ -1531,10 +1531,11 @@ export async function processGeneration(responseId: string): Promise<void> {
       await Promise.all([
         db.insert(generationAttempts).values({ id: attemptId, requestLogId: base.log.id, modelId: model.id, upstreamModelId: model.upstreamModelId, source: base.log.origin, purpose: 'generation', retryAttempt: attempt + 1, fallbackFromModelId: fallbackFrom }),
         db.update(requestLogs).set({ status: 'in_progress', startedAt: base.log.startedAt ?? new Date(), currentModelId: model.id, currentRetryAttempt: attempt + 1, currentTurnNumber: null, retryCount: sql`${requestLogs.retryCount} + ${attempt > 0 ? 1 : 0}`, fallbackUsed: fallbackFrom !== null, updatedAt: new Date() }).where(eq(requestLogs.id, base.log.id)),
-        db.update(responses).set({ pricingVersionId: actualPricing.id, actualModelId: model.id }).where(eq(responses.id, responseId)),
       ])
       void publishAdminUsage(base.log.id, true).catch(() => undefined)
       try {
+        const pricing = (actualPricing ??= await getActivePricing(model.id))
+        await db.update(responses).set({ pricingVersionId: pricing.id, actualModelId: model.id }).where(eq(responses.id, responseId))
         const completed = await withDiagnosticContext(
           { requestLogId: base.log.id, modelCallId: attemptId, purpose: 'generation', metadata: { retryAttempt: attempt + 1, fallbackFromModelId: fallbackFrom } },
           () => processGenerationAttempt(responseId, model!.id, {
@@ -1546,7 +1547,7 @@ export async function processGeneration(responseId: string): Promise<void> {
               provider: model!.id === base.model.id ? base.provider : undefined,
               requestLog: base.log,
               chatTemporary: base.chatTemporary,
-              pricing: actualPricing,
+              pricing,
               isFirstAttempt,
             },
           }),
