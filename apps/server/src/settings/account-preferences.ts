@@ -4,6 +4,11 @@ import { userPreferences, users } from '../database/schema.js'
 import { publishStateChange } from '../responses/events.js'
 import { preferencesWithModelDefaults } from './model-preferences.js'
 
+/** Per-user settings lock so concurrent account/profile edits never serialize across users. */
+export function lockUserSettings(tx: { execute: typeof db.execute }, userId: string) {
+  return tx.execute(sql`select pg_advisory_xact_lock(hashtext('user-settings'), hashtext(${userId}))`)
+}
+
 /**
  * Merges validated values into the account's preferences and tells the account's other sessions.
  * A change that depends on the saved values can compute the patch under the same lock.
@@ -14,8 +19,7 @@ export async function patchAccountPreferences(
 ): Promise<Record<string, unknown>> {
   let stateRevision: number | undefined
   const values = await db.transaction(async (tx) => {
-    // The same lock as the settings routes, so a stale full-document apply cannot undo this.
-    await tx.execute(sql`select pg_advisory_xact_lock(1886747744)`)
+    await lockUserSettings(tx, userId)
     let patch: Record<string, unknown> | undefined
     if (typeof change === 'function') {
       const [row] = await tx.select({ values: userPreferences.values }).from(userPreferences)

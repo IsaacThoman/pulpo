@@ -18,6 +18,7 @@ import {
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { authSettingsSchema, interfaceSettingsSchema, parseAuthSettings, parseOcrSettings } from '../settings/application-settings.js'
+import { invalidateApplicationSetting } from '../settings/cache.js'
 import { UNKNOWN_MODEL_ID } from './defaults.js'
 
 function objectValue(value: unknown): Record<string, unknown> {
@@ -122,6 +123,7 @@ export async function deleteCatalogModel(modelId: string, actorUserId: string): 
     }
 
     const settings = await tx.select().from(applicationSettings).where(inArray(applicationSettings.key, ['auth', 'interface', 'ocr']))
+    const updatedSettingKeys: string[] = []
     for (const setting of settings) {
       if (setting.key === 'auth') {
         const value = parseAuthSettings(setting.value)
@@ -130,6 +132,7 @@ export async function deleteCatalogModel(modelId: string, actorUserId: string): 
           const next = authSettingsSchema.parse({ ...value, newAccountModelDefaults: replacement.value })
           await tx.update(applicationSettings).set({ value: next, updatedBy: actorUserId, updatedAt: new Date() })
             .where(eq(applicationSettings.key, setting.key))
+          updatedSettingKeys.push(setting.key)
         }
       } else if (setting.key === 'interface') {
         const parsed = interfaceSettingsSchema.safeParse(setting.value)
@@ -137,12 +140,14 @@ export async function deleteCatalogModel(modelId: string, actorUserId: string): 
         if (value.localTask === modelId) {
           await tx.update(applicationSettings).set({ value: { ...value, localTask: 'current' }, updatedBy: actorUserId, updatedAt: new Date() })
             .where(eq(applicationSettings.key, setting.key))
+          updatedSettingKeys.push(setting.key)
         }
       } else {
         const value = parseOcrSettings(setting.value)
         if (value.modelId === modelId) {
           await tx.update(applicationSettings).set({ value: { ...value, enabled: false, modelId: null }, updatedBy: actorUserId, updatedAt: new Date() })
             .where(eq(applicationSettings.key, setting.key))
+          updatedSettingKeys.push(setting.key)
         }
       }
     }
@@ -161,5 +166,8 @@ export async function deleteCatalogModel(modelId: string, actorUserId: string): 
       id: newId(), actorUserId, action: 'model.delete', targetType: 'model', targetId: modelId,
       metadata: { replacementModelId: UNKNOWN_MODEL_ID },
     })
+    return updatedSettingKeys
+  }).then((updatedSettingKeys) => {
+    for (const key of updatedSettingKeys) invalidateApplicationSetting(key)
   })
 }

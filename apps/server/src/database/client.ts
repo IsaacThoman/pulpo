@@ -5,7 +5,7 @@ import * as schema from './schema.js'
 
 const config = getConfig()
 const queryOptions = {
-  max: config.NODE_ENV === 'test' ? 2 : 10,
+  max: config.DATABASE_POOL_MAX ?? (config.NODE_ENV === 'test' ? 2 : 20),
   prepare: false,
 }
 const queryClient = config.DATABASE_URL

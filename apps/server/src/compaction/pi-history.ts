@@ -1,6 +1,7 @@
 import type { AssistantMessage, Message, UserMessage } from '@earendil-works/pi-ai'
 import { isSummaryText, renderCompactedHead, summaryMessageText } from './prompt.js'
 import { selectRetainedUserMessages, type RetainedUserMessage } from './retained-user-messages.js'
+import { estimatePiMessageTokens } from './tokens.js'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
 
@@ -98,4 +99,168 @@ export function dropOldestPiUnit(messages: readonly Message[]): Message[] | unde
     next = withoutToolCall(next, target.toolCallId)
   }
   return withoutOrphanToolResults(next)
+}
+
+/**
+ * O(N) indexed equivalent of repeatedly applying `dropOldestPiUnit` until
+ * `fixedTokens + sum(estimatePiMessageTokens(m)) <= limit`.
+ * Preserves leading-user pinning, toolCall/toolResult pairing, empty assistant removal,
+ * and orphan toolResult cleanup identically to `trimHistoryToTokenLimit(..., dropOldestPiUnit)`.
+ */
+export function trimPiHistoryToTokenLimit(options: {
+  history: Message[]
+  fixedTokens: number
+  limit: number
+}): { history: Message[]; dropped: number; fits: boolean } {
+  const { history, fixedTokens, limit } = options
+  const n = history.length
+  const costs = new Float64Array(n)
+  let totalTokens = fixedTokens
+  for (let i = 0; i < n; i += 1) {
+    const cost = estimatePiMessageTokens(history[i])
+    costs[i] = cost
+    totalTokens += cost
+  }
+  if (totalTokens <= limit) return { history, dropped: 0, fits: true }
+  if (n === 0) return { history, dropped: 0, fits: false }
+
+  const items: Message[] = history.slice()
+  const deleted = new Uint8Array(n)
+  const callIdCount = new Map<string, number>()
+  const assistantIndicesByCallId = new Map<string, number[]>()
+  const resultIndicesByCallId = new Map<string, number[]>()
+
+  for (let i = 0; i < n; i += 1) {
+    const message = items[i]!
+    if (message.role === 'assistant') {
+      const seenInMsg = new Set<string>()
+      for (const part of message.content) {
+        if (part.type !== 'toolCall') continue
+        callIdCount.set(part.id, (callIdCount.get(part.id) ?? 0) + 1)
+        if (!seenInMsg.has(part.id)) {
+          seenInMsg.add(part.id)
+          const list = assistantIndicesByCallId.get(part.id)
+          if (list) list.push(i)
+          else assistantIndicesByCallId.set(part.id, [i])
+        }
+      }
+    } else if (message.role === 'toolResult') {
+      const list = resultIndicesByCallId.get(message.toolCallId)
+      if (list) list.push(i)
+      else resultIndicesByCallId.set(message.toolCallId, [i])
+    }
+  }
+
+  // Tool results with no matching toolCall anywhere in the original history are dropped on the first trim step.
+  const initialOrphans: number[] = []
+  for (const [callId, indices] of resultIndicesByCallId) {
+    if (!callIdCount.has(callId)) {
+      for (const idx of indices) initialOrphans.push(idx)
+    }
+  }
+
+  let aliveCount = n
+  let firstAlive = 0
+  let secondAlive = n > 1 ? 1 : n
+  let dropped = 0
+
+  const removeIndex = (index: number) => {
+    if (deleted[index]) return
+    deleted[index] = 1
+    aliveCount -= 1
+    totalTokens -= costs[index]!
+  }
+
+  const syncPointers = () => {
+    while (firstAlive < n && deleted[firstAlive]) firstAlive += 1
+    if (secondAlive <= firstAlive) secondAlive = firstAlive + 1
+    while (secondAlive < n && deleted[secondAlive]) secondAlive += 1
+  }
+
+  const removeResultsForCallId = (callId: string) => {
+    const indices = resultIndicesByCallId.get(callId)
+    if (!indices) return
+    for (const idx of indices) removeIndex(idx)
+  }
+
+  while (totalTokens > limit && aliveCount > 0) {
+    syncPointers()
+    const startIdx = aliveCount > 1 && items[firstAlive]!.role === 'user' ? secondAlive : firstAlive
+    if (startIdx >= n) break
+    const target = items[startIdx]!
+    removeIndex(startIdx)
+
+    if (target.role === 'assistant') {
+      const ids = new Set<string>()
+      for (const part of target.content) {
+        if (part.type !== 'toolCall') continue
+        ids.add(part.id)
+        const remaining = (callIdCount.get(part.id) ?? 0) - 1
+        if (remaining <= 0) callIdCount.delete(part.id)
+        else callIdCount.set(part.id, remaining)
+      }
+      if (ids.size) {
+        let nextAssistantIdx: number | undefined
+        for (const callId of ids) {
+          if (!callIdCount.has(callId)) {
+            removeResultsForCallId(callId)
+          } else {
+            // Rare duplicate callId still exists on another assistant message: only drop results before the next assistant message.
+            if (nextAssistantIdx === undefined) {
+              nextAssistantIdx = n
+              for (let j = startIdx + 1; j < n; j += 1) {
+                if (!deleted[j] && items[j]!.role === 'assistant') {
+                  nextAssistantIdx = j
+                  break
+                }
+              }
+            }
+            const indices = resultIndicesByCallId.get(callId)
+            if (indices) {
+              for (const idx of indices) {
+                if (idx > startIdx && idx < nextAssistantIdx) removeIndex(idx)
+              }
+            }
+          }
+        }
+      }
+    } else if (target.role === 'toolResult') {
+      const callId = target.toolCallId
+      const assistantIndices = assistantIndicesByCallId.get(callId)
+      if (assistantIndices) {
+        for (const idx of assistantIndices) {
+          if (deleted[idx]) continue
+          const msg = items[idx] as AssistantMessage
+          let removedCount = 0
+          for (const part of msg.content) {
+            if (part.type === 'toolCall' && part.id === callId) removedCount += 1
+          }
+          if (removedCount === 0) continue
+          const newContent = msg.content.filter((part) => part.type !== 'toolCall' || part.id !== callId)
+          if (newContent.length === 0) {
+            removeIndex(idx)
+          } else {
+            const updated: AssistantMessage = { ...msg, content: newContent }
+            items[idx] = updated
+            const newCost = estimatePiMessageTokens(updated)
+            totalTokens += newCost - costs[idx]!
+            costs[idx] = newCost
+          }
+        }
+        callIdCount.delete(callId)
+        removeResultsForCallId(callId)
+      }
+    }
+
+    if (dropped === 0 && initialOrphans.length) {
+      for (const idx of initialOrphans) removeIndex(idx)
+    }
+    dropped += 1
+  }
+
+  const remaining: Message[] = []
+  for (let i = 0; i < n; i += 1) {
+    if (!deleted[i]) remaining.push(items[i]!)
+  }
+  return { history: remaining, dropped, fits: totalTokens <= limit }
 }

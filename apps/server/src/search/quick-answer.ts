@@ -17,6 +17,7 @@ import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { publishStateChange, requestCancellation } from '../responses/events.js'
 import { modelCallUsage, providerReportedCostMicros } from '../responses/model-calls.js'
+import { responseSearchVectorSql } from '../responses/search-vector.js'
 import { createResponse, resolveResponseGeneration } from '../responses/service.js'
 import { parseAgentSettings, parseAuthSettings } from '../settings/application-settings.js'
 import { preferencesWithModelDefaults } from '../settings/model-preferences.js'
@@ -558,7 +559,10 @@ export async function materializeQuickAnswer(userId: string, rawInput: Materiali
       temporary: false, fileChangeMode: 'read', activeResponseId: leaf, activeBranchLeafId: leaf,
     })
     await tx.insert(responses).values(rows.map((row, index) => ({
-      ...row, parentResponseId: rows[index - 1]?.id ?? null, previousResponseId: rows[index - 1]?.id ?? null,
+      ...row,
+      parentResponseId: rows[index - 1]?.id ?? null,
+      previousResponseId: rows[index - 1]?.id ?? null,
+      searchVector: responseSearchVectorSql(row.input, row.output),
     })))
     return tx.update(users).set({ stateRevision: sql`${users.stateRevision} + 1` })
       .where(eq(users.id, userId)).returning({ revision: users.stateRevision })

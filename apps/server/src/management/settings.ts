@@ -27,6 +27,7 @@ import { newId } from '../lib/ids.js'
 import { assertSafeProviderUrl } from '../lib/url-security.js'
 import { publishStateChange } from '../responses/events.js'
 import { invalidateSearchSettings } from '../search/settings.js'
+import { invalidateApplicationSetting } from '../settings/cache.js'
 import {
   parseAgentSettings,
   parseAuthSettings,
@@ -37,6 +38,7 @@ import {
   parseWebToolsSettings,
 } from '../settings/application-settings.js'
 import { preferencesWithModelDefaults } from '../settings/model-preferences.js'
+import { lockUserSettings } from '../settings/account-preferences.js'
 import { parseInstanceColorThemes } from '../settings/instance-color-themes.js'
 import { firstUnavailableModelReference, newAccountModelReferenceIds } from '../settings/new-account-defaults.js'
 import { reconcileDetailedPayloadRetention } from '../logging/detailed-payload-retention.js'
@@ -233,7 +235,10 @@ export async function applyManagementSettings(
   let friendChanges: AccountRevisionChange[] = []
   let poolChanges: AccountRevisionChange[] = []
   await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(1886747744)`)
+    // Preserve global -> per-user lock ordering so full-document applies serialize with
+    // instance settings writes and per-user account/profile PATCHes without deadlocks.
+    if (mode !== 'account') await tx.execute(sql`select pg_advisory_xact_lock(1886747744)`)
+    if (mode !== 'instance') await lockUserSettings(tx, userId)
     const lockedCurrent = await loadManagementSettings(userId, tx as unknown as typeof db)
     if (lockedCurrent.revision !== expectedRevision) {
       throw new AppError(409, 'settings_conflict', 'Settings changed after this plan was created')
@@ -249,6 +254,14 @@ export async function applyManagementSettings(
             updatedAt: new Date(),
           },
         })
+      const peers = publicProfileChanged ? await friendPeerIds(tx, userId) : []
+      const poolPeers = usageVisibilityChanged ? await poolPeerIds(tx, userId) : []
+      // Lock all affected user rows in deterministic ID order before any UPDATE so concurrent
+      // friend/pool profile updates cannot deadlock on A->B / B->A row-lock cycles.
+      const affectedUserIds = [...new Set([userId, ...peers, ...poolPeers])].sort()
+      if (affectedUserIds.length > 1) {
+        await tx.execute(sql`select id from users where id in (${sql.join(affectedUserIds.map((id) => sql`${id}`), sql`, `)}) order by id for update`)
+      }
       const [revision] = await tx.update(users).set({
         username: account.username,
         profileColor: account.profileColor,
@@ -257,11 +270,8 @@ export async function applyManagementSettings(
         updatedAt: new Date(),
       }).where(eq(users.id, userId)).returning({ revision: users.stateRevision })
       publishedRevision = revision?.revision
-      if (publicProfileChanged) {
-        const peers = await friendPeerIds(tx, userId)
-        friendChanges = await bumpAccountRevisions(tx, peers)
-      }
-      if (usageVisibilityChanged) poolChanges = await bumpAccountRevisions(tx, await poolPeerIds(tx, userId))
+      if (publicProfileChanged) friendChanges = await bumpAccountRevisions(tx, peers)
+      if (usageVisibilityChanged) poolChanges = await bumpAccountRevisions(tx, poolPeers)
     }
     if (mode !== 'account') {
       const [existingWebTools] = await tx.select().from(applicationSettings).where(eq(applicationSettings.key, 'webTools')).limit(1)
@@ -295,7 +305,10 @@ export async function applyManagementSettings(
       metadata: { changedPaths },
     })
   })
-  if (mode !== 'account') invalidateSearchSettings()
+  if (mode !== 'account') {
+    invalidateSearchSettings()
+    invalidateApplicationSetting()
+  }
   if (publishedRevision !== undefined) await publishStateChange({ userId, revision: publishedRevision })
   await publishScopedStateChanges(friendChanges, ['friends'])
   await publishScopedStateChanges(poolChanges, ['pool'])

@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm'
 import type { AdminUsageEvent } from '@pulpo/contracts'
 import { db } from '../database/client.js'
 import { requestLogs } from '../database/schema.js'
-import { redis } from '../redis.js'
+import { publishRealtimeFanout } from '../responses/events.js'
 import { scheduleAnalyticsFinalization } from '../analytics/capture.js'
 
 const THROTTLE_MS = 900
@@ -39,7 +39,7 @@ export async function publishAdminUsage(requestLogId: string, force = false): Pr
     outputTokens: row.outputTokens,
     updatedAt: row.updatedAt.toISOString(),
   }
-  await redis.publish('pulpo:admin-usage', JSON.stringify(event))
+  await publishRealtimeFanout('pulpo:admin-usage', JSON.stringify(event))
   if (force && !['queued', 'in_progress'].includes(row.status)) {
     lastPublished.delete(requestLogId)
     scheduleAnalyticsFinalization(row.responseId)

@@ -1,12 +1,12 @@
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
 import type { CompactionItem } from '@pulpo/contracts'
 import { checkpointRetainedUserTexts, findLatestCheckpoint, isUserMessagesCheckpoint, USER_MESSAGES_STRATEGY, type HistoryResponseRow } from '../compaction/checkpoint.js'
-import { buildCompactedPiHistory, dropOldestPiUnit, piSummaryMessage, piUserTextMessage } from '../compaction/pi-history.js'
+import { buildCompactedPiHistory, dropOldestPiUnit, piSummaryMessage, piUserTextMessage, trimPiHistoryToTokenLimit } from '../compaction/pi-history.js'
 import { autoCompactLimit, effectiveRetainedUserTokens, hardContextLimit, shouldAutoCompact, summaryMaxOutputTokens } from '../compaction/policy.js'
 import { SUMMARIZATION_PROMPT } from '../compaction/prompt.js'
-import { buildCompactedResponsesHistory, dropOldestResponsesUnit, responsesSummaryItem, responsesUserTextItem } from '../compaction/responses-history.js'
+import { buildCompactedResponsesHistory, dropOldestResponsesUnit, responsesSummaryItem, responsesUserTextItem, trimResponsesHistoryToTokenLimit } from '../compaction/responses-history.js'
 import type { RetainedUserMessage } from '../compaction/retained-user-messages.js'
-import { CompactionError, summarizeWithOverflowRetry, trimHistoryToTokenLimit } from '../compaction/summarize.js'
+import { CompactionError, summarizeWithOverflowRetry } from '../compaction/summarize.js'
 import { estimatePiMessageTokens, estimatePiToolsTokens, estimateResponsesItemsTokens, responseUsageAnchor, type ContextTokenCount } from '../compaction/tokens.js'
 import { approxTokenCount } from '../compaction/truncate.js'
 import { responseInputText } from '../messages/input.js'
@@ -158,6 +158,7 @@ type CompactionPlan<T> = {
   fixedTokens: number
   historyTokens: (history: readonly T[]) => number
   dropOldest: (history: T[]) => T[] | undefined
+  trimToLimit: (history: T[], fixedTokens: number, limit: number) => T[]
   build: (history: readonly T[], summary: string, budget: number) => { history: T[]; retained: RetainedUserMessage[] }
   restore: (item: CompactionItem) => T[]
 }
@@ -171,9 +172,9 @@ function reusableItem(item: CompactionItem | undefined, modelId: string): item i
  * most-trimmed history is sent even when it does not fit: the provider's
  * overflow response stays authoritative.
  */
-async function trimmedForSummary<T>(history: T[], tokens: (history: T[]) => number, model: CompactionModel, dropOldest: CompactionPlan<T>['dropOldest']): Promise<T[]> {
+function trimmedForSummary<T>(history: T[], fixedTokens: number, model: CompactionModel, trimToLimit: CompactionPlan<T>['trimToLimit']): T[] {
   const limit = Math.max(1, hardContextLimit(model.contextWindow) - summaryMaxOutputTokens(model.maxOutputTokens))
-  return (await trimHistoryToTokenLimit({ history, tokens, limit, dropOldest })).history
+  return trimToLimit(history, fixedTokens, limit)
 }
 
 async function compactBeforeResponse<T>(options: PreResponseCompaction<T>, plan: CompactionPlan<T>): Promise<PreResponseCompactionResult<T>> {
@@ -211,9 +212,8 @@ async function compactBeforeResponse<T>(options: PreResponseCompaction<T>, plan:
   await options.onUpdate(base)
   try {
     const promptTokens = approxTokenCount(SUMMARIZATION_PROMPT)
-    const requestTokens = (history: T[]) => plan.fixedTokens + plan.historyTokens(history) + promptTokens
     const { summary } = await summarizeWithOverflowRetry({
-      history: await trimmedForSummary(conversation, requestTokens, model, plan.dropOldest),
+      history: trimmedForSummary(conversation, plan.fixedTokens + promptTokens, model, plan.trimToLimit),
       dropOldest: plan.dropOldest,
       invoke: options.summarize,
     })
@@ -253,6 +253,7 @@ export function compactResponsesConversation(options: PreResponseCompaction<unkn
       + approxTokenCount(options.instructions ?? ''),
     historyTokens: estimateResponsesItemsTokens,
     dropOldest: dropOldestResponsesUnit,
+    trimToLimit: (history, fixedTokens, limit) => trimResponsesHistoryToTokenLimit({ history, fixedTokens, limit }).history,
     build: (history, summary, budget) => {
       const compacted = buildCompactedResponsesHistory(history, summary, budget)
       return { history: compacted.items, retained: compacted.retained }
@@ -271,6 +272,7 @@ export function compactCodexConversation(options: PreResponseCompaction<Message>
     fixedTokens: approxTokenCount(options.systemPrompt ?? ''),
     historyTokens: (history) => sum(history.map(estimatePiMessageTokens)),
     dropOldest: dropOldestPiUnit,
+    trimToLimit: (history, fixedTokens, limit) => trimPiHistoryToTokenLimit({ history, fixedTokens, limit }).history,
     build: (history, summary, budget) => {
       const compacted = buildCompactedPiHistory(history, summary, budget)
       return { history: compacted.messages, retained: compacted.retained }

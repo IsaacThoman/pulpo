@@ -24,13 +24,30 @@ const redirects = [{ ownerModelId: owner.modelId, action: { modelId: target.mode
 
 it('combines redirected usage and includes chart names beyond the top-ten ranking', async () => {
   const extra = Array.from({ length: 10 }, (_, index) => ({ modelId: `extra-${index}`, modelName: `Model ${index}`, modelLogo: null, modelVisible: true }))
-  const usage = [owner, target, codex, ...extra].map((model) => ({
-    ...model, calls: 1, inputTokens: 100, cacheWriteTokens: 5, outputTokens: 50, costMicros: 200,
+  const usage = [owner, target, codex, ...extra].map((model, index) => ({
+    ...model,
+    day: '2026-09-20',
+    calls: 1,
+    inputTokens: 100,
+    cacheWriteTokens: 5,
+    outputTokens: 50,
+    costMicros: 200,
+    inferenceReferenceCostMicros: 250,
+    firstUsedAt: `2026-09-20 00:00:${String(index).padStart(2, '0')}+00`,
   }))
-  for (const rows of [[], usage.map((row) => ({ ...row, day: '2026-09-20' })), [], usage, [owner, target, codex, ...extra], redirects]) {
+  for (const rows of [usage, [], [owner, target, codex, ...extra], redirects]) {
     mocks.select.mockReturnValueOnce(result(rows))
   }
   const activity = await loadUsageActivity({ userIds: ['me'], since: null, timeZone: 'UTC', hidePrivateModels: false })
+  expect(activity.summary).toEqual({
+    calls: usage.length,
+    inputTokens: usage.length * 100,
+    cacheWriteTokens: usage.length * 5,
+    outputTokens: usage.length * 50,
+    costMicros: usage.length * 200,
+    inferenceReferenceCostMicros: usage.length * 250,
+    firstUsedAt: '2026-09-20 00:00:00+00',
+  })
   expect(activity.topModels).toHaveLength(10)
   expect(activity.topModels[0]).toEqual({
     modelId: owner.modelId, name: owner.modelName, logo: owner.modelLogo,

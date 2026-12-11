@@ -15,9 +15,12 @@ export async function loadGenerationMemory(input: {
 }) {
   const enabled = chatAllowsMemory(input.chat) && input.memoryEnabled === true && !input.publicApi
   if (!enabled) return { enabled: false, memoryContext: '', recallContext: '', recallItem: null, reusedRecall: false }
-  const memoryContext = memoryDocumentContext(await readMemoryDocument(input.userId))
   const existing = recallItemFromOutput(input.output, input.responseId)
-  const recallItem = existing ?? await retrieveAutomaticRecall(input)
+  const [memoryDoc, recallItem] = await Promise.all([
+    readMemoryDocument(input.userId),
+    existing !== null ? Promise.resolve(existing) : retrieveAutomaticRecall(input),
+  ])
+  const memoryContext = memoryDocumentContext(memoryDoc)
   return { enabled: true, memoryContext, recallContext: recalledChatContext(recallItem), recallItem, reusedRecall: existing !== null }
 }
 

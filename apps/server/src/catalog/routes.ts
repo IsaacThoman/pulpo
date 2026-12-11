@@ -18,7 +18,6 @@ import {
   imageModels,
   providerHealthChecks,
   providerUpstreamModels,
-  applicationSettings,
 } from '../database/schema.js'
 import { getConfig } from '../config.js'
 import { decryptSecret, encryptSecret } from '../lib/crypto.js'
@@ -33,6 +32,7 @@ import { INTERNAL_LAB_ID, INTERNAL_PROVIDER_ID, UNKNOWN_MODEL_ID } from './defau
 import { deleteCatalogModel } from './model-deletion.js'
 import { modelWarningLinkError } from '@pulpo/client-core'
 import { parseAgentSettings } from '../settings/application-settings.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { catalogIconUrls, requireCatalogIcon } from './icon-service.js'
 import { userModelEligibility } from './user-models.js'
 import { isModelHiddenOnPlatform, modelPlatformForClient } from './model-platforms.js'
@@ -103,9 +103,32 @@ async function validateWarningLinks(modelId: string, warningMessage: string | un
 }
 
 async function readDataRetentionTags() {
-  const [row] = await db.select({ value: applicationSettings.value }).from(applicationSettings)
-    .where(eq(applicationSettings.key, DATA_RETENTION_TAGS_SETTING_KEY)).limit(1)
-  return parseDataRetentionTags(row?.value)
+  return parseDataRetentionTags(await getApplicationSetting(DATA_RETENTION_TAGS_SETTING_KEY))
+}
+
+async function loadPresetsByModelIds(modelIds: readonly string[]) {
+  const presetsByModel = new Map<string, Array<typeof modelPresets.$inferSelect>>()
+  const choicesByPreset = new Map<string, Array<typeof modelPresetChoices.$inferSelect>>()
+  if (!modelIds.length) return { presetsByModel, choicesByPreset }
+  const presetRows = await db.select().from(modelPresets)
+    .where(inArray(modelPresets.modelId, [...modelIds]))
+    .orderBy(modelPresets.sortOrder)
+  for (const preset of presetRows) {
+    const list = presetsByModel.get(preset.modelId)
+    if (list) list.push(preset)
+    else presetsByModel.set(preset.modelId, [preset])
+  }
+  if (presetRows.length) {
+    const choiceRows = await db.select().from(modelPresetChoices)
+      .where(inArray(modelPresetChoices.presetId, presetRows.map((preset) => preset.id)))
+      .orderBy(modelPresetChoices.sortOrder)
+    for (const choice of choiceRows) {
+      const list = choicesByPreset.get(choice.presetId)
+      if (list) list.push(choice)
+      else choicesByPreset.set(choice.presetId, [choice])
+    }
+  }
+  return { presetsByModel, choicesByPreset }
 }
 
 async function validateDataRetentionTagId(tagId: string | null | undefined): Promise<void> {
@@ -216,11 +239,26 @@ export async function registerCatalogRoutes(app: FastifyInstance): Promise<void>
   app.get('/api/models', async (request) => {
     const user = requireUser(request)
     const platform = modelPlatformForClient(clientAttributionForRequest(request))
-    const { codexAvailable, condition } = await userModelEligibility(user.id, db, platform)
-    // Preset choices may not redirect to a model this store app or user cannot use.
-    const unusableIds = await inaccessibleModelIds(user.id)
+    const [
+      { codexAvailable, condition },
+      unusableIds,
+      hiddenPlatformRows,
+      agentValue,
+      dataRetentionTags,
+      iconRows,
+    ] = await Promise.all([
+      userModelEligibility(user.id, db, platform),
+      // Preset choices may not redirect to a model this store app or user cannot use.
+      inaccessibleModelIds(user.id),
+      platform
+        ? db.select({ id: models.id, hiddenPlatforms: models.hiddenPlatforms }).from(models)
+        : Promise.resolve([]),
+      getApplicationSetting('agent'),
+      readDataRetentionTags(),
+      db.select().from(catalogIcons),
+    ])
     if (platform) {
-      for (const model of await db.select({ id: models.id, hiddenPlatforms: models.hiddenPlatforms }).from(models)) {
+      for (const model of hiddenPlatformRows) {
         if (isModelHiddenOnPlatform(model, platform)) unusableIds.add(model.id)
       }
     }
@@ -236,18 +274,16 @@ export async function registerCatalogRoutes(app: FastifyInstance): Promise<void>
       .where(condition)
       // Lab order is the default model-menu lab order for accounts that have not reordered labs.
       .orderBy(sql`${labs.sortOrder} asc nulls last`, asc(models.sortOrder), asc(models.createdAt))
-    const [agentRow] = await db.select().from(applicationSettings).where(eq(applicationSettings.key, 'agent')).limit(1)
-    const dataRetentionTags = await readDataRetentionTags()
-    const iconRows = await db.select().from(catalogIcons)
+    const { presetsByModel, choicesByPreset } = await loadPresetsByModelIds(rows.map(({ model }) => model.id))
     const iconById = new Map(iconRows.map((icon) => [icon.id, icon]))
     const customIcon = (id: string | null) => id && iconById.has(id) ? catalogIconUrls(iconById.get(id)!) : null
-    const agentSettings = parseAgentSettings(agentRow?.value)
+    const agentSettings = parseAgentSettings(agentValue)
     const agentAvailable = agentSettings.enabled && Boolean(getConfig().WORKSPACE_CONTROLLER_URL && getConfig().WORKSPACE_CONTROLLER_TOKEN)
     // Whether a desktop app may offer "This computer"; the app still needs its own bridge.
     const computerAccess = agentAvailable && agentSettings.computerAccess
     // Whether cloud workspaces have a screen the chat's owner can open from a reply.
     const workspaceScreen = agentAvailable && agentSettings.workspaceDesktop
-    return { codexEnabled: codexAvailable, agentAvailable, computerAccess, phoneToolsAccess: agentSettings.phoneToolsAccess, workspaceScreen, data: await Promise.all(rows.map(async ({ model, pricing, lab, provider }) => ({
+    return { codexEnabled: codexAvailable, agentAvailable, computerAccess, phoneToolsAccess: agentSettings.phoneToolsAccess, workspaceScreen, data: rows.map(({ model, pricing, lab, provider }) => ({
       id: model.id,
       upstreamModelId: model.upstreamModelId,
       name: model.name,
@@ -273,8 +309,8 @@ export async function registerCatalogRoutes(app: FastifyInstance): Promise<void>
       lab: lab ? { id: lab.id, name: lab.name, logo: lab.logo, customIcon: customIcon(lab.customIconId) } : null,
       iconLight: model.iconLight,
       iconDark: model.iconDark,
-      presets: (await Promise.all((await db.select().from(modelPresets).where(eq(modelPresets.modelId, model.id)).orderBy(modelPresets.sortOrder)).map(async (preset) => {
-        const allChoices = await db.select().from(modelPresetChoices).where(eq(modelPresetChoices.presetId, preset.id)).orderBy(modelPresetChoices.sortOrder)
+      presets: (presetsByModel.get(model.id) ?? []).map((preset) => {
+        const allChoices = choicesByPreset.get(preset.id) ?? []
         const choices = allChoices.filter((choice) => !(choice.actionType === 'redirect' && unusableIds.has(String((choice.action as { modelId?: unknown }).modelId))))
         const defaultChoice = allChoices.find((choice) => choice.id === preset.defaultChoiceId)
         return {
@@ -286,8 +322,8 @@ export async function registerCatalogRoutes(app: FastifyInstance): Promise<void>
             action: { type: choice.actionType, ...(choice.action as Record<string, unknown>) },
           })),
         }
-      }))).filter((preset) => !preset.hidden).map(({ hidden: _, ...preset }) => preset),
-    }))) }
+      }).filter((preset) => !preset.hidden).map(({ hidden: _, ...preset }) => preset),
+    })) }
   })
 
   app.get('/api/admin/providers', async (request) => {
@@ -597,12 +633,15 @@ export async function registerCatalogRoutes(app: FastifyInstance): Promise<void>
 
   app.get('/api/admin/models', async (request) => {
     requireAdmin(request)
-    const rows = await db.select({ model: models, pricing: modelPricingVersions }).from(models)
-      .leftJoin(modelPricingVersions, and(eq(models.id, modelPricingVersions.modelId), isNull(modelPricingVersions.effectiveTo)))
-      .where(and(ne(models.id, UNKNOWN_MODEL_ID), ne(models.providerConnectionId, CODEX_PROVIDER_ID)))
-      .orderBy(asc(models.sortOrder), asc(models.createdAt))
-    const grantsByModel = await modelGrantUserIds()
-    return { data: await Promise.all(rows.map(async ({ model, pricing }) => ({
+    const [rows, grantsByModel] = await Promise.all([
+      db.select({ model: models, pricing: modelPricingVersions }).from(models)
+        .leftJoin(modelPricingVersions, and(eq(models.id, modelPricingVersions.modelId), isNull(modelPricingVersions.effectiveTo)))
+        .where(and(ne(models.id, UNKNOWN_MODEL_ID), ne(models.providerConnectionId, CODEX_PROVIDER_ID)))
+        .orderBy(asc(models.sortOrder), asc(models.createdAt)),
+      modelGrantUserIds(),
+    ])
+    const { presetsByModel, choicesByPreset } = await loadPresetsByModelIds(rows.map(({ model }) => model.id))
+    return { data: rows.map(({ model, pricing }) => ({
       ...model,
       allowedUserIds: grantsByModel.get(model.id) ?? [],
       inputPriceMicros: pricing?.inputPriceMicros ?? 0,
@@ -610,15 +649,21 @@ export async function registerCatalogRoutes(app: FastifyInstance): Promise<void>
       cacheWritePriceMicros: pricing?.cacheWritePriceMicros ?? 0,
       outputPriceMicros: pricing?.outputPriceMicros ?? 0,
       perRequestPriceMicros: pricing?.perRequestPriceMicros ?? 0,
-      presets: await Promise.all((await db.select().from(modelPresets).where(eq(modelPresets.modelId, model.id)).orderBy(modelPresets.sortOrder)).map(async (preset) => ({
-        id: preset.publicId, name: preset.name, icon: preset.icon,
-        defaultChoiceId: preset.defaultChoiceId ? (await db.select({ publicId: modelPresetChoices.publicId }).from(modelPresetChoices).where(eq(modelPresetChoices.id, preset.defaultChoiceId)).limit(1))[0]?.publicId ?? null : null,
-        choices: (await db.select().from(modelPresetChoices).where(eq(modelPresetChoices.presetId, preset.id)).orderBy(modelPresetChoices.sortOrder)).map((choice) => ({
-          id: choice.publicId, displayName: choice.displayName, icon: choice.icon,
-          action: { type: choice.actionType, ...(choice.action as Record<string, unknown>) },
-        })),
-      }))),
-    }))) }
+      presets: (presetsByModel.get(model.id) ?? []).map((preset) => {
+        const choices = choicesByPreset.get(preset.id) ?? []
+        const defaultChoice = preset.defaultChoiceId
+          ? choices.find((choice) => choice.id === preset.defaultChoiceId)
+          : undefined
+        return {
+          id: preset.publicId, name: preset.name, icon: preset.icon,
+          defaultChoiceId: defaultChoice?.publicId ?? null,
+          choices: choices.map((choice) => ({
+            id: choice.publicId, displayName: choice.displayName, icon: choice.icon,
+            action: { type: choice.actionType, ...(choice.action as Record<string, unknown>) },
+          })),
+        }
+      }),
+    })) }
   })
 
   app.get('/api/admin/codex-model-settings', async (request) => {

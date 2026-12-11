@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, gt, isNull, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import {
   beginTwoFactorEnrollmentInputSchema,
@@ -23,16 +23,18 @@ import { db } from '../database/client.js'
 import { getWhisperConnection } from '../dictation/whisper.js'
 import { getConfig } from '../config.js'
 import { hasDatabaseErrorCode } from '../database/errors.js'
-import { applicationSettings, auditEvents, passwordCredentials, passwordResetTokens, sessions, users } from '../database/schema.js'
+import { auditEvents, passwordCredentials, passwordResetTokens, sessions, users } from '../database/schema.js'
 import { AppError, unauthorized } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { hashToken, randomToken } from '../lib/crypto.js'
 import { sendPasswordReset } from '../lib/mail.js'
 import { dictationProviderConfigured, parseAuthSettings, parseCodexSettings, parseDictationSettings, parseWebToolsSettings } from '../settings/application-settings.js'
+import { getApplicationSetting, getApplicationSettings } from '../settings/cache.js'
 import { webExtractAvailable } from '../agent/web-tools.js'
 import { newUserStorageLimit } from '../billing/storage-entitlements.js'
 import { poolPeerIds } from '../pools/service.js'
 import { insertNewAccountPreferences } from '../settings/new-account-defaults.js'
+import { lockUserSettings } from '../settings/account-preferences.js'
 import { publishStateChange } from '../responses/events.js'
 import {
   bumpAccountRevisions,
@@ -97,10 +99,7 @@ async function recordTwoFactorChange(
 
 export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/auth/settings', async () => {
-    const rows = await db.select({ key: applicationSettings.key, value: applicationSettings.value })
-      .from(applicationSettings)
-      .where(inArray(applicationSettings.key, ['auth', 'dictation', 'codex', 'webTools']))
-    const byKey = new Map(rows.map((row) => [row.key, row.value]))
+    const byKey = await getApplicationSettings(['auth', 'dictation', 'codex', 'webTools'])
     const { accountDeletionEnabled, signupEnabled, pendingDetails, adminEmail, pendingMessage, apiKeysEnabled, filesEnabled, maxAttachmentBytes, maxInlineImages, inviteCodesEnabled, messageReportsEnabled } = parseAuthSettings(byKey.get('auth'))
     const dictation = parseDictationSettings(byKey.get('dictation'))
     const config = getConfig()
@@ -192,8 +191,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/api/auth/signup', async (request, reply) => {
     const input = signupInputSchema.parse(request.body)
-    const [setting] = await db.select().from(applicationSettings).where(eq(applicationSettings.key, 'auth')).limit(1)
-    const authSettings = parseAuthSettings(setting?.value)
+    const authSettings = parseAuthSettings(await getApplicationSetting('auth'))
     if (!authSettings.signupEnabled) throw new AppError(403, 'signup_disabled', 'New signups are disabled')
     const userId = newId()
     await db.transaction(async (tx) => {
@@ -268,9 +266,18 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     let poolChanges: Awaited<ReturnType<typeof bumpAccountRevisions>> = []
     try {
       ;({ updated, friendChanges, poolChanges } = await db.transaction(async (tx) => {
-        // Share the management-settings lock so a stale full-document apply can never overwrite
-        // a concurrent profile PATCH (username, color, or usage visibility).
-        await tx.execute(sql`select pg_advisory_xact_lock(1886747744)`)
+        // Per-user lock serializes profile PATCHes against management applies for this account
+        // without blocking unrelated users or response admission.
+        await lockUserSettings(tx, user.id)
+        const visibilityChanged = input.usageVisibility !== undefined && input.usageVisibility !== user.usageVisibility
+        const peers = await friendPeerIds(tx, user.id)
+        const poolPeers = visibilityChanged ? await poolPeerIds(tx, user.id) : []
+        // Lock all affected user rows in deterministic ID order before any UPDATE so concurrent
+        // friend/pool profile updates cannot deadlock on A->B / B->A row-lock cycles.
+        const affectedUserIds = [...new Set([user.id, ...peers, ...poolPeers])].sort()
+        if (affectedUserIds.length > 1) {
+          await tx.execute(sql`select id from users where id in (${sql.join(affectedUserIds.map((id) => sql`${id}`), sql`, `)}) order by id for update`)
+        }
         const [updated] = await tx.update(users).set({
           ...(input.name !== undefined ? { name: input.name } : {}),
           ...(input.username !== undefined ? { username: input.username } : {}),
@@ -279,11 +286,9 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
           stateRevision: sql`${users.stateRevision} + 1`,
           updatedAt: new Date(),
         }).where(eq(users.id, user.id)).returning()
-        const peers = await friendPeerIds(tx, user.id)
         const friendChanges = await bumpAccountRevisions(tx, peers)
         // Pool members see usage regardless of friendship, so refresh their Pool and profile views too.
-        const visibilityChanged = input.usageVisibility !== undefined && input.usageVisibility !== user.usageVisibility
-        const poolChanges = visibilityChanged ? await bumpAccountRevisions(tx, await poolPeerIds(tx, user.id)) : []
+        const poolChanges = visibilityChanged ? await bumpAccountRevisions(tx, poolPeers) : []
         return { updated, friendChanges, poolChanges }
       }))
     } catch (cause) {

@@ -90,7 +90,9 @@ export async function buildApp() {
   app.removeContentTypeParser('application/json')
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (request, body, done) => {
     const rawBody = typeof body === 'string' ? body : body.toString('utf8')
-    request.rawBody = rawBody
+    if (request.url.startsWith('/api/billing/webhooks/')) {
+      request.rawBody = rawBody
+    }
     try {
       done(null, rawBody.length > 0 ? JSON.parse(rawBody) : null)
     } catch {
@@ -129,6 +131,15 @@ export async function buildApp() {
   app.decorateRequest('rawBody', null)
 
   app.addHook('onRequest', async (request) => {
+    const path = request.url.split('?', 1)[0]!
+    if (
+      path === '/health'
+      || path === '/ready'
+      || path.startsWith('/v1/')
+      || path.startsWith('/api/catalog-icons/')
+    ) {
+      return
+    }
     request.user = await authenticateApplicationRequest(request)
   })
 

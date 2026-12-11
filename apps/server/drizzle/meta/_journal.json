@@ -848,6 +848,13 @@
       "when": 1796609172835,
       "tag": "0120_phone_tools",
       "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1796861500000,
+      "tag": "0121_perf_indexes_and_fts",
+      "breakpoints": true
     }
   ]
 }

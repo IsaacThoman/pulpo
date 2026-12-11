@@ -292,6 +292,18 @@ export function runWithAuthenticatedUser<T>(user: AuthenticatedUser, operation: 
   return internalAuthenticatedUser.run(user, operation)
 }
 
+const SESSION_LAST_SEEN_THROTTLE_MS = 60_000
+const SESSION_TOUCH_CACHE_MAX = 10_000
+const recentSessionTouches = new Map<string, number>()
+
+function recordSessionTouch(sessionId: string, nowMs: number): void {
+  if (recentSessionTouches.size >= SESSION_TOUCH_CACHE_MAX) {
+    const oldestKey = recentSessionTouches.keys().next().value
+    if (oldestKey !== undefined) recentSessionTouches.delete(oldestKey)
+  }
+  recentSessionTouches.set(sessionId, nowMs)
+}
+
 export async function authenticateSessionToken(
   token: string | undefined,
   ip?: string | null,
@@ -371,7 +383,26 @@ export async function authenticateSessionToken(
     .limit(1)
   if (!row || row.user.blocked) return null
   if (!options?.skipLastSeen) {
-    await db.update(sessions).set({ lastSeenAt: new Date(now), ...(ip ? { latestIpAddress: ip } : {}) }).where(eq(sessions.id, row.session.id))
+    const nowMs = Date.now()
+    const ipChanged = Boolean(ip && ip !== row.session.latestIpAddress)
+    if (ipChanged) {
+      recordSessionTouch(row.session.id, nowMs)
+      await db.update(sessions).set({
+        lastSeenAt: new Date(nowMs),
+        latestIpAddress: ip,
+      }).where(eq(sessions.id, row.session.id))
+    } else {
+      const lastTouchedMs = Math.max(
+        row.session.lastSeenAt.getTime(),
+        recentSessionTouches.get(row.session.id) ?? 0,
+      )
+      if (nowMs - lastTouchedMs > SESSION_LAST_SEEN_THROTTLE_MS) {
+        recordSessionTouch(row.session.id, nowMs)
+        void db.update(sessions).set({ lastSeenAt: new Date(nowMs) }).where(eq(sessions.id, row.session.id)).catch((error) => {
+          console.warn('[auth] failed to update session lastSeenAt', error)
+        })
+      }
+    }
   }
   return serializeUser(row.user)
 }
