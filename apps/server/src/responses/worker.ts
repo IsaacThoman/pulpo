@@ -1354,6 +1354,7 @@ async function processGenerationAttempt(
       lastSequence: sequence,
       completedAt: cancelled || !options.willRetry ? completedAt : null,
       updatedAt: completedAt,
+      ...(output.length > 0 ? { searchVector: responseSearchVectorSql(record.response.input, output) } : {}),
     }).where(eq(responses.id, responseId)).returning({ firstReplyTextAt: responses.firstReplyTextAt })
     if (cancelled || !options.willRetry) {
       await settleWithSidecars({

@@ -254,6 +254,14 @@ export async function applyManagementSettings(
             updatedAt: new Date(),
           },
         })
+      const peers = publicProfileChanged ? await friendPeerIds(tx, userId) : []
+      const poolPeers = usageVisibilityChanged ? await poolPeerIds(tx, userId) : []
+      // Lock all affected user rows in deterministic ID order before any UPDATE so concurrent
+      // friend/pool profile updates cannot deadlock on A->B / B->A row-lock cycles.
+      const affectedUserIds = [...new Set([userId, ...peers, ...poolPeers])].sort()
+      if (affectedUserIds.length > 1) {
+        await tx.execute(sql`select id from users where id in (${sql.join(affectedUserIds.map((id) => sql`${id}`), sql`, `)}) order by id for update`)
+      }
       const [revision] = await tx.update(users).set({
         username: account.username,
         profileColor: account.profileColor,
@@ -262,11 +270,8 @@ export async function applyManagementSettings(
         updatedAt: new Date(),
       }).where(eq(users.id, userId)).returning({ revision: users.stateRevision })
       publishedRevision = revision?.revision
-      if (publicProfileChanged) {
-        const peers = await friendPeerIds(tx, userId)
-        friendChanges = await bumpAccountRevisions(tx, peers)
-      }
-      if (usageVisibilityChanged) poolChanges = await bumpAccountRevisions(tx, await poolPeerIds(tx, userId))
+      if (publicProfileChanged) friendChanges = await bumpAccountRevisions(tx, peers)
+      if (usageVisibilityChanged) poolChanges = await bumpAccountRevisions(tx, poolPeers)
     }
     if (mode !== 'account') {
       const [existingWebTools] = await tx.select().from(applicationSettings).where(eq(applicationSettings.key, 'webTools')).limit(1)
