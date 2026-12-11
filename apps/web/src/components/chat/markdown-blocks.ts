@@ -1,7 +1,7 @@
 const FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/
 const LIST_ITEM_RE = /^ {0,3}(?:[-*+]|\d+[.)])(?:\s|$)/
 const BLOCKQUOTE_RE = /^ {0,3}>/
-const REFERENCE_DEF_RE = /^ {0,3}\[[^\]]+\]:(?:\s|$)/
+const REFERENCE_DEF_RE = /^ {0,3}\[[^\]]+\]:/
 const BLANK_LINE_RE = /^[ \t]*$/
 
 interface OpenFence {
@@ -156,6 +156,9 @@ export function splitMarkdownBlocks(content: string): string[] {
       inIndentedCode = !inList && /^(?:\t| {4})/.test(line)
     } else if (inIndentedCode && !/^(?:\t| {4})/.test(line)) {
       inIndentedCode = false
+      if (LIST_ITEM_RE.test(line)) inList = true
+    } else if (!inIndentedCode && LIST_ITEM_RE.test(line)) {
+      inList = true
     }
 
     const trimmed = line.trimStart()

@@ -92,12 +92,23 @@ describe('splitMarkdownBlocks', () => {
     ])
   })
 
+  it('tracks lists starting immediately after a paragraph without a blank line', () => {
+    const listAfterHeading = 'Steps:\n1. First\n\n1. Second\n\nDone'
+    expect(splitMarkdownBlocks(listAfterHeading)).toEqual([
+      'Steps:\n1. First\n\n1. Second',
+      'Done',
+    ])
+  })
+
   it('falls back to a single block when reference link or footnote definitions are present', () => {
     const withFootnote = 'Claim[^1]\n\n[^1]: Source\n\nTail'
     expect(splitMarkdownBlocks(withFootnote)).toEqual([withFootnote])
 
     const withRefLink = 'See [docs][ref]\n\n[ref]: https://example.com'
     expect(splitMarkdownBlocks(withRefLink)).toEqual([withRefLink])
+
+    const compactRefLink = 'See [docs][ref]\n\n[ref]:https://example.com'
+    expect(splitMarkdownBlocks(compactRefLink)).toEqual([compactRefLink])
   })
 })
 
