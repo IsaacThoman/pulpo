@@ -99,9 +99,16 @@ function PanelBody({ preview }: { preview: CodePreview }) {
  * Side panel for previews opened from chat code blocks. `docked` sits beside the chat column in a
  * flex row; `overlay` floats over scrolling pages. Both take the full screen on narrow viewports.
  */
-export function CodePreviewPanel({ variant = 'docked' }: { variant?: 'docked' | 'overlay' }) {
+export function CodePreviewPanel({
+  variant = 'docked',
+  manageHost = true,
+}: {
+  variant?: 'docked' | 'overlay'
+  /** Set false when a persistent wrapper already owns host registration so conditional mounts do not clear an open preview. */
+  manageHost?: boolean
+}) {
   const preview = useCodePreview((state) => state.preview)
-  useEffect(() => useCodePreview.getState().attachHost(), [])
+  useEffect(() => (manageHost ? useCodePreview.getState().attachHost() : undefined), [manageHost])
   if (!preview) return null
   return (
     <aside

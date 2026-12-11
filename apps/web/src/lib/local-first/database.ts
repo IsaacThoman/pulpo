@@ -177,6 +177,7 @@ interface DeferredChatEntry {
 
 const writtenChatData = new WeakPersistedDataIndex()
 const deferredChats = new Map<string, DeferredChatEntry>()
+const discardedDeferredChats = new Set<string>()
 let deferredCacheKey: string | null = null
 let deferredHydrationTimer: ReturnType<typeof setTimeout> | null = null
 let streamingActiveCheck: (() => boolean) | null = null
@@ -201,7 +202,33 @@ function cancelDeferredHydration(): void {
     deferredHydrationTimer = null
   }
   deferredChats.clear()
+  discardedDeferredChats.clear()
   deferredCacheKey = null
+}
+
+function deferredChatIdentity(userId: string, chatId: string): string {
+  return `${userId}\0${chatId}`
+}
+
+/** Cancels pending background hydration for permanently deleted chats and returns their persisted KV keys to delete. */
+export function discardDeferredChats(userId: string, chatIds: Iterable<string>): string[] {
+  const idSet = new Set(chatIds)
+  if (idSet.size === 0) return []
+  for (const chatId of idSet) discardedDeferredChats.add(deferredChatIdentity(userId, chatId))
+  const keysToDelete: string[] = []
+  for (const [queryHash, entry] of deferredChats) {
+    if (
+      entry.query.queryKey[0] === 'chat'
+      && entry.query.queryKey[1] === userId
+      && typeof entry.query.queryKey[2] === 'string'
+      && idSet.has(entry.query.queryKey[2])
+    ) {
+      deferredChats.delete(queryHash)
+      keysToDelete.push(entry.dataKey)
+      if (entry.responseKeys) keysToDelete.push(...entry.responseKeys)
+    }
+  }
+  return keysToDelete
 }
 
 function activeRouteChatId(): string | undefined {
@@ -210,11 +237,21 @@ function activeRouteChatId(): string | undefined {
 }
 
 async function hydrateDeferredEntry(queryHash: string, entry: DeferredChatEntry): Promise<void> {
+  const expectedCacheKey = deferredCacheKey
+  const chatIdentity = entry.query.queryKey[0] === 'chat'
+    && typeof entry.query.queryKey[1] === 'string'
+    && typeof entry.query.queryKey[2] === 'string'
+    ? deferredChatIdentity(entry.query.queryKey[1], entry.query.queryKey[2])
+    : null
   deferredChats.delete(queryHash)
+  if (chatIdentity && discardedDeferredChats.has(chatIdentity)) return
   // Don't overwrite fresher data that already arrived from the network.
   if (queryClient.getQueryData(entry.query.queryKey) !== undefined) return
   const keys = [entry.dataKey, ...(entry.responseKeys ?? [])]
   const records = await localDb.kv.bulkGet(keys)
+  // Abort if the cache was reset or the chat was permanently deleted while reading from IDB.
+  if (deferredCacheKey !== expectedCacheKey) return
+  if (chatIdentity && discardedDeferredChats.has(chatIdentity)) return
   const recordMap = new Map(records.flatMap((record) => record ? [[record.key, record.value] as const] : []))
   if (!recordMap.has(entry.dataKey)) return
   if (entry.responseKeys?.some((responseKey) => !recordMap.has(responseKey))) return

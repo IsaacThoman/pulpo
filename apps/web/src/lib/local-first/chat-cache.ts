@@ -1,7 +1,7 @@
 import { localComposerDraftId } from '@pulpo/client-core'
 import type { TrashListing } from '@pulpo/contracts'
 import { queryClient } from '@/lib/query-client'
-import { localAccountKey, localDb } from './database'
+import { discardDeferredChats, localAccountKey, localDb } from './database'
 import { clearRuntimeComposerDrafts } from './composer-drafts'
 
 interface LocallyCachedChat {
@@ -15,6 +15,7 @@ export async function clearLocalChats(userId: string, chatIds: string[]): Promis
   if (!ids.length) return
 
   const idSet = new Set(ids)
+  const deferredKvKeys = discardDeferredChats(userId, ids)
   const draftIds = new Set(ids.flatMap((id) => [id, localComposerDraftId(id, true)]))
   clearRuntimeComposerDrafts(userId, draftIds)
   const attachmentIds = new Set<string>()
@@ -29,11 +30,12 @@ export async function clearLocalChats(userId: string, chatIds: string[]): Promis
     listing && { ...listing, items: listing.items.filter((item) => !idSet.has(item.id)) },
   )
 
-  await localDb.transaction('rw', localDb.drafts, localDb.attachmentBlobs, localDb.responseCursors, async () => {
+  await localDb.transaction('rw', localDb.drafts, localDb.attachmentBlobs, localDb.responseCursors, localDb.kv, async () => {
     await localDb.drafts.where('userId').equals(localAccountKey(userId)).filter((draft) => draftIds.has(draft.chatId)).delete()
     if (attachmentIds.size) await localDb.attachmentBlobs.bulkDelete([...attachmentIds])
     if (responseIds.size) {
       await localDb.responseCursors.filter((cursor) => responseIds.has(cursor.responseId)).delete()
     }
+    if (deferredKvKeys.length) await localDb.kv.bulkDelete(deferredKvKeys)
   })
 }

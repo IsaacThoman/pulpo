@@ -21,7 +21,7 @@ function LazyCodePreviewPanel() {
   const hasPreview = useCodePreview((state) => Boolean(state.preview))
   useEffect(() => useCodePreview.getState().attachHost(), [])
   if (!hasPreview) return null
-  return <Suspense fallback={null}><CodePreviewPanel /></Suspense>
+  return <Suspense fallback={null}><CodePreviewPanel manageHost={false} /></Suspense>
 }
 import { ModelIcon } from '@/components/ModelIcon'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
