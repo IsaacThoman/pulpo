@@ -253,8 +253,50 @@ function fenceLineStart(content: string, pos: number): number {
   return -1
 }
 
+/** Returns true when an indented fence at `lineStart` sits inside a preceding list item container. */
+function isInsideListContainer(content: string, lineStart: number, fenceIndent: number): boolean {
+  if (fenceIndent <= 0 || lineStart <= 0) return false
+  let curEnd = lineStart - 1
+  if (curEnd >= 0 && content.charCodeAt(curEnd) === 13) curEnd -= 1
+  // Scan preceding lines back to a list marker with indentation strictly less than `fenceIndent`.
+  let linesChecked = 0
+  while (curEnd >= 0 && linesChecked < 32) {
+    linesChecked += 1
+    const prevNl = content.lastIndexOf('\n', curEnd)
+    const prevStart = prevNl === -1 ? 0 : prevNl + 1
+    let p = prevStart
+    let spaces = 0
+    while (p <= curEnd && content.charCodeAt(p) === 32) {
+      spaces += 1
+      p += 1
+    }
+    if (p <= curEnd) {
+      if (spaces < fenceIndent) {
+        const ch = content.charCodeAt(p)
+        // Unordered list marker: `- `, `* `, `+ `
+        if ((ch === 45 || ch === 42 || ch === 43) && (p + 1 > curEnd || content.charCodeAt(p + 1) === 32 || content.charCodeAt(p + 1) === 9)) {
+          return true
+        }
+        // Ordered list marker: `1. ` or `1) `
+        if (ch >= 48 && ch <= 57) {
+          let d = p + 1
+          while (d <= curEnd && content.charCodeAt(d) >= 48 && content.charCodeAt(d) <= 57) d += 1
+          if (d <= curEnd && (content.charCodeAt(d) === 46 || content.charCodeAt(d) === 41)
+            && (d + 1 > curEnd || content.charCodeAt(d + 1) === 32 || content.charCodeAt(d + 1) === 9)) {
+            return true
+          }
+        }
+        return false
+      }
+    }
+    curEnd = prevNl - 1
+    if (curEnd >= 0 && content.charCodeAt(curEnd) === 13) curEnd -= 1
+  }
+  return false
+}
+
 /** Finds the end offset of a fenced code block starting at `lineStart` with marker char `marker` repeated `count` times. */
-function findFencedBlockEnd(content: string, openLineEnd: number, marker: number, count: number): number {
+function findFencedBlockEnd(content: string, openLineEnd: number, marker: number, count: number, containerIndent = 0): number {
   let pos = openLineEnd
   while (pos < content.length) {
     let lineEnd = content.indexOf('\n', pos)
@@ -264,18 +306,24 @@ function findFencedBlockEnd(content: string, openLineEnd: number, marker: number
 
     let cur = pos
     let spaces = 0
-    while (cur < trimEnd && content.charCodeAt(cur) === 32 && spaces < 3) {
+    while (cur < trimEnd && content.charCodeAt(cur) === 32) {
       cur += 1
       spaces += 1
     }
-    let marks = 0
-    while (cur < trimEnd && content.charCodeAt(cur) === marker) {
-      cur += 1
-      marks += 1
+    // Non-blank line unindented past an enclosing list container ends the container and any unclosed fence inside it.
+    if (containerIndent > 0 && cur < trimEnd && spaces < containerIndent && content.charCodeAt(cur) !== 9) {
+      return pos
     }
-    if (marks >= count) {
-      while (cur < trimEnd && (content.charCodeAt(cur) === 32 || content.charCodeAt(cur) === 9)) cur += 1
-      if (cur === trimEnd) return lineEnd
+    if (spaces <= 3) {
+      let marks = 0
+      while (cur < trimEnd && content.charCodeAt(cur) === marker) {
+        cur += 1
+        marks += 1
+      }
+      if (marks >= count) {
+        while (cur < trimEnd && (content.charCodeAt(cur) === 32 || content.charCodeAt(cur) === 9)) cur += 1
+        if (cur === trimEnd) return lineEnd
+      }
     }
     pos = nextPos
   }
@@ -316,7 +364,9 @@ function transformMarkdownProse(content: string, transformProse: (prose: string)
       if (lineStart !== -1 && runLen >= 3) {
         const nl = content.indexOf('\n', runEnd)
         const openLineEnd = nl === -1 ? content.length : nl + 1
-        const fenceEnd = findFencedBlockEnd(content, openLineEnd, 126, runLen)
+        const fenceIndent = pos - lineStart
+        const containerIndent = isInsideListContainer(content, lineStart, fenceIndent) ? fenceIndent : 0
+        const fenceEnd = findFencedBlockEnd(content, openLineEnd, 126, runLen, containerIndent)
         if (lineStart > proseStart) result += transformProse(content.slice(proseStart, lineStart))
         result += content.slice(lineStart, fenceEnd)
         proseStart = fenceEnd
@@ -340,7 +390,9 @@ function transformMarkdownProse(content: string, transformProse: (prose: string)
           if (content.charCodeAt(k) === 96) { hasTickInInfo = true; break }
         }
         if (!hasTickInInfo) {
-          const fenceEnd = findFencedBlockEnd(content, openLineEnd, 96, runLen)
+          const fenceIndent = pos - lineStart
+          const containerIndent = isInsideListContainer(content, lineStart, fenceIndent) ? fenceIndent : 0
+          const fenceEnd = findFencedBlockEnd(content, openLineEnd, 96, runLen, containerIndent)
           if (lineStart > proseStart) result += transformProse(content.slice(proseStart, lineStart))
           result += content.slice(lineStart, fenceEnd)
           proseStart = fenceEnd

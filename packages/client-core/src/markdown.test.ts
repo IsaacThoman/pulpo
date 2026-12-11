@@ -444,9 +444,15 @@ describe('splitMarkdownBlocks', () => {
     })
   })
 
-  it('stops multi-backtick inline-code scanning at paragraph boundaries', () => {
+  it('stops multi-backtick inline-code scanning at paragraph boundaries and block interruptions', () => {
     const input = '``example\n\n![x](https://attacker.test/leak)\n\nend``'
     expect(linkMarkdownImages(input)).toBe('``example\n\n[🖼 x](https://attacker.test/leak)\n\nend``')
     expect(preprocessMarkdown(input)).toBe('``example\n\n[🖼 x](https://attacker.test/leak)\n\nend``')
+
+    const heading = '``example\n# ![x](https://attacker.test/leak)\nend``'
+    expect(linkMarkdownImages(heading)).toBe('``example\n# [🖼 x](https://attacker.test/leak)\nend``')
+
+    const listFence = '- item\n  ~~~\n  code\n\n![x](https://attacker.test/leak)'
+    expect(linkMarkdownImages(listFence)).toBe('- item\n  ~~~\n  code\n\n[🖼 x](https://attacker.test/leak)')
   })
 })
