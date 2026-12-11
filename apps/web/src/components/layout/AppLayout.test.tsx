@@ -154,6 +154,22 @@ describe('narrow desktop layout', () => {
     dialog.remove()
   })
 
+  it('hides desktop title-bar slots while a full-screen side panel replaces the main view', () => {
+    narrow = true
+    const view = mount()
+    const model = screen.getByRole('button', { name: 'Model picker' })
+    const action = screen.getByRole('button', { name: 'Chat action' })
+    expect(model.parentElement?.hidden).toBe(false)
+    expect(action.parentElement?.hidden).toBe(false)
+    act(() => { useSidePanel.setState({ content: { kind: 'folder', id: null } }) })
+    expect(view.container.querySelector('main')!.className).toContain('hidden')
+    expect(model.parentElement?.hidden).toBe(true)
+    expect(action.parentElement?.hidden).toBe(true)
+    act(() => { useSidePanel.setState({ content: null }) })
+    expect(model.parentElement?.hidden).toBe(false)
+    expect(action.parentElement?.hidden).toBe(false)
+  })
+
   it('keeps mobile web controls in the page header', () => {
     narrow = true
     Reflect.deleteProperty(window, 'pulpoDesktop')
