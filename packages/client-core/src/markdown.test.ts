@@ -443,4 +443,10 @@ describe('splitMarkdownBlocks', () => {
       definitions: '',
     })
   })
+
+  it('stops multi-backtick inline-code scanning at paragraph boundaries', () => {
+    const input = '``example\n\n![x](https://attacker.test/leak)\n\nend``'
+    expect(linkMarkdownImages(input)).toBe('``example\n\n[🖼 x](https://attacker.test/leak)\n\nend``')
+    expect(preprocessMarkdown(input)).toBe('``example\n\n[🖼 x](https://attacker.test/leak)\n\nend``')
+  })
 })

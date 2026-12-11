@@ -807,4 +807,60 @@ describe('eviction and debounced persistence', () => {
       vi.useRealTimers()
     }
   })
+
+  it('reopens an evicted inactive draft for attachToInactiveDraft and completeSubmission', async () => {
+    const f = fixture()
+    const persisted = new Map<string, ComposerCheckpoint>()
+    const sync = new ComposerSync({
+      load: async (draftId) => {
+        const saved = persisted.get(draftId)
+        return saved ? structuredClone(saved) : null
+      },
+      save: async (draftId, checkpoint) => {
+        persisted.set(draftId, structuredClone(checkpoint))
+      },
+    }, 'reopen-client')
+    sync.connect(f.transport)
+
+    const close = await sync.open('new', state('hello'), () => {})
+    await sync.flush('new')
+    const submitted = f.snapshot().state
+    close() // clean entry evicted
+
+    sync.attachToInactiveDraft('new', { id: 'att-1', name: 'a.txt', mimeType: 'text/plain', size: 3 })
+    await vi.waitFor(() => expect(f.snapshot().state.attachments.map((a) => a.id)).toEqual(['att-1']))
+
+    const withAtt = f.snapshot().state
+    await sync.completeSubmission('new', withAtt)
+    expect(f.snapshot().state.content).toBe('')
+    expect(f.snapshot().state.attachments).toEqual([])
+    expect(submitted.content).toBe('hello')
+    sync.dispose()
+  })
+
+  it('serializes the final disposal save behind an active persistence write', async () => {
+    let releaseFirstSave!: () => void
+    const writes: string[] = []
+    let stored = ''
+    let call = 0
+    const sync = new ComposerSync({
+      load: async () => null,
+      save: async (_draftId, checkpoint) => {
+        const index = ++call
+        const content = checkpoint.pending.content ?? checkpoint.snapshot.state.content
+        if (index === 1) {
+          await new Promise<void>((resolve) => { releaseFirstSave = resolve })
+        }
+        writes.push(content)
+        stored = content
+      },
+    }, 'dispose-order-client')
+
+    await sync.open('new', state('initial'), () => {})
+    sync.edit('new', { content: 'newer before dispose' })
+    sync.dispose()
+    releaseFirstSave()
+    await vi.waitFor(() => expect(writes).toEqual(['initial', 'newer before dispose']))
+    expect(stored).toBe('newer before dispose')
+  })
 })

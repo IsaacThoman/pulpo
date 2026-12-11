@@ -58,6 +58,7 @@ const SAVE_DEBOUNCE_MS = 250
 /** One account/instance per coordinator. A disconnected client never replays against a new revision. */
 export class ComposerSync {
   private entries = new Map<string, Entry>()
+  private knownDraftIds = new Set<string>()
   private transport: ComposerTransport | null = null
   private generation = 0
   private disposed = false
@@ -69,6 +70,7 @@ export class ComposerSync {
   async open(draftId: string, initial: ComposerState | (() => ComposerState), listener: (checkpoint: ComposerCheckpoint) => void): Promise<() => void> {
     const initialState = typeof initial === 'function' ? initial : () => initial
     if (initialState().temporary || draftId.startsWith('temporary:')) return () => undefined
+    this.knownDraftIds.add(draftId)
     let entry = this.entries.get(draftId)
     if (!entry) {
       entry = { snapshot: { draftId, revision: 0, clearedRevision: 0, mutationId: null, state: emptyComposerState() }, pending: {}, listeners: new Set(), ready: false, saved: Promise.resolve() }
@@ -139,14 +141,14 @@ export class ComposerSync {
       entry.timer = undefined
       entry.saveTimer = undefined
       if (entry.savePending) {
-        entry.savePending = false
-        void this.persistence.save(entry.snapshot.draftId, this.checkpoint(entry)).catch(() => undefined)
+        void this.persistNow(entry, this.checkpoint(entry), true).catch(() => undefined)
       }
       entry.listeners.clear()
     }
     this.disposed = true
     this.disconnect()
     this.entries.clear()
+    this.knownDraftIds.clear()
   }
   private isCleanForEviction(entry: Entry): boolean {
     return entry.listeners.size === 0
@@ -156,6 +158,7 @@ export class ComposerSync {
       && !entry.writing
       && !entry.finishing
       && !entry.reconciling
+      && !entry.reopening
       && !entry.handoffStaging
       && !entry.detached
       && !entry.inflight
@@ -173,13 +176,13 @@ export class ComposerSync {
       this.entries.delete(draftId)
     }
   }
-  private persistNow(entry: Entry, checkpoint = this.checkpoint(entry)): Promise<void> {
+  private persistNow(entry: Entry, checkpoint = this.checkpoint(entry), allowAfterDispose = false): Promise<void> {
     if (entry.saveTimer) clearTimeout(entry.saveTimer)
     entry.saveTimer = undefined
     entry.savePending = false
     // Serialize storage writes so a slow write cannot restore an earlier revision.
     const saved = this.saves.enqueue(entry.snapshot.draftId, checkpoint,
-      (latest) => this.disposed ? Promise.resolve() : this.persistence.save(entry.snapshot.draftId, latest))
+      (latest) => (!allowAfterDispose && this.disposed) ? Promise.resolve() : this.persistence.save(entry.snapshot.draftId, latest))
     // Background saves remain best effort; explicit handoffs await the result.
     entry.saved = saved.catch(() => undefined)
     return saved
@@ -291,11 +294,65 @@ export class ComposerSync {
     entry.snapshot = snapshot
     this.notify(entry, true, false)
   }
+  private loadExistingEntry(draftId: string): { entry: Entry; existed: Promise<boolean> } {
+    const existing = this.entries.get(draftId)
+    if (existing) {
+      return {
+        entry: existing,
+        existed: (existing.loaded ?? Promise.resolve()).then(() => true),
+      }
+    }
+    const entry: Entry = {
+      snapshot: { draftId, revision: 0, clearedRevision: 0, mutationId: null, state: emptyComposerState() },
+      pending: {},
+      listeners: new Set(),
+      ready: false,
+      saved: Promise.resolve(),
+    }
+    this.entries.set(draftId, entry)
+    let found = false
+    entry.loaded = this.persistence.load(draftId).catch(() => null).then((saved) => {
+      if (saved && !saved.snapshot.state.temporary && !saved.pending.temporary) {
+        found = true
+        entry.shelfContent = saved.shelfContent?.temporary ? undefined : saved.shelfContent
+        entry.snapshot = saved.snapshot
+        entry.pending = sharedPatch(saved.pending)
+        entry.unacknowledgedMutationId = saved.unacknowledgedMutationId
+        entry.clearRevision = saved.clearRevision
+        entry.temporaryTake = saved.temporaryTake
+        entry.temporaryReturn = saved.temporaryReturn
+        entry.submissions = (saved.submissions ?? (saved.submission ? [saved.submission] : [])).filter((receipt) => !receipt.state.temporary)
+      }
+      entry.initialized = true
+    })
+    return { entry, existed: entry.loaded.then(() => found) }
+  }
   attachToInactiveDraft(draftId: string, attachment: ComposerState['attachments'][number]): void {
+    if (this.disposed || draftId.startsWith('temporary:')) return
     const entry = this.entries.get(draftId)
-    if (!entry || entry.listeners.size > 0) return
-    const current = entry.pending.attachments ?? entry.snapshot.state.attachments
-    if (!current.some((item) => item.id === attachment.id)) this.edit(draftId, { attachments: [...current, attachment] })
+    if (entry) {
+      if (entry.listeners.size > 0) return
+      const current = entry.pending.attachments ?? entry.snapshot.state.attachments
+      if (!current.some((item) => item.id === attachment.id)) this.edit(draftId, { attachments: [...current, attachment] })
+      return
+    }
+    const { entry: reopened, existed } = this.loadExistingEntry(draftId)
+    reopened.reopening = true
+    void existed.then(async (found) => {
+      try {
+        if (this.disposed || this.entries.get(draftId) !== reopened) return
+        if ((!found && !this.knownDraftIds.has(draftId)) || reopened.listeners.size > 0 || reopened.detached) return
+        if (this.transport && !reopened.ready) await this.reconcile(reopened)
+        if (this.disposed || this.entries.get(draftId) !== reopened || reopened.listeners.size > 0 || reopened.detached) return
+        const current = reopened.pending.attachments ?? reopened.snapshot.state.attachments
+        if (!current.some((item) => item.id === attachment.id)) {
+          this.edit(draftId, { attachments: [...current, attachment] })
+        }
+      } finally {
+        reopened.reopening = false
+        this.maybeEvict(reopened)
+      }
+    })
   }
   edit(draftId: string, patch: Partial<ComposerState>): void {
     if (patch.temporary) return
@@ -461,13 +518,39 @@ export class ComposerSync {
     return revision !== null && entry && equal(entry.snapshot.state, submitted) ? revision : null
   }
   async completeSubmission(draftId: string, submitted: ComposerState, revision?: number): Promise<void> {
-    if (submitted.temporary) return
-    const entry = this.entries.get(draftId)
-    if (!entry) return
+    if (submitted.temporary || this.disposed) return
+    let entry = this.entries.get(draftId)
+    if (!entry) {
+      const { entry: reopened, existed } = this.loadExistingEntry(draftId)
+      reopened.reopening = true
+      try {
+        const found = await existed
+        if (this.disposed || this.entries.get(draftId) !== reopened) return
+        if (!found && !this.knownDraftIds.has(draftId)) return
+        entry = reopened
+        entry.submissions = [...(entry.submissions ?? []), { state: submitted, revision }]
+        this.notify(entry, false)
+        await entry.saved
+        if (this.transport && !entry.ready) {
+          await this.reconcile(entry)
+        } else {
+          await this.finishSubmission(entry)
+        }
+      } finally {
+        reopened.reopening = false
+        this.maybeEvict(reopened)
+      }
+      return
+    }
+    await entry.loaded
     entry.submissions = [...(entry.submissions ?? []), { state: submitted, revision }]
     this.notify(entry, false)
     await entry.saved
-    await this.finishSubmission(entry)
+    if (this.transport && !entry.ready) {
+      await this.reconcile(entry)
+    } else {
+      await this.finishSubmission(entry)
+    }
   }
   private async finishSubmission(entry: Entry): Promise<void> {
     if (entry.finishing) { await entry.finishing; return this.finishSubmission(entry) }
@@ -537,5 +620,6 @@ interface Entry extends ComposerCheckpoint {
   saveTimer?: ReturnType<typeof setTimeout>
   savePending?: boolean
   ready: boolean
+  reopening?: boolean
   reconciling?: { generation: number; promise: Promise<void> }
 }
