@@ -127,7 +127,7 @@ export async function clearNamespace(namespace: string): Promise<string[]> {
     const draftRows = await database.getAllAsync<{ attachments: string }>('SELECT attachments FROM drafts WHERE namespace = ?', namespace)
     for (const row of draftRows) for (const a of JSON.parse(row.attachments) as Array<{ uri?: string }>) if (a.uri?.includes('/shelved-drafts/')) shelfSources.push(a.uri)
     await database.withTransactionAsync(async () => {
-      for (const table of ['kv', 'drafts', 'response_cursors', 'outbox', 'chat_cache', 'chat_access', 'attachment_cache', 'file_docs', 'file_doc_updates', 'file_cache']) {
+      for (const table of ['kv', 'drafts', 'response_cursors', 'outbox', 'chat_cache', 'chat_access', 'chat_fts', 'attachment_cache', 'file_docs', 'file_doc_updates', 'file_cache']) {
         await database.runAsync(`DELETE FROM ${table} WHERE namespace = ?`, namespace)
       }
     })
@@ -142,7 +142,7 @@ export async function clearDownloadedData(namespace: string): Promise<string[]> 
       'SELECT local_uri FROM attachment_cache WHERE namespace = ? UNION ALL SELECT local_uri FROM file_cache WHERE namespace = ?', namespace, namespace,
     )
     await database.withTransactionAsync(async () => {
-      for (const table of ['chat_cache', 'chat_access', 'attachment_cache', 'file_cache']) {
+      for (const table of ['chat_cache', 'chat_access', 'chat_fts', 'attachment_cache', 'file_cache']) {
         await database.runAsync(`DELETE FROM ${table} WHERE namespace = ?`, namespace)
       }
       // Documents with edits not yet uploaded are the user's work, not downloaded data.
