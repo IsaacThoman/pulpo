@@ -31,3 +31,9 @@ export function loadAttachmentThumbnail(account: string, id: string, signal: Abo
   pending.set(key, { work, signals })
   return work
 }
+
+export function clearAttachmentThumbnailCache(): void {
+  cached.clear()
+  pending.clear()
+  bytes = 0
+}

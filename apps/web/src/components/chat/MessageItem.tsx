@@ -7,7 +7,7 @@ import { ReportMessageButton } from './ReportMessageButton'
 import { speechPlayback } from '@/features/speech/state'
 import { ToolImagePreview } from './ToolImagePreview'
 import { collapseIntermediateReplies, collapsedWorkDurationMs, initialActivityTiming } from '@pulpo/client-core'
-import { memo, useEffect, useId, useMemo, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useId, useMemo, useState } from 'react'
 import { SignupPromoChatAction } from '@/components/billing/SignupPromoChatAction'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import {
@@ -68,13 +68,14 @@ import { writeClipboardText } from '@/lib/clipboard'
 import { ui, activeLocale } from '@/i18n/ui'
 import { appToolSummary, isAppTool, isShellTool, toolActivityPresentation } from './tool-activity-presentation'
 import { UsageCostBreakdown } from '@/components/usage/UsageCostBreakdown'
-import { FileChangesBar } from '@/features/files/FileChangesBar'
 import { FileReferenceCard } from '@/features/files/FileReferenceCard'
 import { fileChangesItem } from '@/features/files/file-changes'
-import { ComputerChangesBar } from '@/features/computer/changes/ComputerChangesBar'
 import { computerChangesItem, hasComputerBridge } from '@/features/computer/changes/bridge'
 import { OpenScreenButton } from '@/features/workspace-screen/OpenScreenButton'
 import { useWorkspaceScreenOffered } from '@/features/workspace-screen/offered'
+
+const FileChangesBar = lazy(() => import('@/features/files/FileChangesBar').then((module) => ({ default: module.FileChangesBar })))
+const ComputerChangesBar = lazy(() => import('@/features/computer/changes/ComputerChangesBar').then((module) => ({ default: module.ComputerChangesBar })))
 
 function CopyButton({ text }: { text: string }) {
   const { t } = useTranslation()
@@ -161,7 +162,7 @@ function useElapsedMs(startTs: number, active: boolean, finalMs?: number) {
   useEffect(() => {
     if (!active) return
     setNow(Date.now())
-    const id = window.setInterval(() => setNow(Date.now()), 250)
+    const id = window.setInterval(() => setNow(Date.now()), 1_000)
     return () => window.clearInterval(id)
   }, [active, startTs])
   if (finalMs !== undefined) return finalMs
@@ -185,17 +186,33 @@ function StepDuration({ ms, live }: { ms?: number; live?: boolean }) {
   )
 }
 
+/** Leaf timer so live step durations tick at 1 Hz without re-rendering their parent row or MessageItem. */
+function LiveDuration({ startTs, live, finalMs }: { startTs: number; live: boolean; finalMs?: number }) {
+  const elapsedMs = useElapsedMs(startTs, live && startTs > 0 && finalMs === undefined, finalMs)
+  return <StepDuration ms={live ? (startTs > 0 || finalMs !== undefined ? elapsedMs : undefined) : finalMs} live={live} />
+}
+
+/** Isolates speech playback subscription to a derived boolean for a single message action bar. */
+function MessageActionBar({ messageKey, className, children }: { messageKey: string; className: string; children: React.ReactNode }) {
+  const speechActive = useSyncExternalStore(
+    speechPlayback.subscribe,
+    () => speechPlayback.getSnapshot().key === messageKey,
+    () => speechPlayback.getSnapshot().key === messageKey,
+  )
+  return (
+    <div className={cn(className, speechActive ? 'opacity-100' : 'opacity-0')}>
+      {children}
+    </div>
+  )
+}
+
 function ActivityToolRow({ tool }: { tool: ToolItem }) {
   const [open, setOpen] = useState(false)
   const Icon = toolActivityPresentation(tool.tool, tool.arguments).icon
   const running = tool.status === 'running'
   const failed = tool.status === 'failed' || tool.isError
   const hasBody = tool.arguments !== undefined || Boolean(tool.output) || Boolean(tool.imagePreview)
-  const liveMs = useElapsedMs(
-    tool.startedAt ? Date.parse(tool.startedAt) : 0,
-    running && Boolean(tool.startedAt),
-    tool.durationMs,
-  )
+  const startTs = tool.startedAt ? Date.parse(tool.startedAt) : 0
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="min-w-0">
@@ -209,7 +226,7 @@ function ActivityToolRow({ tool }: { tool: ToolItem }) {
         )}
         <span className="shrink-0 font-medium text-foreground/80">{tool.tool ?? ui("tool")}</span>
         <span className="min-w-0 flex-1 truncate font-mono text-[11px] opacity-80">{toolSummary(tool)}</span>
-        <StepDuration ms={running ? liveMs : tool.durationMs} live={running} />
+        <LiveDuration startTs={startTs} live={running} finalMs={tool.durationMs} />
         {hasBody && (
           <ChevronRight className={cn('size-3 shrink-0 transition-transform', open && 'rotate-90')} />
         )}
@@ -347,11 +364,7 @@ function WorkspaceStepRow({ workspace }: { workspace: WorkspaceItem }) {
   const WorkspaceIcon = workspace.computer ? Laptop : Server
   const busy = workspaceIsActive(workspace.state)
   const failed = workspaceIsFailed(workspace.state)
-  const liveMs = useElapsedMs(
-    workspace.startedAt ? Date.parse(workspace.startedAt) : 0,
-    busy && Boolean(workspace.startedAt),
-    workspace.durationMs,
-  )
+  const startTs = workspace.startedAt ? Date.parse(workspace.startedAt) : 0
 
   return (
     <div className="space-y-1">
@@ -364,7 +377,7 @@ function WorkspaceStepRow({ workspace }: { workspace: WorkspaceItem }) {
           <WorkspaceIcon className="size-3 shrink-0" />
         )}
         <span className="min-w-0 flex-1">{workspaceLabel(workspace, hasComputerBridge())}</span>
-        <StepDuration ms={busy ? liveMs : workspace.durationMs} live={busy} />
+        <LiveDuration startTs={startTs} live={busy} finalMs={workspace.durationMs} />
       </div>
       {workspace.error && (
         <div className="text-[12px] leading-5 text-destructive">{workspace.error}</div>
@@ -666,8 +679,6 @@ export const MessageItem = memo(function MessageItem({
   onOpenChat?: (chatId: string) => void
   editDrafts?: Map<string, string>
 }) {
-  const speechState = useSyncExternalStore(speechPlayback.subscribe, speechPlayback.getSnapshot, speechPlayback.getSnapshot)
-  const speechActive = speechState.key === `${chat.id}:${message.id}`
   const { t } = useTranslation()
   const editAssistantMessage = useChat((state) => state.editAssistantMessage)
   const deleteMessage = useChat((state) => state.deleteMessage)
@@ -720,7 +731,7 @@ export const MessageItem = memo(function MessageItem({
     [responseTimeline, streaming],
   )
   const collapsedWork = timeline !== responseTimeline ? timeline[0] : undefined
-  const elapsedMs = useElapsedMs(message.requestReceivedAt ? Date.parse(message.requestReceivedAt) : message.timestamp, streaming && message.role === 'assistant', message.latencyMs)
+  const responseStartTs = message.requestReceivedAt ? Date.parse(message.requestReceivedAt) : message.timestamp
   const initialActivity = initialActivityTiming(timeline)
   const initialDurationMs = collapsedWork?.kind === 'activity'
     ? collapsedWorkDurationMs(collapsedWork.steps, {
@@ -801,7 +812,10 @@ export const MessageItem = memo(function MessageItem({
           {messageText ? <Markdown content={messageText} breaks /> : null}
         </div>
         <div className="flex items-center gap-1">
-            <div className={cn("flex items-center gap-0.5 transition-opacity group-hover:opacity-100 focus-within:opacity-100", speechActive ? "opacity-100" : "opacity-0")}>
+            <MessageActionBar
+              messageKey={`${chat.id}:${message.id}`}
+              className="flex items-center gap-0.5 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+            >
               {messageText ? <><CopyButton text={messageText} /><SpeechButton messageKey={`${chat.id}:${message.id}`} text={messageText} /></> : null}
               {!chat.expired && (
                 <>
@@ -826,7 +840,7 @@ export const MessageItem = memo(function MessageItem({
                   )}
                 </>
               )}
-            </div>
+            </MessageActionBar>
             {!chat.expired && !pendingDelivery && <BranchControls chatId={chat.id} branch={message.branch} disabled={composerEditActive} />}
           </div>
           {messageText ? <SpeechPlayer messageKey={`${chat.id}:${message.id}`} /> : null}
@@ -914,7 +928,9 @@ export const MessageItem = memo(function MessageItem({
                       steps={segment.steps}
                       active={active}
                       showDuration={!active && (initial || segmentDurationMs !== undefined || useResponseDurationFallback)}
-                      durationMs={initial ? initialDurationMs : segmentDurationMs ?? streamingFallbackDurationMs ?? elapsedMs}
+                      durationMs={initial
+                        ? initialDurationMs
+                        : segmentDurationMs ?? streamingFallbackDurationMs ?? message.latencyMs ?? (streaming ? Math.max(0, Date.now() - responseStartTs) : 0)}
                       initialWork={initial ? collapsedWork !== undefined || initialActivity.worked : undefined}
                       messageId={message.id}
                       onStop={stopStreaming}
@@ -998,14 +1014,21 @@ export const MessageItem = memo(function MessageItem({
           )}
         </div>
 
-        {message.done && !chat.expired && filesEnabled && fileChangesItem(outputItems) && <FileChangesBar responseId={message.id} />}
-        {message.done && computerChanges && <ComputerChangesBar item={computerChanges} />}
+        {message.done && !chat.expired && filesEnabled && fileChangesItem(outputItems) && (
+          <Suspense fallback={null}><FileChangesBar responseId={message.id} /></Suspense>
+        )}
+        {message.done && computerChanges && (
+          <Suspense fallback={null}><ComputerChangesBar item={computerChanges} /></Suspense>
+        )}
 
         {(message.done || hasMultipleBranches(message.branch)) && (
           <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1">
             {!chat.expired && <BranchControls chatId={chat.id} branch={message.branch} />}
             {message.done && (
-              <div className={cn("flex min-w-0 flex-wrap items-center gap-0.5 transition-opacity group-hover:opacity-100 focus-within:opacity-100", speechActive ? "opacity-100" : "opacity-0")}>
+              <MessageActionBar
+                messageKey={`${chat.id}:${message.id}`}
+                className="flex min-w-0 flex-wrap items-center gap-0.5 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+              >
                 <CopyButton text={message.content} />
                 {!chat.expired && (
                   <>
@@ -1052,7 +1075,7 @@ export const MessageItem = memo(function MessageItem({
                     </>}
                   </span>
                 )}
-              </div>
+              </MessageActionBar>
             )}
           </div>
         )}

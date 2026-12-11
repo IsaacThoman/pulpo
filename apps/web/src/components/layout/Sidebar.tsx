@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react'
+import { Virtuoso, type ListProps } from 'react-virtuoso'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   Archive,
   ArrowDownUp,
@@ -43,6 +44,8 @@ import type { FileNode, SidebarFolder, SidebarState } from '@pulpo/contracts'
 import { cn } from '@/lib/utils'
 import { reorderList } from '@/lib/model-order'
 import { useChat } from '@/stores/chat'
+import { selectSidebarSummaryVersion } from '@/lib/chat-index'
+import { prefetchChat } from '@/lib/chat-prefetch'
 import { useAuth } from '@/stores/auth'
 import { useSettings, type ChatSortMode } from '@/stores/settings'
 import { CHAT_TIME_GROUPS, chatTimeGroup, type ChatTimeGroup } from '@/lib/format'
@@ -77,10 +80,7 @@ import { FileNodeIcon } from '@/features/files/FileNodeIcon'
 import { SuggestedBadge } from '@/features/files/FileSuggestion'
 import { registerItemDropZone } from '@/features/files/browser/use-item-drag'
 import { useTrashOperations } from '@/features/trash/use-trash-operations'
-import { AppearanceDialog } from '@/features/files/AppearanceDialog'
-import { ImportUrlDialog } from '@/features/files/ImportUrlDialog'
-import { editAppearance, hasAppearance } from '@/features/files/appearance'
-import { FolderPickerDialog } from '@/features/sidebar/FolderPickerDialog'
+import { editAppearance, hasAppearance, useAppearanceEditor } from '@/features/files/appearance'
 import { writeSidebarItems, type SidebarDragItem } from '@/features/sidebar/drag-data'
 import { clickSelect, EMPTY_SELECTION, selectOnly, type FileSelection } from '@/features/files/browser/selection'
 import { isEditableTarget } from '@/features/files/browser/shortcuts'
@@ -109,12 +109,30 @@ import {
   refreshSidebar,
   pickFolder,
   renameSidebarItem,
+  sidebarItemsKey,
   trashSidebarSelection,
   useFolderExpansion,
+  useFolderPicker,
   useSidebarItems,
   uploadToSidebar,
   useSidebarState,
 } from '@/features/sidebar/api'
+
+const AppearanceDialog = lazy(() => import('@/features/files/AppearanceDialog').then((module) => ({ default: module.AppearanceDialog })))
+const ImportUrlDialog = lazy(() => import('@/features/files/ImportUrlDialog').then((module) => ({ default: module.ImportUrlDialog })))
+const FolderPickerDialog = lazy(() => import('@/features/sidebar/FolderPickerDialog').then((module) => ({ default: module.FolderPickerDialog })))
+
+function LazyFolderPickerDialog() {
+  const open = useFolderPicker((state) => Boolean(state.request))
+  if (!open) return null
+  return <Suspense fallback={null}><FolderPickerDialog /></Suspense>
+}
+
+function LazyAppearanceDialog() {
+  const open = useAppearanceEditor((state) => Boolean(state.nodes?.length))
+  if (!open) return null
+  return <Suspense fallback={null}><AppearanceDialog /></Suspense>
+}
 
 /** A chat, a folder, or another Files item (a file or shortcut). */
 type DragKind = 'folder' | 'chat' | 'item'
@@ -625,11 +643,19 @@ function InlineTitleInput({ value, label, onCommit, onDone }: {
   )
 }
 
-function useShiftHeld() {
-  const [shiftHeld, setShiftHeld] = useState(false)
+function useShiftHeldAttribute(asideRef: RefObject<HTMLElement | null>) {
   useEffect(() => {
+    const setShiftHeld = (held: boolean) => {
+      const aside = asideRef.current
+      if (!aside) return
+      if (held) aside.dataset.shiftHeld = 'true'
+      else delete aside.dataset.shiftHeld
+    }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Shift') setShiftHeld(true)
+      if (e.key === 'Shift') {
+        if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return
+        setShiftHeld(true)
+      }
     }
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'Shift') setShiftHeld(false)
@@ -642,9 +668,9 @@ function useShiftHeld() {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', reset)
+      setShiftHeld(false)
     }
-  }, [])
-  return shiftHeld
+  }, [asideRef])
 }
 
 /** A row's part in the sidebar's multi-selection: Cmd/Ctrl-click toggles it, Shift-click selects a range. */
@@ -675,7 +701,9 @@ const ROW_ACTION = 'relative -m-0.5 rounded p-1 text-muted-foreground hover:bg-b
 function QuickTrashButton({ label, onClick }: { label: string; onClick: () => void }) {
   return (
     <button
-      className={cn(ROW_ACTION, 'hidden hover:text-destructive group-hover:block')}
+      type="button"
+      tabIndex={-1}
+      className={cn(ROW_ACTION, 'sidebar-quick-trash hidden hover:text-destructive')}
       onClick={(event) => {
         event.stopPropagation()
         onClick()
@@ -692,10 +720,9 @@ function trashLabel(node: Pick<FileNode, 'kind'>, filesEnabled: boolean, deleteL
   return node.kind === 'shortcut' ? ui("Delete shortcut") : filesEnabled ? ui("Move to trash") : deleteLabel
 }
 
-export function ChatRow({
+export const ChatRow = memo(function ChatRow({
   chat,
   active,
-  shiftHeld,
   onNavigate,
   draggable: canDrag = false,
   droppable: canDrop = false,
@@ -713,7 +740,7 @@ export function ChatRow({
 }: {
   chat: Chat
   active: boolean
-  shiftHeld: boolean
+  shiftHeld?: boolean
   selection?: RowSelection
   onNavigate?: () => void
   draggable?: boolean
@@ -734,6 +761,30 @@ export function ChatRow({
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [renaming, setRenaming] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const prefetchTimerRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (prefetchTimerRef.current !== null) window.clearTimeout(prefetchTimerRef.current)
+  }, [])
+  const cancelHoverPrefetch = () => {
+    if (prefetchTimerRef.current !== null) {
+      window.clearTimeout(prefetchTimerRef.current)
+      prefetchTimerRef.current = null
+    }
+  }
+  const scheduleHoverPrefetch = () => {
+    if (active || chat.temporary) return
+    cancelHoverPrefetch()
+    prefetchTimerRef.current = window.setTimeout(() => {
+      prefetchTimerRef.current = null
+      prefetchChat(chat.id)
+    }, 60)
+  }
+  const triggerImmediatePrefetch = () => {
+    if (active || chat.temporary) return
+    cancelHoverPrefetch()
+    prefetchChat(chat.id)
+  }
   // Right-clicking the row opens the chat's menu at the pointer instead of the browser's link menu.
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
   const renameChat = useChat((state) => state.renameChat)
@@ -787,6 +838,9 @@ export function ChatRow({
         aria-describedby={status ? statusId : undefined}
         draggable={canDrag ? false : undefined}
         className="flex-1 cursor-[inherit] truncate outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring"
+        onPointerEnter={scheduleHoverPrefetch}
+        onPointerLeave={cancelHoverPrefetch}
+        onPointerDown={triggerImmediatePrefetch}
         onClick={(e) => {
           if (didDragRef?.current) {
             didDragRef.current = false
@@ -806,20 +860,17 @@ export function ChatRow({
         {chat.title}
       </Link>}
       {status && <span id={statusId} className="sr-only">{status}</span>}
-      {shiftHeld && (
-        <QuickTrashButton
-          label={uit`${trashRetention === 'instant' ? t('common.delete') : t('chat.trash')} chat`}
-          onClick={() => void trashSidebarSelection([chat.id])}
-        />
-      )}
-      <DropdownMenu>
+      <QuickTrashButton
+        label={uit`${trashRetention === 'instant' ? t('common.delete') : t('chat.trash')} chat`}
+        onClick={() => void trashSidebarSelection([chat.id])}
+      />
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <button
             className={cn(
               ROW_ACTION,
-              'group/chat-action hover:text-foreground',
+              'sidebar-row-menu-trigger group/chat-action hover:text-foreground',
               !generating && chat.expiresAt === null && ROW_ACTION_HIDDEN,
-              shiftHeld && 'group-hover:hidden',
             )}
             onClick={(e) => e.stopPropagation()}
             aria-label={uit`Options for ${chat.title}`}
@@ -856,7 +907,7 @@ export function ChatRow({
             )}
           </button>
         </DropdownMenuTrigger>
-        <ChatMenu chat={chat} onRename={() => setRenaming(true)} />
+        {menuOpen && <ChatMenu chat={chat} onRename={() => setRenaming(true)} />}
       </DropdownMenu>
       {menuPoint && (
         <DropdownMenu key={`${menuPoint.x}:${menuPoint.y}`} open onOpenChange={(open) => { if (!open) setMenuPoint(null) }} modal={false}>
@@ -868,7 +919,29 @@ export function ChatRow({
       )}
     </div>
   )
-}
+}, (prev, next) => (
+  prev.chat.id === next.chat.id
+  && prev.chat.title === next.chat.title
+  && prev.chat.pinned === next.chat.pinned
+  && prev.chat.folderId === next.chat.folderId
+  && prev.chat.sortOrder === next.chat.sortOrder
+  && prev.chat.expiresAt === next.chat.expiresAt
+  && prev.chat.modelId === next.chat.modelId
+  && prev.active === next.active
+  && prev.draggable === next.draggable
+  && prev.droppable === next.droppable
+  && prev.dragList === next.dragList
+  && prev.dragId === next.dragId
+  && prev.dragging === next.dragging
+  && prev.showLineBefore === next.showLineBefore
+  && prev.showLineAfter === next.showLineAfter
+  && prev.selection?.selected === next.selection?.selected
+  && prev.onNavigate === next.onNavigate
+  && prev.onDragStart === next.onDragStart
+  && prev.onDragOver === next.onDragOver
+  && prev.onDrop === next.onDrop
+  && prev.onDragEnd === next.onDragEnd
+))
 
 /** Shared props for everything the sidebar's folder tree renders. */
 interface TreeProps {
@@ -876,7 +949,6 @@ interface TreeProps {
   sidebar?: SidebarState
   chatsByFolder: ReadonlyMap<string, Chat[]>
   chatId?: string
-  shiftHeld: boolean
   onNavigate: () => void
   drag: SidebarDrag
   onDrop: (e: DragEvent) => void
@@ -1228,9 +1300,10 @@ function PointerMenu({ point, onClose, children }: { point: { x: number; y: numb
 }
 
 /** A file, or a shortcut to a file or chat, in the sidebar. Opens the way it does from Files. */
-function SidebarItemRow({ node, list, reorderable, sidebar, chatId, drag, onDrop, onNewFolder, go, ...props }: LoadedTreeProps & RowPlacement & { node: FileNode }) {
+const SidebarItemRow = memo(function SidebarItemRow({ node, list, reorderable, sidebar, chatId, drag, onDrop, onNewFolder, go, ...props }: LoadedTreeProps & RowPlacement & { node: FileNode }) {
   const { t } = useTranslation()
   const filesEnabled = useAuth((state) => state.filesEnabled)
+  const [menuOpen, setMenuOpen] = useState(false)
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
   const [renaming, setRenaming] = useState(false)
   const goMain = useMainNavigate()
@@ -1291,33 +1364,32 @@ function SidebarItemRow({ node, list, reorderable, sidebar, chatId, drag, onDrop
         </button>
       )}
       {node.suggestion && !renaming && <SuggestedBadge />}
-      {props.shiftHeld && <QuickTrashButton label={trashLabel(node, filesEnabled, t('common.delete'))} onClick={() => void trashSidebarSelection([node.id])} />}
-      <DropdownMenu>
+      <QuickTrashButton label={trashLabel(node, filesEnabled, t('common.delete'))} onClick={() => void trashSidebarSelection([node.id])} />
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <button
-            className={cn(ROW_ACTION, ROW_ACTION_HIDDEN, 'hover:text-foreground', props.shiftHeld && 'group-hover:hidden')}
+            className={cn(ROW_ACTION, ROW_ACTION_HIDDEN, 'sidebar-row-menu-trigger hover:text-foreground')}
             aria-label={uit`Options for ${node.name}`}
           >
             <MoreHorizontal className="size-4" />
           </button>
         </DropdownMenuTrigger>
-        {menu(false)}
+        {menuOpen && menu(false)}
       </DropdownMenu>
       <PointerMenu point={menuPoint} onClose={() => setMenuPoint(null)}>{menu(true)}</PointerMenu>
     </div>
   )
-}
+})
 
 /** One item of a folder, whatever it is, at its place in the folder's list. */
 function SidebarEntryRow({ entry, list, reorderable, ...props }: TreeProps & RowPlacement & { entry: SidebarEntry }) {
-  const { drag, chatId, shiftHeld, onNavigate, onDrop } = props
+  const { drag, chatId, onNavigate, onDrop } = props
   if (entry.kind === 'chat') {
     const chat = entry.chat
     return (
       <ChatRow
         chat={chat}
         active={chat.id === chatId}
-        shiftHeld={shiftHeld}
         onNavigate={onNavigate}
         draggable
         // Rows in recent order cannot be rearranged, so drags over them fall through to the
@@ -1354,7 +1426,7 @@ function SidebarEntryRow({ entry, list, reorderable, ...props }: TreeProps & Row
  * With `shortcut`, this is a shortcut to the folder: it opens the folder, but dragging, renaming,
  * and deleting act on the shortcut.
  */
-function SidebarFolderNode({ folder, node, shortcut, list, reorderable, ...props }: LoadedTreeProps & RowPlacement & {
+const SidebarFolderNode = memo(function SidebarFolderNode({ folder, node, shortcut, list, reorderable, ...props }: LoadedTreeProps & RowPlacement & {
   folder: { id: string; name: string; systemRole: SidebarFolder['systemRole'] }
   /** The Files item this row is: the folder, or the shortcut to it. */
   node: FileNode
@@ -1369,6 +1441,7 @@ function SidebarFolderNode({ folder, node, shortcut, list, reorderable, ...props
   const setExpanded = useFolderExpansion((state) => state.setExpanded)
   const items = useSidebarItems(folder.id, expanded).data ?? []
   const [renamingState, setRenaming] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   // A new folder starts out renaming, as in Files.
   const renaming = renamingState || (!shortcut && newFolderId === folder.id)
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
@@ -1448,19 +1521,19 @@ function SidebarFolderNode({ folder, node, shortcut, list, reorderable, ...props
           )}
         </div>
         {/* Built-in folders cannot be trashed. */}
-        {props.shiftHeld && dragged && (
+        {dragged && (
           <QuickTrashButton label={trashLabel(menuNode, filesEnabled, t('common.delete'))} onClick={() => void trashSidebarSelection([menuNode.id])} />
         )}
-        <DropdownMenu>
+        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger asChild>
             <button
-              className={cn(ROW_ACTION, ROW_ACTION_HIDDEN, 'hover:text-foreground', props.shiftHeld && dragged && 'group-hover:hidden')}
+              className={cn(ROW_ACTION, ROW_ACTION_HIDDEN, 'hover:text-foreground', dragged && 'sidebar-row-menu-trigger')}
               aria-label={uit`Options for ${shortcut?.name ?? folder.name}`}
             >
               <MoreHorizontal className="size-4" />
             </button>
           </DropdownMenuTrigger>
-          {menu(false)}
+          {menuOpen && menu(false)}
         </DropdownMenu>
         <span className="mr-2 min-w-3 text-right text-xs text-muted-foreground">{chats.length || ''}</span>
         <PointerMenu point={menuPoint} onClose={() => setMenuPoint(null)}>{menu(true)}</PointerMenu>
@@ -1487,7 +1560,104 @@ function SidebarFolderNode({ folder, node, shortcut, list, reorderable, ...props
       )}
     </div>
   )
+})
+
+const SIDEBAR_VIRTUALIZE_THRESHOLD = 60
+
+function collectSelectableIds(
+  entries: SidebarEntry[],
+  inFolders: Map<string, Chat[]>,
+  expanded: Record<string, boolean>,
+  queryClient: QueryClient,
+  userId: string | undefined,
+  hasSidebar: boolean,
+  seen: Set<string>,
+  result: string[],
+  visitedFolders = new Set<string>(),
+) {
+  for (const entry of entries) {
+    if (entry.kind === 'chat') {
+      if (!seen.has(entry.chat.id)) {
+        seen.add(entry.chat.id)
+        result.push(entry.chat.id)
+      }
+      continue
+    }
+    if (!hasSidebar) continue
+    const node = entry.node
+    if (node.kind === 'folder') {
+      // Built-in folders cannot be moved or trashed, so they are not selectable.
+      if (!node.systemRole && !seen.has(node.id)) {
+        seen.add(node.id)
+        result.push(node.id)
+      }
+      if (expanded[node.id] && !visitedFolders.has(node.id)) {
+        visitedFolders.add(node.id)
+        const folderChats = inFolders.get(node.id) ?? []
+        const folderItems = queryClient.getQueryData<FileNode[]>(sidebarItemsKey(userId, node.id)) ?? []
+        collectSelectableIds(sidebarEntries(folderChats, folderItems), inFolders, expanded, queryClient, userId, hasSidebar, seen, result, visitedFolders)
+      }
+      continue
+    }
+    if (node.kind === 'shortcut' && node.target?.kind === 'folder' && node.target.available) {
+      if (!seen.has(node.id)) {
+        seen.add(node.id)
+        result.push(node.id)
+      }
+      const expansionKey = `shortcut:${node.id}`
+      if (expanded[expansionKey] && !visitedFolders.has(expansionKey)) {
+        visitedFolders.add(expansionKey)
+        const folderChats = inFolders.get(node.target.id) ?? []
+        const folderItems = queryClient.getQueryData<FileNode[]>(sidebarItemsKey(userId, node.target.id)) ?? []
+        collectSelectableIds(sidebarEntries(folderChats, folderItems), inFolders, expanded, queryClient, userId, hasSidebar, seen, result, visitedFolders)
+      }
+      continue
+    }
+    if (!seen.has(node.id)) {
+      seen.add(node.id)
+      result.push(node.id)
+    }
+  }
 }
+
+const VirtualSidebarList = memo(function VirtualSidebarList({
+  entries,
+  scrollContainer,
+  ariaLabel,
+  ariaLabelledBy,
+  reorderable,
+  treeProps,
+}: {
+  entries: SidebarEntry[]
+  scrollContainer: HTMLDivElement
+  ariaLabel?: string
+  ariaLabelledBy?: string
+  reorderable: boolean
+  treeProps: TreeProps
+}) {
+  const components = useMemo(() => ({
+    List: ({ style, children, ...listProps }: ListProps) => (
+      <div {...listProps} role="list" aria-label={ariaLabel} aria-labelledby={ariaLabelledBy} style={style}>
+        {children}
+      </div>
+    ),
+  }), [ariaLabel, ariaLabelledBy])
+
+  return (
+    <Virtuoso
+      data={entries}
+      customScrollParent={scrollContainer}
+      computeItemKey={(_index, entry) => entry.id}
+      overscan={200}
+      components={components}
+      itemContent={(_index, entry) => (
+        <div role="listitem" className="pb-0.5">
+          <SidebarEntryRow entry={entry} list="loose" reorderable={reorderable} {...treeProps} />
+        </div>
+      )}
+    />
+  )
+})
 
 export function Sidebar({
   collapsed,
@@ -1509,19 +1679,19 @@ export function Sidebar({
   onOpenSettings: () => void
 }) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const navigate = useNavigate()
   const { chatId } = useParams()
   const recentOrder = useSettings((s) => s.chatSortMode === 'recent')
-  // Rows render from a non-reactive snapshot below, so this key must cover every chat field they display or sort by.
-  const chatListRevision = useChat((state) => state.chats.map((chat) => (
-    `${chat.id}:${chat.title}:${chat.pinned}:${chat.folderId ?? ''}:${chat.modelId}:${chat.sortOrder}:${chat.temporary}:${chat.expiresAt ?? ''}:${recentOrder ? chat.updatedAt : ''}`
-  )).join('|'))
-  void chatListRevision
+  // Numeric summary revision ignores streaming token updates so Sidebar never re-renders at 20-60 Hz.
+  const chatSummaryVersion = useChat(selectSidebarSummaryVersion)
+  void chatSummaryVersion
   const chats = useChat.getState().chats.filter((chat) => !chat.temporary)
   const activeTemporaryChatId = useChat((state) => state.activeTemporaryChatId)
   const composerModelId = useChat((state) => state.composerModelId)
   const sidebar = useSidebarState().data
   const setFolderExpanded = useFolderExpansion((s) => s.setExpanded)
+  const expandedFolders = useFolderExpansion((s) => s.expanded)
   const user = useAuth((s) => s.user)
   const instanceReady = useAuth((s) => s.instanceReady)
   const networkReady = !isDesktopRuntime() || instanceReady
@@ -1548,7 +1718,9 @@ export function Sidebar({
   const [activeTooltip, setActiveTooltip] = useState<string | null>(null)
   const [filesMenuPoint, setFilesMenuPoint] = useState<{ x: number; y: number } | null>(null)
   const [navMenu, setNavMenu] = useState<NavItemMenuState | null>(null)
-  const shiftHeld = useShiftHeld()
+  const [scrollContainer, setScrollContainer] = useState<HTMLDivElement | null>(null)
+  const asideRef = useRef<HTMLElement>(null)
+  useShiftHeldAttribute(asideRef)
   const listIdBase = useId()
   const trashOps = useTrashOperations()
   const folderOfList = (list: DropList): string | null => {
@@ -1559,43 +1731,63 @@ export function Sidebar({
   // Rows selected with Cmd/Ctrl- and Shift-clicks, to drag, move, or trash together as in Files.
   const [selection, setSelection] = useState<FileSelection>(EMPTY_SELECTION)
   const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number; ids: string[] } | null>(null)
-  /** The selectable rows, top to bottom, as the sidebar shows them. */
-  const selectableIds = () => [...new Set(Array.from(
-    asideRef.current?.querySelectorAll<HTMLElement>('[data-sidebar-select]') ?? [],
-    (row) => row.dataset.sidebarSelect!,
-  ))]
+  const logicalTreeRef = useRef<{
+    pinnedEntries: SidebarEntry[]
+    rootGroups: { group: ChatTimeGroup | null; entries: SidebarEntry[] }[]
+    inFolders: Map<string, Chat[]>
+    expanded: Record<string, boolean>
+    userId: string | undefined
+    hasSidebar: boolean
+  }>({ pinnedEntries: [], rootGroups: [], inFolders: new Map(), expanded: {}, userId: undefined, hasSidebar: false })
+  /** The selectable rows, top to bottom, derived from logical sidebar entries so virtualized off-screen rows stay selectable. */
+  const selectableIds = useCallback(() => {
+    const { pinnedEntries: pinned, rootGroups: groups, inFolders: folderChats, expanded, userId, hasSidebar } = logicalTreeRef.current
+    const seen = new Set<string>()
+    const result: string[] = []
+    collectSelectableIds(pinned, folderChats, expanded, queryClient, userId, hasSidebar, seen, result)
+    for (const { entries } of groups) {
+      collectSelectableIds(entries, folderChats, expanded, queryClient, userId, hasSidebar, seen, result)
+    }
+    return result
+  }, [queryClient])
   /** The selected rows still shown, in sidebar order. */
   const selectedIds = () => selectableIds().filter((id) => selection.ids.has(id))
   const dragItem = (id: string): SidebarDragItem | undefined => {
     const chat = chats.find((candidate) => candidate.id === id)
     return chat ? chatDragItem(chat, sidebar) : findSidebarItem(id)
   }
+  const selectionStateRef = useRef({ selection, chatId, sidebar })
+  selectionStateRef.current = { selection, chatId, sidebar }
+  const handleSelectClick = useCallback((id: string, event: ReactMouseEvent) => {
+    const { selection: current, chatId: activeId } = selectionStateRef.current
+    const toggle = event.metaKey || event.ctrlKey
+    if (!toggle && !event.shiftKey) {
+      if (current.ids.size) setSelection(EMPTY_SELECTION)
+      return false
+    }
+    event.preventDefault()
+    window.getSelection()?.removeAllRanges()
+    const order = selectableIds()
+    // Starting from nothing, the open chat counts as selected, so Shift-click spans from it.
+    const base = current.ids.size === 0 && activeId && order.includes(activeId) ? selectOnly(activeId) : current
+    setSelection(clickSelect(base, order, id, { toggle, range: event.shiftKey }))
+    return true
+  }, [selectableIds])
+  const handleSelectContextMenu = useCallback((id: string, event: ReactMouseEvent) => {
+    const { selection: current, sidebar: currentSidebar } = selectionStateRef.current
+    if (currentSidebar && current.ids.has(id) && current.ids.size > 1) {
+      event.preventDefault()
+      setSelectionMenu({ x: event.clientX, y: event.clientY, ids: selectableIds().filter((item) => current.ids.has(item)) })
+      return true
+    }
+    // Right-clicking a row outside the selection acts on that row alone.
+    if (current.ids.size) setSelection(EMPTY_SELECTION)
+    return false
+  }, [selectableIds])
   const rowSelection = (id: string): RowSelection => ({
     selected: selection.ids.has(id),
-    onClick: (event) => {
-      const toggle = event.metaKey || event.ctrlKey
-      if (!toggle && !event.shiftKey) {
-        if (selection.ids.size) setSelection(EMPTY_SELECTION)
-        return false
-      }
-      event.preventDefault()
-      window.getSelection()?.removeAllRanges()
-      const order = selectableIds()
-      // Starting from nothing, the open chat counts as selected, so Shift-click spans from it.
-      const base = selection.ids.size === 0 && chatId && order.includes(chatId) ? selectOnly(chatId) : selection
-      setSelection(clickSelect(base, order, id, { toggle, range: event.shiftKey }))
-      return true
-    },
-    onContextMenu: (event) => {
-      if (sidebar && selection.ids.has(id) && selection.ids.size > 1) {
-        event.preventDefault()
-        setSelectionMenu({ x: event.clientX, y: event.clientY, ids: selectedIds() })
-        return true
-      }
-      // Right-clicking a row outside the selection acts on that row alone.
-      if (selection.ids.size) setSelection(EMPTY_SELECTION)
-      return false
-    },
+    onClick: (event) => handleSelectClick(id, event),
+    onContextMenu: (event) => handleSelectContextMenu(id, event),
   })
   useEffect(() => {
     if (!selection.ids.size) return
@@ -1720,7 +1912,6 @@ export function Sidebar({
     // Several items stay together, in their order, at the spot shown.
     return placeAtLine(hint, ids, nodes)
   }
-  const asideRef = useRef<HTMLElement>(null)
   const filesZone = useRef({ dropFromFiles, drag })
   filesZone.current = { dropFromFiles, drag }
   useEffect(() => registerItemDropZone({
@@ -1782,7 +1973,6 @@ export function Sidebar({
     sidebar,
     chatsByFolder: inFolders,
     chatId,
-    shiftHeld,
     onNavigate,
     drag,
     onDrop: handleDrop,
@@ -1809,6 +1999,14 @@ export function Sidebar({
     }
   } else if (rootEntries.length > 0) {
     rootGroups.push({ group: null, entries: rootEntries })
+  }
+  logicalTreeRef.current = {
+    pinnedEntries,
+    rootGroups,
+    inFolders,
+    expanded: expandedFolders,
+    userId: user?.id,
+    hasSidebar: Boolean(sidebar),
   }
   const toggleChatSortMode = () => setSetting('chatSortMode', recentOrder ? 'default' : 'recent')
 
@@ -2028,6 +2226,7 @@ export function Sidebar({
 
       {/* The complete menu shares one scroll position; the header and account stay anchored. */}
       <div
+        ref={setScrollContainer}
         className="min-h-0 flex-1 overflow-y-auto"
         onContextMenu={(event) => {
           if (!(event.target as Element).closest('[data-sidebar-nav]')) openSpaceMenu(event, null)
@@ -2058,7 +2257,7 @@ export function Sidebar({
           />
         </nav>
 
-        {/* Secondary content stays mounted so every section animates on one timeline. */}
+        {/* Secondary content unmounts its row tree while collapsed to avoid off-screen DOM and React work. */}
         <div
           aria-hidden={collapsed}
           // Hidden while collapsed, so its links must not take focus either.
@@ -2069,7 +2268,7 @@ export function Sidebar({
             sidebarContentTransition
           )}
         >
-          {/* chat list */}
+          {!collapsed && (
           <div className="px-2 pb-4 pt-2">
             {pinnedEntries.length > 0 && (
               <div className="mb-2" ref={pinnedZoneRef} data-pinned-zone>
@@ -2124,16 +2323,27 @@ export function Sidebar({
                       {t(`sidebar.groups.${group}`)}
                     </div>
                   )}
-                  <ul
-                    role="list"
-                    aria-labelledby={group ? `${listIdBase}-${group}` : undefined}
-                    aria-label={group ? undefined : ui("Chats")}
-                    className="space-y-0.5"
-                  >
-                    {entries.map((entry) => (
-                      <li key={entry.id}><SidebarEntryRow entry={entry} list="loose" reorderable={!recentOrder} {...treeProps} /></li>
-                    ))}
-                  </ul>
+                  {entries.length >= SIDEBAR_VIRTUALIZE_THRESHOLD && scrollContainer && !recentOrder && !drag.dragKind ? (
+                    <VirtualSidebarList
+                      entries={entries}
+                      scrollContainer={scrollContainer}
+                      ariaLabel={group ? undefined : ui("Chats")}
+                      ariaLabelledBy={group ? `${listIdBase}-${group}` : undefined}
+                      reorderable={!recentOrder}
+                      treeProps={treeProps}
+                    />
+                  ) : (
+                    <ul
+                      role="list"
+                      aria-labelledby={group ? `${listIdBase}-${group}` : undefined}
+                      aria-label={group ? undefined : ui("Chats")}
+                      className="space-y-0.5"
+                    >
+                      {entries.map((entry) => (
+                        <li key={entry.id}><SidebarEntryRow entry={entry} list="loose" reorderable={!recentOrder} {...treeProps} /></li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               ))}
               {drag.dragKind !== null && drag.dragList !== 'loose' && (
@@ -2143,6 +2353,7 @@ export function Sidebar({
                 )}
               </div>
           </div>
+          )}
         </div>
       </div>
 
@@ -2216,8 +2427,8 @@ export function Sidebar({
         </DropdownMenu>
       </div>
 
-      <FolderPickerDialog />
-      <AppearanceDialog />
+      <LazyFolderPickerDialog />
+      <LazyAppearanceDialog />
       <PointerMenu point={spaceMenu} onClose={() => setSpaceMenu(null)}>
         {spaceMenu && sidebar && (
           <SpaceMenuContent
@@ -2238,17 +2449,21 @@ export function Sidebar({
           <SelectionMenuContent ids={selectionMenu.ids} sidebar={sidebar} onDone={() => setSelection(EMPTY_SELECTION)} />
         )}
       </PointerMenu>
-      <ImportUrlDialog
-        open={importTarget !== null}
-        parentId={importTarget}
-        onOpenChange={(open) => { if (!open) setImportTarget(null) }}
-        onImported={(node) => {
-          // Opens the page like a new file; the folder shows it once the sidebar refreshes.
-          if (node.parentId) useFolderExpansion.getState().setExpanded(node.parentId, true)
-          void refreshSidebar()
-          go(`/files/d/${node.id}`)
-        }}
-      />
+      {importTarget !== null && (
+        <Suspense fallback={null}>
+          <ImportUrlDialog
+            open={true}
+            parentId={importTarget}
+            onOpenChange={(open) => { if (!open) setImportTarget(null) }}
+            onImported={(node) => {
+              // Opens the page like a new file; the folder shows it once the sidebar refreshes.
+              if (node.parentId) useFolderExpansion.getState().setExpanded(node.parentId, true)
+              void refreshSidebar()
+              go(`/files/d/${node.id}`)
+            }}
+          />
+        </Suspense>
+      )}
       <input
         ref={uploadInput}
         type="file"

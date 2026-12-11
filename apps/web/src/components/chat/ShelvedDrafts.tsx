@@ -1,11 +1,11 @@
 import { referencePreviewText } from '@pulpo/client-core/files'
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import type { LocalShelvedDraft } from '@pulpo/client-core'
 import { Archive, CornerDownRight, Loader2, RotateCcw, Trash2 } from 'lucide-react'
 import { ui } from '@/i18n/ui'
 import { ComposerTray } from './ComposerTray'
 
-export function ShelvedDrafts({ rows, busy, collapsed, onCollapse, onRestore, onDelete, onReorder, onRetry }: {
+export const ShelvedDrafts = memo(function ShelvedDrafts({ rows, busy, collapsed, onCollapse, onRestore, onDelete, onReorder, onRetry }: {
   rows: LocalShelvedDraft[]; busy: boolean; collapsed: boolean; onCollapse: () => void
   onRestore: (id: string) => void; onDelete: (id: string) => void
   onReorder: (id: string, targetId: string, edge: 'before' | 'after') => void; onRetry: () => void
@@ -44,4 +44,4 @@ export function ShelvedDrafts({ rows, busy, collapsed, onCollapse, onRestore, on
         <button type="button" className={actionClass} disabled={busy} aria-label={ui('Restore draft')} onClick={() => onRestore(row.id)}><RotateCcw className="size-3.5" /></button>
       </div>)}
   </ComposerTray>
-}
+})

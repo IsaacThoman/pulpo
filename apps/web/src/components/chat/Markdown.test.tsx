@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Markdown } from './Markdown'
+import { loadKatex } from './markdown-katex'
+
+beforeAll(async () => {
+  await loadKatex()
+})
 
 describe('Markdown responsive containment', () => {
   it('renders currency signs as prose instead of pairing them as inline math', () => {

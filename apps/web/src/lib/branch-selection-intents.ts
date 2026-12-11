@@ -29,4 +29,9 @@ export class BranchSelectionIntents {
     this.intents.delete(chatId)
     return true
   }
+
+  clearAll(): void {
+    this.intents.clear()
+    this.versions.clear()
+  }
 }

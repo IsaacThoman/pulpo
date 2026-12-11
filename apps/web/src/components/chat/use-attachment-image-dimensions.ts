@@ -24,3 +24,7 @@ export function useAttachmentImageDimensions(attachmentId: string) {
 
   return { dimensions, rememberDimensions }
 }
+
+export function clearAttachmentImageDimensions(): void {
+  sizes.clear()
+}

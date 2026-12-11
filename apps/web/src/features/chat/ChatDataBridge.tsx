@@ -5,7 +5,7 @@ import { webChatStarted } from '@/lib/chat-started'
 import { bindWebShelfSocket } from '@/lib/local-first/shelf'
 import { useComposerSyncPreference } from '@/stores/composer-sync-preference'
 import { bindWebComposerSocket } from '@/lib/local-first/composer-sync'
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { io } from 'socket.io-client'
@@ -16,7 +16,7 @@ import type {
 } from '@pulpo/contracts'
 import { mergeRevisionInvalidation, type RevisionInvalidationBatch } from '@pulpo/client-core'
 import { apiRequest, ApiError } from '@/lib/api'
-import { localAccountKey, localDb } from '@/lib/local-first/database'
+import { hydrateCachedChat, localAccountKey, localDb } from '@/lib/local-first/database'
 import { flushOutbox } from '@/lib/local-first/outbox'
 import { queryClient } from '@/lib/query-client'
 import { useAuth } from '@/stores/auth'
@@ -60,11 +60,14 @@ export function ChatDataBridge() {
   const revisionRef = useRef(user?.stateRevision ?? 0)
   const currentTabId = useMemo(tabId, [])
   const networkReady = !isDesktopRuntime() || instanceReady
+  const socketConnected = useRealtimeSocket((state) => state.connected)
+  const realtimeStaleTime = socketConnected ? 5 * 60 * 1_000 : 15_000
   const activeChatIdRef = useRef(chatId)
   activeChatIdRef.current = chatId
 
   const chatsQuery = useQuery({
     queryKey: ['chats', userId],
+    staleTime: realtimeStaleTime,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     queryFn: ({ signal }) => apiRequest<{ data: ServerChat[] }>('/api/chats', { signal }).then((response) => response.data),
@@ -72,6 +75,7 @@ export function ChatDataBridge() {
   })
   const chatQuery = useQuery({
     queryKey: ['chat', userId, chatId],
+    staleTime: realtimeStaleTime,
     queryFn: async ({ signal }) => {
       const incoming = await apiRequest<ServerChat>(historyUrl(chatId!), { signal })
       return mergeServerChatDetails(queryClient.getQueryData<ServerChat>(['chat', userId, chatId]), incoming)
@@ -95,7 +99,15 @@ export function ChatDataBridge() {
   useEffect(() => {
     if (chatsQuery.data) replaceSummaries(chatsQuery.data, activeChatIdRef.current)
   }, [chatsQuery.data, replaceSummaries])
-  useEffect(() => { if (chatQuery.data) setDetailedChat(chatQuery.data) }, [chatQuery.data, setDetailedChat])
+  useLayoutEffect(() => {
+    useChat.getState().setActive?.(routeChatId ?? null)
+  }, [routeChatId])
+  useLayoutEffect(() => {
+    if (chatQuery.data) setDetailedChat(chatQuery.data)
+  }, [chatQuery.data, setDetailedChat])
+  useEffect(() => {
+    if (userId && chatId && !chatQuery.data) void hydrateCachedChat(userId, chatId)
+  }, [userId, chatId, chatQuery.data])
   useEffect(() => {
     setAdminAccessRequiredChat(adminAccessRequiredChatId(chatId, chatQuery.error))
   }, [chatId, chatQuery.error, setAdminAccessRequiredChat])
@@ -122,10 +134,18 @@ export function ChatDataBridge() {
     const unbindShelf = bindWebShelfSocket(userId, socket)
     const unbindComposer = bindWebComposerSocket(userId, socket)
     socketRef.current = socket
-    useRealtimeSocket.setState({ socket })
+    useRealtimeSocket.setState({ socket, connected: socket.connected })
+    const onConnect = () => {
+      useRealtimeSocket.setState({ connected: true })
+      syncScheduler.request()
+    }
+    const onDisconnect = () => {
+      if (useRealtimeSocket.getState().socket === socket) useRealtimeSocket.setState({ connected: false })
+    }
     const subscribedResponseIds = subscribedResponseIdsRef.current
 
     let eventFrame: number | undefined
+    let eventFrameIsRaf = false
     let cursorTimer: number | undefined
     let revisionTimer: number | undefined
     let disposed = false
@@ -200,7 +220,10 @@ export function ChatDataBridge() {
       if (latest) rememberCursor(latest.responseId, latest.sequence)
     }
     const flushEventBatches = (responseId?: string) => {
-      if (!responseId) eventFrame = undefined
+      if (!responseId) {
+        eventFrame = undefined
+        eventFrameIsRaf = false
+      }
       const responseIds = responseId ? [responseId] : [...pendingEvents.keys()]
       for (const id of responseIds) {
         const events = pendingEvents.get(id)
@@ -217,7 +240,13 @@ export function ChatDataBridge() {
       if (events) events.push(event)
       else pendingEvents.set(event.responseId, [event])
       if (eventFrame === undefined) {
-        eventFrame = window.setTimeout(() => flushEventBatches(), 50)
+        if (typeof requestAnimationFrame === 'function' && document.visibilityState !== 'hidden') {
+          eventFrameIsRaf = true
+          eventFrame = requestAnimationFrame(() => flushEventBatches())
+        } else {
+          eventFrameIsRaf = false
+          eventFrame = window.setTimeout(() => flushEventBatches(), 50)
+        }
       }
     }
     const applySync = (result: SyncResult) => {
@@ -282,7 +311,8 @@ export function ChatDataBridge() {
       if (!disposed && socket.connected) console.warn('Unable to synchronize chat state', error)
     })
 
-    socket.on('connect', syncScheduler.request)
+    socket.on('connect', onConnect)
+    socket.on('disconnect', onDisconnect)
     socket.on('response.event', queueEvent)
     socket.on('response.snapshot', applyLiveSnapshot)
     socket.on('chat.started', (event) => {
@@ -305,7 +335,10 @@ export function ChatDataBridge() {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('focus', wake)
       window.removeEventListener('online', online)
-      if (eventFrame !== undefined) window.clearTimeout(eventFrame)
+      if (eventFrame !== undefined) {
+        if (eventFrameIsRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(eventFrame)
+        else window.clearTimeout(eventFrame)
+      }
       if (revisionTimer !== undefined) window.clearTimeout(revisionTimer)
       flushEventBatches()
       void flushCursors()
@@ -313,7 +346,7 @@ export function ChatDataBridge() {
       unbindComposer()
       socket.disconnect()
       socketRef.current = null
-      if (useRealtimeSocket.getState().socket === socket) useRealtimeSocket.setState({ socket: null })
+      if (useRealtimeSocket.getState().socket === socket) useRealtimeSocket.setState({ socket: null, connected: false })
       subscribedResponseIds.clear()
     }
   }, [adminChatView, networkReady, userId, userRole, currentTabId, applyResponseEvents, applyResponseSnapshot])

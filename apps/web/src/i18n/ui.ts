@@ -1,5 +1,5 @@
 import i18n from "./index";
-import esUi from "./locales/es-ES-ui";
+import { getSpanishUi } from "./spanish-ui";
 
 export type UiValues = Record<string, string | number>;
 
@@ -21,7 +21,7 @@ function interpolate(value: string, values?: UiValues): string {
  * this helper keeps leaf-level labels, status text, and admin copy auditable.
  */
 export function ui(source: string, values?: UiValues): string {
-  const translated = activeLocale() === "es-ES" ? (esUi[source] ?? source) : source;
+  const translated = activeLocale() === "es-ES" ? (getSpanishUi()?.[source] ?? source) : source;
   return interpolate(translated, values);
 }
 

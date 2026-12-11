@@ -1,18 +1,28 @@
 import type { ComposerState } from '@pulpo/contracts'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Ghost, Hourglass, Loader2, Save, SquarePen } from 'lucide-react'
 import { useChat, type ResponseGenerationSelection } from '@/stores/chat'
+import { chatById } from '@/lib/chat-index'
 import { filterCodexModels, getCatalogModel, useCatalog } from '@/stores/catalog'
 import { ModelSelector } from '@/components/chat/ModelSelector'
 import { Composer, type ComposerMessageEdit } from '@/components/chat/Composer'
 import { ExpiryCountdown } from '@/components/chat/ExpiryCountdown'
 import { MessageList } from '@/components/chat/MessageList'
 import { GenerationStatus } from '@/components/chat/GenerationStatus'
-import { CodePreviewPanel } from '@/components/chat/CodePreviewPanel'
 import { useCodePreview } from '@/stores/codePreview'
+
+const CodePreviewPanel = lazy(() => import('@/components/chat/CodePreviewPanel').then((module) => ({ default: module.CodePreviewPanel })))
+
+/** Registers this page as a code preview host without eagerly loading the preview sandbox bundle. */
+function LazyCodePreviewPanel() {
+  const hasPreview = useCodePreview((state) => Boolean(state.preview))
+  useEffect(() => useCodePreview.getState().attachHost(), [])
+  if (!hasPreview) return null
+  return <Suspense fallback={null}><CodePreviewPanel manageHost={false} /></Suspense>
+}
 import { ModelIcon } from '@/components/ModelIcon'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -155,7 +165,7 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
   }, [location.key])
   const chatId = routeChatId ?? activeTemporaryChatId ?? savedTemporaryChatId ?? undefined
   const chat = useChat(useShallow((state) => {
-    const current = chatId ? state.chats.find((item) => item.id === chatId) : undefined
+    const current = chatById(state.chats, chatId)
     return current ? {
       id: current.id, title: current.title, modelId: current.modelId,
       temporary: current.temporary, expired: current.expired, expiresAt: current.expiresAt,
@@ -559,7 +569,7 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
           </>
         )}
       </div>
-      <CodePreviewPanel />
+      <LazyCodePreviewPanel />
     </div>
   )
 }

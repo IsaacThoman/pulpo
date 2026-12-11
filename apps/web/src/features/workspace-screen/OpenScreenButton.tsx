@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Monitor } from 'lucide-react'
 import { ui } from '@/i18n/ui'
 import { cn } from '@/lib/utils'
-import { WorkspaceScreenDialog } from './WorkspaceScreenDialog'
+
+const WorkspaceScreenDialog = lazy(() => import('./WorkspaceScreenDialog').then((module) => ({ default: module.WorkspaceScreenDialog })))
 
 /** Opens the chat's workspace screen from a reply whose agent used it. */
 export function OpenScreenButton({ chatId, className }: { chatId: string; className?: string }) {
@@ -17,7 +18,11 @@ export function OpenScreenButton({ chatId, className }: { chatId: string; classN
         <Monitor className="size-3.5" />
         {ui("Open screen")}
       </button>
-      {open && <WorkspaceScreenDialog chatId={chatId} open={open} onOpenChange={setOpen} />}
+      {open && (
+        <Suspense fallback={null}>
+          <WorkspaceScreenDialog chatId={chatId} open={open} onOpenChange={setOpen} />
+        </Suspense>
+      )}
     </>
   )
 }
