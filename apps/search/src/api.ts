@@ -161,6 +161,21 @@ export interface SearchResponse<T extends SearchResponseProvider = Provider | 'o
   degraded?: { failed?: Provider[]; budget?: true }
 }
 
+export interface SearchStreamPatch {
+  knowledge?: Knowledge
+  devCard?: DevPackageCard
+  results?: SearchResult[]
+  providers?: string[]
+  blended?: boolean
+  hasMore?: boolean
+  related?: string[]
+  thumbnails?: Record<string, string>
+}
+
+export interface SearchQueryOptions {
+  onUpdate?: (patch: SearchStreamPatch) => void
+}
+
 export interface QuickAnswerSession {
   responseId: string
   chatId: string
@@ -322,6 +337,7 @@ export interface SignedInSearchBootstrap {
 export type SearchBootstrap = SignedInSearchBootstrap | { user: null; pulpoUrl?: string }
 
 export const searchSessionExpiredEvent = 'pulpo-search-session-expired'
+export const searchFirstPageStorageKey = 'pulpo-search-first-v1'
 const bootstrapStorageKey = 'pulpo-search-bootstrap-v1'
 const bootstrapMaxAge = 30 * 60_000
 let bootstrapAppearance: Promise<SearchAppearance> | undefined
@@ -332,34 +348,56 @@ export function primeSearchAppearance(appearance?: Promise<SearchAppearance>) {
   void appearance?.catch(() => {})
 }
 
+function parseBootstrapEntry(raw: string | null): Omit<SignedInSearchBootstrap, 'appearance'> | undefined {
+  if (!raw) return
+  const entry = JSON.parse(raw)
+  if (!entry || entry.origin !== window.location.origin || !Number.isFinite(entry.savedAt)
+    || Date.now() - entry.savedAt >= bootstrapMaxAge || !entry.data?.user?.id
+    || !Array.isArray(entry.data.config?.providers)) return
+  return entry.data
+}
+
 export function readSearchBootstrap(): Omit<SignedInSearchBootstrap, 'appearance'> | undefined {
   try {
-    const entry = JSON.parse(window.sessionStorage.getItem(bootstrapStorageKey) ?? 'null')
-    if (!entry || entry.origin !== window.location.origin || !Number.isFinite(entry.savedAt)
-      || Date.now() - entry.savedAt >= bootstrapMaxAge || !entry.data?.user?.id
-      || !Array.isArray(entry.data.config?.providers)) return
-    return entry.data
+    const fromLocal = parseBootstrapEntry(window.localStorage.getItem(bootstrapStorageKey))
+    if (fromLocal) return fromLocal
+  } catch {
+    // Storage can be disabled or cleared at any time.
+  }
+  try {
+    return parseBootstrapEntry(window.sessionStorage.getItem(bootstrapStorageKey))
   } catch {
     // Storage can be disabled or cleared at any time.
   }
 }
 
 export function saveSearchBootstrap(data: Omit<SignedInSearchBootstrap, 'appearance'>) {
+  const { id, name, email, avatarUrl } = data.user
+  const { config, preferences, pulpoUrl } = data
+  const stored = { user: { id, name, email, avatarUrl }, config, preferences, pulpoUrl }
+  const payload = JSON.stringify({
+    origin: window.location.origin, savedAt: Date.now(), data: stored,
+  })
   try {
-    const { id, name, email, avatarUrl } = data.user
-    const { config, preferences, pulpoUrl } = data
-    const stored = { user: { id, name, email, avatarUrl }, config, preferences, pulpoUrl }
-    window.sessionStorage.setItem(bootstrapStorageKey, JSON.stringify({
-      origin: window.location.origin, savedAt: Date.now(), data: stored,
-    }))
+    window.localStorage.setItem(bootstrapStorageKey, payload)
+    try { window.sessionStorage.removeItem(bootstrapStorageKey) } catch { /* Storage is optional. */ }
+    return
   } catch {
-    // Bootstrapping works with or without session storage.
+    // Fall back to session storage when local storage is unavailable or full.
+  }
+  try {
+    window.sessionStorage.setItem(bootstrapStorageKey, payload)
+  } catch {
+    // Bootstrapping works with or without browser storage.
   }
 }
 
 export function clearSearchBootstrap() {
   primeSearchAppearance()
+  try { window.localStorage.removeItem(bootstrapStorageKey) } catch { /* Storage is optional. */ }
   try { window.sessionStorage.removeItem(bootstrapStorageKey) } catch { /* Storage is optional. */ }
+  try { window.localStorage.removeItem(searchFirstPageStorageKey) } catch { /* Storage is optional. */ }
+  try { window.sessionStorage.removeItem(searchFirstPageStorageKey) } catch { /* Storage is optional. */ }
 }
 
 interface SearchPreferencesResponse {
@@ -517,10 +555,150 @@ async function streamSearch(
   }
 }
 
-function search(input: StandardSearchInput, signal?: AbortSignal): Promise<SearchResponse<Provider>>
-function search(input: SearchInput, signal?: AbortSignal): Promise<SearchResponse<Provider | DirectSearchProvider>>
-function search(input: SearchInput, signal?: AbortSignal) {
-  return post<SearchResponse<Provider | DirectSearchProvider>>('/query', input, signal)
+type SearchQueryStreamEvent =
+  | { type: 'results'; data: SearchResponse<Provider | DirectSearchProvider>; final?: boolean }
+  | { type: 'patch'; patch: SearchStreamPatch }
+  | { type: 'done' }
+  | { type: 'error'; status: number; code?: string; message: string }
+
+async function streamQuery(
+  input: SearchInput,
+  onUpdate: (patch: SearchStreamPatch) => void,
+  signal?: AbortSignal,
+): Promise<SearchResponse<Provider | DirectSearchProvider>> {
+  const response = await searchFetch('/query/stream', {
+    method: 'POST',
+    headers: { accept: 'text/event-stream, application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    signal,
+  })
+  if (response.status === 404 || response.status === 405) {
+    return post<SearchResponse<Provider | DirectSearchProvider>>('/query', input, signal)
+  }
+  if (!response.ok) throw await searchError(response)
+  const contentType = response.headers.get('content-type') ?? ''
+  if (contentType.includes('application/json')) {
+    const body = await jsonBody(response)
+    if (!body) throw new SearchApiError('Pulpo Search returned an unexpected response.', response.status)
+    return body
+  }
+  if (!response.body || !contentType.includes('text/event-stream')) {
+    throw new SearchApiError('Pulpo Search returned an unexpected response.', response.status)
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  const maxStreamBuffer = 8 * 1024 * 1024
+
+  return new Promise<SearchResponse<Provider | DirectSearchProvider>>((resolve, reject) => {
+    let settled = false
+    const settleResolve = (data: SearchResponse<Provider | DirectSearchProvider>) => {
+      if (settled) return
+      settled = true
+      resolve(data)
+    }
+    const settleReject = (error: unknown) => {
+      if (settled) return
+      settled = true
+      reject(error)
+    }
+    const onAbort = () => {
+      void reader.cancel().catch(() => {})
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    void (async () => {
+      let pending = ''
+      const processFrame = async (frame: string): Promise<'stop' | 'continue'> => {
+        const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5)).join('\n')
+        if (!data.trim()) return 'continue'
+        let event: SearchQueryStreamEvent
+        try {
+          event = JSON.parse(data)
+        } catch {
+          throw new SearchApiError('Pulpo Search returned an unexpected response.', 0)
+        }
+        if (event?.type === 'results' && event.data) {
+          const first = !settled
+          settleResolve(event.data)
+          if (event.final === true) return 'stop'
+          if (first) await Promise.resolve()
+          return 'continue'
+        }
+        if (event?.type === 'patch' && event.patch) {
+          if (!signal?.aborted) onUpdate(event.patch)
+          return 'continue'
+        }
+        if (event?.type === 'error') {
+          if (event.status === 401 && !signal?.aborted) {
+            clearSearchBootstrap()
+            window.dispatchEvent(new Event(searchSessionExpiredEvent))
+          }
+          throw new SearchApiError(event.message, event.status, event.code)
+        }
+        if (event?.type === 'done') return 'stop'
+        return 'continue'
+      }
+
+      try {
+        for (;;) {
+          if (signal?.aborted) {
+            settleReject(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'))
+            return
+          }
+          const { value, done } = await reader.read()
+          if (signal?.aborted) {
+            settleReject(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'))
+            return
+          }
+          if (done) {
+            pending += decoder.decode()
+            if (pending.trim()) {
+              for (const frame of pending.split(/\r?\n\r?\n/)) {
+                if ((await processFrame(frame)) === 'stop') break
+              }
+            }
+            if (!settled) settleReject(new SearchApiError('Pulpo Search returned an unexpected response.', 0))
+            return
+          }
+          pending += decoder.decode(value, { stream: true })
+          const frames = pending.split(/\r?\n\r?\n/)
+          pending = frames.pop() ?? ''
+          for (const frame of frames) {
+            if ((await processFrame(frame)) === 'stop') {
+              if (!settled) settleReject(new SearchApiError('Pulpo Search returned an unexpected response.', 0))
+              return
+            }
+          }
+          if (pending.length > maxStreamBuffer) {
+            throw new SearchApiError('Pulpo Search returned an unexpected response.', 0)
+          }
+        }
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          settleReject(error)
+        } else if (signal?.aborted) {
+          settleReject(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'))
+        } else {
+          settleReject(error instanceof SearchApiError ? error
+            : new SearchApiError('Could not reach Pulpo Search. Check your connection and try again.', 0))
+        }
+      } finally {
+        signal?.removeEventListener('abort', onAbort)
+        await reader.cancel().catch(() => {})
+        try { reader.releaseLock() } catch { /* Already released. */ }
+      }
+    })()
+  })
+}
+
+function search(input: StandardSearchInput, signal?: AbortSignal, options?: SearchQueryOptions): Promise<SearchResponse<Provider>>
+function search(input: SearchInput, signal?: AbortSignal, options?: SearchQueryOptions): Promise<SearchResponse<Provider | DirectSearchProvider>>
+function search(input: SearchInput, signal?: AbortSignal, options?: SearchQueryOptions) {
+  if (!options?.onUpdate) {
+    return post<SearchResponse<Provider | DirectSearchProvider>>('/query', input, signal)
+  }
+  return streamQuery(input, options.onUpdate, signal)
 }
 
 export const api = {

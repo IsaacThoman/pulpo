@@ -1,7 +1,12 @@
 import Fastify, { type FastifyRequest } from 'fastify'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SEARCH_ACCOUNT_PREFERENCES_KEY } from '@pulpo/contracts/search'
-import { registerSearchBootstrapRoute } from './bootstrap.js'
+import {
+  invalidateSearchPreferences,
+  readSearchPreferenceValues,
+  registerSearchBootstrapRoute,
+  setSearchPreferencesCacheEnabledForTests,
+} from './bootstrap.js'
 
 const mocks = vi.hoisted(() => ({ read: vi.fn() }))
 vi.mock('../config.js', () => ({ getConfig: () => ({ PUBLIC_URL: 'https://pulpo.example.com/some-path' }) }))
@@ -12,6 +17,8 @@ vi.mock('../database/client.js', () => ({
 describe('Search bootstrap', () => {
   const apps: ReturnType<typeof Fastify>[] = []
   afterEach(async () => {
+    setSearchPreferencesCacheEnabledForTests(null)
+    vi.useRealTimers()
     await Promise.all(apps.splice(0).map(app => app.close()))
     mocks.read.mockReset()
   })
@@ -52,5 +59,55 @@ describe('Search bootstrap', () => {
       preferences: { limit: 20, domains: { 'example.com': 'block' }, lenses: [], recentQueries: [] }, appearance: { theme: 'dark', colorTheme: 'pulpo' },
       pulpoUrl: 'https://pulpo.example.com',
     })
+  })
+
+  it('caches search preferences per user within TTL, coalesces concurrent reads, and supports invalidation', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+    setSearchPreferencesCacheEnabledForTests(true)
+
+    let resolveFirst!: (value: unknown) => void
+    mocks.read.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
+
+    const [p1, p2] = [readSearchPreferenceValues('user-1'), readSearchPreferenceValues('user-1')]
+    expect(mocks.read).toHaveBeenCalledTimes(1)
+    resolveFirst([{ values: { theme: 'dark' } }])
+    await expect(Promise.all([p1, p2])).resolves.toEqual([{ theme: 'dark' }, { theme: 'dark' }])
+
+    // Subsequent read within 30s TTL hits cache
+    expect(await readSearchPreferenceValues('user-1')).toEqual({ theme: 'dark' })
+    expect(mocks.read).toHaveBeenCalledTimes(1)
+
+    // Different user has independent cache entry
+    mocks.read.mockResolvedValueOnce([{ values: { theme: 'light' } }])
+    expect(await readSearchPreferenceValues('user-2')).toEqual({ theme: 'light' })
+    expect(mocks.read).toHaveBeenCalledTimes(2)
+
+    // Per-user invalidation only clears target user
+    invalidateSearchPreferences('user-1')
+    mocks.read.mockResolvedValueOnce([{ values: { theme: 'system' } }])
+    expect(await readSearchPreferenceValues('user-1')).toEqual({ theme: 'system' })
+    expect(await readSearchPreferenceValues('user-2')).toEqual({ theme: 'light' })
+    expect(mocks.read).toHaveBeenCalledTimes(3)
+
+    // Advancing past 30s TTL forces a fresh read
+    vi.advanceTimersByTime(30_001)
+    mocks.read.mockResolvedValueOnce([{ values: { theme: 'dark' } }])
+    expect(await readSearchPreferenceValues('user-1')).toEqual({ theme: 'dark' })
+    expect(mocks.read).toHaveBeenCalledTimes(4)
+
+    // Global invalidation clears all users
+    invalidateSearchPreferences()
+    mocks.read.mockResolvedValueOnce([{ values: { theme: 'light' } }])
+    expect(await readSearchPreferenceValues('user-1')).toEqual({ theme: 'light' })
+    expect(mocks.read).toHaveBeenCalledTimes(5)
+
+    // Rejected read is not cached
+    invalidateSearchPreferences()
+    mocks.read.mockRejectedValueOnce(new Error('db transient error'))
+    await expect(readSearchPreferenceValues('user-1')).rejects.toThrow('db transient error')
+    mocks.read.mockResolvedValueOnce([{ values: { theme: 'recovered' } }])
+    expect(await readSearchPreferenceValues('user-1')).toEqual({ theme: 'recovered' })
+    expect(mocks.read).toHaveBeenCalledTimes(7)
   })
 })

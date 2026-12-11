@@ -10,7 +10,7 @@ export interface SearchCacheRedis {
   set(key: string, value: string, mode: 'EX', seconds: number): Promise<unknown>
 }
 
-interface CachePolicy {
+export interface CachePolicy {
   freshTtlSeconds: number
   staleTtlSeconds: number
 }
@@ -67,6 +67,48 @@ export function searchCacheKey(input: QueryKey | PlacesKey): string {
   return 'search:serp:v1:' + createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 }
 
+export interface ProviderCacheKeyInput {
+  provider: string
+  query: string
+  category: SearchCategory
+  page: number
+  limit: number
+  region?: string
+  lang?: string
+  safeSearch: boolean
+  date?: string
+  dateRange?: { from: string; to: string }
+  includeDomains: readonly string[]
+  excludeDomains: readonly string[]
+  verbatim?: boolean
+  expandedImages?: boolean
+  freshness?: SearchFreshness
+}
+
+export function providerCacheKey(input: ProviderCacheKeyInput): string {
+  const preserveExpression = Boolean(input.verbatim || /"|\b(?:AND|OR|NOT)\b/.test(input.query))
+  const query = preserveExpression ? input.query : normalize(input.query)
+  const parts: unknown[] = [
+    input.provider,
+    query,
+    input.category,
+    input.page,
+    input.limit,
+    input.region?.toUpperCase(),
+    input.lang?.toLowerCase(),
+    input.safeSearch,
+    input.date,
+    input.dateRange?.from,
+    input.dateRange?.to,
+    domains(input.includeDomains),
+    domains(input.excludeDomains),
+    input.verbatim ?? false,
+    input.expandedImages ?? false,
+    input.freshness,
+  ]
+  return 'search:prov:v1:' + createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+}
+
 export async function untilAborted<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
   signal.throwIfAborted()
   let subscription: ReturnType<typeof addAbortListener> | undefined
@@ -112,8 +154,47 @@ interface Flight<T> {
   write?: Promise<unknown>
 }
 
-export function createSearchCache<T extends Payload>(redis: SearchCacheRedis, { now = Date.now, deadlineMs = 175 } = {}) {
+interface MemoryEntry<T> {
+  fetchedAt: number
+  staleTtlSeconds: number
+  data: T
+}
+
+export function createSearchCache<T extends Payload>(
+  redis: SearchCacheRedis,
+  { now = Date.now, deadlineMs = 50, maxMemoryEntries = 500 } = {},
+) {
   const flights = new Map<string, Flight<T>>()
+  const memory = new Map<string, MemoryEntry<T>>()
+
+  function setMemory(key: string, entry: MemoryEntry<T>) {
+    if (maxMemoryEntries <= 0) return
+    memory.delete(key)
+    memory.set(key, entry)
+    while (memory.size > maxMemoryEntries) {
+      const oldest = memory.keys().next().value
+      if (oldest === undefined) break
+      memory.delete(oldest)
+    }
+  }
+
+  function getMemory(key: string): MemoryEntry<T> | undefined {
+    if (maxMemoryEntries <= 0) return undefined
+    const entry = memory.get(key)
+    if (!entry) return undefined
+    memory.delete(key)
+    memory.set(key, entry)
+    return entry
+  }
+
+  function writeRedis(key: string, policy: CachePolicy, fetchedAt: number, data: T) {
+    return untilAborted(AbortSignal.timeout(deadlineMs), () => {
+      const value = JSON.stringify({ fetchedAt, data })
+      return redis.set(key, value, 'EX', policy.staleTtlSeconds)
+    }).catch(() => {
+      // A failed cache write must not change the search result or its billing.
+    })
+  }
 
   async function read(key: string) {
     if (redis.status !== 'ready') return
@@ -139,13 +220,12 @@ export function createSearchCache<T extends Payload>(redis: SearchCacheRedis, { 
       const { data, cacheable } = await (refresh
         ? untilAborted(signal, () => load(signal, true))
         : load(signal, false))
-      if (cacheable && !data.degraded && nonEmpty(data) && !signal.aborted && redis.status === 'ready') {
-        flight.write = untilAborted(AbortSignal.timeout(deadlineMs), () => {
-          const value = JSON.stringify({ fetchedAt: now(), data })
-          return redis.set(key, value, 'EX', policy.staleTtlSeconds)
-        }).catch(() => {
-          // A failed cache write must not change the search result or its billing.
-        })
+      if (cacheable && !data.degraded && nonEmpty(data) && !signal.aborted) {
+        const fetchedAt = now()
+        setMemory(key, { fetchedAt, staleTtlSeconds: policy.staleTtlSeconds, data })
+        if (redis.status === 'ready') {
+          flight.write = writeRedis(key, policy, fetchedAt, data)
+        }
       }
       if (data.degraded?.budget && flights.get(key) === flight) flights.delete(key)
       flight.complete = true
@@ -168,9 +248,22 @@ export function createSearchCache<T extends Payload>(redis: SearchCacheRedis, { 
       key: string, policy: CachePolicy, userId: string, signal: AbortSignal,
       load: (signal: AbortSignal, refresh: boolean) => Promise<Loaded<T>>,
     ): Promise<{ data: T; cached: boolean }> {
+      signal.throwIfAborted()
+      const mem = getMemory(key)
+      if (mem) {
+        const age = now() - mem.fetchedAt
+        if (age < policy.staleTtlSeconds * 1000) {
+          if (age >= policy.freshTtlSeconds * 1000 && !flights.has(key)) {
+            start(key, policy, userId, true, load)
+          }
+          return { data: mem.data, cached: true }
+        }
+        memory.delete(key)
+      }
       const entry = await untilAborted(signal, () => read(key))
       const age = entry ? now() - entry.fetchedAt : Infinity
       if (entry && age < policy.staleTtlSeconds * 1000) {
+        setMemory(key, { fetchedAt: entry.fetchedAt, staleTtlSeconds: policy.staleTtlSeconds, data: entry.data })
         if (age >= policy.freshTtlSeconds * 1000 && !flights.has(key)) {
           start(key, policy, userId, true, load)
         }
@@ -195,6 +288,53 @@ export function createSearchCache<T extends Payload>(redis: SearchCacheRedis, { 
           }
         }
       }
+    },
+
+    peek(key: string, maxAgeMs?: number): T | undefined {
+      if (maxMemoryEntries <= 0) return undefined
+      const entry = memory.get(key)
+      if (!entry) return undefined
+      const age = now() - entry.fetchedAt
+      if (age >= entry.staleTtlSeconds * 1000) {
+        memory.delete(key)
+        return undefined
+      }
+      if (maxAgeMs !== undefined && age >= maxAgeMs) return undefined
+      memory.delete(key)
+      memory.set(key, entry)
+      return entry.data
+    },
+
+    async readHit(key: string, policy: CachePolicy, signal: AbortSignal): Promise<{ data: T; stale: boolean } | undefined> {
+      signal.throwIfAborted()
+      const mem = getMemory(key)
+      if (mem) {
+        const age = now() - mem.fetchedAt
+        if (age < policy.staleTtlSeconds * 1000) {
+          return { data: mem.data, stale: age >= policy.freshTtlSeconds * 1000 }
+        }
+        memory.delete(key)
+      }
+      const entry = await untilAborted(signal, () => read(key))
+      const age = entry ? now() - entry.fetchedAt : Infinity
+      if (entry && age < policy.staleTtlSeconds * 1000) {
+        setMemory(key, { fetchedAt: entry.fetchedAt, staleTtlSeconds: policy.staleTtlSeconds, data: entry.data })
+        return { data: entry.data, stale: age >= policy.freshTtlSeconds * 1000 }
+      }
+      return undefined
+    },
+
+    put(key: string, policy: CachePolicy, data: T): void {
+      if (data.degraded || !nonEmpty(data)) return
+      const fetchedAt = now()
+      setMemory(key, { fetchedAt, staleTtlSeconds: policy.staleTtlSeconds, data })
+      if (redis.status === 'ready') {
+        void writeRedis(key, policy, fetchedAt, data)
+      }
+    },
+
+    clear(): void {
+      memory.clear()
     },
   }
 }

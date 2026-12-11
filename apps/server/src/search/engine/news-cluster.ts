@@ -83,6 +83,8 @@ export interface NewsEnrichmentOptions {
   signal?: AbortSignal
   /** At most this many missing thumbnails among the first stories. Hard-capped at four. */
   maxFetch?: number
+  /** Maximum total budget in milliseconds for fetching missing thumbnails. */
+  timeoutMs?: number
 }
 
 async function findThumbnail(url: URL, signal: AbortSignal, fetcher: typeof fetch | typeof undiciFetch) {
@@ -126,7 +128,7 @@ async function findThumbnail(url: URL, signal: AbortSignal, fetcher: typeof fetc
 export async function enrichMissingNewsThumbnails<T extends EngineResult>(results: readonly T[], options: NewsEnrichmentOptions = {}): Promise<T[]> {
   const fetcher = options.fetch ?? undiciFetch
   const cap = Math.max(0, Math.min(4, Math.floor(options.maxFetch ?? 4)))
-  const deadline = requestSignal(options.signal, 775)
+  const deadline = requestSignal(options.signal, options.timeoutMs ?? 450)
   const jobs = new Map<number, Promise<T>>()
   for (const [index, result] of results.slice(0, 12).entries()) {
     if (jobs.size >= cap || deadline.aborted) break
@@ -137,7 +139,7 @@ export async function enrichMissingNewsThumbnails<T extends EngineResult>(result
     const work = cached(options.cache, key, 21_600, () => {
       deadline.throwIfAborted()
       return findThumbnail(url, deadline, fetcher)
-    })
+    }, { negativeTtl: 1_800 })
     jobs.set(index, untilAborted(work, deadline).then(thumbnailUrl =>
       thumbnailUrl && publicHttps(thumbnailUrl) ? { ...result, thumbnailUrl } : result, () => result))
   }

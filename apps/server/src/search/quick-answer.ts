@@ -30,10 +30,84 @@ const pollIntervalMs = 750
 const heartbeatMs = 12_000
 const streamLifetimeMs = 3 * 60_000
 const maximumAnswerLength = 24_000
+const CAPABILITY_CACHE_TTL_MS = 60_000
+const SYNTHESIS_MODELS_CACHE_TTL_MS = 30_000
+const QUICK_ANSWER_CACHE_MAX_ENTRIES = 2_000
 const inFlight = new Map<string, { fingerprint: string; result: Promise<QuickAnswerStart> }>()
 
 type QuickAnswerInput = z.infer<typeof quickAnswerInput>
 type QuickAnswerStart = { responseId: string; chatId: string; modelName: string }
+type QuickAnswerCapabilityResult =
+  | { modelName: string; fastModelName: string; mode: 'grounded' }
+  | { modelName: string; mode: 'agent' }
+  | undefined
+
+interface TimedCacheEntry<T> {
+  value: Promise<T>
+  expiresAt: number
+}
+
+const capabilityCache = new Map<string, TimedCacheEntry<QuickAnswerCapabilityResult>>()
+const synthesisModelsCache = new Map<string, TimedCacheEntry<SynthesisModelsResult>>()
+let quickAnswerCacheEnabledOverride: boolean | null = null
+
+function isQuickAnswerCacheEnabled(): boolean {
+  if (quickAnswerCacheEnabledOverride !== null) return quickAnswerCacheEnabledOverride
+  return process.env.NODE_ENV !== 'test'
+}
+
+/** @internal Test helper to enable or disable the quick-answer capability and synthesis-model caches. */
+export function setQuickAnswerCacheEnabledForTests(enabled: boolean | null): void {
+  quickAnswerCacheEnabledOverride = enabled
+  capabilityCache.clear()
+  synthesisModelsCache.clear()
+}
+
+export function invalidateQuickAnswerCapability(userId?: string): void {
+  if (userId === undefined) {
+    capabilityCache.clear()
+    synthesisModelsCache.clear()
+    return
+  }
+  capabilityCache.delete(userId)
+  synthesisModelsCache.delete(userId)
+}
+
+function readBoundedCache<T>(
+  cache: Map<string, TimedCacheEntry<T>>,
+  key: string,
+  ttlMs: number,
+  loader: () => Promise<T>,
+): Promise<T> {
+  if (!isQuickAnswerCacheEnabled()) return loader()
+  const now = Date.now()
+  const cached = cache.get(key)
+  if (cached) {
+    if (cached.expiresAt > now) {
+      cache.delete(key)
+      cache.set(key, cached)
+      return cached.value
+    }
+    cache.delete(key)
+  }
+  if (cache.size >= QUICK_ANSWER_CACHE_MAX_ENTRIES) {
+    for (const [existingKey, existing] of cache) {
+      if (existing.expiresAt <= now) cache.delete(existingKey)
+      if (cache.size < QUICK_ANSWER_CACHE_MAX_ENTRIES) break
+    }
+    if (cache.size >= QUICK_ANSWER_CACHE_MAX_ENTRIES) {
+      const oldestKey = cache.keys().next().value
+      if (oldestKey !== undefined) cache.delete(oldestKey)
+    }
+  }
+  const value = loader()
+  const entry: TimedCacheEntry<T> = { value, expiresAt: now + ttlMs }
+  cache.set(key, entry)
+  value.catch(() => {
+    if (cache.get(key) === entry) cache.delete(key)
+  })
+  return value
+}
 
 async function readQuickAnswerPreferences(userId: string) {
   const [[preferences], settings] = await Promise.all([
@@ -71,7 +145,7 @@ async function resolveQuickAnswerModel(userId: string) {
   return { id: model.id, name: effective.name }
 }
 
-export async function quickAnswerCapability(userId: string) {
+async function loadQuickAnswerCapability(userId: string): Promise<QuickAnswerCapabilityResult> {
   try {
     const { defaultModel, fastModel } = await resolveSynthesisModels(userId)
     return { modelName: defaultModel.model.name, fastModelName: fastModel.model.name, mode: 'grounded' as const }
@@ -85,6 +159,10 @@ export async function quickAnswerCapability(userId: string) {
     if (error instanceof AppError) return
     throw error
   }
+}
+
+export function quickAnswerCapability(userId: string): Promise<QuickAnswerCapabilityResult> {
+  return readBoundedCache(capabilityCache, userId, CAPABILITY_CACHE_TTL_MS, () => loadQuickAnswerCapability(userId))
 }
 
 async function readQuickAnswer(userId: string, identity: SQL) {
@@ -262,7 +340,7 @@ type GroundedInput = z.infer<typeof groundedQuickAnswerInput>
 type MaterializeInput = z.infer<typeof materializeQuickAnswerInput>
 type Source = GroundedInput['sources'][number]
 
-async function resolveSynthesisModels(userId: string) {
+async function loadSynthesisModels(userId: string) {
   const [{ values }, { condition }] = await Promise.all([readQuickAnswerPreferences(userId), userModelEligibility(userId)])
   const catalog = await db.select({ model: models, provider: providerConnections }).from(models)
     .leftJoin(labs, eq(models.labId, labs.id)).innerJoin(providerConnections, eq(models.providerConnectionId, providerConnections.id))
@@ -295,7 +373,13 @@ async function resolveSynthesisModels(userId: string) {
   return { defaultModel, fastModel }
 }
 
-type SynthesisModel = Awaited<ReturnType<typeof resolveSynthesisModels>>['defaultModel']
+type SynthesisModelsResult = Awaited<ReturnType<typeof loadSynthesisModels>>
+
+function resolveSynthesisModels(userId: string): Promise<SynthesisModelsResult> {
+  return readBoundedCache(synthesisModelsCache, userId, SYNTHESIS_MODELS_CACHE_TTL_MS, () => loadSynthesisModels(userId))
+}
+
+type SynthesisModel = SynthesisModelsResult['defaultModel']
 type SearchFrame = QuickAnswerFrame
   | { type: 'meta'; modelName: string; mode: 'fast' | 'thorough'; sources: Source[] }
   | { type: 'citations'; citedIndices: number[] }

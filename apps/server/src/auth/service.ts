@@ -23,6 +23,108 @@ export interface AdminChatAccessContext {
   expiresAt: string
 }
 
+export interface AuthenticateSessionOptions {
+  skipLastSeen?: boolean
+}
+
+const SESSION_CACHE_TTL_MS = 30_000
+const SESSION_CACHE_MAX_ENTRIES = 2_000
+const LAST_SEEN_THROTTLE_MS = 5 * 60_000
+const LAST_SEEN_MAX_ENTRIES = 4_000
+
+interface CachedSession {
+  user: AuthenticatedUser
+  sessionId: string
+  expiresAtMs: number
+}
+
+interface LastSeenEntry {
+  at: number
+  ip: string | null
+}
+
+const sessionCache = new Map<string, CachedSession>()
+const sessionInFlight = new Map<string, Promise<CachedSession | null>>()
+const lastSeenWrites = new Map<string, LastSeenEntry>()
+let sessionCacheEpoch = 0
+let sessionCacheEnabledOverride: boolean | null = null
+
+function isSessionCacheEnabled(): boolean {
+  if (sessionCacheEnabledOverride !== null) return sessionCacheEnabledOverride
+  return process.env.NODE_ENV !== 'test'
+}
+
+/** @internal Test helper to enable or disable the in-memory session cache and async lastSeen throttle. */
+export function setSessionCacheEnabledForTests(enabled: boolean | null): void {
+  sessionCacheEnabledOverride = enabled
+  invalidateSessionCache()
+}
+
+function setSessionCacheEntry(key: string, entry: CachedSession, now: number): void {
+  if (sessionCache.has(key)) {
+    sessionCache.delete(key)
+  } else if (sessionCache.size >= SESSION_CACHE_MAX_ENTRIES) {
+    for (const [existingKey, existing] of sessionCache) {
+      if (existing.expiresAtMs <= now) sessionCache.delete(existingKey)
+      if (sessionCache.size < SESSION_CACHE_MAX_ENTRIES) break
+    }
+    if (sessionCache.size >= SESSION_CACHE_MAX_ENTRIES) {
+      const oldestKey = sessionCache.keys().next().value
+      if (oldestKey !== undefined) sessionCache.delete(oldestKey)
+    }
+  }
+  sessionCache.set(key, entry)
+}
+
+export function invalidateSessionCache(tokenHash?: string): void {
+  sessionCacheEpoch += 1
+  if (tokenHash === undefined) {
+    sessionCache.clear()
+    sessionInFlight.clear()
+    lastSeenWrites.clear()
+    return
+  }
+  for (const scope of ['pulpo', 'search'] as const) {
+    const key = `${scope}:${tokenHash}`
+    const cached = sessionCache.get(key)
+    if (cached) lastSeenWrites.delete(cached.sessionId)
+    sessionCache.delete(key)
+    sessionInFlight.delete(key)
+  }
+}
+
+export function invalidateUserSessionCache(userId: string): void {
+  sessionCacheEpoch += 1
+  for (const [key, entry] of sessionCache) {
+    if (entry.user.id === userId) {
+      sessionCache.delete(key)
+      lastSeenWrites.delete(entry.sessionId)
+    }
+  }
+  sessionInFlight.clear()
+}
+
+function touchSessionLastSeenAsync(sessionId: string, ip: string | null | undefined, now: number): void {
+  const normalizedIp = ip ?? null
+  const previous = lastSeenWrites.get(sessionId)
+  const ipChanged = normalizedIp !== null && previous?.ip !== normalizedIp
+  if (previous && !ipChanged && now - previous.at < LAST_SEEN_THROTTLE_MS) {
+    return
+  }
+  if (lastSeenWrites.has(sessionId)) {
+    lastSeenWrites.delete(sessionId)
+  } else if (lastSeenWrites.size >= LAST_SEEN_MAX_ENTRIES) {
+    const oldestKey = lastSeenWrites.keys().next().value
+    if (oldestKey !== undefined) lastSeenWrites.delete(oldestKey)
+  }
+  lastSeenWrites.set(sessionId, { at: now, ip: normalizedIp ?? previous?.ip ?? null })
+  void Promise.resolve(
+    db.update(sessions)
+      .set({ lastSeenAt: new Date(now), ...(normalizedIp ? { latestIpAddress: normalizedIp } : {}) })
+      .where(eq(sessions.id, sessionId)),
+  ).catch(() => {})
+}
+
 const internalAuthenticatedUser = new AsyncLocalStorage<AuthenticatedUser>()
 
 declare module 'fastify' {
@@ -137,13 +239,21 @@ export function pulpoSessionFilter() {
 export async function destroySession(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   const config = getConfig()
   const token = request.cookies[config.SESSION_COOKIE_NAME]
-  if (token) await db.delete(sessions).where(and(eq(sessions.tokenHash, hashToken(token)), pulpoSessionFilter()))
+  if (token) {
+    const tokenHash = hashToken(token)
+    await db.delete(sessions).where(and(eq(sessions.tokenHash, tokenHash), pulpoSessionFilter()))
+    invalidateSessionCache(tokenHash)
+  }
   reply.clearCookie(config.SESSION_COOKIE_NAME, { path: '/' })
 }
 
 export async function destroyNativeSession(request: FastifyRequest): Promise<void> {
   const token = bearerSessionToken(request.headers.authorization)
-  if (token) await db.delete(sessions).where(and(eq(sessions.tokenHash, hashToken(token)), pulpoSessionFilter()))
+  if (token) {
+    const tokenHash = hashToken(token)
+    await db.delete(sessions).where(and(eq(sessions.tokenHash, tokenHash), pulpoSessionFilter()))
+    invalidateSessionCache(tokenHash)
+  }
 }
 
 export async function revokeOtherSessions(request: FastifyRequest, userId: string): Promise<void> {
@@ -168,6 +278,7 @@ export async function revokeOtherSessionsById(userId: string, currentSessionId: 
     eq(sessions.userId, userId),
     ne(sessions.id, currentSessionId),
   ))
+  invalidateUserSessionCache(userId)
   await publishSessionRevocation(userId)
 }
 
@@ -185,20 +296,83 @@ export async function authenticateSessionToken(
   token: string | undefined,
   ip?: string | null,
   scope: 'pulpo' | 'search' = 'pulpo',
+  options?: AuthenticateSessionOptions,
 ): Promise<AuthenticatedUser | null> {
   if (!token) return null
+  const tokenHash = hashToken(token)
+  const now = Date.now()
+  const cacheKey = `${scope}:${tokenHash}`
+
+  if (isSessionCacheEnabled()) {
+    const cached = sessionCache.get(cacheKey)
+    if (cached) {
+      if (cached.expiresAtMs > now) {
+        sessionCache.delete(cacheKey)
+        sessionCache.set(cacheKey, cached)
+        if (!options?.skipLastSeen) {
+          touchSessionLastSeenAsync(cached.sessionId, ip, now)
+        }
+        return cached.user
+      }
+      sessionCache.delete(cacheKey)
+    }
+
+    let lookup = sessionInFlight.get(cacheKey)
+    if (!lookup) {
+      const startEpoch = sessionCacheEpoch
+      lookup = (async (): Promise<CachedSession | null> => {
+        const lookupNow = Date.now()
+        const [row] = await db
+          .select({ session: sessions, user: users })
+          .from(sessions)
+          .innerJoin(users, eq(sessions.userId, users.id))
+          .where(and(
+            eq(sessions.tokenHash, tokenHash),
+            gt(sessions.expiresAt, new Date(lookupNow)),
+            scope === 'search' ? eq(sessions.appType, 'search') : pulpoSessionFilter(),
+          ))
+          .limit(1)
+        if (!row || row.user.blocked) return null
+        const user = serializeUser(row.user)
+        const sessionExpiresMs = row.session.expiresAt instanceof Date
+          ? row.session.expiresAt.getTime()
+          : lookupNow + SESSION_CACHE_TTL_MS
+        const expiresAtMs = Math.min(lookupNow + SESSION_CACHE_TTL_MS, sessionExpiresMs)
+        const entry: CachedSession = { user, sessionId: row.session.id, expiresAtMs }
+        if (sessionCacheEpoch === startEpoch && expiresAtMs > lookupNow) {
+          setSessionCacheEntry(cacheKey, entry, lookupNow)
+        }
+        return entry
+      })().finally(() => {
+        if (sessionInFlight.get(cacheKey) === lookup) {
+          sessionInFlight.delete(cacheKey)
+        }
+      })
+      sessionInFlight.set(cacheKey, lookup)
+    }
+
+    const resolved = await lookup
+    if (!resolved) return null
+    if (!options?.skipLastSeen) {
+      touchSessionLastSeenAsync(resolved.sessionId, ip, Date.now())
+    }
+    return resolved.user
+  }
+
   const [row] = await db
     .select({ session: sessions, user: users })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
     .where(and(
-      eq(sessions.tokenHash, hashToken(token)),
-      gt(sessions.expiresAt, new Date()),
+      eq(sessions.tokenHash, tokenHash),
+      gt(sessions.expiresAt, new Date(now)),
       scope === 'search' ? eq(sessions.appType, 'search') : pulpoSessionFilter(),
     ))
     .limit(1)
   if (!row || row.user.blocked) return null
-  await db.update(sessions).set({ lastSeenAt: new Date(), ...(ip ? { latestIpAddress: ip } : {}) }).where(eq(sessions.id, row.session.id))
+  if (!options?.skipLastSeen) {
+    await db.update(sessions).set({ lastSeenAt: new Date(now), ...(ip ? { latestIpAddress: ip } : {}) }).where(eq(sessions.id, row.session.id))
+  }
   return serializeUser(row.user)
 }
 
