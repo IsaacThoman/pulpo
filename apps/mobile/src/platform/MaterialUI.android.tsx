@@ -52,7 +52,14 @@ export function MaterialIconButton({ label, icon, onPress, disabled, selected, p
   </Host>;
 }
 
-export function MaterialField({ label, error, icon, trailingAction, ...props }: FieldProps) {
+export function MaterialField({ label, error, icon, trailingAction, fieldRef, ...props }: FieldProps) {
+  const nativeRef = useRef<TextFieldRef>(null);
+  useImperativeHandle(fieldRef, () => ({
+    focus: async () => {
+      // The native handler is unbound until the field is composed and after it is disposed.
+      try { await nativeRef.current?.focus(); } catch { /* Moving focus is best effort. */ }
+    },
+  }), []);
   const value = useNativeState(String(props.value ?? ''));
   const lastNativeText = useRef(String(props.value ?? ''));
   useEffect(() => {
@@ -67,17 +74,19 @@ export function MaterialField({ label, error, icon, trailingAction, ...props }: 
     focused.current = next;
     (next ? props.onFocus : props.onBlur)?.({ nativeEvent: { text: value.get() } } as never);
   };
-  const keyboardType = props.secureTextEntry ? 'password' : props.keyboardType === 'email-address' ? 'email' : props.keyboardType === 'url' ? 'uri' : props.keyboardType === 'number-pad' || props.keyboardType === 'numeric' ? 'number' : props.keyboardType === 'decimal-pad' ? 'decimal' : props.keyboardType === 'phone-pad' ? 'phone' : 'text';
+  const keyboardType = props.secureTextEntry || props.keyboardType === 'visible-password' ? 'password' : props.keyboardType === 'email-address' ? 'email' : props.keyboardType === 'url' ? 'uri' : props.keyboardType === 'number-pad' || props.keyboardType === 'numeric' ? 'number' : props.keyboardType === 'decimal-pad' ? 'decimal' : props.keyboardType === 'phone-pad' ? 'phone' : 'text';
   const submit = () => {
     if (props.onSubmitEditing) props.onSubmitEditing({ nativeEvent: { text: value.get() } } as never);
     else Keyboard.dismiss();
   };
+  // Next keeps the keyboard up for whichever field the form focuses through onSubmitEditing.
+  const next = () => props.onSubmitEditing?.({ nativeEvent: { text: value.get() } } as never);
   return <Host matchContents={{ vertical: true }} style={{ width: '100%' }} ignoreSafeAreaKeyboardInsets>
-    <OutlinedTextField value={value} onValueChange={onValueChange} onFocusChanged={onFocusChanged} enabled={props.editable !== false} autoFocus={props.autoFocus}
+    <OutlinedTextField ref={nativeRef} value={value} onValueChange={onValueChange} onFocusChanged={onFocusChanged} enabled={props.editable !== false} autoFocus={props.autoFocus}
       singleLine={!props.multiline} minLines={props.multiline ? 4 : 1} maxLines={props.multiline ? 8 : 1} maxLength={props.maxLength}
       isError={Boolean(error)} visualTransformation={props.secureTextEntry ? 'password' : 'none'} modifiers={[fillMaxWidth(), semantics({ contentType: props.autoComplete })]}
       keyboardOptions={{ keyboardType, capitalization: props.autoCapitalize === 'none' ? 'none' : props.autoCapitalize ?? 'sentences', autoCorrectEnabled: props.autoCorrect !== false, imeAction: props.returnKeyType === 'go' ? 'go' : props.returnKeyType === 'search' ? 'search' : props.returnKeyType === 'next' ? 'next' : 'done' }}
-      keyboardActions={{ onDone: submit, onGo: submit, onSearch: submit, onNext: submit }}>
+      keyboardActions={{ onDone: submit, onGo: submit, onSearch: submit, onNext: next }}>
       <OutlinedTextField.Label><Text>{label ?? props.accessibilityLabel ?? props.placeholder ?? ''}</Text></OutlinedTextField.Label>
       {props.placeholder ? <OutlinedTextField.Placeholder><Text>{props.placeholder}</Text></OutlinedTextField.Placeholder> : null}
       {icon ? <OutlinedTextField.LeadingIcon><Icon source={materialIcon(icon)} size={24} /></OutlinedTextField.LeadingIcon> : null}
