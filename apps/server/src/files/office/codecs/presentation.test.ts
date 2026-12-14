@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import { importFormatForName } from '@pulpo/contracts'
-import { createInitialDeck, readDeck, sha256Hex } from '@pulpo/office/presentation'
+import { createInitialDeck, deckRoots, partHash, readDeck, sha256Hex } from '@pulpo/office/presentation'
+import { writeZip } from '@pulpo/office/ooxml'
 import { parsePptx, writePptx } from '@pulpo/office/presentation/pptx'
 import { AppError } from '../../../lib/errors.js'
 import { assertUpdateRoots, DOC_KIND_ADAPTERS, type DocImportResult } from '../../doc-kinds.js'
@@ -113,11 +114,16 @@ describe('presentation codec', () => {
     expect(converter.convert).not.toHaveBeenCalled()
     expect(withoutConverter.unsupported).toContainEqual(expect.objectContaining({ code: 'images_not_shown', count: 1 }))
 
-    // With converter: EMF becomes PNG, warning clears, and exported deck embeds the PNG.
+    // With converter: dryRun (import-preview) skips LibreOffice calls and still reports images_not_shown.
     converter.available = true
+    const preview = await adapter.importFile!(pptxBytes, { ...ctx, dryRun: true })
+    expect(converter.convert).not.toHaveBeenCalled()
+    expect(preview.unsupported).toContainEqual(expect.objectContaining({ code: 'images_not_shown', count: 1 }))
+
+    // With converter on real import: EMF becomes PNG, warning clears, and exported deck embeds the PNG.
     converter.convert.mockResolvedValueOnce(PNG)
     const converted = await adapter.importFile!(pptxBytes, ctx)
-    expect(converter.convert).toHaveBeenCalledWith({ bytes: EMF, from: 'emf', to: 'png' })
+    expect(converter.convert).toHaveBeenCalledWith(expect.objectContaining({ bytes: EMF, from: 'emf', to: 'png' }))
     expect(converted.unsupported.filter((issue) => issue.code === 'images_not_shown')).toEqual([])
     const doc = new Y.Doc()
     Y.applyUpdate(doc, converted.update)
@@ -129,6 +135,42 @@ describe('presentation codec', () => {
     converter.convert.mockRejectedValueOnce(new Error('converter down'))
     const failed = await adapter.importFile!(pptxBytes, ctx)
     expect(failed.unsupported).toContainEqual(expect.objectContaining({ code: 'images_not_shown', count: 1 }))
+  })
+
+  it('keeps master source.hash consistent after metafile conversion and releases deleted slide media', async () => {
+    const emfSha = sha256Hex(EMF)
+    const deck = createInitialDeck()
+    const master = Object.values(deck.masters)[0]!
+    master.elements.push({
+      type: 'picture', id: '901', name: 'MasterEmf', z: 'z0', xfrm: { x: 0, y: 0, w: 914_400, h: 914_400 },
+      fill: { kind: 'image', image: { sha256: emfSha, mime: 'image/x-emf' } },
+    })
+    const pptxBytes = writePptx(deck, { assets: new Map([[emfSha, EMF]]), now: new Date(0) }).bytes
+    converter.available = true
+    converter.convert.mockResolvedValueOnce(PNG)
+    const imported = await adapter.importFile!(pptxBytes, { name: 'MasterEmf.pptx', format: importFormatForName('MasterEmf.pptx')!, converted: false })
+    const doc = new Y.Doc()
+    Y.applyUpdate(doc, imported.update)
+    const importedMaster = Object.values(readDeck(doc).masters)[0]!
+    expect(importedMaster.source?.hash).toBe(partHash(importedMaster))
+
+    // Deleting a slide with a picture releases its media from referencedAssets.
+    const { doc: withPic } = await importFixture('01-layouts-4x3.pptx')
+    const parsedDeck = readDeck(withPic)
+    const slideWithPic = parsedDeck.slides.find((s) => s.elements.some((el) => el.type === 'picture' && el.fill.image))!
+    const picEl = slideWithPic.elements.find((el) => el.type === 'picture' && el.fill.image)!
+    const picSha = picEl.type === 'picture' ? picEl.fill.image!.sha256 : ''
+    expect(adapter.referencedAssets!(withPic).has(picSha)).toBe(true)
+    deckRoots(withPic).slides.delete(slideWithPic.id)
+    expect(adapter.referencedAssets!(withPic).has(picSha)).toBe(false)
+  })
+
+  it('enforces the server 64 MB per-entry zip cap', async () => {
+    const huge = new Uint8Array(65 * 1024 * 1024)
+    const zipBytes = writeZip([{ path: 'ppt/presentation.xml', data: huge, compress: true }])
+    const error = await adapter.importFile!(zipBytes, { name: 'Huge.pptx', format: importFormatForName('Huge.pptx')!, converted: false }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(AppError)
+    expect(error).toMatchObject({ statusCode: 413, code: 'office_file_too_large' })
   })
 })
 

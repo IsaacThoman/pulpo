@@ -92,13 +92,19 @@ async function readUpload(node: FileNodeRow): Promise<Uint8Array> {
  * Runs the import outside any lock: reads the upload, converts legacy and OpenDocument formats
  * with the conversion service, and parses the result with the kind's codec. Stores nothing.
  */
-async function runImport(plan: ImportPlan, signal?: AbortSignal): Promise<{ result: DocImportResult; state: Uint8Array; text: string }> {
+async function runImport(plan: ImportPlan, signal?: AbortSignal, dryRun = false): Promise<{ result: DocImportResult; state: Uint8Array; text: string }> {
   const adapter = docAdapter(plan.kind)
   let bytes = await readUpload(plan.node)
   if (plan.format.needsConverter) {
     bytes = await convertOfficeFile({ bytes, from: plan.format.extension, to: liveExtension(plan.kind).slice(1) as 'docx' | 'xlsx' | 'pptx', signal })
   }
-  const result = await adapter.importFile!(bytes, { name: plan.node.name, format: plan.format, converted: plan.format.needsConverter })
+  const result = await adapter.importFile!(bytes, {
+    name: plan.node.name,
+    format: plan.format,
+    converted: plan.format.needsConverter,
+    ...(dryRun ? { dryRun: true } : {}),
+    ...(signal ? { signal } : {}),
+  })
   assertUpdateRoots(plan.kind, result.update)
   const doc = new Y.Doc()
   Y.applyUpdate(doc, result.update)
@@ -110,7 +116,7 @@ async function runImport(plan: ImportPlan, signal?: AbortSignal): Promise<{ resu
 /** `GET /api/files/:id/import-preview`: what Edit would do to an uploaded Office file, without changing it. */
 export async function previewOfficeImport(userId: string, nodeId: string, signal?: AbortSignal): Promise<FileImportPreview> {
   const plan = await importPlan(db, userId, nodeId)
-  const { result } = await runImport(plan, signal)
+  const { result } = await runImport(plan, signal, true)
   return {
     kind: plan.kind,
     targetName: plan.targetName,

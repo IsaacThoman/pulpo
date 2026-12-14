@@ -87,10 +87,16 @@ export function presentationIssues(parsed: Pick<ParsedPresentation, 'issues' | '
   return { warnings, unsupported }
 }
 
+/** Tighter zip limits on the server to prevent decompression memory pressure. */
+export const SERVER_PPTX_ZIP_LIMITS = Object.freeze({
+  maxTotalBytes: 150 * 1024 * 1024,
+  maxEntryBytes: 64 * 1024 * 1024,
+})
+
 async function parse(bytes: Uint8Array): Promise<ParsedPresentation> {
   const { parsePptx, PptxError } = await import('@pulpo/office/presentation/pptx')
   try {
-    return parsePptx(bytes)
+    return parsePptx(bytes, { limits: { zip: SERVER_PPTX_ZIP_LIMITS } })
   } catch (error) {
     if (error instanceof PptxError) {
       const known = PARSE_ERRORS[error.code]!
@@ -101,6 +107,7 @@ async function parse(bytes: Uint8Array): Promise<ParsedPresentation> {
 }
 
 const MAX_METAFILE_CONVERSIONS = 40
+const METAFILE_BUDGET_MS = 30_000
 
 function isPng(bytes: Uint8Array): boolean {
   return bytes.byteLength >= 8
@@ -113,21 +120,26 @@ function isPng(bytes: Uint8Array): boolean {
  * Original bytes stay in `assets` whenever `deck.kept.media` still needs them (verbatim layouts,
  * OLE frames), while modelled fills switch to the PNG so the browser can draw them.
  */
-async function convertMetafiles(parsed: ParsedPresentation): Promise<{ issues: PptxIssue[]; assets: PptxAsset[] }> {
+async function convertMetafiles(parsed: ParsedPresentation, signal?: AbortSignal): Promise<{ issues: PptxIssue[]; assets: PptxAsset[] }> {
   if (!officeConversionAvailable()) return { issues: parsed.issues, assets: parsed.assets }
   const { collectConvertibleMetafiles, imageSize, replaceDeckImages } = await import('@pulpo/office/presentation/pptx')
   const candidates = collectConvertibleMetafiles(parsed.deck).slice(0, MAX_METAFILE_CONVERSIONS)
   if (!candidates.length) return { issues: parsed.issues, assets: parsed.assets }
 
+  const deadline = Date.now() + METAFILE_BUDGET_MS
   const assetsBySha = new Map<string, PptxAsset>(parsed.assets.map((asset) => [asset.sha256, asset]))
   const replacements = new Map<string, AssetRef>()
   for (let start = 0; start < candidates.length; start += 4) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0 || signal?.aborted) break
+    const budgetSignal = AbortSignal.timeout(remaining)
+    const callSignal = signal ? AbortSignal.any([signal, budgetSignal]) : budgetSignal
     const batch = candidates.slice(start, start + 4)
     const converted = await Promise.all(batch.map(async (item) => {
       const source = assetsBySha.get(item.sha256)
       if (!source) return null
       try {
-        const png = await convertOfficeFile({ bytes: source.bytes, from: item.format, to: 'png' })
+        const png = await convertOfficeFile({ bytes: source.bytes, from: item.format, to: 'png', signal: callSignal })
         if (!isPng(png)) return null
         return { from: item.sha256, png }
       } catch {
@@ -155,9 +167,11 @@ async function convertMetafiles(parsed: ParsedPresentation): Promise<{ issues: P
   return { issues, assets }
 }
 
-async function importPresentation(bytes: Uint8Array, _context: DocImportContext): Promise<DocImportResult> {
+async function importPresentation(bytes: Uint8Array, context: DocImportContext): Promise<DocImportResult> {
   const parsed = await parse(bytes)
-  const { issues, assets } = await convertMetafiles(parsed)
+  const { issues, assets } = context.dryRun
+    ? { issues: parsed.issues, assets: parsed.assets }
+    : await convertMetafiles(parsed, context.signal)
   const { fontsForDeck } = await import('@pulpo/office/presentation/render')
   const { warnings, unsupported } = presentationIssues({ ...parsed, issues }, fontsForDeck(parsed.deck).missing)
   const doc = new Y.Doc()
