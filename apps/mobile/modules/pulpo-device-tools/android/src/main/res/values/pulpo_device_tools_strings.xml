@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- Shown under the service's name in Settings → Accessibility. -->
+  <string name="pulpo_screen_control_summary">Lets Pulpo see the screen and tap, type and swipe when you ask it to</string>
+  <!-- Shown on the service's page in Settings → Accessibility. -->
+  <string name="pulpo_screen_control_description">Screen control lets the Pulpo assistant see what is on your screen and tap, type, swipe or press navigation buttons in any app, to carry out tasks you ask for. It is used only while Pulpo is working on something you asked, never in the background, and only when Screen control is turned on in Pulpo under Settings → Assistant &amp; Phone. What it sees is sent to your Pulpo server and the AI model you chose. You can turn it off here at any time.</string>
+</resources>
