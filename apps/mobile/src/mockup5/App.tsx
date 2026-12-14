@@ -4331,7 +4331,7 @@ const PROMPT_ANSWER_FAILURE = 'Couldn’t answer';
 /** Milliseconds left before `deadlineMs`, refreshed every second until it passes. */
 function useRemainingMs(deadlineMs: number): number {
   const [now, setNow] = useState(Date.now);
-  const passed = now >= deadlineMs;
+  const passed = !(now < deadlineMs);
   useEffect(() => {
     if (passed) return undefined;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -4361,7 +4361,7 @@ function AndroidApprovalCard<T extends string>({ icon, title, details, expiresAt
 }) {
   const { COLORS } = useChatStyles();
   const remainingMs = useRemainingMs(expiresAt);
-  const showExpired = expired || remainingMs <= 0;
+  const showExpired = expired || !(remainingMs > 0);
   useAccessibilityAnnouncement(showExpired ? 'Request expired' : 'Pulpo Agent is waiting for your permission');
   const button = (choice: ApprovalChoice<T>, variant: 'primary' | 'plain') => (
     <MaterialButton key={choice.decision} label={choice.label} accessibilityLabel={choice.accessibilityLabel} variant={variant} dense
@@ -7626,7 +7626,9 @@ const ChatView = memo(function ChatView({
       >
       {loadingExistingChat ? Platform.OS === 'android' ? (
         <View style={[styles.emptyConversation, styles.chatContent, { paddingHorizontal: horizontalPadding, paddingTop: 16 }]}>
-          {chatLoadIssue === 'offline' ? (
+          {chatLoadIssue === 'error' && expired ? (
+            <LoadStateNotice icon="clock.badge.xmark" title="This temporary chat expired" message="Its messages are no longer available." />
+          ) : chatLoadIssue === 'offline' ? (
             <LoadStateNotice icon="wifi.slash" title="Not available offline" message="This chat will load when Pulpo reconnects." />
           ) : chatLoadIssue === 'error' ? (
             <LoadStateNotice
