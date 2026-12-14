@@ -6,6 +6,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
@@ -33,11 +35,16 @@ private val main = Handler(Looper.getMainLooper())
  *
  * Saving the files can take a while, so `onPasteStart` first reports the paste, and
  * `onPasteFiles` follows with the same `id`.
+ *
+ * On a hardware keyboard, Enter (or Ctrl+Enter) in the input reports `onSubmitKey` instead of
+ * starting a new line, which Shift+Enter still does, and Tab moves focus out of the input
+ * rather than typing a tab. The on-screen keyboard's Enter keeps adding new lines.
  */
 @SuppressLint("ViewConstructor")
 class ComposerPasteView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   private val onPasteStart by EventDispatcher()
   private val onPasteFiles by EventDispatcher()
+  private val onSubmitKey by EventDispatcher()
 
   private var input: EditText? = null
 
@@ -64,6 +71,27 @@ class ComposerPasteView(context: Context, appContext: AppContext) : ExpoView(con
     super.onViewRemoved(child)
     attach()
   }
+
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (input?.hasFocus() == true && fromHardwareKeyboard(event)) {
+      when (event.keyCode) {
+        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
+          if (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_CTRL_ON)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) onSubmitKey(emptyMap<String, Any>())
+            return true
+          }
+        // Left unhandled, Tab moves focus to the next control, as it does from a single-line field.
+        KeyEvent.KEYCODE_TAB ->
+          if (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON)) return false
+      }
+    }
+    return super.dispatchKeyEvent(event)
+  }
+
+  private fun fromHardwareKeyboard(event: KeyEvent) =
+    event.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD &&
+      (event.flags and KeyEvent.FLAG_SOFT_KEYBOARD) == 0 &&
+      event.device?.isVirtual != true
 
   /** React Native reuses text inputs, so one this view let go of must stop reporting here. */
   fun release() {

@@ -2,7 +2,7 @@
 import { act, createRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-const native = vi.hoisted(() => ({ dismiss: vi.fn(), blur: vi.fn(), change: (_value: string) => {}, focus: (_value: boolean) => {}, search: () => {}, text: '' }))
+const native = vi.hoisted(() => ({ dismiss: vi.fn(), blur: vi.fn(), focusField: vi.fn(), change: (_value: string) => {}, focus: (_value: boolean) => {}, search: () => {}, text: '' }))
 vi.mock('react-native', () => ({ Keyboard: { dismiss: native.dismiss } }))
 vi.mock('./materialIcons', () => ({ materialIcon: (name: string) => name }))
 vi.mock('./haptics', () => ({ Haptics: {} }))
@@ -19,10 +19,10 @@ vi.mock('@expo/ui/jetpack-compose', async () => {
     Icon: ({ contentDescription }: { contentDescription?: string }) => createElement('span', null, contentDescription),
     IconButton: ({ children, onClick }: { children: ReactNode; onClick: () => void }) => createElement('button', { onClick }, children),
     TextField: Object.assign(({ ref, onValueChange, onFocusChanged, keyboardActions, children }: {
-      ref: React.Ref<{ blur: () => Promise<void> }>; onValueChange: (value: string) => void; onFocusChanged: (focused: boolean) => void;
+      ref: React.Ref<{ blur: () => Promise<void>; focus: () => Promise<void> }>; onValueChange: (value: string) => void; onFocusChanged: (focused: boolean) => void;
       keyboardActions: { onSearch: () => void }; children: ReactNode;
     }) => {
-      useImperativeHandle(ref, () => ({ blur: native.blur }))
+      useImperativeHandle(ref, () => ({ blur: native.blur, focus: native.focusField }))
       native.change = (value) => { native.text = value; onValueChange(value) }
       native.focus = onFocusChanged
       native.search = keyboardActions.onSearch
@@ -35,6 +35,7 @@ vi.mock('@expo/ui/jetpack-compose', async () => {
   }
 })
 import { MaterialSearchField } from './MaterialUI.android'
+import type { SearchFieldHandle } from './MaterialUI.types'
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const container = document.createElement('div')
 let root = createRoot(container)
@@ -56,7 +57,7 @@ it('keeps native text and the history filter synchronized when typing, clearing 
   expect(native.text).toBe('restored search')
 })
 it('reports focus and releases the native field on keyboard submit and drawer dismissal', async () => {
-  const onFocusChange = vi.fn(), fieldRef = createRef<{ blur: () => Promise<void> }>()
+  const onFocusChange = vi.fn(), fieldRef = createRef<SearchFieldHandle>()
   await act(async () => root.render(<MaterialSearchField value="cache" fieldRef={fieldRef} onChange={vi.fn()} onFocusChange={onFocusChange} />))
   await act(async () => native.focus(true))
   expect(onFocusChange).toHaveBeenLastCalledWith(true)
@@ -69,7 +70,7 @@ it('reports focus and releases the native field on keyboard submit and drawer di
   expect(onFocusChange).toHaveBeenLastCalledWith(false)
 })
 it('does not blur an unbound hidden field and tolerates disposal during dismissal', async () => {
-  const fieldRef = createRef<{ blur: () => Promise<void> }>()
+  const fieldRef = createRef<SearchFieldHandle>()
   await act(async () => root.render(<MaterialSearchField value="" fieldRef={fieldRef} onChange={vi.fn()} onFocusChange={vi.fn()} />))
   await act(async () => fieldRef.current!.blur())
   expect(native.blur).not.toHaveBeenCalled()
@@ -85,4 +86,13 @@ it('shows progress in the trailing slot while results load, without needing a fo
   await act(async () => native.focus(true))
   await act(async () => root.render(<MaterialSearchField value="ada" onChange={vi.fn()} />))
   expect(container.querySelector('[role="progressbar"]')).toBeNull()
+})
+it('focuses the field when asked, as Ctrl+K does', async () => {
+  const fieldRef = createRef<SearchFieldHandle>()
+  await act(async () => root.render(<MaterialSearchField value="" fieldRef={fieldRef} onChange={vi.fn()} />))
+  await act(async () => fieldRef.current!.focus())
+  expect(native.focusField).toHaveBeenCalledOnce()
+  native.focusField.mockRejectedValueOnce(new Error('No handler registered for AsyncFunction focus'))
+  await act(async () => fieldRef.current!.focus())
+  expect(native.focusField).toHaveBeenCalledTimes(2)
 })

@@ -36,15 +36,46 @@ internal object ShortcutInbox {
 }
 
 class PulpoShortcutsModule : Module() {
+  private var inputDevices: InputDevices? = null
+
   override fun definition() = ModuleDefinition {
     Name("PulpoShortcuts")
-    Events("navigation")
+    Events("navigation", "keyboardCommand", "inputDevices")
 
-    OnCreate { ShortcutInbox.observer = this@PulpoShortcutsModule }
-    OnDestroy { if (ShortcutInbox.observer === this@PulpoShortcutsModule) ShortcutInbox.observer = null }
+    OnCreate {
+      ShortcutInbox.observer = this@PulpoShortcutsModule
+      KeyboardCommands.observer = this@PulpoShortcutsModule
+      inputDevices = appContext.reactContext?.applicationContext
+        ?.let { context -> InputDevices(context) { devices -> sendEvent("inputDevices", devices) } }
+        ?.also(InputDevices::start)
+    }
+    OnDestroy {
+      if (ShortcutInbox.observer === this@PulpoShortcutsModule) ShortcutInbox.observer = null
+      if (KeyboardCommands.observer === this@PulpoShortcutsModule) {
+        KeyboardCommands.observer = null
+        KeyboardCommands.enabled = false
+        KeyboardCommands.stopAvailable = false
+      }
+      inputDevices?.stop()
+      inputDevices = null
+    }
 
     Function("takePendingNavigation") { ShortcutInbox.take() }
+
+    Function("setKeyboardShortcutsEnabled") { enabled: Boolean -> KeyboardCommands.enabled = enabled }
+    Function("setStopShortcutAvailable") { available: Boolean -> KeyboardCommands.stopAvailable = available }
+    Function("getInputDevices") { inputDevices?.snapshot() ?: mapOf("hardwareKeyboard" to false, "pointer" to false) }
+
+    View(FocusGateView::class) {
+      Prop("closed") { view: FocusGateView, closed: Boolean -> view.setClosed(closed) }
+    }
+
+    View(InvertedWheelView::class) {
+      Prop("inverted") { view: InvertedWheelView, inverted: Boolean -> view.inverted = inverted }
+    }
   }
 
   fun notifyNavigation() = sendEvent("navigation")
+
+  fun notifyKeyboardCommand(command: String) = sendEvent("keyboardCommand", mapOf("command" to command))
 }

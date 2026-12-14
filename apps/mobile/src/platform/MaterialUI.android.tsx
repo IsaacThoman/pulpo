@@ -395,7 +395,10 @@ export function MaterialSearchField({ value: query, onChange, onFocusChange, fie
     if (!focused.current) return;
     try { await nativeRef.current?.blur(); } catch { /* Dismissal is best effort. */ }
   };
-  useImperativeHandle(fieldRef, () => ({ blur }));
+  const focus = async () => {
+    try { await nativeRef.current?.focus(); } catch { /* A field disposed meanwhile stays unfocused. */ }
+  };
+  useImperativeHandle(fieldRef, () => ({ blur, focus }));
   const value = useNativeState(query);
   const lastNativeText = useRef(query);
   useEffect(() => {
