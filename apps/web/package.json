@@ -83,6 +83,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "dexie": "^4.4.4",
+    "echarts": "6.1.0",
     "hast-util-to-jsx-runtime": "^2.3.6",
     "i18next": "^26.4.0",
     "katex": "^0.16.47",
