@@ -35,11 +35,11 @@ function textFile(name: string, mimeType: string, text: string): ExportedFile {
 export const SHEET_PDF_EXPORT_MAX_PAGES = 2_000
 
 /** A live document written in its kind's own format (or another its codec writes). */
-async function codecExport(node: FileNodeRow, format: Exclude<FileExportFormat, 'native' | 'pdf'>, sheet?: string, state?: Uint8Array): Promise<{ bytes: Uint8Array; mimeType: string; extension: string }> {
+async function codecExport(node: FileNodeRow, format: Exclude<FileExportFormat, 'native' | 'pdf'>, sheet?: string, conversion?: { state: Uint8Array }): Promise<{ bytes: Uint8Array; mimeType: string; extension: string }> {
   const adapter = adapterOf(node)
   if (!adapter.exportFile) throw officeCodecUnavailable(adapter.kind, 'export')
-  return adapter.exportFile(ydocFromState(state ?? await loadDocUpdate(node.id)), {
-    nodeId: node.id, name: node.name, format, sheet,
+  return adapter.exportFile(ydocFromState(conversion?.state ?? await loadDocUpdate(node.id)), {
+    nodeId: node.id, name: node.name, format, sheet, forConversion: Boolean(conversion),
     readAsset: (sha256) => readDocAsset(node.id, sha256),
   })
 }
@@ -71,7 +71,7 @@ async function exportLiveDoc(node: FileNodeRow, query: { format: FileExportForma
     const cached = await readyRenditionFor(node.id, docRenditionChecksum(state), 'pdf')
     if (cached && !cached.truncated) return { name, mimeType: EXPORT_FORMAT_FILES.pdf.mimeType, body: { objectKey: cached.objectKey, sizeBytes: cached.sizeBytes } }
     signal?.throwIfAborted()
-    const native = await codecExport(node, nativeExportFormat(adapter.kind) as 'docx' | 'xlsx' | 'pptx', undefined, state)
+    const native = await codecExport(node, nativeExportFormat(adapter.kind) as 'docx' | 'xlsx' | 'pptx', undefined, { state })
     const pdf = await requestOfficeConversion({
       bytes: native.bytes, from: native.extension, to: 'pdf', signal,
       ...adapter.kind === 'spreadsheet' ? { maxPages: SHEET_PDF_EXPORT_MAX_PAGES } : {},

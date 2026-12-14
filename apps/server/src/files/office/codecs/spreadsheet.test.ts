@@ -5,7 +5,7 @@ import * as Y from 'yjs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { importFormatForName } from '@pulpo/contracts'
 import { blankSheetSnapshot, SPREADSHEET_ROOTS, Workbook, workbookSnapshot } from '@pulpo/office/spreadsheet'
-import { writeZip } from '@pulpo/office/ooxml'
+import { readZip, writeZip } from '@pulpo/office/ooxml'
 import { readXlsx, writeXlsx } from '@pulpo/office/spreadsheet/xlsx'
 import { assertUpdateRoots, DOC_KIND_ADAPTERS, ydocFromState } from '../../doc-kinds.js'
 import { clearSpreadsheetValuesCache, computeWorkbookValues, MAX_EVALUATION_WAITERS, spreadsheetText, spreadsheetTextWithValues } from './spreadsheet.js'
@@ -184,6 +184,37 @@ describe('spreadsheet codec: files', () => {
     expect(new TextDecoder('utf-8', { ignoreBOM: true }).decode(other.bytes)).toBe("\ufeff'=not a formula,1\r\n")
     await expect(adapter.exportFile!(doc, { nodeId: 'n', name: 'Prices.xlsx', format: 'csv', sheet: 'Missing', readAsset: async () => null }))
       .rejects.toMatchObject({ statusCode: 404, code: 'sheet_not_found' })
+  })
+
+  it('renders current chart values as pictures only for the locked converter', ENGINE, async () => {
+    const doc = workbookWithFormulas()
+    const sheet = new Workbook(doc).sheets()[0]!
+    sheet.addDrawing({
+      kind: 'chart',
+      anchor: sheet.anchorAt({ type: 'oneCell', from: { row: 0, col: 4 }, width: 480, height: 288 }),
+      chart: { type: 'column', title: { text: 'Prices & totals' }, series: [{ values: 'Sheet1!B2:D2' }] },
+    })
+    const exportSheet = async (forConversion: boolean) => {
+      const { bytes } = await adapter.exportFile!(doc, {
+        nodeId: 'n', name: 'Prices.xlsx', format: 'xlsx', forConversion, readAsset: async () => null,
+      })
+      return { ...readXlsx(bytes), xml: readZip(bytes).readText('xl/worksheets/sheet1.xml') }
+    }
+    const first = await exportSheet(true)
+    expect(first.xml).toContain('<pageSetUpPr fitToPage="1"/>')
+    expect(first.xml).toContain('fitToWidth="1" fitToHeight="0"')
+    expect(first.stats).toMatchObject({ charts: 0, images: 1 })
+    expect(first.assets[0]).toMatchObject({ mimeType: 'image/png', width: 960, height: 576 })
+    expect(first.snapshot.sheets[0]!.drawings[0]!.anchor).toMatchObject({ from: { row: 0, col: 4 }, width: 480, height: 288 })
+    sheet.setValue(1, 2, 10)
+    const second = await exportSheet(true)
+    expect(second.assets[0]!.sha256).not.toBe(first.assets[0]!.sha256)
+    const native = await exportSheet(false)
+    expect(native.xml).not.toContain('fitToPage')
+    expect(native.stats).toMatchObject({ charts: 1, images: 0 })
+    sheet.setValue(0, 25, 'Far right')
+    expect((await exportSheet(true)).xml).not.toContain('fitToPage')
+    expect(native.snapshot.sheets[0]!.drawings[0]).toMatchObject({ kind: 'chart', chart: { title: { text: 'Prices & totals' } } })
   })
 
   it('skips Y.Doc build and asset extraction on dryRun preview (#11)', async () => {

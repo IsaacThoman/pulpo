@@ -223,6 +223,7 @@ try {
   for (const page of [a.page, b.page]) assert.deepEqual(await divergence(page), [], 'notes and comments are in Univer')
 
   // Charts: insert from the toolbar, drawn with ECharts on both pages.
+  await typeIn(a.page, 1, 2, 'Additional data')
   await clickCell(a.page, 0, 0)
   await a.page.keyboard.down('Shift')
   await clickCell(a.page, 3, 1)
@@ -239,6 +240,11 @@ try {
   assert.equal(chart.chart.title.text, 'Totals')
   assert.equal(chart.chart.type, 'column')
   assert.ok(chart.chart.series.length >= 1)
+  const chartColumn = await b.page.evaluate(() => {
+    const sheet = window.__sheet.model.sheets()[0]
+    return sheet.drawingPosition(sheet.drawings()[0][1]).from.col
+  })
+  assert.ok(chartColumn >= 3, 'inserting a chart for A:B leaves the adjacent data in C visible')
   await a.page.locator('[data-spreadsheet-chart]').first().dblclick()
   await dialog.getByLabel('Chart title').fill('Totals by month')
   await dialog.getByLabel('Vertical axis title').fill('Amount')

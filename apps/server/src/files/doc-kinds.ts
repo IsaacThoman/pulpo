@@ -73,6 +73,8 @@ export interface DocExportContext {
   name: string
   /** The concrete format: the kind's own (`docx`, `xlsx`, `pptx`) or another it can write. */
   format: Exclude<FileExportFormat, 'native' | 'pdf'>
+  /** Temporary input for a PDF or thumbnail. Embedded Office charts need static images here. */
+  forConversion?: boolean
   /** For spreadsheets' CSV: the sheet to write (by name; default the first). */
   sheet?: string
   /** An asset of this document by its SHA-256, or null when it is missing. */

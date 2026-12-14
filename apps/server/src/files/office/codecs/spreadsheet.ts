@@ -352,6 +352,32 @@ function sheetNameFromFile(name: string): string | undefined {
   return base && base.toLowerCase() !== 'history' ? base : undefined
 }
 
+// The locked LibreOffice profile skips embedded charts. Render only the freshly generated
+// DrawingML with the same static renderer used for slides, keeping chart objects in downloads.
+async function renderChartPng(xml: string, width: number, height: number): Promise<Uint8Array> {
+  const { parseChartPart, parseXmlTree } = await import('@pulpo/office/presentation/pptx')
+  const { drawChart, FALLBACK_THEME, DEFAULT_CLR_MAP, s, toHtml } = await import('@pulpo/office/presentation/render')
+  const { default: sharp } = await import('sharp')
+  const chart = parseChartPart(parseXmlTree(xml))
+  // Match the editor's default labels for charts made from a range without headings.
+  let index = 0
+  for (const plot of chart.plots) {
+    for (const series of plot.series) {
+      index++
+      if (!series.name) series.name = `Series ${index}`
+      if (!series.categories.length && !series.xValues) series.categories = series.values.map((_, i) => String(i + 1))
+    }
+  }
+  // Bound raster allocation even if a drawing spans the whole sheet.
+  const w = Math.min(1024, Math.max(120, Math.round(width) || 480))
+  const h = Math.min(768, Math.max(80, Math.round(height) || 288))
+  const nodes = drawChart(chart, w, h, {
+    colors: { theme: FALLBACK_THEME, clrMap: DEFAULT_CLR_MAP }, fontFamily: 'sans-serif', fontSize: 12,
+  })
+  const svg = toHtml(s('svg', { width: w, height: h }, nodes))
+  return sharp(Buffer.from(svg), { density: 144 }).flatten({ background: '#fff' }).png().toBuffer()
+}
+
 async function exportWorkbookFile(doc: Y.Doc, context: DocExportContext): Promise<DocExportResult> {
   const snapshot = workbookSnapshot(doc)
   const values = await computeWorkbookValues(snapshot) ?? undefined
@@ -386,7 +412,10 @@ async function exportWorkbookFile(doc: Y.Doc, context: DocExportContext): Promis
   }
   if (context.format !== 'xlsx') throw new AppError(400, 'file_export_format', `Workbooks cannot be downloaded as .${context.format}`, 'invalid_request_error', 'format')
   const { writeXlsx } = await import('@pulpo/office/spreadsheet/xlsx')
-  const bytes = await writeXlsx(snapshot, { values, readAsset: context.readAsset, title: context.name.replace(/\.[^.]*$/, '') })
+  const bytes = await writeXlsx(snapshot, {
+    values, readAsset: context.readAsset, title: context.name.replace(/\.[^.]*$/, ''),
+    renderChartPng: context.forConversion ? renderChartPng : undefined,
+  })
   return { bytes, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', extension: '.xlsx' }
 }
 

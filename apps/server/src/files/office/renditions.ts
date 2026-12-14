@@ -261,7 +261,7 @@ async function sourceBytes(node: FileNodeRow, source: Exclude<RenditionSource, {
   if (source.kind === 'blob') return { bytes: await readObject(source.objectKey, OFFICE_CONVERTER_MAX_INPUT_BYTES), from: source.from }
   const adapter = adapterOf(node)
   const exported = await adapter.exportFile!(ydocFromState(source.state), {
-    nodeId: node.id, name: node.name, format: liveExtension(adapter.kind).slice(1) as 'docx' | 'xlsx' | 'pptx',
+    nodeId: node.id, name: node.name, forConversion: true, format: liveExtension(adapter.kind).slice(1) as 'docx' | 'xlsx' | 'pptx',
     readAsset: (sha256) => readDocAsset(node.id, sha256),
   })
   return { bytes: exported.bytes, from: exported.extension.replace(/^\./, '') }

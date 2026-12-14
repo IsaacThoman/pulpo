@@ -172,9 +172,21 @@ export function ChartDialog({ controller, target, onClose }: { controller: Sheet
     } else {
       const selection = controller.selection()
       const range = selection?.range ?? { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }
-      // Stagger repeated inserts so the previous chart's title and drag area stay accessible.
       const axes = sheet.axes()
-      const col = Math.min(range.endColumn + 1, axes.colCount - 1)
+      // A selection can be just part of a table. Keep nearby values visible, but don't
+      // chase a wide table offscreen or scan an entire column selection.
+      const width = 480
+      const height = 288
+      let col = Math.min(range.endColumn + 1, axes.colCount - 1)
+      const lastRow = Math.min(axes.rowCount, range.startRow + Math.ceil(height / Math.max(8, sheet.defaultRowHeight)))
+      const lastCol = Math.min(axes.colCount - 1, col + Math.ceil(width / Math.max(40, sheet.defaultColWidth)))
+      while (col < lastCol) {
+        let row = range.startRow
+        while (row < lastRow && !sheet.getCell(row, col, axes)) row++
+        if (row === lastRow) break
+        col++
+      }
+      // Stagger repeated inserts so the previous chart's title and drag area stay accessible.
       const occupied = new Set<number>()
       for (const [, drawing] of sheet.drawings()) {
         if (drawing.hidden) continue
@@ -183,7 +195,7 @@ export function ChartDialog({ controller, target, onClose }: { controller: Sheet
       }
       let row = range.startRow
       while (occupied.has(row) && row + 2 < axes.rowCount) row += 2
-      const anchor = sheet.anchorAt({ type: 'oneCell', from: { row, col, dx: 12, dy: 0 }, width: 480, height: 288 })
+      const anchor = sheet.anchorAt({ type: 'oneCell', from: { row, col, dx: 12, dy: 0 }, width, height })
       sheet.addDrawing({ kind: 'chart', anchor, chart: spec, name: spec.title?.text ?? ui('Chart') })
     }
     controller.bridge.cutUndoStep()

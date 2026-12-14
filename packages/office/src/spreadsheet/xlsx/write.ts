@@ -33,6 +33,8 @@ export interface WriteXlsxOptions {
   values?: ComputedValues
   /** An asset's bytes by SHA-256 (images, kept chart parts); null when missing. */
   readAsset?: (sha256: string) => Promise<Uint8Array | null> | Uint8Array | null
+  /** Static copies for a converter that cannot open embedded charts. Native exports omit this. */
+  renderChartPng?: (xml: string, width: number, height: number) => Promise<Uint8Array>
   /** Document title (core properties). */
   title?: string
   /** Timestamp for the core properties (default now). */
@@ -217,6 +219,7 @@ interface ExportContext {
   counters: { drawing: number; chart: number; comments: number; threads: number; image: number }
   persons: Map<string, string>
   usesDynamicArrays: boolean
+  renderChartPng?: WriteXlsxOptions['renderChartPng']
   chartDataLookup?: ChartDataLookup
 }
 
@@ -230,6 +233,7 @@ export async function writeXlsx(source: Y.Doc | WorkbookSnapshot, options: Write
     strings: new SharedStrings(),
     pkg,
     values: options.values,
+    renderChartPng: options.renderChartPng,
     readAsset: async (sha256) => options.readAsset ? await options.readAsset(sha256) : null,
     media: new Map(),
     counters: { drawing: 0, chart: 0, comments: 0, threads: 0, image: 0 },
@@ -515,7 +519,9 @@ async function writeSheet(sheet: SheetSnapshot, index: number, context: ExportCo
   let xml = `${XML_DECLARATION}<worksheet xmlns="${SPREADSHEETML_NS}" xmlns:r="${NS.relationships}">`
   const tabHex = safeHexColor(sheet.tabColor)
   const tab = tabHex ? `<tabColor rgb="FF${tabHex}"/>` : ''
-  if (tab || sheet.filter) xml += `<sheetPr${sheet.filter && sheet.filter.columns.length ? ' filterMode="1"' : ''}>${tab}</sheetPr>`
+  const fitChart = context.renderChartPng && fitsChartPage(sheet, maxCol)
+  const page = fitChart ? '<pageSetUpPr fitToPage="1"/>' : ''
+  if (tab || sheet.filter || page) xml += `<sheetPr${sheet.filter && sheet.filter.columns.length ? ' filterMode="1"' : ''}>${tab}${page}</sheetPr>`
   xml += `<dimension ref="${dimension}"/>`
   xml += `<sheetViews>${sheetView}</sheetViews>`
   xml += `<sheetFormatPr defaultRowHeight="${points(sheet.defaultRowHeight)}" customHeight="1" defaultColWidth="${columnWidth(sheet.defaultColWidth)}"${maxRowLevel ? ` outlineLevelRow="${maxRowLevel}"` : ''}${maxColLevel ? ` outlineLevelCol="${maxColLevel}"` : ''}/>`
@@ -540,6 +546,7 @@ async function writeSheet(sheet: SheetSnapshot, index: number, context: ExportCo
   if (linkXml.length) xml += `<hyperlinks>${linkXml.join('')}</hyperlinks>`
   xml += '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>'
 
+  if (fitChart) xml += '<pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/>'
   const drawingRid = await writeDrawing(sheet, rels, context)
   if (drawingRid) xml += `<drawing r:id="${drawingRid}"/>`
   const legacyRid = writeComments(sheet, index, rels, context)
@@ -808,27 +815,41 @@ function sheetGeometry(sheet: SheetSnapshot) {
   }
 }
 
+/** Avoid slicing a chart across pages. A landscape page has about 920 printable CSS pixels.
+ * Keep normal pagination for wide sheets that would shrink the text below two-thirds size. */
+function fitsChartPage(sheet: SheetSnapshot, maxCol: number): boolean {
+  if (!sheet.drawings.some((drawing) => drawing.kind === 'chart' && !drawing.hidden)) return false
+  const geometry = sheetGeometry(sheet)
+  const limit = 1380
+  if (geometry.x(maxCol + 1, 0) > limit) return false
+  return sheet.drawings.every(({ anchor }) => {
+    if (anchor.type === 'twoCell' && anchor.to) return geometry.x(anchor.to.col, anchor.to.dx) <= limit
+    const x = anchor.type === 'absolute' ? anchor.x ?? 0 : geometry.x(anchor.from.col, anchor.from.dx)
+    return x + (anchor.width ?? 0) <= limit
+  })
+}
+
 const emu = (px: number) => Number.isFinite(px) ? Math.max(0, Math.round(px * 9525)) : 0
 
-function anchorXml(drawing: SnapshotDrawing, sheet: SheetSnapshot, geometry: ReturnType<typeof sheetGeometry>, body: (size: { width: number; height: number }) => string): string {
-  const { anchor } = drawing
+function drawingSize(anchor: SnapshotDrawing['anchor'], geometry: ReturnType<typeof sheetGeometry>) {
+  const to = anchor.to
+  if (anchor.type !== 'twoCell' || !to) return { width: anchor.width ?? 0, height: anchor.height ?? 0 }
+  const width = Math.max(0, geometry.x(to.col, to.dx) - geometry.x(anchor.from.col, anchor.from.dx))
+  const height = Math.max(0, geometry.y(to.row, to.dy) - geometry.y(anchor.from.row, anchor.from.dy))
+  return { width, height }
+}
+
+function anchorXml(anchor: SnapshotDrawing['anchor'], { width, height }: ReturnType<typeof drawingSize>, body: string): string {
   const marker = (tag: string, point: { row: number; col: number; dx: number; dy: number }) =>
     `<xdr:${tag}><xdr:col>${Math.min(point.col, MAX_COLUMNS - 1)}</xdr:col><xdr:colOff>${emu(point.dx)}</xdr:colOff><xdr:row>${Math.min(point.row, MAX_ROWS - 1)}</xdr:row><xdr:rowOff>${emu(point.dy)}</xdr:rowOff></xdr:${tag}>`
   if (anchor.type === 'absolute') {
-    const width = anchor.width ?? 0
-    const height = anchor.height ?? 0
-    return `<xdr:absoluteAnchor><xdr:pos x="${emu(anchor.x ?? 0)}" y="${emu(anchor.y ?? 0)}"/><xdr:ext cx="${emu(width)}" cy="${emu(height)}"/>${body({ width, height })}<xdr:clientData/></xdr:absoluteAnchor>`
+    return `<xdr:absoluteAnchor><xdr:pos x="${emu(anchor.x ?? 0)}" y="${emu(anchor.y ?? 0)}"/><xdr:ext cx="${emu(width)}" cy="${emu(height)}"/>${body}<xdr:clientData/></xdr:absoluteAnchor>`
   }
   if (anchor.type === 'oneCell' || !anchor.to) {
-    const width = anchor.width ?? 0
-    const height = anchor.height ?? 0
-    return `<xdr:oneCellAnchor>${marker('from', anchor.from)}<xdr:ext cx="${emu(width)}" cy="${emu(height)}"/>${body({ width, height })}<xdr:clientData/></xdr:oneCellAnchor>`
+    return `<xdr:oneCellAnchor>${marker('from', anchor.from)}<xdr:ext cx="${emu(width)}" cy="${emu(height)}"/>${body}<xdr:clientData/></xdr:oneCellAnchor>`
   }
   const to = anchor.to
-  const width = Math.max(0, geometry.x(to.col, to.dx) - geometry.x(anchor.from.col, anchor.from.dx))
-  const height = Math.max(0, geometry.y(to.row, to.dy) - geometry.y(anchor.from.row, anchor.from.dy))
-  void sheet
-  return `<xdr:twoCellAnchor>${marker('from', anchor.from)}${marker('to', to)}${body({ width, height })}<xdr:clientData/></xdr:twoCellAnchor>`
+  return `<xdr:twoCellAnchor>${marker('from', anchor.from)}${marker('to', to)}${body}<xdr:clientData/></xdr:twoCellAnchor>`
 }
 
 async function writeDrawing(sheet: SheetSnapshot, sheetRels: Rels, context: ExportContext): Promise<string | null> {
@@ -844,16 +865,25 @@ async function writeDrawing(sheet: SheetSnapshot, sheetRels: Rels, context: Expo
     shapeId++
     const name = escapeXmlAttribute(drawing.name ?? (drawing.kind === 'image' ? `Picture ${shapeId - 1}` : `Chart ${shapeId - 1}`))
     const nv = `<xdr:cNvPr id="${shapeId}" name="${name}"${attr('descr', drawing.alt)}${drawing.hidden ? ' hidden="1"' : ''}/>`
-    if (drawing.kind === 'image') {
-      const target = await mediaPart(drawing.image.sha256, drawing.image.mimeType, context)
+    const size = drawingSize(drawing.anchor, geometry)
+    if (drawing.kind === 'image' || context.renderChartPng) {
+      let target: string | null
+      if (drawing.kind === 'image') {
+        target = await mediaPart(drawing.image.sha256, drawing.image.mimeType, context)
+      } else {
+        // A saved chart part may still cache old values. Rebuild it from the current cells.
+        const xml = writeChart(drawing.chart, (context.chartDataLookup ??= chartLookup(context)))
+        const png = await context.renderChartPng!(xml, size.width, size.height)
+        target = addMediaPart(png, 'image/png', context)
+      }
       if (!target) continue
       const rid = rels.add(REL_TYPES.image, `../media/${target}`)
-      const crop = drawing.image.crop
+      const crop = drawing.kind === 'image' ? drawing.image.crop : undefined
       const srcRect = crop ? `<a:srcRect${['l', 't', 'r', 'b'].map((side, i) => {
         const value = Math.round([crop.left, crop.top, crop.right, crop.bottom][i]! * 100_000)
         return value ? ` ${side}="${value}"` : ''
       }).join('')}/>` : ''
-      anchors.push(anchorXml(drawing, sheet, geometry, (size) => `<xdr:pic><xdr:nvPicPr>${nv}<xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>`
+      anchors.push(anchorXml(drawing.anchor, size, `<xdr:pic><xdr:nvPicPr>${nv}<xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>`
         + `<xdr:blipFill><a:blip r:embed="${rid}"/>${srcRect}<a:stretch><a:fillRect/></a:stretch></xdr:blipFill>`
         + `<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu(size.width)}" cy="${emu(size.height)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>`))
     } else {
@@ -880,7 +910,7 @@ async function writeDrawing(sheet: SheetSnapshot, sheetRels: Rels, context: Expo
       pkg.part(chartPath, chartXml, MAIN_TYPES.chart)
       if (chartRels.size) pkg.part(`xl/charts/_rels/chart${chartNumber}.xml.rels`, chartRels.toXml())
       const rid = rels.add(REL_TYPES.chart, `../charts/chart${chartNumber}.xml`)
-      anchors.push(anchorXml(drawing, sheet, geometry, (size) => `<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr>${nv}<xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>`
+      anchors.push(anchorXml(drawing.anchor, size, `<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr>${nv}<xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>`
         + `<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="${emu(size.width)}" cy="${emu(size.height)}"/></xdr:xfrm>`
         + `<a:graphic><a:graphicData uri="${C_NS}"><c:chart xmlns:c="${C_NS}" r:id="${rid}"/></a:graphicData></a:graphic></xdr:graphicFrame>`))
     }
@@ -897,11 +927,16 @@ async function mediaPart(sha256: string, mimeType: string, context: ExportContex
   if (existing) return existing
   const bytes = await context.readAsset(sha256)
   if (!bytes) return null
+  const name = addMediaPart(bytes, mimeType, context)
+  context.media.set(sha256, name)
+  return name
+}
+
+function addMediaPart(bytes: Uint8Array, mimeType: string, context: ExportContext): string {
   const extension = IMAGE_EXTENSIONS[mimeType] ?? 'png'
   const name = `image${++context.counters.image}.${extension}`
   context.pkg.part(`xl/media/${name}`, bytes, undefined, false)
   context.pkg.defaultType(extension, mimeType)
-  context.media.set(sha256, name)
   return name
 }
 
