@@ -3634,13 +3634,17 @@ function MessageActionRow({ message, meta, onEdit, onRegenerate }: {
   const [selecting, setSelecting] = useState(false);
   useEffect(() => () => { if (speechPlayback.getSnapshot().key === speechKey) speechPlayback.stop(); }, [speechKey, message.text]);
   const actions = androidMessageActions(message, menu, () => setSelecting(true));
-  const more = availableActions([actions.edit, actions.reply, actions.selectText, actions.shareChat, actions.print, actions.report, actions.delete]);
+  // Work with no answer text (a reply that stopped or failed while working) has nothing to copy or quote.
+  const hasText = readable.trim().length > 0;
+  const more = availableActions(hasText
+    ? [actions.edit, actions.reply, actions.selectText, actions.shareChat, actions.print, actions.report, actions.delete]
+    : [actions.edit, actions.shareChat, actions.report, actions.delete]);
   return (
     <View style={styles.messageActionRow}>
-      <MaterialIconButton label="Copy" icon="doc.on.doc" color={COLORS.muted} onPress={() => runAction('copy')} />
+      {hasText ? <MaterialIconButton label="Copy" icon="doc.on.doc" color={COLORS.muted} onPress={() => runAction('copy')} /> : null}
       <MaterialIconButton label="Regenerate" icon="arrow.clockwise" color={COLORS.muted} onPress={() => runAction('regenerate')} />
       {actions.speak ? <MaterialIconButton label={actions.speak.label} icon={actions.speak.icon} color={COLORS.muted} onPress={actions.speak.onPress} /> : null}
-      <MaterialIconButton label="Share" icon="square.and.arrow.up" color={COLORS.muted} onPress={() => runAction('share')} />
+      {hasText ? <MaterialIconButton label="Share" icon="square.and.arrow.up" color={COLORS.muted} onPress={() => runAction('share')} /> : null}
       <MaterialMenu label="More actions" icon="ellipsis" color={COLORS.muted} actions={more} />
       {meta ? <Text style={styles.messageActionMeta}>{meta}</Text> : null}
       {selecting ? <SelectMessageTextDialog text={readable} onClose={() => setSelecting(false)} /> : null}
@@ -4613,8 +4617,6 @@ const MessageRow = memo(function MessageRow({
   const [capacityPending, setCapacityPending] = useState(false);
   const [streamingFallbackDurationMs, setStreamingFallbackDurationMs] = useState<number>();
   const streaming = message.status === 'streaming' || message.status === 'queued';
-  // Android selects a reply's text in place, so its actions sit in a row under it once it finished.
-  const showActionRow = Platform.OS === 'android' && message.role === 'assistant' && !streaming && sentMessageReadableText(message.role, message.text).trim().length > 0;
   const responseStartedAt = useMemo(() => message.requestReceivedAt ? Date.parse(message.requestReceivedAt) : message.createdAt ?? Date.now(), [message.createdAt, message.requestReceivedAt]);
   const formattedExtraOutput = useMemo(() => {
     if (!showReasoning || !message.outputItems?.length) return EMPTY_FORMATTED_OUTPUT;
@@ -4677,6 +4679,9 @@ const MessageRow = memo(function MessageRow({
     [responseTimeline, streaming],
   );
   const collapsedWork = timeline !== responseTimeline ? timeline[0] : undefined;
+  // Android selects a reply's text and work in place, so the actions their long press offered sit in a
+  // row under the reply once it finished.
+  const showActionRow = Platform.OS === 'android' && message.role === 'assistant' && !streaming && timeline.length > 0;
   const initialActivity = initialActivityTiming(timeline);
   const initialDurationMs = collapsedWork?.kind === 'activity'
     ? collapsedWorkDurationMs(collapsedWork.steps, {
