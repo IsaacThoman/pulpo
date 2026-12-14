@@ -5,14 +5,16 @@ import type { PastedFiles } from '../features/chat/pastedFileAttachments'
 
 type NativePasteFiles = Partial<PastedFiles> & { id?: string }
 
-const NativeComposerPasteView = Platform.OS === 'ios' ? requireNativeViewManager<ViewProps & {
+const NativeComposerPasteView = Platform.OS === 'ios' || Platform.OS === 'android' ? requireNativeViewManager<ViewProps & {
   onPasteStart: (event: { nativeEvent: { id?: string } }) => void
   onPasteFiles: (event: { nativeEvent: NativePasteFiles }) => void
 }>('PulpoFileClipboard', 'ComposerPasteView') : null
 
 /**
- * Lets the text input inside it take pasted images and files, which iOS text
- * inputs otherwise refuse to paste. Elsewhere it renders the input unchanged.
+ * Lets the text input inside it take pasted images and files, which native text
+ * inputs otherwise refuse to paste. On Android that includes what the keyboard
+ * inserts (GIFs, stickers, its clipboard strip) and what is dropped from another
+ * window. Elsewhere it renders the input unchanged.
  *
  * Saving pasted files takes a moment, and the composer may show another draft
  * by then, so `pasteContext` is read as the paste starts and handed back with
