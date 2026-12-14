@@ -6,6 +6,7 @@ import { looksEncrypted } from './encryption.js'
 import { filterOptions, planConversion, UnsupportedConversionError, type ConversionOptions, type ConversionPlan, type TargetFormat } from './formats.js'
 import { metafileDrawing, metafileSize, rasterSize } from './metafile.js'
 import { pdfPageCount } from './pdf.js'
+import { repairPptx } from './repair.js'
 import { missingLocks, seedProfile } from './profile.js'
 
 /**
@@ -234,6 +235,8 @@ export async function convertWithSoffice(options: SofficeOptions, templateProfil
     if (result.timedOut) throw new ConversionError('timeout', 'The conversion took too long')
     const converted = await outputFile(join(directory, 'out', `input.${plan.outputExtension}`), options.maxOutputBytes)
     if (converted?.byteLength) {
+      // LibreOffice's PowerPoint files can hold masters PowerPoint would ask to repair.
+      if (plan.outputExtension === 'pptx') return { bytes: repairPptx(converted) }
       if (plan.outputExtension !== 'pdf') return { bytes: converted }
       const pageCount = pdfPageCount(converted) ?? undefined
       // A PDF that reached its page limit may have been cut short; one that holds exactly the

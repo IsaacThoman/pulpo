@@ -168,6 +168,15 @@ describe.skipIf(!soffice)('LibreOffice conversions', () => {
     expect(ooxmlText(await convert(name, to))).toContain(text)
   }, 90_000)
 
+  it('gives every slide master of a converted presentation a layout, as PowerPoint requires', async () => {
+    // LibreOffice writes this deck's unused master pages as masters with no layouts.
+    const files = unzipSync(await convert('unused-masters.odp', 'pptx'))
+    const masters = Object.keys(files).filter((name) => /^ppt\/slideMasters\/slideMaster\d+\.xml$/.test(name))
+    expect(masters.length).toBeGreaterThan(0)
+    for (const name of masters) expect(new TextDecoder().decode(files[name]), name).toContain('<p:sldLayoutId ')
+    expect(Object.keys(files).filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))).toHaveLength(12)
+  }, 90_000)
+
   it.each(['sample.docx', 'SimpleMacro.docm', 'SampleSS.xls', 'basic_test_ppt_file.ppt'])('exports %s as PDF', async (name) => {
     const result = await convertResult(name, 'pdf')
     expect(isPdf(result.bytes)).toBe(true)
