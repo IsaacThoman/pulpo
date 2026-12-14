@@ -7,6 +7,21 @@ const CLOSING_FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
 /** A closing fence still streaming in: one or two of its characters so far. */
 const PARTIAL_CLOSING_FENCE = /^ {0,3}(`{1,2}|~{1,2})$/
 const LINK_DEFINITION = /^ {0,3}\[(?!\^)(?:\\.|[^\]\\])+\]:[ \t]*\S.*$/gm
+const ORDERED_LIST_ITEM = /^ {0,3}\d{1,9}[.)](?:[ \t]|$)/
+
+/**
+ * Whether an indented fence belongs to a numbered list item: the closest line above it that is
+ * indented less is that item's first line. The native renderer numbers every list from 1, so
+ * splitting such a list around a code card would restart its numbering after the card.
+ */
+function inOrderedListItem(markdownAbove: string[], indent: number): boolean {
+  for (let index = markdownAbove.length - 1; index >= 0; index -= 1) {
+    const line = markdownAbove[index]!
+    if (!line.trim()) continue
+    if (line.length - line.trimStart().length < indent) return ORDERED_LIST_ITEM.test(line)
+  }
+  return false
+}
 
 function stripIndent(line: string, indent: number): string {
   let cursor = 0
@@ -16,8 +31,9 @@ function stripIndent(line: string, indent: number): string {
 
 /**
  * Splits fenced code blocks that start a line (at most three spaces in) out of a reply's Markdown.
- * Fences inside block quotes and indented code stay in the Markdown. While the reply streams, a
- * fence whose info line is still arriving is held back, and so is the start of its closing fence.
+ * Fences inside block quotes, indented code and numbered list items stay in the Markdown. While
+ * the reply streams, a fence whose info line is still arriving is held back, and so is the start
+ * of its closing fence.
  */
 export function splitCodeFences(markdown: string, streaming: boolean): CodeFenceSegment[] {
   if (!markdown.includes('```') && !markdown.includes('~~~')) return markdown.trim() ? [{ kind: 'markdown', text: markdown }] : []
@@ -48,6 +64,11 @@ export function splitCodeFences(markdown: string, streaming: boolean): CodeFence
       end += 1
     }
     const closed = end < lines.length
+    if (indent > 0 && inOrderedListItem(buffer, indent)) {
+      buffer.push(...lines.slice(index, end + 1))
+      index = end + 1
+      continue
+    }
     let body = lines.slice(index + 1, end)
     if (!closed && streaming && body.length && PARTIAL_CLOSING_FENCE.test(body.at(-1)!) && body.at(-1)!.trim()[0] === marker[0]) {
       body = body.slice(0, -1)

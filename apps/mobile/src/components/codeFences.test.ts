@@ -23,10 +23,19 @@ describe('splitting fenced code out of a reply', () => {
   })
 
   it('removes the fence indentation from the code, as CommonMark does', () => {
-    expect(splitCodeFences('1. Install:\n   ```sh\n   npm i\n     --save\n   ```\n2. Run', false)).toEqual([
-      { kind: 'markdown', text: '1. Install:' },
+    expect(splitCodeFences('- Install:\n  ```sh\n  npm i\n    --save\n  ```\n- Run', false)).toEqual([
+      { kind: 'markdown', text: '- Install:' },
       { kind: 'code', language: 'sh', code: 'npm i\n  --save', closed: true },
-      { kind: 'markdown', text: '2. Run' },
+      { kind: 'markdown', text: '- Run' },
+    ])
+  })
+
+  it('keeps fences in numbered list items in the Markdown, so the numbering carries on', () => {
+    const steps = '1. Install:\n\n   ```sh\n   npm i\n   ```\n\n   - then:\n   ```sh\n   ls\n   ```\n2. Run'
+    expect(splitCodeFences(steps, false)).toEqual([{ kind: 'markdown', text: steps }])
+    expect(splitCodeFences('1. Install:\n\n```sh\nnpm i\n```', false)).toEqual([
+      { kind: 'markdown', text: '1. Install:\n' },
+      { kind: 'code', language: 'sh', code: 'npm i', closed: true },
     ])
   })
 
