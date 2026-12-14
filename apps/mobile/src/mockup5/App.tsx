@@ -7301,7 +7301,8 @@ const ChatView = memo(function ChatView({
         localId,
         kind: 'image' as const,
         mimeType: asset.mimeType ?? 'image/jpeg',
-        name: pickedPhotoName(asset.fileName, `Photo ${index + 1}`) ?? `Photo ${index + 1}`,
+        // Numbered after the draft's attachments, so photos from separate picks keep distinct names.
+        name: pickedPhotoName(asset.fileName, `Photo ${attachments.length + index + 1}`) ?? `Photo ${index + 1}`,
         size: asset.fileSize,
         uri: asset.uri,
         state: 'local' as const,

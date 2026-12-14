@@ -68,8 +68,7 @@ class PulpoShortcutsModule : Module() {
     Function("getInputDevices") { inputDevices?.snapshot() ?: mapOf("hardwareKeyboard" to false, "pointer" to false) }
 
     AsyncFunction("clearTextSelection") {
-      val activity = appContext.currentActivity ?: return@AsyncFunction
-      TextSelection.clear(activity)
+      appContext.currentActivity?.let(TextSelection::clear)
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("selectAllText") { viewTag: Int ->
       val view = appContext.findView<android.view.View>(viewTag) ?: return@AsyncFunction
