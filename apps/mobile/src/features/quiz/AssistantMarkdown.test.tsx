@@ -12,9 +12,9 @@ vi.mock('react-native', () => ({
 vi.mock('../../components/SafeMarkdown', async () => {
   const { createElement: h, useState } = await import('react')
   return {
-    SafeMarkdown: ({ children, streaming, trailingMargin, tightenLeadingHeading }: { children: string; streaming?: boolean; trailingMargin?: boolean; tightenLeadingHeading?: boolean }) => {
+    SafeMarkdown: ({ children, streaming, trailingMargin, tightenLeadingHeading, containerStyle }: { children: string; streaming?: boolean; trailingMargin?: boolean; tightenLeadingHeading?: boolean; containerStyle?: { opacity?: number } }) => {
       const [mount] = useState(() => ++mocks.mounts)
-      return h('p', { 'data-mount': mount, 'data-streaming': String(Boolean(streaming)), 'data-trailing': String(Boolean(trailingMargin)), 'data-tight': String(Boolean(tightenLeadingHeading)) }, children)
+      return h('p', { 'data-mount': mount, 'data-streaming': String(Boolean(streaming)), 'data-trailing': String(Boolean(trailingMargin)), 'data-tight': String(Boolean(tightenLeadingHeading)), 'data-hidden': String(containerStyle?.opacity === 0) }, children)
     },
   }
 })
@@ -54,15 +54,43 @@ describe('assistant markdown', () => {
     expect(after.slice(0, 2).map((paragraph) => paragraph.dataset.mount)).toEqual(before.map((paragraph) => paragraph.dataset.mount))
   })
 
-  it('merges the blocks into the first block’s view once the reply ends', async () => {
-    const text = 'Intro\n\nMore'
-    await act(async () => root.render(<AssistantMarkdown streaming>{text}</AssistantMarkdown>))
+  it('keeps the finished blocks up until the merged view has had time to draw', async () => {
+    vi.useFakeTimers()
+    try {
+      const text = 'Intro\n\nMore'
+      await act(async () => root.render(<AssistantMarkdown streaming>{text}</AssistantMarkdown>))
+      const blockMounts = paragraphs().map((paragraph) => paragraph.dataset.mount)
+      await act(async () => root.render(<AssistantMarkdown>{text}</AssistantMarkdown>))
+      const handoff = paragraphs()
+      expect(handoff.map((paragraph) => paragraph.textContent)).toEqual(['Intro\n\n', 'More', text])
+      expect(handoff.slice(0, 2).map((paragraph) => paragraph.dataset.mount)).toEqual(blockMounts)
+      expect(handoff.map((paragraph) => paragraph.dataset.hidden)).toEqual(['false', 'false', 'true'])
+      const merged = handoff[2]!.dataset.mount
+      await act(async () => { vi.advanceTimersByTime(300) })
+      expect(paragraphs()).toHaveLength(1)
+      expect(paragraphs()[0]!.textContent).toBe(text)
+      expect(paragraphs()[0]!.dataset.mount).toBe(merged)
+      expect(paragraphs()[0]!.dataset.hidden).toBe('false')
+      expect(paragraphs()[0]!.dataset.trailing).toBe('false')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps one view for a reply that never split into blocks', async () => {
+    await act(async () => root.render(<AssistantMarkdown streaming>{'Only'}</AssistantMarkdown>))
     const first = paragraphs()[0]!.dataset.mount
-    await act(async () => root.render(<AssistantMarkdown>{text}</AssistantMarkdown>))
+    await act(async () => root.render(<AssistantMarkdown streaming>{'Only line'}</AssistantMarkdown>))
+    await act(async () => root.render(<AssistantMarkdown>{'Only line'}</AssistantMarkdown>))
     expect(paragraphs()).toHaveLength(1)
-    expect(paragraphs()[0]!.textContent).toBe(text)
     expect(paragraphs()[0]!.dataset.mount).toBe(first)
-    expect(paragraphs()[0]!.dataset.trailing).toBe('false')
+  })
+
+  it('keeps the first view when a streaming reply first splits', async () => {
+    await act(async () => root.render(<AssistantMarkdown streaming>{'Intro'}</AssistantMarkdown>))
+    const first = paragraphs()[0]!.dataset.mount
+    await act(async () => root.render(<AssistantMarkdown streaming>{'Intro\n\nMore'}</AssistantMarkdown>))
+    expect(paragraphs()[0]!.dataset.mount).toBe(first)
   })
 
   it('highlights only the code card still streaming in', async () => {
