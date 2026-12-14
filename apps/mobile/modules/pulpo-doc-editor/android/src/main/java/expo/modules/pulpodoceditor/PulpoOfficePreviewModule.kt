@@ -28,8 +28,9 @@ class PulpoOfficePreviewModule : Module() {
     Name("PulpoOfficePreview")
     View(OfficePreviewView::class) {
       Events("onUnavailable", "onPages")
-      Prop("uri") { view: OfficePreviewView, value: String -> view.open(value) }
-      Prop("page") { view: OfficePreviewView, page: Int -> view.show(page) }
+      Prop("uri") { view: OfficePreviewView, value: String -> view.uri = value }
+      Prop("page") { view: OfficePreviewView, page: Int -> view.currentPage = page }
+      OnViewDidUpdateProps { view: OfficePreviewView -> view.render() }
       OnViewDestroys { view: OfficePreviewView -> view.cleanup() }
     }
   }
@@ -41,54 +42,78 @@ class OfficePreviewView(context: Context, appContext: AppContext) : ExpoView(con
   private val onUnavailable by EventDispatcher()
   private val worker = Executors.newSingleThreadExecutor()
   private val main = Handler(Looper.getMainLooper())
-  private var uri = ""
+  var uri = ""
+  var currentPage = 0
+  private var requested: Pair<String, Int>? = null
+  // Only accessed on the worker. PdfRenderer takes ownership of the descriptor.
+  private var renderer: PdfRenderer? = null
+  private var rendererUri: String? = null
   @Volatile private var generation = 0
   private val surface = PdfSurface(context)
 
   init { addView(surface, LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)) }
 
-  fun open(value: String) {
-    if (uri == value) return
-    uri = value
-    show(0)
+  private fun closeRenderer() {
+    renderer?.close()
+    renderer = null
+    rendererUri = null
   }
 
-  fun show(page: Int) {
-    if (uri.isEmpty() || worker.isShutdown) return
-    val ticket = ++generation
+  private fun rendererFor(uri: String): PdfRenderer {
+    renderer?.let { if (rendererUri == uri) return it }
+    closeRenderer()
     val source = Uri.parse(uri)
+    require(source.scheme == "file")
+    val file = File(requireNotNull(source.path)).canonicalFile
+    require(file.path.startsWith(context.cacheDir.canonicalPath + File.separator))
+    val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    val pdf = try { PdfRenderer(fd) } catch (error: Exception) { fd.close(); throw error }
+    renderer = pdf
+    rendererUri = uri
+    return pdf
+  }
+
+  fun render() {
+    val request = uri to currentPage
+    if (worker.isShutdown || request == requested) return
+    if (requested?.first != uri) surface.show(null)
+    requested = request
+    val ticket = ++generation
     worker.execute {
       if (ticket != generation) return@execute
       try {
-        require(source.scheme == "file")
-        val file = File(requireNotNull(source.path)).canonicalFile
-        require(file.path.startsWith(context.cacheDir.canonicalPath + File.separator))
-        val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-        val renderer = try { PdfRenderer(fd) } catch (error: Exception) { fd.close(); throw error }
-        renderer.use { pdf ->
-          pdf.openPage(page.coerceIn(0, pdf.pageCount - 1)).use { sheet ->
-            val scale = min(2400.0 / maxOf(sheet.width, sheet.height), sqrt(4_000_000.0 / sheet.width / sheet.height))
-            val bitmap = Bitmap.createBitmap((sheet.width * scale).toInt().coerceAtLeast(1), (sheet.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-            bitmap.eraseColor(Color.WHITE)
-            sheet.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            val count = pdf.pageCount
-            main.post {
-              if (ticket == generation) {
-                surface.show(bitmap)
-                onPages(mapOf("count" to count))
-              } else bitmap.recycle()
-            }
+        val pdf = rendererFor(request.first)
+        val count = pdf.pageCount
+        val bitmap = pdf.openPage(request.second.coerceIn(0, count - 1)).use { sheet ->
+          val scale = min(2400.0 / maxOf(sheet.width, sheet.height), sqrt(4_000_000.0 / sheet.width / sheet.height))
+          val image = Bitmap.createBitmap((sheet.width * scale).toInt().coerceAtLeast(1), (sheet.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+          try {
+            image.eraseColor(Color.WHITE)
+            sheet.render(image, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            image
+          } catch (error: Exception) {
+            image.recycle()
+            throw error
           }
         }
+        main.post {
+          if (ticket == generation) {
+            surface.show(bitmap)
+            onPages(mapOf("count" to count))
+          } else bitmap.recycle()
+        }
       } catch (_: Exception) {
+        closeRenderer()
         main.post { if (ticket == generation) onUnavailable(emptyMap<String, Any>()) }
       }
     }
   }
 
   fun cleanup() {
+    if (worker.isShutdown) return
     generation++
-    worker.shutdownNow()
+    worker.execute { closeRenderer() }
+    worker.shutdown()
     surface.show(null)
   }
 }
@@ -98,6 +123,7 @@ private class PdfSurface(context: Context) : View(context) {
   private var zoom = 1f
   private var dx = 0f
   private var dy = 0f
+  private var activePointer = MotionEvent.INVALID_POINTER_ID
   private var lastX = 0f
   private var lastY = 0f
   private val scale = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -109,6 +135,7 @@ private class PdfSurface(context: Context) : View(context) {
   })
 
   fun show(value: Bitmap?) {
+    if (bitmap !== value) bitmap?.recycle()
     bitmap = value
     zoom = 1f
     dx = 0f
@@ -118,13 +145,28 @@ private class PdfSurface(context: Context) : View(context) {
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
     scale.onTouchEvent(event)
-    if (event.actionMasked == MotionEvent.ACTION_MOVE && event.pointerCount == 1) {
-      dx += event.x - lastX
-      dy += event.y - lastY
-      invalidate()
+    when (event.actionMasked) {
+      MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+        val index = if (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.actionIndex == 0) 1 else 0
+        activePointer = event.getPointerId(index)
+        lastX = event.getX(index)
+        lastY = event.getY(index)
+      }
+      MotionEvent.ACTION_MOVE -> {
+        val index = event.findPointerIndex(activePointer)
+        if (index < 0) return true
+        val x = event.getX(index)
+        val y = event.getY(index)
+        if (event.pointerCount == 1 && !scale.isInProgress) {
+          dx += x - lastX
+          dy += y - lastY
+          invalidate()
+        }
+        lastX = x
+        lastY = y
+      }
+      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> activePointer = MotionEvent.INVALID_POINTER_ID
     }
-    lastX = event.x
-    lastY = event.y
     return true
   }
 

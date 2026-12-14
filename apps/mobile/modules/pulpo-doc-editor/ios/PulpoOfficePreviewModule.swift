@@ -19,16 +19,20 @@ private final class OfficePreviewView: ExpoView, QLPreviewControllerDataSource, 
   private let preview = QLPreviewController()
 
   func open(_ value: String) {
-    guard let url = URL(string: value), url.isFileURL, url != item as URL? else { return }
-    let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].resolvingSymlinksInPath()
-    guard url.resolvingSymlinksInPath().path.hasPrefix(cache.path + "/"),
-          QLPreviewController.canPreview(url as NSURL) else {
-      DispatchQueue.main.async { [weak self] in self?.onUnavailable([:]) }
-      return
-    }
+    guard let source = URL(string: value), source.isFileURL else { return unavailable() }
+    let url = source.standardizedFileURL.resolvingSymlinksInPath()
+    guard url != item as URL? else { return }
+    let files = FileManager.default
+    let cache = files.urls(for: .cachesDirectory, in: .userDomainMask)[0].standardizedFileURL.resolvingSymlinksInPath()
+    guard url.path.hasPrefix(cache.path + "/"), files.fileExists(atPath: url.path),
+          QLPreviewController.canPreview(url as NSURL) else { return unavailable() }
     item = url as NSURL
     attach()
     preview.reloadData()
+  }
+
+  private func unavailable() {
+    DispatchQueue.main.async { [weak self] in self?.onUnavailable([:]) }
   }
 
   override func didMoveToWindow() {
