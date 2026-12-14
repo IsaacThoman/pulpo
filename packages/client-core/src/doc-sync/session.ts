@@ -1,5 +1,5 @@
 import * as Y from 'yjs'
-import { DOC_FRAGMENT_NAME } from '../doc-schema/version.js'
+import { MARKDOWN_LAYOUT, type DocLayout } from './layout.js'
 import { presencePeers, samePeers, type PresencePeer } from './presence.js'
 import { SocketIOYProvider, type DocSocket, type DocSyncStatus } from './provider.js'
 
@@ -17,8 +17,13 @@ export interface DocPersistence {
 
 export interface DocSessionOptions {
   docId: string
-  /** Opens the local copy for the session's document. */
-  persistence: (doc: Y.Doc) => DocPersistence
+  /** The kind of document and how its Y.Doc is laid out. Defaults to Markdown. */
+  layout?: DocLayout
+  /**
+   * Opens the local copy for the session's document. Copies must be kept per kind (`layout.kind`):
+   * a node can become another kind of document under the same id.
+   */
+  persistence: (doc: Y.Doc, layout: DocLayout) => DocPersistence
   /** Waits this long for the local copy before joining without it; late loads trigger a resync. */
   cacheWaitMs?: number
   /** See `SocketIOYProviderOptions.schemaVersion`. */
@@ -27,6 +32,7 @@ export interface DocSessionOptions {
 
 export interface DocSession {
   doc: Y.Doc
+  /** Its `layout` is the kind the session was opened as, so an editor can check it renders that kind. */
   provider: SocketIOYProvider
   /** Set before the editor mounts, so its default empty paragraph is never mistaken for cache. */
   hasCachedContent?: boolean
@@ -52,6 +58,7 @@ export const LOCAL_CACHE_WAIT_MS = 1_500
 export class DocSessionController {
   readonly doc = new Y.Doc()
   readonly provider: SocketIOYProvider
+  readonly layout: DocLayout
   private readonly persistence: DocPersistence
   private readonly listeners = new Set<() => void>()
   private readonly timer: ReturnType<typeof setTimeout>
@@ -63,9 +70,10 @@ export class DocSessionController {
   private awarenessScheduled = false
   private snapshot: DocSessionSnapshot = { session: null, status: { state: 'connecting' }, peers: [] }
 
-  constructor({ docId, persistence, cacheWaitMs = LOCAL_CACHE_WAIT_MS, schemaVersion }: DocSessionOptions) {
-    this.persistence = persistence(this.doc)
-    this.provider = new SocketIOYProvider(docId, this.doc, { ignoredOrigins: [this.persistence.origin], schemaVersion })
+  constructor({ docId, layout = MARKDOWN_LAYOUT, persistence, cacheWaitMs = LOCAL_CACHE_WAIT_MS, schemaVersion }: DocSessionOptions) {
+    this.layout = layout
+    this.persistence = persistence(this.doc, layout)
+    this.provider = new SocketIOYProvider(docId, this.doc, { ignoredOrigins: [this.persistence.origin], layout, schemaVersion })
     this.provider.onStatus((status) => {
       if (status.state === 'synced') this.ready = true
       this.publish({ status })
@@ -111,7 +119,7 @@ export class DocSessionController {
 
   private start(): void {
     if (this.destroyed) return
-    this.started = { doc: this.doc, provider: this.provider, hasCachedContent: this.doc.getXmlFragment(DOC_FRAGMENT_NAME).length > 0 }
+    this.started = { doc: this.doc, provider: this.provider, hasCachedContent: this.layout.hasContent(this.doc) }
     this.provider.attach(this.socket)
     this.publish({})
   }

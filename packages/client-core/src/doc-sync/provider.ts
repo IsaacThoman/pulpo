@@ -2,7 +2,7 @@ import type { ClientToServerEvents, DocClosedEvent, DocSyncError, DocUpdateMessa
 import type { Socket } from 'socket.io-client'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
 import * as Y from 'yjs'
-import { DOC_SCHEMA_VERSION } from '../doc-schema/version.js'
+import { MARKDOWN_LAYOUT, type DocLayout } from './layout.js'
 
 /** The part of the account's Socket.IO connection that documents use. */
 export type DocSocket = Pick<Socket<ServerToClientEvents, ClientToServerEvents>, 'connected' | 'on' | 'off' | 'emit'>
@@ -10,8 +10,10 @@ export type DocSocket = Pick<Socket<ServerToClientEvents, ClientToServerEvents>,
 export interface SocketIOYProviderOptions {
   /** Update origins that are not user edits, such as the offline cache replaying stored state. */
   ignoredOrigins?: unknown[]
+  /** The kind of document and how its Y.Doc is laid out. Defaults to Markdown. */
+  layout?: DocLayout
   /**
-   * The schema version of the editor that renders this document. Defaults to this package's;
+   * The schema version of the editor that renders this document. Defaults to the layout's;
    * clients that ship their editor separately (mobile) pass the version that editor was built with.
    */
   schemaVersion?: number
@@ -58,12 +60,14 @@ export class SocketIOYProvider {
 
   readonly docId: string
   readonly doc: Y.Doc
+  readonly layout: DocLayout
   private readonly ignoredOrigins: unknown[]
   private readonly schemaVersion: number
 
-  constructor(docId: string, doc: Y.Doc, { ignoredOrigins = [], schemaVersion = DOC_SCHEMA_VERSION }: SocketIOYProviderOptions = {}) {
+  constructor(docId: string, doc: Y.Doc, { ignoredOrigins = [], layout = MARKDOWN_LAYOUT, schemaVersion = layout.schemaVersion }: SocketIOYProviderOptions = {}) {
     this.docId = docId.toLowerCase()
     this.doc = doc
+    this.layout = layout
     this.ignoredOrigins = ignoredOrigins
     this.schemaVersion = schemaVersion
     this.awareness = new Awareness(doc)
@@ -191,6 +195,8 @@ export class SocketIOYProvider {
       stateVector: Y.encodeStateVector(this.doc),
       awarenessClientId: this.doc.clientID,
       schemaVersion: this.schemaVersion,
+      // Markdown joins stay as they were before kinds; servers read a missing kind as Markdown.
+      ...(this.layout.kind === 'markdown' ? {} : { docKind: this.layout.kind }),
     }, (result) => {
       if (generation !== this.generation || this.isFinal()) return
       clearTimeout(this.ackTimer)

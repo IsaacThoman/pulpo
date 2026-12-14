@@ -1,8 +1,14 @@
+import type { DocKind } from '@pulpo/contracts'
+
 /** IndexedDB databases that y-indexeddb keeps per collaborative document. */
 const DOC_CACHE_PREFIX = 'pulpo-doc:'
 
-export function docCacheName(accountKey: string, docId: string): string {
-  return `${DOC_CACHE_PREFIX}${accountKey}:${docId}`
+/**
+ * Markdown keeps the name it had before document kinds; other kinds include theirs, so a copy of
+ * one kind is never loaded into another kind's document with the same id.
+ */
+export function docCacheName(accountKey: string, docId: string, kind: DocKind = 'markdown'): string {
+  return kind === 'markdown' ? `${DOC_CACHE_PREFIX}${accountKey}:${docId}` : `${DOC_CACHE_PREFIX}${accountKey}:${kind}:${docId}`
 }
 
 function deleteDatabase(name: string): Promise<void> {
@@ -12,8 +18,8 @@ function deleteDatabase(name: string): Promise<void> {
   })
 }
 
-export async function clearDocCache(accountKey: string, docId: string): Promise<void> {
-  if (typeof indexedDB !== 'undefined') await deleteDatabase(docCacheName(accountKey, docId))
+export async function clearDocCache(accountKey: string, docId: string, kind: DocKind = 'markdown'): Promise<void> {
+  if (typeof indexedDB !== 'undefined') await deleteDatabase(docCacheName(accountKey, docId, kind))
 }
 
 /** Removes every cached document for an account, e.g. on sign-out. */
