@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
-import { Alert, Platform, Button as RNButton, StyleSheet, Text, View } from 'react-native'
+import { Platform, Button as RNButton, StyleSheet, Text, View } from 'react-native'
+import { showAlert } from '../../platform/materialActions'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import * as Crypto from 'expo-crypto'
 import { Button, Form, Host, Section, Text as NativeText, TextField, Toggle, useNativeState } from '@expo/ui/swift-ui'
@@ -61,7 +62,7 @@ export function PhoneShortcutScreen({ navigation, route }: NativeStackScreenProp
   const save = useCallback(() => {
     if (!filled) return
     const error = draftError(id, draft)
-    if (error) { Alert.alert('Couldn’t save shortcut', error); return }
+    if (error) { showAlert('Couldn’t save shortcut', error); return }
     const store = usePhoneToolsStore.getState()
     void store.upsertCustomShortcut(phoneCustomShortcutSchema.parse({ id, ...draft })).then(async () => {
       // A new shortcut is no use while shortcuts are off, so it starts out asking first.
@@ -69,7 +70,7 @@ export function PhoneShortcutScreen({ navigation, route }: NativeStackScreenProp
       navigation.goBack()
     })
   }, [draft, filled, id, navigation])
-  const remove = () => Alert.alert(`Delete “${existing?.name}”?`, 'Pulpo won’t be able to run this shortcut anymore.', [
+  const remove = () => showAlert(`Delete “${existing?.name}”?`, 'Pulpo won’t be able to run this shortcut anymore.', [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Delete', style: 'destructive', onPress: () => { void usePhoneToolsStore.getState().removeCustomShortcut(id); navigation.goBack() } },
   ])

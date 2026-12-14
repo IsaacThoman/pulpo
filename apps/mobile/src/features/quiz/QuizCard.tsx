@@ -2,7 +2,8 @@ import { correctOptions, isCorrectAnswer, isSelectAllQuestion, quizFlashcards, q
 import { useQueryClient } from '@tanstack/react-query'
 import { Haptics } from '../../platform/haptics'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { AccessibilityInfo, ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native'
+import { AccessibilityInfo, ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native'
+import { AppPressable } from '../../platform/AppPressable'
 import Reanimated, { Easing, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated'
 import { SafeMarkdown } from '../../components/SafeMarkdown'
 import { PrimaryButton, Segmented } from '../../mockup5/src/components/PrototypeUI'
@@ -112,13 +113,13 @@ function QuizQuestionView({ quiz, progress, progressKey }: { quiz: Quiz; progres
       {answered ? <Feedback question={question} chosen={chosen} /> : question.hint ? <Hint key={index} text={question.hint} /> : null}
       <View style={styles.footer}>
         <QuestionDots quiz={quiz} answers={progress.answers} current={index} onSelect={(question) => update(progressKey, { question })} />
-        <Pressable
+        <AppPressable
           accessibilityRole="button"
           onPress={() => checking ? lockIn(selection) : update(progressKey, last ? { finished: true } : { question: index + 1 })}
           style={({ pressed }) => [styles.pill, { backgroundColor: answered || checking ? theme.accent : theme.fillStrong }, pressed && styles.pressed]}
         >
           <Text style={[styles.pillLabel, { color: answered || checking ? theme.accentText : theme.text }]}>{checking ? 'Check' : last ? 'See results' : 'Next'}</Text>
-        </Pressable>
+        </AppPressable>
       </View>
     </View>
   )
@@ -133,7 +134,7 @@ function OptionRow({ text, answered, chosen, correct, multiple, onPress }: { tex
   // A right option left unticked in a select-all question.
   const missed = answered && multiple && correct && !chosen
   return (
-    <Pressable
+    <AppPressable
       accessibilityRole={multiple ? 'checkbox' : 'radio'}
       accessibilityState={{ checked: chosen, disabled: answered }}
       accessibilityLabel={[text, answered && correct ? 'correct answer' : null, missed ? 'not selected' : null, answered && chosen && !correct ? 'incorrect' : null].filter(Boolean).join(', ')}
@@ -162,7 +163,7 @@ function OptionRow({ text, answered, chosen, correct, multiple, onPress }: { tex
       <View pointerEvents="none" style={styles.optionText}>
         <SafeMarkdown selectable={false}>{text}</SafeMarkdown>
       </View>
-    </Pressable>
+    </AppPressable>
   )
 }
 
@@ -182,10 +183,10 @@ function Hint({ text }: { text: string }) {
   const [open, setOpen] = useState(false)
   return (
     <View style={styles.hint}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} hitSlop={6} onPress={() => setOpen((value) => !value)} style={styles.hintTrigger}>
+      <AppPressable accessibilityRole="button" accessibilityState={{ expanded: open }} hitSlop={6} onPress={() => setOpen((value) => !value)} style={styles.hintTrigger}>
         <SymbolView name="lightbulb.fill" size={14} tintColor={theme.orange} />
         <Text style={[styles.hintLabel, { color: theme.secondary }]}>{open ? 'Hide hint' : 'Show hint'}</Text>
-      </Pressable>
+      </AppPressable>
       {open ? <SafeMarkdown compact>{text}</SafeMarkdown> : null}
     </View>
   )
@@ -208,7 +209,7 @@ function QuestionDots({ quiz, answers, current, onSelect }: { quiz: Quiz; answer
         const tone = chosen === undefined ? null : isCorrectAnswer(question, chosen) ? theme.green : theme.red
         const state = chosen === undefined ? '' : isCorrectAnswer(question, chosen) ? ', correct' : ', incorrect'
         return (
-          <Pressable
+          <AppPressable
             accessibilityLabel={`Question ${index + 1}${state}`}
             accessibilityRole="button"
             accessibilityState={{ selected: index === current }}
@@ -222,7 +223,7 @@ function QuestionDots({ quiz, answers, current, onSelect }: { quiz: Quiz; answer
             ]}
           >
             <Text style={[styles.dotLabel, { color: tone ?? theme.secondary }]}>{index + 1}</Text>
-          </Pressable>
+          </AppPressable>
         )
       })}
     </ScrollView>
@@ -303,22 +304,24 @@ function FlipCard({ card }: { card: Flashcard }) {
     </Reanimated.View>
   )
   return (
-    <Pressable
+    <AppPressable
       accessibilityHint={back ? 'Shows the front' : 'Shows the back'}
       accessibilityRole="button"
+      // A ripple would show square over the rounded faces; the flip answers the tap.
+      android_ripple={null}
       onPress={flip}
       style={({ pressed }) => [{ height }, pressed && styles.pressedCard]}
     >
       {face('Front', card.front, frontStyle)}
       {face('Back', card.back, backStyle)}
-    </Pressable>
+    </AppPressable>
   )
 }
 
 function RoundButton({ icon, label, onPress, disabled = false, color }: { icon: string; label: string; onPress: () => void; disabled?: boolean; color?: string }) {
   const theme = useAppTheme()
   return (
-    <Pressable
+    <AppPressable
       accessibilityLabel={label}
       accessibilityRole="button"
       accessibilityState={{ disabled }}
@@ -329,7 +332,7 @@ function RoundButton({ icon, label, onPress, disabled = false, color }: { icon: 
       style={({ pressed }) => [styles.roundButton, { backgroundColor: theme.fillStrong }, disabled && styles.disabled, pressed && styles.pressed]}
     >
       <SymbolView name={icon as never} size={14} tintColor={color ?? theme.text} weight="semibold" />
-    </Pressable>
+    </AppPressable>
   )
 }
 

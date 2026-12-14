@@ -6,7 +6,6 @@ import {
   KeyboardAvoidingView,
   Modal,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -16,6 +15,7 @@ import {
   type AccessibilityActionEvent,
   type LayoutChangeEvent,
 } from 'react-native'
+import { AppPressable } from '../../platform/AppPressable'
 import * as Clipboard from 'expo-clipboard'
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake'
 import { StatusBar } from 'expo-status-bar'
@@ -174,9 +174,9 @@ export function WorkspaceScreenViewer({ chatId, onClose }: { chatId: string; onC
             <View style={[styles.header, { borderBottomColor: theme.separator }]}>
               <View style={styles.headerSide} />
               <Text accessibilityRole="header" numberOfLines={1} style={[styles.headerTitle, { color: theme.text }]}>{WORKSPACE_SCREEN_TITLE}</Text>
-              <Pressable accessibilityRole="button" hitSlop={10} onPress={onClose} style={[styles.headerSide, styles.headerTrailing]}>
+              <AppPressable accessibilityRole="button" hitSlop={10} onPress={onClose} style={[styles.headerSide, styles.headerTrailing]}>
                 <Text style={[styles.headerButton, { color: theme.blue }]}>Done</Text>
-              </Pressable>
+              </AppPressable>
             </View>
           )}
           {phase.kind === 'ready' ? (
@@ -189,9 +189,9 @@ export function WorkspaceScreenViewer({ chatId, onClose }: { chatId: string; onC
               {phase.kind === 'error' ? (
                 <>
                   <Text style={[styles.messageText, { color: theme.secondary }]}>{phase.message}</Text>
-                  <Pressable accessibilityRole="button" onPress={() => setAttempt((value) => value + 1)} style={({ pressed }) => [styles.button, styles.retryButton, { backgroundColor: theme.fillStrong }, pressed && styles.pressed]}>
+                  <AppPressable accessibilityRole="button" onPress={() => setAttempt((value) => value + 1)} style={({ pressed }) => [styles.button, styles.retryButton, { backgroundColor: theme.fillStrong }, pressed && styles.pressed]}>
                     <Text style={[styles.buttonText, { color: theme.text }]}>Try again</Text>
-                  </Pressable>
+                  </AppPressable>
                 </>
               ) : null}
             </View>
@@ -768,7 +768,7 @@ function LiveScreen({ chatId, screen, onGone, onClose, backHandler, landscape, t
     ? <Text style={[styles.hint, { color: theme.secondary }]}>Tap to click, hold to right-click, drag to scroll. Use two fingers to zoom and move around.</Text>
     : null
   const controlButton = (
-    <Pressable
+    <AppPressable
       accessibilityRole="button"
       accessibilityState={{ disabled: taking }}
       disabled={taking}
@@ -776,7 +776,7 @@ function LiveScreen({ chatId, screen, onGone, onClose, backHandler, landscape, t
       style={({ pressed }) => [styles.button, styles.controlButton, { backgroundColor: theme.fillStrong }, (pressed || taking) && styles.pressed]}
     >
       <Text style={[styles.buttonText, { color: theme.text }]}>{held ? 'Hand back' : 'Take control'}</Text>
-    </Pressable>
+    </AppPressable>
   )
   return (
     <KeyboardAvoidingView behavior="padding" style={[styles.flex, landscape && styles.sideBySide]}>
@@ -840,7 +840,7 @@ function LiveScreen({ chatId, screen, onGone, onClose, backHandler, landscape, t
           <>
             <ScrollView horizontal keyboardShouldPersistTaps="always" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.keys}>
               {KEYS.map((key) => (
-                <Pressable
+                <AppPressable
                   accessibilityLabel={key.accessibilityLabel}
                   accessibilityRole="button"
                   key={key.keys}
@@ -848,17 +848,17 @@ function LiveScreen({ chatId, screen, onGone, onClose, backHandler, landscape, t
                   style={({ pressed }) => [styles.key, { backgroundColor: theme.fill, borderColor: theme.separator }, pressed && styles.pressed]}
                 >
                   <Text style={[styles.keyText, { color: theme.text }]}>{key.label}</Text>
-                </Pressable>
+                </AppPressable>
               ))}
               {ANDROID ? (
-                <Pressable
+                <AppPressable
                   accessibilityLabel="Paste from the clipboard"
                   accessibilityRole="button"
                   onPress={() => { void paste() }}
                   style={({ pressed }) => [styles.key, { backgroundColor: theme.fill, borderColor: theme.separator }, pressed && styles.pressed]}
                 >
                   <Text style={[styles.keyText, { color: theme.text }]}>Paste</Text>
-                </Pressable>
+                </AppPressable>
               ) : null}
             </ScrollView>
             <View style={[styles.typeRow, { backgroundColor: theme.fill, borderColor: theme.separator }]}>
@@ -877,7 +877,7 @@ function LiveScreen({ chatId, screen, onGone, onClose, backHandler, landscape, t
                 onChangeText={setText}
                 onSubmitEditing={sendText}
                 placeholder="Type on the screen"
-                placeholderTextColor={theme.tertiary}
+                placeholderTextColor={ANDROID ? theme.secondary : theme.tertiary}
                 returnKeyType="send"
                 secureTextEntry={hideText}
                 spellCheck={false}
@@ -886,18 +886,20 @@ function LiveScreen({ chatId, screen, onGone, onClose, backHandler, landscape, t
                 textContentType="none"
                 value={text}
               />
-              <Pressable
+              <AppPressable
                 accessibilityLabel={hideText ? 'Show what you type' : 'Hide what you type'}
                 accessibilityRole="button"
+                android_ripple={{ borderless: true }}
                 hitSlop={6}
                 onPress={() => setHideText((value) => !value)}
                 style={({ pressed }) => [styles.typeButton, pressed && styles.pressed]}
               >
                 {hideText ? <EyeOff color={theme.secondary} size={18} /> : <Eye color={theme.secondary} size={18} />}
-              </Pressable>
-              <Pressable
+              </AppPressable>
+              <AppPressable
                 accessibilityLabel="Type it"
                 accessibilityRole="button"
+                android_ripple={{ borderless: true }}
                 accessibilityState={{ disabled: !text }}
                 disabled={!text}
                 hitSlop={6}
@@ -905,7 +907,7 @@ function LiveScreen({ chatId, screen, onGone, onClose, backHandler, landscape, t
                 style={({ pressed }) => [styles.typeButton, (pressed || !text) && styles.pressed]}
               >
                 <SendHorizontal color={text ? theme.blue : theme.tertiary} size={18} />
-              </Pressable>
+              </AppPressable>
             </View>
           </>
         ) : null}

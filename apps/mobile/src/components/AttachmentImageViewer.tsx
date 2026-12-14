@@ -5,7 +5,6 @@ import {
   Image,
   Modal,
   Platform,
-  Pressable,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -14,6 +13,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native'
+import { AppPressable } from '../platform/AppPressable'
 import {
   Button as SwiftUIButton,
   Host as SwiftUIHost,
@@ -120,7 +120,7 @@ function GalleryMetadata({ count, name, onPress, reduceTransparency }: {
     )
   }
   return (
-    <Pressable
+    <AppPressable
       accessibilityLabel={label}
       accessibilityRole="button"
       onPress={onPress}
@@ -130,7 +130,7 @@ function GalleryMetadata({ count, name, onPress, reduceTransparency }: {
         <Text numberOfLines={1} style={styles.title}>{name}</Text>
         {count ? <Text style={styles.count}>{count}</Text> : null}
       </View>
-    </Pressable>
+    </AppPressable>
   )
 }
 
@@ -356,10 +356,10 @@ function ZoomableImage({
               <>
                 <Text style={styles.imageErrorTitle}>Image unavailable</Text>
                 <Text style={styles.imageErrorText}>{error}</Text>
-                <Pressable accessibilityRole="button" onPress={() => setRetryRevision((value) => value + 1)} style={styles.retryButton}>
+                <AppPressable accessibilityRole="button" onPress={() => setRetryRevision((value) => value + 1)} style={styles.retryButton}>
                   <RefreshCw color="#ffffff" size={16} />
                   <Text style={styles.retryText}>Try Again</Text>
-                </Pressable>
+                </AppPressable>
               </>
             )}
           </View>

@@ -2,7 +2,7 @@ import { MaterialCard, MaterialButton, MaterialField, MaterialIconButton, Materi
 import { AppPressable } from '../../../platform/AppPressable';
 import { promptText } from '../../../platform/materialActions';
 import { Children, createContext, isValidElement, useContext, useEffect, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Animated, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent, type TextInputProps, type ViewStyle } from 'react-native';
+import { ActivityIndicator, Animated, KeyboardAvoidingView, Platform, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent, type TextInputProps, type ViewStyle } from 'react-native';
 import { KeyboardAvoidingView as FrameSyncedKeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SymbolView } from '../../../platform/SymbolView';
@@ -133,7 +133,7 @@ export function GlassIconButton({ icon, label, onPress }: { icon: string; label:
   const theme = useAppTheme();
   if (Platform.OS === 'ios') return <SwiftUIHost matchContents style={styles.iconButton}><SwiftUIButton onPress={onPress} modifiers={[buttonBorderShape('circle'), controlSize('regular'), swiftUIAccessibilityLabel(label), ...glassButtonStyle('glass')]}><SwiftUIImage systemName={icon as never} size={18} modifiers={[frame({ width: 28, height: 28 })]} /></SwiftUIButton></SwiftUIHost>;
   if (Platform.OS === 'android') return <MaterialIconButton icon={icon} label={label} onPress={onPress} />;
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}><View style={[styles.glassFill, { backgroundColor: theme.fillStrong }]}><SymbolView name={icon as never} size={18} tintColor={theme.text} weight="semibold" /></View></Pressable>;
+  return <AppPressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}><View style={[styles.glassFill, { backgroundColor: theme.fillStrong }]}><SymbolView name={icon as never} size={18} tintColor={theme.text} weight="semibold" /></View></AppPressable>;
 }
 
 export function Card({ children, style }: { children: ReactNode; style?: ViewStyle }) {
@@ -232,7 +232,7 @@ export function PasswordField({ label, value, onChangeText, placeholder, reveale
   </View>;
   return <View style={styles.fieldWrap}>
     <Text style={[styles.fieldLabel, { color: theme.secondary }]}>{label}</Text>
-    <View><TextInput secureTextEntry={!revealed} value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor={theme.secondary} style={[styles.field, { color: theme.text, backgroundColor: theme.elevated, borderColor: theme.separator, paddingRight: 54 }]} /><Pressable accessibilityRole="button" accessibilityLabel={revealed ? 'Hide password' : 'Show password'} onPress={onToggleVisibility} style={styles.passwordEye}><SymbolView name={revealed ? 'eye.slash' : 'eye'} size={17} tintColor={theme.secondary} /></Pressable></View>
+    <View><TextInput secureTextEntry={!revealed} value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor={theme.secondary} style={[styles.field, { color: theme.text, backgroundColor: theme.elevated, borderColor: theme.separator, paddingRight: 54 }]} /><AppPressable accessibilityRole="button" accessibilityLabel={revealed ? 'Hide password' : 'Show password'} onPress={onToggleVisibility} style={styles.passwordEye}><SymbolView name={revealed ? 'eye.slash' : 'eye'} size={17} tintColor={theme.secondary} /></AppPressable></View>
   </View>;
 }
 
@@ -256,14 +256,14 @@ export function PrimaryButton({ label, onPress, disabled = false, loading = fals
   if (Platform.OS === 'ios' && !loading) return <SwiftUIHost matchContents={{ vertical: true }} style={styles.nativeButton}><SwiftUIButton label={label} systemImage={icon as never} role={variant === 'destructive' ? 'destructive' : 'default'} onPress={onPress} modifiers={[controlSize('large'), frame({ maxWidth: Infinity, minHeight: 48 }), ...(variant === 'destructive' ? [tint(theme.red)] : variant === 'plain' ? [foregroundStyle(theme.blue)] : []), swiftUIDisabled(disabled), swiftUIAccessibilityLabel(label), ...(variant === 'plain' ? [buttonStyle('plain')] : glassButtonStyle(variant === 'primary' ? 'glassProminent' : 'glass'))]} /></SwiftUIHost>;
   if (Platform.OS === 'android') return <MaterialButton label={label} onPress={onPress} disabled={disabled} loading={loading} variant={variant} icon={icon} />;
   const colors = variant === 'primary' ? { bg: theme.accent, text: theme.accentText } : variant === 'destructive' ? { bg: `${theme.red}18`, text: theme.red } : variant === 'plain' ? { bg: 'transparent', text: theme.blue } : { bg: theme.fillStrong, text: theme.text };
-  return <Pressable accessibilityRole="button" accessibilityState={{ disabled, busy: loading }} disabled={disabled || loading} onPress={onPress} style={({ pressed }) => [styles.button, { backgroundColor: colors.bg, opacity: disabled ? 0.42 : pressed ? 0.72 : 1 }]}>{loading ? <ActivityIndicator color={colors.text} /> : <>{icon ? <SymbolView name={icon as never} size={16} tintColor={colors.text} weight="semibold" /> : null}<Text style={[styles.buttonText, { color: colors.text }]}>{label}</Text></>}</Pressable>;
+  return <AppPressable accessibilityRole="button" accessibilityState={{ disabled, busy: loading }} disabled={disabled || loading} onPress={onPress} style={({ pressed }) => [styles.button, { backgroundColor: colors.bg, opacity: disabled ? 0.42 : pressed ? 0.72 : 1 }]}>{loading ? <ActivityIndicator color={colors.text} /> : <>{icon ? <SymbolView name={icon as never} size={16} tintColor={colors.text} weight="semibold" /> : null}<Text style={[styles.buttonText, { color: colors.text }]}>{label}</Text></>}</AppPressable>;
 }
 
 export function Segmented<T extends string>({ label, options, value, onChange }: { label: string; options: readonly { value: T; label: string }[]; value: T; onChange: (value: T) => void }) {
   const theme = useAppTheme();
   if (Platform.OS === 'ios') return <SwiftUIHost matchContents={{ vertical: true }} style={styles.nativeSegmented}><SwiftUIPicker label={label} selection={value} onSelectionChange={(selection) => onChange(selection as T)} modifiers={[pickerStyle('segmented'), frame({ maxWidth: Infinity })]}>{options.map((option) => <SwiftUIText key={option.value} modifiers={[tag(option.value)]}>{option.label}</SwiftUIText>)}</SwiftUIPicker></SwiftUIHost>;
   if (Platform.OS === 'android') return <MaterialSegmented options={options} value={value} onChange={onChange} />;
-  return <View accessibilityLabel={label} accessibilityRole="tablist" style={[styles.segmented, { backgroundColor: theme.fillStrong }]}>{options.map((option) => <Pressable accessibilityRole="tab" accessibilityState={{ selected: value === option.value }} key={option.value} onPress={() => onChange(option.value)} style={[styles.segment, value === option.value && { backgroundColor: theme.elevated }]}><Text style={[styles.segmentText, { color: value === option.value ? theme.text : theme.secondary }]}>{option.label}</Text></Pressable>)}</View>;
+  return <View accessibilityLabel={label} accessibilityRole="tablist" style={[styles.segmented, { backgroundColor: theme.fillStrong }]}>{options.map((option) => <AppPressable accessibilityRole="tab" accessibilityState={{ selected: value === option.value }} key={option.value} onPress={() => onChange(option.value)} style={[styles.segment, value === option.value && { backgroundColor: theme.elevated }]}><Text style={[styles.segmentText, { color: value === option.value ? theme.text : theme.secondary }]}>{option.label}</Text></AppPressable>)}</View>;
 }
 
 export function NativeSwitch({ label, value, onChange }: { label: string; value: boolean; onChange: (value: boolean) => void }) {
@@ -274,7 +274,7 @@ export function NativeSwitch({ label, value, onChange }: { label: string; value:
 
 export function NativeColorPicker({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
   if (Platform.OS === 'ios') return <SwiftUIHost style={styles.nativeColorPicker}><SwiftUIColorPicker label={label} selection={value} supportsOpacity={false} onSelectionChange={onChange} modifiers={[frame({ maxWidth: Infinity, minHeight: 44 })]} /></SwiftUIHost>;
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => promptText({ title: label, message: 'Enter a hex color, such as #10B981.', value, onSubmit: (next) => { if (/^#[0-9a-f]{6}$/i.test(next)) onChange(next); } })} style={[styles.colorFallback, { backgroundColor: value }]} />;
+  return <AppPressable accessibilityRole="button" accessibilityLabel={label} onPress={() => promptText({ title: label, message: 'Enter a hex color, such as #10B981.', value, onSubmit: (next) => { if (/^#[0-9a-f]{6}$/i.test(next)) onChange(next); } })} style={[styles.colorFallback, { backgroundColor: value }]} />;
 }
 
 export function Badge({ label, color }: { label: string; color?: string }) {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
-import { Alert, Platform, Button as RNButton, StyleSheet, Text } from 'react-native'
+import { Platform, Button as RNButton, StyleSheet, Text } from 'react-native'
+import { showAlert } from '../../platform/materialActions'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { Button, Form, Host, Section, Text as NativeText, TextField, useNativeState } from '@expo/ui/swift-ui'
 import { accessibilityLabel, autocorrectionDisabled, disabled, foregroundStyle, scrollDismissesKeyboard, textInputAutocapitalization, tint } from '@expo/ui/swift-ui/modifiers'
@@ -46,11 +47,11 @@ export function PhoneSmartHomeScreen({ navigation }: NativeStackScreenProps<Root
   const save = useCallback(() => {
     const normalized = normalizeSmartHomeUrl(url)
     if (!normalized) {
-      Alert.alert('Invalid URL', 'Enter an https:// URL, or an http:// local address like http://homeassistant.local:8123.')
+      showAlert('Invalid URL', 'Enter an https:// URL, or an http:// local address like http://homeassistant.local:8123.')
       return
     }
     if (!token.trim()) {
-      Alert.alert('Missing token', 'Enter a Home Assistant Long-Lived Access Token.')
+      showAlert('Missing token', 'Enter a Home Assistant Long-Lived Access Token.')
       return
     }
     const store = usePhoneToolsStore.getState()
@@ -69,14 +70,14 @@ export function PhoneSmartHomeScreen({ navigation }: NativeStackScreenProps<Root
     setTesting(true)
     try {
       const result = await testSmartHomeConnection(url, token)
-      Alert.alert(result.ok ? 'Connected' : 'Connection failed', result.message)
+      showAlert(result.ok ? 'Connected' : 'Connection failed', result.message)
     } finally {
       setTesting(false)
     }
   }, [token, url])
 
   const disconnect = useCallback(() => {
-    Alert.alert('Disconnect Home Assistant?', 'Pulpo will remove the saved URL and token from this phone.', [
+    showAlert('Disconnect Home Assistant?', 'Pulpo will remove the saved URL and token from this phone.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Disconnect',

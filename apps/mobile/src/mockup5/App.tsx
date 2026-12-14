@@ -39,7 +39,9 @@ import { useAppTheme } from './src/theme';
 import { MaterialSearchField, MaterialSuggestionButton, MaterialNavigationRow, MaterialButton, MaterialContextMenu, MaterialDialog, MaterialIconButton, MaterialLoading, MaterialMenu, type Action as MaterialAction } from '../platform/MaterialUI';
 import type { MenuAnchor, SearchFieldHandle } from '../platform/MaterialUI.types';
 import { chatPaneSideInsets } from '../platform/androidLayout';
+import { materialTypeScale } from '../platform/materialTypography';
 import { promptText, showActions, showAlert } from '../platform/materialActions';
+import { AppPressable, SCROLL_PRESS_DELAY } from '../platform/AppPressable';
 import { announce, useAccessibilityAnnouncement } from '../platform/accessibilityAnnouncement';
 import { NativeMenuPicker } from '../platform/NativeMenuPicker';
 import { materialSelectionColors } from '../platform/selectionColors';
@@ -101,7 +103,6 @@ import {
   type NativeSyntheticEvent,
   Platform,
   PlatformColor,
-  Pressable,
   ScrollView,
   type ScrollViewProps,
   RefreshControl,
@@ -493,8 +494,14 @@ const DRAWER_ACTION_HEIGHT = 46;
 // iPhone Duo gives the top edge no inset, so headers there drop this far to clear the
 // screen's rounded corners, which also lines them up with the vertical bar's clock.
 const HEADER_CORNER_DROP = 6;
-// Extends a small text button's touch target to at least 44 points.
-const TEXT_BUTTON_HIT_SLOP = { top: 13, bottom: 13, left: 8, right: 8 };
+// Extends a small text button's touch target to at least 44 points. Android gives the button real
+// 48 dp bounds instead (styles.textButton), which its ripple and TalkBack focus then cover.
+const TEXT_BUTTON_HIT_SLOP = Platform.OS === 'android' ? undefined : { top: 13, bottom: 13, left: 8, right: 8 };
+// Extends a compact control's touch target past 44 points, and 48 dp on Android.
+const CONTROL_HIT_SLOP = { top: 13, bottom: 13, left: 8, right: 8 };
+// Android: an icon-only target ripples unbounded, as Material icon buttons do.
+const ICON_BUTTON_RIPPLE = { borderless: true } as const;
+const REMOVE_ATTACHMENT_RIPPLE = { borderless: true, radius: 18 } as const;
 const COMPACT_DRAWER_HEIGHT = 700;
 // Material's modal drawer scrim: black at 32% over the content once the drawer is fully open.
 const DRAWER_SCRIM_OPACITY = 0.32;
@@ -1047,7 +1054,7 @@ function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNa
         {references.map((reference) => (
           <View key={reference.id} style={styles.attachmentFrame}>
             <FileReferenceCard namespace={filesNamespace} reference={reference} appearance={referenceAppearance} onOpen={openFileReference} />
-            <Pressable
+            <AppPressable
               accessibilityLabel={`Remove ${reference.name}`}
               accessibilityRole="button"
               onPress={(event) => {
@@ -1055,12 +1062,13 @@ function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNa
                 Haptics.selectionAsync();
                 onRemoveReference?.(reference.id);
               }}
+              android_ripple={REMOVE_ATTACHMENT_RIPPLE}
               style={styles.removeAttachmentHitTarget}
             >
               <View style={styles.removeAttachmentButton}>
                 <Icon name="xmark" size={9} color="#ffffff" weight="bold" />
               </View>
-            </Pressable>
+            </AppPressable>
           </View>
         ))}
       </> : null}
@@ -1078,7 +1086,7 @@ function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNa
               onRemove={() => onRemove(attachment.localId)}
               onRetry={() => onRetry(attachment.localId)}
             >
-              <Pressable
+              <AppPressable
                 accessibilityLabel={`Preview ${attachment.name}`}
                 accessibilityRole="button"
                 onPress={open}
@@ -1124,23 +1132,24 @@ function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNa
                 {attachment.state === 'uploading' ? (
                   <View style={styles.attachmentLoadingOverlay}><ActivityIndicator color="#ffffff" size="small" /></View>
                 ) : null}
-              </Pressable>
+              </AppPressable>
             </ComposerAttachmentContextMenu>
-            <Pressable
+            <AppPressable
               accessibilityLabel={`Remove ${attachment.name}`}
               accessibilityRole="button"
               onPress={(event) => {
                 event.stopPropagation();
                 onRemove(attachment.localId);
               }}
+              android_ripple={REMOVE_ATTACHMENT_RIPPLE}
               style={styles.removeAttachmentHitTarget}
             >
               <View style={styles.removeAttachmentButton}>
                 <Icon name="xmark" size={9} color="#ffffff" weight="bold" />
               </View>
-            </Pressable>
+            </AppPressable>
             {attachment.state === 'failed' ? (
-              <Pressable
+              <AppPressable
                 accessibilityLabel={`Retry ${attachment.name}`}
                 accessibilityRole="button"
                 onPress={() => onRetry(attachment.localId)}
@@ -1148,7 +1157,7 @@ function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNa
               >
                 <Icon name="arrow.clockwise" size={11} color="#ffffff" weight="bold" />
                 <Text numberOfLines={1} style={styles.attachmentRetryText}>Retry</Text>
-              </Pressable>
+              </AppPressable>
             ) : null}
           </View>
         );
@@ -1171,9 +1180,9 @@ function SentAttachmentWindow({ attachments, children, after, assistant = false 
   const current = Math.min(page, last);
   return <View>
     {attachments.length > size && <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 8 }}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Previous attachment page" hitSlop={TEXT_BUTTON_HIT_SLOP} disabled={current === 0} onPress={() => setPage(current - 1)}><Text style={{ color: current === 0 ? COLORS.muted : COLORS.link }}>Previous</Text></Pressable>
+      <AppPressable accessibilityRole="button" accessibilityLabel="Previous attachment page" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} disabled={current === 0} onPress={() => setPage(current - 1)}><Text style={{ color: current === 0 ? COLORS.muted : COLORS.link }}>Previous</Text></AppPressable>
       <Text style={{ color: COLORS.muted, fontSize: 12 }}>{current * size + 1}–{Math.min(attachments.length, (current + 1) * size)} of {attachments.length}</Text>
-      <Pressable accessibilityRole="button" accessibilityLabel="Next attachment page" hitSlop={TEXT_BUTTON_HIT_SLOP} disabled={current === last} onPress={() => setPage(current + 1)}><Text style={{ color: current === last ? COLORS.muted : COLORS.link }}>Next</Text></Pressable>
+      <AppPressable accessibilityRole="button" accessibilityLabel="Next attachment page" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} disabled={current === last} onPress={() => setPage(current + 1)}><Text style={{ color: current === last ? COLORS.muted : COLORS.link }}>Next</Text></AppPressable>
     </View>}
     <View style={[styles.sentAttachments, assistant && styles.assistantAttachments]}>
       {children(attachments.slice(current * size, (current + 1) * size))}
@@ -1230,13 +1239,13 @@ function SentAttachmentPreview({ attachment, group, onPreviewFile, onPreviewImag
   }, [attachment, group, onPreviewImages]);
   if (attachment.kind === 'image') {
     return (
-      <Pressable
+      <AppPressable
         accessibilityLabel={`Preview ${attachment.name}${uploading ? ', uploading' : failed ? ', upload failed' : ''}`}
         accessibilityRole="button"
         {...menuAccessibilityActions}
         onPress={previewImage}
         ref={imageRef}
-        style={({ pressed }) => pressed && styles.attachmentPressed}
+        style={({ pressed }) => [styles.sentImageTarget, pressed && styles.attachmentPressed]}
       >
         <View>
           <ResolvedAttachmentImage
@@ -1258,12 +1267,12 @@ function SentAttachmentPreview({ attachment, group, onPreviewFile, onPreviewImag
             </View>
           ) : null}
         </View>
-      </Pressable>
+      </AppPressable>
     );
   }
   const visualKind = attachmentVisualKind(attachment.name, attachment.mimeType);
   return (
-    <Pressable
+    <AppPressable
       accessibilityLabel={`Preview ${attachment.name}${uploading ? ', uploading' : failed ? ', upload failed' : ''}`}
       accessibilityRole="button"
       {...menuAccessibilityActions}
@@ -1284,7 +1293,7 @@ function SentAttachmentPreview({ attachment, group, onPreviewFile, onPreviewImag
         : failed
           ? <Icon name="exclamationmark.circle.fill" size={15} color={COLORS.critical} />
           : <Icon name="chevron.right" size={13} color={COLORS.muted} />}
-    </Pressable>
+    </AppPressable>
   );
 }
 
@@ -1398,7 +1407,7 @@ const RoundButton = memo(function RoundButton({ icon, onPress, accessibilityLabe
     );
   }
   return (
-    <Pressable accessibilityLabel={accessibilityLabel} accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} hitSlop={8}>
+    <AppPressable accessibilityLabel={accessibilityLabel} accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} hitSlop={8}>
       {({ pressed }) => (
         <Glass interactive style={[styles.roundButton, { width: size, height: size, borderRadius: size / 2 }, selected && styles.roundButtonSelected, pressed && styles.pressed]} tintColor={tinted ? selectedTint : undefined}>
           {icon === 'ghost'
@@ -1406,7 +1415,7 @@ const RoundButton = memo(function RoundButton({ icon, onPress, accessibilityLabe
             : <Icon name={icon} size={size * 0.44} color={selected ? accent : selectedColor === 'teal' ? '#8E8E93' : COLORS.text} />}
         </Glass>
       )}
-    </Pressable>
+    </AppPressable>
   );
 });
 
@@ -1434,14 +1443,14 @@ function DrawerNewChatButton({ isDark, onPress }: { isDark: boolean; onPress: ()
     );
   }
   return (
-    <Pressable accessibilityLabel="New Chat" accessibilityRole="button" onPress={onPress}>
+    <AppPressable accessibilityLabel="New Chat" accessibilityRole="button" onPress={onPress}>
       {({ pressed }) => (
         <Glass interactive style={[styles.drawerNewChatButtonFallback, pressed && styles.pressed]} tintColor={glassTintColor}>
           <Icon color={foregroundColor} name="square.and.pencil" size={16.875} />
           <Text style={[styles.drawerNewChatButtonText, { color: foregroundColor }]}>New Chat</Text>
         </Glass>
       )}
-    </Pressable>
+    </AppPressable>
   );
 }
 
@@ -1726,17 +1735,18 @@ async function copyText(text: string, announcement = 'Copied') {
 function IconAction({ disabled = false, icon, label, onPress }: { disabled?: boolean; icon: SymbolName; label: string; onPress: () => void }) {
   const { styles, COLORS } = useChatStyles();
   return (
-    <Pressable
+    <AppPressable
       accessibilityLabel={label}
       accessibilityRole="button"
       accessibilityState={{ disabled }}
       disabled={disabled}
+      android_ripple={ICON_BUTTON_RIPPLE}
       hitSlop={4}
       onPress={onPress}
       style={({ pressed }) => [styles.iconAction, disabled && styles.disabledIconAction, pressed && styles.pressed]}
     >
       <Icon name={icon} size={16} color={COLORS.muted} />
-    </Pressable>
+    </AppPressable>
   );
 }
 
@@ -2703,7 +2713,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   const openRecalledChat = useCallback((chatId: string) => {
     const source = historyChats.find((chat) => chat.id === chatId);
     if (!source) {
-      Alert.alert('Source unavailable', 'This recalled chat was deleted, trashed, expired, or is no longer accessible.');
+      showAlert('Source unavailable', 'This recalled chat was deleted, trashed, expired, or is no longer accessible.');
       return;
     }
     selectChat(source);
@@ -2762,7 +2772,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           queryClient.setQueryData(filesQueryKeys.node(namespace, destination.id), value);
           void openFileItem(value.node);
         },
-        (error: unknown) => { if (generation === filesLinkGeneration.current) Alert.alert('Can’t open this link', filesErrorMessage(error)); },
+        (error: unknown) => { if (generation === filesLinkGeneration.current) showAlert('Can’t open this link', filesErrorMessage(error)); },
       );
     }
   }, [animatePanel, filesLink, navigation, openFileItem, productionInstanceUrl, productionScopeReady, productionUserId, queryClient]);
@@ -2804,7 +2814,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           shortcutActions.current.animatePanel(false);
         }
       } catch (error) {
-        if (!disposed) Alert.alert('Shortcut unavailable', error instanceof Error ? error.message : 'Could not open this chat.');
+        if (!disposed) showAlert('Shortcut unavailable', error instanceof Error ? error.message : 'Could not open this chat.');
       } finally {
         if (!disposed) useShortcutInbox.getState().acknowledge(destination.requestId);
       }
@@ -2854,7 +2864,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         setComposerFocusRequest({ revision: composerFocusRevision.current, target: existingChatFocusTarget(hardwareKeyboardAttached()) });
         shortcutActions.current.animatePanel(false, 0, shortcutActions.current.finishExistingChatTransition);
       } catch (error) {
-        if (generation === assistantLinkGeneration.current) Alert.alert('Couldn’t open this chat', error instanceof Error ? error.message : 'Could not open this chat.');
+        if (generation === assistantLinkGeneration.current) showAlert('Couldn’t open this chat', error instanceof Error ? error.message : 'Could not open this chat.');
       }
     })();
   }, [assistantLink, productionScopeReady, productionUserId, queryClient]);
@@ -2972,7 +2982,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     const chat = usePrototypeStore.getState().chats.find((candidate) => candidate.id === activeChatId);
     if (!chat?.temporary) return;
     if (chat.expired) {
-      Alert.alert('Temporary chat expired', 'This conversation can no longer be saved.');
+      showAlert('Temporary chat expired', 'This conversation can no longer be saved.');
       return;
     }
     setSavingTemporaryChatId(activeChatId);
@@ -3013,7 +3023,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             : candidate),
         }));
       }
-      Alert.alert('Couldn’t save chat', error instanceof Error ? error.message : 'Please try again.');
+      showAlert('Couldn’t save chat', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setSavingTemporaryChatId((current) => current === activeChatId ? null : current);
     }
@@ -3358,7 +3368,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       activeResponseSubscription.current = null;
       rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: false });
       setAssistantStatus('idle');
-      Alert.alert('Couldn’t regenerate response', error instanceof Error ? error.message : undefined);
+      showAlert('Couldn’t regenerate response', error instanceof Error ? error.message : undefined);
     });
   }, [activeChatId, agentAvailable, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, selectedPrototypeModel?.agentEnabled, trackActiveResponse]);
 
@@ -3376,7 +3386,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     if (!rejected) return regenerateMessage(message);
     if (currentAssistantStatus(message.chatId ?? activeChatId) !== 'idle') return;
     void sendMessageRef.current(rejected.value, rejected.attachments, rejected.options)
-      .catch((error) => Alert.alert('Couldn’t send message', error instanceof Error ? error.message : undefined));
+      .catch((error) => showAlert('Couldn’t send message', error instanceof Error ? error.message : undefined));
   }, [activeChatId, currentAssistantStatus, regenerateMessage]);
 
   const editMessage = useCallback(async (
@@ -3438,7 +3448,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       activeResponseSubscription.current = null;
       rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: false });
       setAssistantStatus('idle');
-      Alert.alert(message.role === 'user' ? 'Couldn’t edit message' : 'Couldn’t edit response', error instanceof Error ? error.message : undefined);
+      showAlert(message.role === 'user' ? 'Couldn’t edit message' : 'Couldn’t edit response', error instanceof Error ? error.message : undefined);
       return false;
     }
   }, [activeChatId, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, trackActiveResponse]);
@@ -3658,7 +3668,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           {materialDrawer && !persistentSidebar ? <Reanimated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.drawerScrim, scrimAnimatedStyle]} /> : null}
           {/* Tap catcher while the panel is open */}
           {!persistentSidebar && panelOpen && (
-            <Pressable accessibilityLabel="Close chats" accessibilityRole="button" style={StyleSheet.absoluteFill} onPress={() => animatePanel(false)} />
+            <AppPressable accessibilityLabel="Close chats" accessibilityRole="button" android_ripple={null} style={StyleSheet.absoluteFill} onPress={() => animatePanel(false)} />
           )}
         </Reanimated.View>
       </View>
@@ -4104,8 +4114,10 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
     void saveAttachmentToFiles(serverId, { parentId: folderId }).then(({ node }) => {
       if (filesNamespace) void queryClient.invalidateQueries({ queryKey: filesQueryKeys.all(filesNamespace) });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      showAlert('Saved to My Files', `“${node.name}” is in ${folderName}.`, [
-        { text: 'Show', onPress: () => navigation.push('FilesFolder', { folderId, name: folderName }) },
+      const show = () => navigation.push('FilesFolder', { folderId, name: folderName });
+      if (Platform.OS === 'android') showSnackbar({ message: `Saved to ${folderName}`, actionLabel: 'Show', onAction: show });
+      else showAlert('Saved to My Files', `“${node.name}” is in ${folderName}.`, [
+        { text: 'Show', onPress: show },
         { text: 'OK', style: 'cancel' },
       ]);
     }, (error) => showAlert('Couldn’t save to Files', filesErrorMessage(error, attachment.name)));
@@ -4498,7 +4510,7 @@ const ToolStepRow = memo(function ToolStepRow({ step }: { step: Extract<Timeline
   const ToolIcon = toolActivityPresentation(step.tool.tool, step.tool.arguments).icon;
   return (
     <View style={styles.workStep}>
-      <Pressable
+      <AppPressable
         // The running and failed states are otherwise only shown by the icon.
         accessibilityLabel={[step.tool.tool ?? 'Tool', toolStepSummary(step.tool), running ? 'running' : failed ? 'failed' : null, seconds !== null ? `${seconds} ${seconds === 1 ? 'second' : 'seconds'}` : null].filter(Boolean).join(', ')}
         accessibilityRole="button"
@@ -4516,7 +4528,7 @@ const ToolStepRow = memo(function ToolStepRow({ step }: { step: Extract<Timeline
         <Text numberOfLines={1} style={styles.workToolSummary}>{toolStepSummary(step.tool)}</Text>
         {seconds !== null && <Text style={styles.workToolDuration}>{seconds}s</Text>}
         {hasBody && <Icon name={open ? 'chevron.down' : 'chevron.right'} size={10} color={COLORS.dim} weight="semibold" />}
-      </Pressable>
+      </AppPressable>
       <ToolImagePreview preview={step.tool.imagePreview} expanded={open} mutedColor={COLORS.muted} />
       {open && details ? (
         <ScrollView nestedScrollEnabled style={styles.workDetailScroller}>
@@ -4583,20 +4595,20 @@ function RecallStepContent({ step, onOpenChat }: {
           <Text numberOfLines={1} style={styles.recallSourceTitle}>{source.title}</Text>
           <Text style={styles.recallSourceDate}>Updated {dateLabel}</Text>
         </View>
-        {available ? <Pressable accessibilityLabel={`Open ${source.title}`} accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} onPress={() => onOpenChat(source.chat_id)}><Text style={styles.recallSourceAction}>Open</Text></Pressable> : <Text style={styles.recallSourceUnavailable}>Source unavailable</Text>}
+        {available ? <AppPressable accessibilityLabel={`Open ${source.title}`} accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onOpenChat(source.chat_id)}><Text style={styles.recallSourceAction}>Open</Text></AppPressable> : <Text style={styles.recallSourceUnavailable}>Source unavailable</Text>}
       </View>
       <Text selectable style={styles.recallSourceExcerpt}>{source.excerpt}</Text>
     </View>;
   })}
     {draftFollowUp && <View style={styles.recallFollowUps}>
-      <Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP}
+      <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton}
         onPress={() => draftFollowUp('Please reconsider your answer using this correction to the recalled context — ')}>
         <Text style={styles.recallSourceAction}>Draft a correction</Text>
-      </Pressable>
-      <Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP}
+      </AppPressable>
+      <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton}
         onPress={() => draftFollowUp('Please answer again using only this conversation and ignoring recalled chats.')}>
         <Text style={styles.recallSourceAction}>Ask to ignore recalled chats</Text>
-      </Pressable>
+      </AppPressable>
     </View>}
   </View>;
 }
@@ -4631,11 +4643,11 @@ function WorkBlock({ steps, active, durationMs, elapsedStartTs, initialWork, onO
   </View>;
   return (
     <View style={[styles.workBlock, !open && styles.workBlockCollapsed]}>
-      <Pressable
+      <AppPressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         accessibilityLabel={staticLabel}
-        hitSlop={TEXT_BUTTON_HIT_SLOP}
+        hitSlop={CONTROL_HIT_SLOP}
         onPress={() => setOpen((value) => !value)}
         style={styles.reasoningTrigger}
       >
@@ -4650,7 +4662,7 @@ function WorkBlock({ steps, active, durationMs, elapsedStartTs, initialWork, onO
           style={styles.reasoningLabel}
         />
         <Icon name={open ? 'chevron.down' : 'chevron.right'} size={10} color={COLORS.dim} weight="semibold" />
-      </Pressable>
+      </AppPressable>
       {open && (
         <View style={styles.reasoningBody}>
           {steps.map((step, index) => {
@@ -4697,16 +4709,16 @@ function OpenScreenButton({ chatId }: { chatId: string }) {
   const { styles, COLORS } = useChatStyles();
   const open = useWorkspaceScreenViewer((state) => state.open);
   return (
-    <Pressable
+    <AppPressable
       accessibilityHint="Watch the workspace's screen, or take it over"
       accessibilityRole="button"
-      hitSlop={TEXT_BUTTON_HIT_SLOP}
+      hitSlop={CONTROL_HIT_SLOP}
       onPress={() => open(chatId)}
       style={({ pressed }) => [styles.openScreenButton, pressed && styles.navRowPressed]}
     >
       <Monitor color={COLORS.muted} size={13} />
       <Text style={styles.openScreenText}>Open screen</Text>
-    </Pressable>
+    </AppPressable>
   );
 }
 
@@ -4828,16 +4840,16 @@ function FilesPermissionPrompt({ responseId, item, expired }: { responseId: stri
         {`It asked to look in ${place}, beyond the items mentioned in this chat. Changes to items you didn’t mention still wait for your review.`}
       </Text>
       <View style={styles.costLimitActions}>
-        <Pressable accessibilityRole="button" disabled={Boolean(pending)} onPress={() => answer('deny')} style={({ pressed }) => [styles.costLimitButton, pressed && styles.navRowPressed]}>
+        <AppPressable accessibilityRole="button" disabled={Boolean(pending)} onPress={() => answer('deny')} style={({ pressed }) => [styles.costLimitButton, pressed && styles.navRowPressed]}>
           <Text style={styles.continueButtonText}>{pending === 'deny' ? 'Denying…' : 'Deny'}</Text>
-        </Pressable>
-        <Pressable accessibilityRole="button" disabled={Boolean(pending)} onPress={() => answer('allow_chat')} style={({ pressed }) => [styles.costLimitButton, pressed && styles.navRowPressed]}>
+        </AppPressable>
+        <AppPressable accessibilityRole="button" disabled={Boolean(pending)} onPress={() => answer('allow_chat')} style={({ pressed }) => [styles.costLimitButton, pressed && styles.navRowPressed]}>
           <Text style={styles.continueButtonText}>{pending === 'allow_chat' ? 'Allowing…' : 'Allow for this chat'}</Text>
-        </Pressable>
+        </AppPressable>
       </View>
-      <Pressable accessibilityRole="button" accessibilityHint="Stops asking in every chat. You can change this in Settings." disabled={Boolean(pending)} onPress={() => answer('allow_always')} style={({ pressed }) => [styles.continueButton, pressed && styles.navRowPressed]}>
+      <AppPressable accessibilityRole="button" accessibilityHint="Stops asking in every chat. You can change this in Settings." disabled={Boolean(pending)} onPress={() => answer('allow_always')} style={({ pressed }) => [styles.continueButton, pressed && styles.navRowPressed]}>
         <Text style={styles.continueButtonText}>{pending === 'allow_always' ? 'Allowing…' : 'Always allow reading Files'}</Text>
-      </Pressable>
+      </AppPressable>
     </View>
   );
 }
@@ -4881,12 +4893,12 @@ function PhoneConfirmationPrompt({ responseId, item, expired }: { responseId: st
         <Text key={`${detail.label}:${index}`} style={styles.filesPermissionDetail}>{`${detail.label}: ${detail.value}`}</Text>
       ))}
       <View style={styles.costLimitActions}>
-        <Pressable accessibilityRole="button" disabled={Boolean(pending)} onPress={() => answer('deny')} style={({ pressed }) => [styles.costLimitButton, pressed && styles.navRowPressed]}>
+        <AppPressable accessibilityRole="button" disabled={Boolean(pending)} onPress={() => answer('deny')} style={({ pressed }) => [styles.costLimitButton, pressed && styles.navRowPressed]}>
           <Text style={styles.continueButtonText}>{pending === 'deny' ? 'Denying…' : 'Deny'}</Text>
-        </Pressable>
-        <Pressable accessibilityRole="button" disabled={Boolean(pending)} onPress={() => answer('allow')} style={({ pressed }) => [styles.costLimitButton, pressed && styles.navRowPressed]}>
+        </AppPressable>
+        <AppPressable accessibilityRole="button" disabled={Boolean(pending)} onPress={() => answer('allow')} style={({ pressed }) => [styles.costLimitButton, pressed && styles.navRowPressed]}>
           <Text style={styles.continueButtonText}>{pending === 'allow' ? 'Allowing…' : 'Allow'}</Text>
-        </Pressable>
+        </AppPressable>
       </View>
     </View>
   );
@@ -4947,7 +4959,7 @@ function BranchControls({ branches, activeIndex, onActivate, disabled = false }:
     const branch = branches[index];
     if (!branch) return;
     void onActivate(branch.id).catch((error) => {
-      Alert.alert('Couldn’t switch version', error instanceof Error ? error.message : 'The current version was kept.');
+      showAlert('Couldn’t switch version', error instanceof Error ? error.message : 'The current version was kept.');
     });
   }, [branches, onActivate]);
   return (
@@ -5007,11 +5019,11 @@ function ResponseErrorNotice({ message, onRetry }: { message: Message; onRetry: 
     <View style={styles.responseErrorBody}>
       <Text accessibilityLabel={`Response failed: ${errorText ?? ''}`} style={styles.responseErrorMessage}>{errorText}</Text>
       <View style={styles.responseErrorActions}>
-        {limited ? <Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} onPress={() => { Keyboard.dismiss(); navigation.navigate('SettingsDetail', { section: 'usage' }); }}>
+        {limited ? <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => { Keyboard.dismiss(); navigation.navigate('SettingsDetail', { section: 'usage' }); }}>
           <Text style={styles.tryAgainText}>View Usage</Text>
-        </Pressable> : null}
-        {credits && isOutOfUsageMessage(message.error) ? <SignupPromoChatAction textStyle={styles.tryAgainText} hitSlop={TEXT_BUTTON_HIT_SLOP} onClaimed={() => onRetry(message)} /> : null}
-        <Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} onPress={() => onRetry(message)}><Text style={styles.tryAgainText}>Try again</Text></Pressable>
+        </AppPressable> : null}
+        {credits && isOutOfUsageMessage(message.error) ? <SignupPromoChatAction style={styles.textButton} textStyle={styles.tryAgainText} hitSlop={TEXT_BUTTON_HIT_SLOP} onClaimed={() => onRetry(message)} /> : null}
+        <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRetry(message)}><Text style={styles.tryAgainText}>Try again</Text></AppPressable>
       </View>
     </View>
   </View>;
@@ -5294,43 +5306,43 @@ const MessageRow = memo(function MessageRow({
             {costLimit?.status === 'awaiting_confirmation' && streaming && !timeline.some((segment) => segment.kind === 'activity' && segment.steps.some((step) => step.kind === 'cost_limit')) && <View style={styles.workRow}><Pause color={COLORS.muted} size={13} /><Text style={styles.workRowTitle}>{costLimitLabel(costLimit, true)}</Text></View>}
             {costLimit?.status === 'awaiting_confirmation' && streaming && (
               <View style={styles.costLimitActions}>
-                <Pressable accessibilityRole="button" onPress={onStop} style={({ pressed }) => [styles.costLimitButton, pressed && styles.navRowPressed]}>
+                <AppPressable accessibilityRole="button" onPress={onStop} style={({ pressed }) => [styles.costLimitButton, pressed && styles.navRowPressed]}>
                   <Text style={styles.continueButtonText}>Cancel generation</Text>
-                </Pressable>
-                <Pressable
+                </AppPressable>
+                <AppPressable
                   accessibilityRole="button"
                   disabled={costLimitPending}
                   onPress={() => {
                     setCostLimitPending(true);
                     void continuePastCostLimit(message.id).catch((error) => {
                       setCostLimitPending(false);
-                      Alert.alert('Couldn’t continue', error instanceof Error ? error.message : undefined);
+                      showAlert('Couldn’t continue', error instanceof Error ? error.message : undefined);
                     });
                   }}
                   style={({ pressed }) => [styles.costLimitButton, pressed && styles.navRowPressed]}
                 >
                   <Text style={styles.continueButtonText}>{costLimitPending ? 'Continuing…' : 'Continue'}</Text>
-                </Pressable>
+                </AppPressable>
               </View>
             )}
             {filesPermission && (Platform.OS === 'android' || !filesPermissionExpired) ? <FilesPermissionPrompt key={filesPermission.id} responseId={message.id} item={filesPermission} expired={filesPermissionExpired} /> : null}
             {phoneConfirmation && (Platform.OS === 'android' || !phoneConfirmationExpired) ? <PhoneConfirmationPrompt key={phoneConfirmation.id} responseId={message.id} item={phoneConfirmation} expired={phoneConfirmationExpired} /> : null}
             {message.error && timeline.length > 0 && <ResponseErrorNotice message={message} onRetry={onRegenerate} />}
-            {!message.error && message.status === 'stopped' && <MessageContextMenu message={message} model={model} menu={menu}><View style={styles.responseError}><Icon name="stop.circle" size={15} color={COLORS.muted} /><Text style={styles.responseErrorText}>Response stopped before completion.</Text><Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} onPress={() => onRegenerate(message)}><Text style={styles.tryAgainText}>Try again</Text></Pressable></View></MessageContextMenu>}
+            {!message.error && message.status === 'stopped' && <MessageContextMenu message={message} model={model} menu={menu}><View style={styles.responseError}><Icon name="stop.circle" size={15} color={COLORS.muted} /><Text style={styles.responseErrorText}>Response stopped before completion.</Text><AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRegenerate(message)}><Text style={styles.tryAgainText}>Try again</Text></AppPressable></View></MessageContextMenu>}
             {message.agentMode && streaming && capacityWorkspace?.state === 'waiting' && canContinueWithoutAgent && (
-              <Pressable
+              <AppPressable
                 accessibilityRole="button"
                 disabled={capacityPending}
                 onPress={() => {
                   setCapacityPending(true);
                   void continueWithoutAgent(message.id)
-                    .catch((error) => Alert.alert('Couldn’t continue', error instanceof Error ? error.message : undefined))
+                    .catch((error) => showAlert('Couldn’t continue', error instanceof Error ? error.message : undefined))
                     .finally(() => setCapacityPending(false));
                 }}
                 style={({ pressed }) => [styles.continueButton, pressed && styles.navRowPressed]}
               >
                 <Text style={styles.continueButtonText}>{capacityPending ? 'Continuing…' : 'Continue without agent tools'}</Text>
-              </Pressable>
+              </AppPressable>
             )}
             {showActionRow
               ? <MessageActionRow message={message} meta={metaLabel} menu={menu} />
@@ -5543,14 +5555,14 @@ function SuggestedPromptButton({ label, accessible, onPress, temporary = false }
     );
   }
   return (
-    <Pressable
+    <AppPressable
       accessibilityHint="Sends this suggestion"
       accessibilityRole="button"
       onPress={onPress}
       style={({ pressed }) => [styles.suggestionCard, temporaryStyle, accessible && styles.suggestionCardAccessible, pressed && styles.navRowPressed]}
     >
       <Text maxFontSizeMultiplier={2} style={styles.suggestionLabel}>{label}</Text>
-    </Pressable>
+    </AppPressable>
   );
 }
 
@@ -5562,17 +5574,18 @@ const COMPOSER_SECTION_SPRING = { damping: 24, stiffness: 260, mass: 0.8, oversh
 function SpeechPlayerButton({ label, icon, disabled = false, busy = false, onPress }: { label: string; icon: SymbolName; disabled?: boolean; busy?: boolean; onPress: () => void }) {
   const { styles, COLORS } = useChatStyles();
   return (
-    <Pressable
+    <AppPressable
       accessibilityLabel={label}
       accessibilityRole="button"
       accessibilityState={{ disabled, busy }}
       disabled={disabled || busy}
+      android_ripple={ICON_BUTTON_RIPPLE}
       hitSlop={4}
       onPress={() => { Haptics.selectionAsync(); onPress(); }}
       style={({ pressed }) => [styles.speechPlayerButton, disabled && styles.disabledIconAction, pressed && styles.pressed]}
     >
       {busy ? <ActivityIndicator color={COLORS.muted} size="small" /> : <Icon name={icon} size={17} color={COLORS.text} />}
-    </Pressable>
+    </AppPressable>
   );
 }
 
@@ -5592,7 +5605,7 @@ function SpeechSaveButton({ ready }: { ready: boolean }) {
       AccessibilityInfo.announceForAccessibility('Saving to My files');
     });
     void task
-      .catch((error) => Alert.alert(action === 'share' ? 'Couldn’t share audio' : 'Couldn’t save to Files', filesErrorMessage(error)))
+      .catch((error) => showAlert(action === 'share' ? 'Couldn’t share audio' : 'Couldn’t save to Files', filesErrorMessage(error)))
       .finally(() => setPreparing(false));
   };
   const share = () => run('share');
@@ -5706,16 +5719,17 @@ function SpeechPlayerBar() {
         </View>
         <SpeechScrubTrack progress={progress} />
       </View>
-      <Pressable
+      <AppPressable
         accessibilityLabel={`Playback speed ${speechRateLabel(state.rate)}`}
         accessibilityHint="Changes the reading speed"
         accessibilityRole="button"
+        android_ripple={ICON_BUTTON_RIPPLE}
         hitSlop={4}
         onPress={() => { Haptics.selectionAsync(); speechPlayback.setRate(nextSpeechRate(state.rate)); }}
         style={({ pressed }) => [styles.speechPlayerButton, styles.speechPlayerRateButton, pressed && styles.pressed]}
       >
         <Text style={styles.speechPlayerRate}>{speechRateLabel(state.rate)}</Text>
-      </Pressable>
+      </AppPressable>
       <SpeechSaveButton ready={Boolean(progress?.total)} />
       <SpeechPlayerButton label="Close player" icon="xmark" onPress={speechPlayback.stop} />
     </View>
@@ -5809,7 +5823,7 @@ function ComposerQueueSection({ title, subject, visible, collapsed, onToggle, fa
       style={[styles.composerQueue, styles.composerQueueClip, sectionStyle]}
     >
       {rendered && <>
-      <Pressable
+      <AppPressable
         onLayout={({ nativeEvent: { layout } }) => { headerHeight.set(layout.height); }}
         accessibilityRole="button"
         accessibilityLabel={`${collapsed ? 'Expand' : 'Collapse'} ${subject}`}
@@ -5824,7 +5838,7 @@ function ComposerQueueSection({ title, subject, visible, collapsed, onToggle, fa
             <Icon name="chevron.up" size={11} color={COLORS.muted} />
           </Reanimated.View>
         </View>
-      </Pressable>
+      </AppPressable>
       <Reanimated.View
         accessibilityElementsHidden={collapsed}
         importantForAccessibility={collapsed ? 'no-hide-descendants' : 'auto'}
@@ -5849,11 +5863,11 @@ const EMPTY_MESSAGES: Message[] = [];
 const DRAFT_SAVE_DEBOUNCE_MS = 450;
 
 function notifyExpiredTemporaryChat(): void {
-  Alert.alert('Temporary chat expired', 'This conversation is read-only.');
+  showAlert('Temporary chat expired', 'This conversation is read-only.');
 }
 
 async function notifyExpiredTemporaryChatAsync(): Promise<void> {
-  Alert.alert('Temporary chat expired', 'This conversation is read-only.');
+  showAlert('Temporary chat expired', 'This conversation is read-only.');
 }
 
 function messageKeyExtractor(message: Message): string {
@@ -6811,7 +6825,7 @@ const ChatView = memo(function ChatView({
     if (queueEdit) {
       setQueueBusy(true);
       try { await mutateQueuedMessage(queueClient, queueEdit.namespace, queueEdit.chatId, queueEdit.id, { action: 'cancel_edit' }); }
-      catch (error) { Alert.alert('Couldn’t cancel queue edit', error instanceof Error ? error.message : 'Please try again.'); return; }
+      catch (error) { showAlert('Couldn’t cancel queue edit', error instanceof Error ? error.message : 'Please try again.'); return; }
       finally { setQueueBusy(false); }
     }
     cleanupEditUploads(messageEdit, attachments);
@@ -7013,14 +7027,14 @@ const ChatView = memo(function ChatView({
     if (queueBusy || sending || isDictationBusy()) return;
     setQueueBusy(true);
     try { await operation(); }
-    catch (error) { Alert.alert('Couldn’t update queue', error instanceof Error ? error.message : 'Please try again.'); }
+    catch (error) { showAlert('Couldn’t update queue', error instanceof Error ? error.message : 'Please try again.'); }
     finally { setQueueBusy(false); }
   };
 
   const beginQueueEdit = async (item: MobileQueuedMessage) => {
     if (!chatId || !draftNamespace || messageEdit) return;
     const selected = models.find((candidate) => candidate.id === item.modelId) ?? model;
-    if (!selected.id) { Alert.alert('Model unavailable', 'Choose an available model before editing this queued message.'); return; }
+    if (!selected.id) { showAlert('Model unavailable', 'Choose an available model before editing this queued message.'); return; }
     const editingChatId = chatId;
     await runQueueAction(async () => {
       await mutateQueuedMessage(queueClient, draftNamespace, editingChatId, item.id, { action: 'begin_edit' });
@@ -7134,7 +7148,7 @@ const ChatView = memo(function ChatView({
       });
     })().catch((error) => {
       if (error instanceof AttachmentPreviewError && error.code === 'ERR_ATTACHMENT_PREVIEW_BUSY') return;
-      Alert.alert(
+      showAlert(
         'Preview unavailable',
         error instanceof Error ? error.message : 'The images could not be opened.',
       );
@@ -7148,7 +7162,7 @@ const ChatView = memo(function ChatView({
       ? Platform.OS === 'android' ? shareLocalFile(item.uri, item.name) : Share.share({ message: item.name, url: item.uri })
       : shareServerAttachment(item.id, item.name)
     void share
-      .catch((error) => Alert.alert('Couldn’t share image', error instanceof Error ? error.message : undefined));
+      .catch((error) => showAlert('Couldn’t share image', error instanceof Error ? error.message : undefined));
   }, []);
 
   // On Android the image viewer saves too: to the gallery, or where the user picks before Android 10.
@@ -7169,11 +7183,11 @@ const ChatView = memo(function ChatView({
   const shareResolvedAttachment = useCallback((attachment: Attachment) => {
     if (attachment.uri) {
       void (Platform.OS === 'android' ? shareLocalFile(attachment.uri, attachment.name, attachment.mimeType) : Share.share({ message: attachment.name, url: attachment.uri }))
-        .catch((error) => Alert.alert('Couldn’t share attachment', error instanceof Error ? error.message : undefined));
+        .catch((error) => showAlert('Couldn’t share attachment', error instanceof Error ? error.message : undefined));
       return;
     }
     void shareServerAttachment(attachment.id, attachment.name, attachment.mimeType)
-      .catch((error) => Alert.alert('Couldn’t share attachment', error instanceof Error ? error.message : undefined));
+      .catch((error) => showAlert('Couldn’t share attachment', error instanceof Error ? error.message : undefined));
   }, []);
 
   const openFilePreview = useCallback((attachment: Attachment) => {
@@ -7207,7 +7221,7 @@ const ChatView = memo(function ChatView({
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
     if (result.overflowCount > 0) {
-      Alert.alert(
+      showAlert(
         'Attachment limit reached',
         `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items. ${result.overflowCount} ${result.overflowCount === 1 ? 'item was' : 'items were'} not added.`,
       );
@@ -7219,12 +7233,12 @@ const ChatView = memo(function ChatView({
     namespace: draftNamespace,
     ready: acceptIncomingFiles && composerSyncReady && !chatId && !messageEdit && !sending && !shelfBusy
       && hydratedComposerScope === `${draftNamespace ?? 'local'}\u0000${localComposerDraftId(chatId, temporary)}`,
-    report: (message) => Alert.alert('Couldn’t import file', message),
+    report: (message) => showAlert('Couldn’t import file', message),
     accept: (item) => {
       const prepared = incomingFileAttachment(item, attachmentsRef.current,
         useSessionStore.getState().config?.limits.maxAttachmentBytes);
       if (prepared.error) {
-        Alert.alert('Couldn’t import file', prepared.error);
+        showAlert('Couldn’t import file', prepared.error);
         return { accepted: false, saved: Promise.resolve() };
       }
       if (prepared.attachment) addAttachments([prepared.attachment]);
@@ -7242,7 +7256,7 @@ const ChatView = memo(function ChatView({
     try {
       const remaining = MAX_COMPOSER_ATTACHMENTS - attachments.length;
       if (remaining <= 0) {
-        Alert.alert('Attachment limit reached', `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items.`);
+        showAlert('Attachment limit reached', `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items.`);
         return;
       }
       const result = await ImagePicker.launchImageLibraryAsync({
@@ -7267,19 +7281,19 @@ const ChatView = memo(function ChatView({
         state: 'local' as const,
       }}));
     } catch {
-      Alert.alert('Couldn’t open Photos', 'Please try again or choose the image from Files.');
+      showAlert('Couldn’t open Photos', 'Please try again or choose the image from Files.');
     }
   }, [addAttachments, attachments.length]);
 
   const takePhoto = useCallback(async () => {
     try {
       if (attachments.length >= MAX_COMPOSER_ATTACHMENTS) {
-        Alert.alert('Attachment limit reached', `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items.`);
+        showAlert('Attachment limit reached', `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items.`);
         return;
       }
       const permission = await ImagePicker.requestCameraPermissionsAsync();
       if (!permission.granted) {
-        Alert.alert(
+        showAlert(
           'Camera access is required',
           'Allow Pulpo to use the camera to capture an attachment.',
           permission.canAskAgain
@@ -7306,14 +7320,14 @@ const ChatView = memo(function ChatView({
         state: 'local',
       }]);
     } catch {
-      Alert.alert('Camera unavailable', 'Pulpo could not open the camera on this device.');
+      showAlert('Camera unavailable', 'Pulpo could not open the camera on this device.');
     }
   }, [addAttachments, attachments.length]);
 
   const pickFiles = useCallback(async () => {
     try {
       if (attachments.length >= MAX_COMPOSER_ATTACHMENTS) {
-        Alert.alert('Attachment limit reached', `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items.`);
+        showAlert('Attachment limit reached', `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items.`);
         return;
       }
       const result = await DocumentPicker.getDocumentAsync({
@@ -7335,7 +7349,7 @@ const ChatView = memo(function ChatView({
         state: 'local' as const,
       }}));
     } catch {
-      Alert.alert('Couldn’t open Files', 'Please try choosing the file again.');
+      showAlert('Couldn’t open Files', 'Please try choosing the file again.');
     }
   }, [addAttachments, attachments.length]);
 
@@ -7343,13 +7357,13 @@ const ChatView = memo(function ChatView({
   const pasteFiles = useCallback((pasted: PastedFiles, startedInScope: string | null) => {
     // Never let a slow paste land in a draft the user moved to meanwhile.
     if (startedInScope !== (activeDraftRef.current?.scope ?? null)) {
-      if (pasted.files.length) Alert.alert('Couldn’t paste', 'The draft changed before the pasted files were ready. Paste them again.');
+      if (pasted.files.length) showAlert('Couldn’t paste', 'The draft changed before the pasted files were ready. Paste them again.');
       return;
     }
     const result = pastedFileAttachments(pasted, () => Crypto.randomUUID(),
       useSessionStore.getState().config?.limits.maxAttachmentBytes);
     if (result.attachments.length) addAttachments(result.attachments);
-    if (result.error) Alert.alert('Couldn’t paste', result.error);
+    if (result.error) showAlert('Couldn’t paste', result.error);
   }, [addAttachments]);
 
   const armSubmittedTurnFollow = useCallback((): ChatFollowSnapshot => {
@@ -7479,7 +7493,7 @@ const ChatView = memo(function ChatView({
       if (shelfMounted.current && handoffIdentityRef.current === identity) {
         activeDraftRef.current = previous;
         for (const attachment of attachmentsRef.current) attachmentDraftOwnersRef.current.set(attachment.localId, previous);
-        Alert.alert('Couldn’t change temporary mode', error instanceof Error ? error.message : 'Please try again.');
+        showAlert('Couldn’t change temporary mode', error instanceof Error ? error.message : 'Please try again.');
       }
     } finally {
       handoffBusyRef.current = false;
@@ -7597,12 +7611,12 @@ const ChatView = memo(function ChatView({
   const submitMessage = async () => {
     if ((chatId && !chatLoaded) || handoffBusyRef.current || sendingRef.current || isDictationBusy()) return;
     if (agentRestriction) {
-      Alert.alert('Agent mode required', agentRestriction.message);
+      showAlert('Agent mode required', agentRestriction.message);
       return;
     }
     const sendPolicy = attachmentSendPolicy(attachments, { editing: Boolean(messageEdit) });
     if (!sendPolicy.allowed) {
-      Alert.alert(
+      showAlert(
         sendPolicy.reason === 'failed' ? 'Some files couldn’t upload' : 'Uploads still in progress',
         sendPolicy.reason === 'failed'
           ? 'Retry or remove the failed files, then send again.'
@@ -7630,7 +7644,7 @@ const ChatView = memo(function ChatView({
         const prepared = await Promise.all(submittedDraft.attachments.map(uploadOne));
         if (messageEditChatIdRef.current !== chatId) return;
         if (prepared.some((attachment) => attachment === null)) {
-          Alert.alert('Some files couldn’t upload', 'Retry or remove the failed files, then save again.');
+          showAlert('Some files couldn’t upload', 'Retry or remove the failed files, then save again.');
           return;
         }
         const queueEdit = queueEditRef.current;
@@ -7711,7 +7725,7 @@ const ChatView = memo(function ChatView({
     } catch (error) {
       settleStart(startToken);
       if (followSnapshot) restoreSubmittedTurnFollow(followSnapshot);
-      Alert.alert('Couldn’t send message', error instanceof Error ? error.message : 'Your complete draft was restored. Please try again.');
+      showAlert('Couldn’t send message', error instanceof Error ? error.message : 'Your complete draft was restored. Please try again.');
     } finally {
       sendingRef.current = false;
       setSending(false);
@@ -7728,7 +7742,7 @@ const ChatView = memo(function ChatView({
     }).catch((error) => {
       settleStart(startToken);
       restoreSubmittedTurnFollow(followSnapshot);
-      Alert.alert('Couldn’t send message', error instanceof Error ? error.message : undefined);
+      showAlert('Couldn’t send message', error instanceof Error ? error.message : undefined);
     });
   }, [activeAgentEnabled, armSubmittedTurnFollow, autoExpire, onSend, presetSelections, restoreSubmittedTurnFollow, temporary, isDictationBusy]);
 
@@ -8461,9 +8475,9 @@ const ChatView = memo(function ChatView({
                 <View style={styles.messageEditBanner}>
                   <Icon name="pencil" size={12} color={COLORS.muted} />
                   <Text style={styles.messageEditBannerText}>{queueEditRef.current ? 'Editing queued message' : 'Editing message'}</Text>
-                  <Pressable accessibilityLabel="Cancel message edit" accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} disabled={sending || dictationBusy} onPress={cancelMessageEdit}>
+                  <AppPressable accessibilityLabel="Cancel message edit" accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} disabled={sending || dictationBusy} onPress={cancelMessageEdit}>
                     <Text style={styles.messageEditCancel}>Cancel</Text>
-                  </Pressable>
+                  </AppPressable>
                 </View>
               ) : null}
               <AttachmentStrip
@@ -8494,9 +8508,9 @@ const ChatView = memo(function ChatView({
                 <View style={styles.attachmentRestriction}>
                   <Text accessibilityRole="alert" style={styles.attachmentRestrictionText}>{agentRestriction.message}</Text>
                   {agentRestriction.state === 'enable_agent' ? (
-                    <Pressable accessibilityRole="button" accessibilityLabel="Enable Agent" hitSlop={TEXT_BUTTON_HIT_SLOP} onPress={() => selectAgent(true)}>
+                    <AppPressable accessibilityRole="button" accessibilityLabel="Enable Agent" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => selectAgent(true)}>
                       <Text style={styles.attachmentRestrictionAction}>Enable Agent</Text>
-                    </Pressable>
+                    </AppPressable>
                   ) : null}
                 </View>
               ) : null}
@@ -8932,18 +8946,19 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
     </HistoryChatContextMenuView>
   );
   return (
-    <Pressable
+    <AppPressable
       accessibilityLabel={snippet ? `${historyChatAccessibilityLabel(chat)}, ${snippet}` : historyChatAccessibilityLabel(chat)}
       accessibilityHint="Opens the chat"
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
-      delayLongPress={350}
+      delayLongPress={350 - (SCROLL_PRESS_DELAY ?? 0)}
+      unstable_pressDelay={SCROLL_PRESS_DELAY}
       onLongPress={(event) => onOpenActions(chat, { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })}
       onPress={() => onSelectChat(chat)}
       style={({ pressed }) => [styles.chatRow, { paddingVertical: largeText ? 10 : 4 }, depth ? { marginLeft: sidebarIndent(depth) } : null, active && styles.chatRowActive, pressed && styles.navRowPressed]}
     >
       {rowContent}
-    </Pressable>
+    </AppPressable>
   );
 });
 
@@ -9166,7 +9181,7 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
         return;
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-      Alert.alert('Delete chat?', `“${chat.title}” will be removed from your history.`, [
+      showAlert('Delete chat?', `“${chat.title}” will be removed from your history.`, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: () => trashChat(chat.id) },
       ]);
@@ -9205,7 +9220,7 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
       void duplicateServerChat(chat.id).then((copy) => {
         const sourceMessages = selectChatMessages(usePrototypeStore.getState(), chat.id);
         upsertChat({ id: copy.id, title: copy.title, modelId: copy.modelId, pinned: copy.pinned, folderId: copy.folderId, inFilesRoot: copy.inFilesRoot ?? false, sortOrder: copy.sortOrder, temporary: copy.temporary, createdAt: Date.parse(copy.createdAt), updatedAt: Date.parse(copy.updatedAt), deletedAt: null, purgeAt: null, messages: sourceMessages });
-      }).catch((error) => Alert.alert('Couldn’t duplicate chat', error instanceof Error ? error.message : undefined));
+      }).catch((error) => showAlert('Couldn’t duplicate chat', error instanceof Error ? error.message : undefined));
     }
   }, [chatTarget, renameChat, requiresConfirmation, sidebarOperations, trashChat, upsertChat]);
 
@@ -9260,7 +9275,7 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
       await enqueueUploads(filesNamespace, sidebar.chatsFolderId, picked, queryClient);
       useFilesToasts.getState().show({ message: picked.length === 1 ? `Uploading “${picked[0]!.name}”…` : `Uploading ${picked.length} files…` });
     } catch (error) {
-      Alert.alert('Couldn’t add files', filesErrorMessage(error));
+      showAlert('Couldn’t add files', filesErrorMessage(error));
     }
   }, [dismissSearch, filesNamespace, queryClient, sidebar]);
   const importUrl = useCallback(() => {
@@ -9311,7 +9326,7 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
         void sidebarOperations.trash(node);
         return;
       }
-      Alert.alert('Delete folder?', `The chats in “${node.name}” stay in your history.`, [
+      showAlert('Delete folder?', `The chats in “${node.name}” stay in your history.`, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: () => usePrototypeStore.getState().deleteFolder(node.id) },
       ]);
@@ -9443,9 +9458,9 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
             style={styles.searchInput}
           />
           {search.length > 0 && (
-            <Pressable accessibilityLabel="Clear search" accessibilityRole="button" onPress={() => setSearch('')} style={styles.smallIconButton}>
+            <AppPressable accessibilityLabel="Clear search" accessibilityRole="button" onPress={() => setSearch('')} style={styles.smallIconButton}>
               <Icon name="xmark.circle.fill" size={15} color={COLORS.dim} />
-            </Pressable>
+            </AppPressable>
           )}
         </View>}
 
@@ -9628,6 +9643,8 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   sentImageContextHost: { width: 112, height: 112 },
   sentFileContextHost: { width: 286, maxWidth: '100%', minHeight: 62 },
   sentAttachmentImage: { width: 112, height: 112, borderRadius: 16, backgroundColor: COLORS.fill },
+  // Android: clips the image's ripple to its rounded corners.
+  sentImageTarget: Platform.OS === 'android' ? { borderRadius: 16 } : {},
   sentAttachmentStatusOverlay: { position: 'absolute', left: 6, right: 6, bottom: 6, minHeight: 30, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: 'rgba(28,28,30,0.76)', paddingHorizontal: 8 },
   sentAttachmentFailureOverlay: { backgroundColor: 'rgba(196,43,37,0.88)' },
   sentAttachmentStatusText: { flexShrink: 1, color: '#ffffff', fontSize: 10.5, fontWeight: '700' },
@@ -9717,16 +9734,18 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   responseErrorMessage: { color: COLORS.critical, fontSize: 12.5, lineHeight: 18 },
   responseErrorActions: { flexDirection: 'row', gap: 16 },
   tryAgainText: { color: COLORS.criticalAction, fontSize: 12.5, fontWeight: '700', lineHeight: 18 },
+  // Android: a text button's own bounds reach 48 dp (see TEXT_BUTTON_HIT_SLOP); the negative margins keep its layout.
+  textButton: Platform.OS === 'android' ? { minHeight: 48, justifyContent: 'center', paddingVertical: 15, marginVertical: -15, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 24 } : {},
   otherOutput: { borderWidth: StyleSheet.hairlineWidth, borderColor: COLORS.line, borderRadius: 12, padding: 10, gap: 7, marginTop: 6 },
-  continueButton: { alignSelf: 'stretch', minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: COLORS.fillStrong, marginTop: 8 },
+  continueButton: { alignSelf: 'stretch', minHeight: Platform.OS === 'android' ? 48 : 44, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: COLORS.fillStrong, marginTop: 8 },
   continueButtonText: { color: COLORS.text, fontSize: 13, fontWeight: '700' },
   costLimitActions: { flexDirection: 'row', gap: 8, marginTop: 8 },
   filesPermission: { borderWidth: StyleSheet.hairlineWidth, borderColor: COLORS.line, borderRadius: 14, padding: 12, marginTop: 8 },
   filesPermissionDetail: { color: COLORS.muted, fontSize: 12.5, lineHeight: 18, marginTop: 2 },
-  costLimitButton: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: COLORS.fillStrong },
+  costLimitButton: { flex: 1, minHeight: Platform.OS === 'android' ? 48 : 44, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: COLORS.fillStrong },
   branchControls: { flexDirection: 'row', alignItems: 'center', gap: 2, marginTop: 5 },
   branchLabel: { color: COLORS.muted, fontSize: 11, fontVariant: ['tabular-nums'] },
-  iconAction: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  iconAction: { width: Platform.OS === 'android' ? 48 : 44, height: Platform.OS === 'android' ? 48 : 44, borderRadius: Platform.OS === 'android' ? 24 : 22, alignItems: 'center', justifyContent: 'center' },
   disabledIconAction: { opacity: 0.35 },
 
   suggestionReveal: { width: '100%', overflow: 'hidden' },
@@ -9741,7 +9760,7 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   composerSticky: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   scrollToBottomSlot: { position: 'absolute', left: 0, right: 0, bottom: '100%', alignItems: 'center', paddingBottom: 6 },
   composerQueue: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: COLORS.line, marginBottom: 10 },
-  composerQueueHeader: { minHeight: 44, paddingHorizontal: 5, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  composerQueueHeader: { minHeight: Platform.OS === 'android' ? 48 : 44, paddingHorizontal: 5, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   composerQueueTitle: { color: COLORS.muted, fontSize: 12, fontWeight: '500' },
   composerQueueDisclosure: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   composerQueueRows: { marginBottom: 6 },
@@ -9751,8 +9770,8 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   composer: { minHeight: 108, borderRadius: 28, paddingTop: 8, paddingHorizontal: 10, paddingBottom: 4 },
   messageEditBanner: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 6, paddingBottom: 8 },
   speechPlayer: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingBottom: 6, marginBottom: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: COLORS.line },
-  speechPlayerButton: { width: 36, height: 40, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  speechPlayerRateButton: { width: 44 },
+  speechPlayerButton: { width: Platform.OS === 'android' ? 40 : 36, height: Platform.OS === 'android' ? 48 : 40, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  speechPlayerRateButton: { width: Platform.OS === 'android' ? 48 : 44 },
   speechPlayerRate: { color: COLORS.text, fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] },
   speechPlayerInfo: { flex: 1, minWidth: 0, gap: 1, paddingHorizontal: 6 },
   speechPlayerMeta: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 6 },
@@ -9786,7 +9805,7 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   fileAttachmentMeta: { color: COLORS.muted, fontSize: 10.5, marginTop: 3 },
   fileReferenceStripFooter: { flexDirection: 'row', gap: 6 },
   fileReferenceBadge: { position: 'absolute', right: -4, bottom: -4, width: 15, height: 15, borderRadius: 7.5, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.accent, borderWidth: 1.5, borderColor: COLORS.elevated },
-  removeAttachmentHitTarget: { position: 'absolute', top: 0, right: 0, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  removeAttachmentHitTarget: { position: 'absolute', top: 0, right: 0, width: Platform.OS === 'android' ? 48 : 44, height: Platform.OS === 'android' ? 48 : 44, alignItems: 'center', justifyContent: 'center' },
   removeAttachmentButton: { width: 20, height: 20, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: '#3a3a3c', borderWidth: 2, borderColor: COLORS.elevated },
   attachmentRetryOverlay: { position: 'absolute', left: 6, right: 6, bottom: 4, minHeight: 24, borderRadius: 9, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, backgroundColor: 'rgba(196,43,37,0.92)', paddingHorizontal: 7 },
   attachmentRetryText: { color: '#ffffff', fontSize: 10.5, fontWeight: '700' },
@@ -9878,7 +9897,7 @@ function ChatStylesProvider({ children }: { children: ReactNode }) {
       critical: theme.red, criticalAction: theme.red, warning: theme.orange,
       foregroundOnAccent: theme.accentText, mono: 'monospace',
     };
-    return { COLORS: colors, styles: createChatStyles(colors) };
+    return { COLORS: colors, styles: materialTypeScale(createChatStyles(colors)) };
   }, [theme.isDark, theme.background, theme.elevated, theme.fill, theme.separator, theme.text, theme.secondary, theme.tertiary, theme.fillStrong, theme.accent, theme.blue, theme.green, theme.red, theme.orange, theme.accentText]);
   return <ChatStylesContext.Provider value={value}>{children}</ChatStylesContext.Provider>;
 }

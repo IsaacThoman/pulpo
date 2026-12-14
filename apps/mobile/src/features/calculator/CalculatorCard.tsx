@@ -1,7 +1,8 @@
 import { Slider } from '@expo/ui/community/slider'
 import { calculate, calculatorMessage, quantity, type Calculator, type CalculatorEdits } from '@pulpo/client-core/calculator'
 import { useContext, useState } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { StyleSheet, Text, View } from 'react-native'
+import { AppPressable } from '../../platform/AppPressable'
 import { PrimaryButton } from '../../mockup5/src/components/PrototypeUI'
 import { useAppTheme } from '../../theme'
 import { CalculatorSendContext } from './send'
@@ -19,9 +20,9 @@ export function CalculatorCard({ calculator }: { calculator: Calculator }) {
     <View style={[styles.card, { backgroundColor: theme.fill, borderColor: theme.separator }]}>
       <View style={styles.row}>
         <Text accessibilityRole="header" style={[styles.title, text]}>{calculator.title}</Text>
-        <Pressable accessibilityRole="button" disabled={!changed} hitSlop={8} onPress={() => setEdits({})}>
+        <AppPressable accessibilityRole="button" disabled={!changed} hitSlop={8} onPress={() => setEdits({})}>
           <Text style={[styles.reset, { color: changed ? theme.blue : theme.secondary }]}>Reset</Text>
-        </Pressable>
+        </AppPressable>
       </View>
       <View style={styles.inputs}>
         {calculator.inputs.map(({ id, label, unit, value, min, max, step }) => {

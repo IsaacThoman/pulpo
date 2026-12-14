@@ -1,7 +1,8 @@
 import { clearShortcutsSession, syncShortcutsSession } from '../shortcuts/native'
 import { clearMobileShelf } from '../features/chat/shelf-registry'
 import { clearMobileComposerSync } from '../features/chat/composerSync'
-import { Alert, Appearance, Platform } from 'react-native'
+import { Appearance, Platform } from 'react-native'
+import { showAlert } from '../platform/materialActions'
 import * as Device from 'expo-device'
 import { File } from 'expo-file-system'
 import { clearComposerDraftCacheNamespace } from '../features/chat/composerDraftCache'
@@ -591,7 +592,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
         return
       }
       if (await activateRemaining()) {
-        Alert.alert('Session expired', `${user?.name ?? 'An account'} was signed out. Sign in to it again to keep using it.`)
+        showAlert('Session expired', `${user?.name ?? 'An account'} was signed out. Sign in to it again to keep using it.`)
       } else set({ error })
     },
   }

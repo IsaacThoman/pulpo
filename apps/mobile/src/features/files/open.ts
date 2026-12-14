@@ -5,7 +5,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { File } from 'expo-file-system'
 import * as Sharing from 'expo-sharing'
 import { useCallback } from 'react'
-import { Alert, Platform } from 'react-native'
+import { Platform } from 'react-native'
 import { create } from 'zustand'
 import type { RootStackParamList } from '../../mockup5/src/navigation'
 import { AttachmentPreviewError } from '../../native/attachmentPreview'
@@ -94,7 +94,7 @@ export function useOpenFileItem() {
         case 'quiz': navigation.push('FileQuiz', { fileId: target.id, name: target.name }); return
         // Back to the one chat screen, which opens the chat (pushing would stack a second one).
         case 'chat': navigation.popTo('Chat', { chatId: target.id }); return
-        case 'unavailable': Alert.alert('Can’t open this item', target.reason); return
+        case 'unavailable': showAlert('Can’t open this item', target.reason); return
         case 'file': {
           const file = target.node ?? (await fetchFileNode(target.id)).node
           await previewUploadedFile(file, navigation)
@@ -111,7 +111,7 @@ export function useOpenFileItem() {
         ])
         return
       }
-      Alert.alert(`Couldn’t open “${node.name}”`, filesErrorMessage(error, node.name))
+      showAlert(`Couldn’t open “${node.name}”`, filesErrorMessage(error, node.name))
     }
   }, [navigation])
 }

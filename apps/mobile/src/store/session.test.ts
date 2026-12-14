@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../shortcuts/native', () => ({ syncShortcutsSession: mocks.syncShortcuts, clearShortcutsSession: mocks.clearShortcuts }))
 
 vi.mock('react-native', () => ({ Alert: { alert: mocks.alert }, Appearance: { setColorScheme: vi.fn() }, Platform: { OS: 'ios' } }))
+vi.mock('../platform/materialActions', () => ({ showAlert: mocks.alert }))
 vi.mock('./accountCleanup', () => ({ runAccountCleanups: mocks.runAccountCleanups }))
 vi.mock('expo-device', () => ({ deviceName: 'Test iPhone', modelName: 'iPhone' }))
 vi.mock('expo-file-system', () => ({ File: class { exists = false; delete() {} } }))

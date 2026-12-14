@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { ActivityIndicator, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { AppPressable } from '../../platform/AppPressable'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { UsageLimits } from '@pulpo/contracts'
 import { useAppTheme, type AppTheme } from '../../mockup5/src/theme'
@@ -83,7 +84,7 @@ export function AppStorePlans({ kit, offer, limits, onChanged }: {
       <View style={styles.benefits}>
         {planBenefits(plan, limits.plans).map((benefit) => <Check key={benefit} color={fill} theme={theme}>{benefit}</Check>)}
       </View>
-      <Pressable
+      <AppPressable
         accessibilityRole="button"
         accessibilityState={{ disabled, busy: choosing === plan }}
         accessibilityHint={current ? 'Opens your App Store subscription' : pending ? undefined : `Subscribes to ${item.displayName} for ${priceLabel(item)}`}
@@ -94,7 +95,7 @@ export function AppStorePlans({ kit, offer, limits, onChanged }: {
         {choosing === plan
           ? <ActivityIndicator color={button.text} />
           : <Text style={[styles.buttonText, { color: button.text }]}>{label}</Text>}
-      </Pressable>
+      </AppPressable>
     </View>
   }
 
@@ -114,23 +115,23 @@ export function AppStorePlans({ kit, offer, limits, onChanged }: {
     {creditsFirst ? <CreditsCard surface={surface} subscribed={Boolean(subscription)} /> : null}
     {subscription || credits ? <Text accessibilityRole="header" style={[styles.heading, { color: theme.secondary }]}>Plans</Text> : null}
     {products.isPending ? <ActivityIndicator style={styles.loading} /> : null}
-    {products.isError ? <Pressable accessibilityRole="button" onPress={() => void products.refetch()} style={styles.retry}>
+    {products.isError ? <AppPressable accessibilityRole="button" onPress={() => void products.refetch()} style={styles.retry}>
       <Text style={[styles.terms, { color: theme.secondary, fontSize: 15 }]}>Subscriptions couldn’t be loaded.</Text>
       <Text style={[styles.link, { color: theme.blue }]}>Try Again</Text>
-    </Pressable> : null}
+    </AppPressable> : null}
     {PLANS.map(card)}
     <View style={styles.legal}>
       <Text style={[styles.terms, { color: theme.secondary }]}>{SUBSCRIPTION_TERMS}</Text>
       <View style={styles.links}>
-        <Pressable accessibilityRole="button" accessibilityState={{ disabled: busy, busy }} disabled={busy} onPress={() => void restore()} style={[styles.linkTarget, busy && styles.linkDisabled]}>
+        <AppPressable accessibilityRole="button" accessibilityState={{ disabled: busy, busy }} disabled={busy} onPress={() => void restore()} style={[styles.linkTarget, busy && styles.linkDisabled]}>
           <Text style={[styles.link, { color: theme.blue }]}>Restore Purchases</Text>
-        </Pressable>
-        <Pressable accessibilityRole="link" onPress={() => void Linking.openURL(TERMS_OF_USE_URL)} style={styles.linkTarget}>
+        </AppPressable>
+        <AppPressable accessibilityRole="link" onPress={() => void Linking.openURL(TERMS_OF_USE_URL)} style={styles.linkTarget}>
           <Text style={[styles.link, { color: theme.blue }]}>Terms of Use</Text>
-        </Pressable>
-        <Pressable accessibilityRole="link" onPress={() => void Linking.openURL(PRIVACY_POLICY_URL)} style={styles.linkTarget}>
+        </AppPressable>
+        <AppPressable accessibilityRole="link" onPress={() => void Linking.openURL(PRIVACY_POLICY_URL)} style={styles.linkTarget}>
           <Text style={[styles.link, { color: theme.blue }]}>Privacy Policy</Text>
-        </Pressable>
+        </AppPressable>
       </View>
     </View>
     {/* After the plans' renewal terms, which belong beside the subscribe buttons. */}

@@ -4,7 +4,8 @@ import type { NativeStackHeaderItem, NativeStackScreenProps } from '@react-navig
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Haptics } from '../../../platform/haptics'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
-import { ActivityIndicator, Alert, BackHandler, FlatList, Platform, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Alert, BackHandler, FlatList, Platform, RefreshControl, StyleSheet, Text, View } from 'react-native'
+import { AppPressable } from '../../../platform/AppPressable'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { create } from 'zustand'
 import { getValue, setValue } from '../../../data/database'
@@ -201,7 +202,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       const picked = await pickUploads(source)
       if (picked.length) await enqueueUploads(namespace, folderId, picked, queryClient)
     } catch (error) {
-      Alert.alert('Couldn’t add files', filesErrorMessage(error))
+      showAlert('Couldn’t add files', filesErrorMessage(error))
     }
   }, [folderId, namespace, queryClient])
 
@@ -481,10 +482,11 @@ export function FilesFolderScreen({ navigation, route }: Props) {
   }
 
   const renderUpload = (upload: QueuedUpload) => (
-    <Pressable
+    <AppPressable
       key={upload.id}
       // Only a stopped upload offers anything (try again or remove).
       accessibilityRole={upload.state === 'failed' || upload.state === 'offline' ? 'button' : undefined}
+      android_ripple={upload.state === 'failed' || upload.state === 'offline' ? undefined : null}
       accessibilityLabel={`${upload.name}, ${upload.state === 'failed' ? `upload failed: ${upload.error}` : upload.state === 'offline' ? 'waiting for a connection' : 'uploading'}`}
       onPress={() => {
         if (upload.state !== 'failed' && upload.state !== 'offline') return
@@ -507,7 +509,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
           {upload.state === 'failed' ? upload.error ?? 'Upload failed' : upload.state === 'offline' ? 'Waiting for a connection' : upload.state === 'waiting' ? 'Waiting to upload' : 'Uploading…'}
         </Text>
       </View>
-    </Pressable>
+    </AppPressable>
   )
 
   // What can be done with the selection: iOS shows each in its bottom toolbar; Android's contextual
@@ -603,14 +605,14 @@ export function FilesFolderScreen({ navigation, route }: Props) {
           {trashView.folder ? (
             <>
               <Text style={[styles.bannerText, { color: theme.secondary }]}>This folder is in the trash. {trashDeletesLabel(trashView.folder.purgeAt, now)}.</Text>
-              <Pressable accessibilityRole="button" onPress={() => { void restoreShownFolder() }}><Text style={[styles.bannerAction, { color: theme.blue }]}>Restore</Text></Pressable>
+              <AppPressable accessibilityRole="button" onPress={() => { void restoreShownFolder() }} style={styles.bannerTarget}><Text style={[styles.bannerAction, { color: theme.blue }]}>Restore</Text></AppPressable>
             </>
           ) : (
             <>
               <Text style={[styles.bannerText, { color: theme.secondary }]}>
                 {trashRetentionSummary(trashView.retention, trashView.files)}{trashView.files ? ' Files in the trash still count toward your storage.' : ''}
               </Text>
-              <Pressable accessibilityRole="button" accessibilityLabel="Change retention" onPress={() => navigation.navigate('SettingsDetail', { section: 'trash' })}><Text style={[styles.bannerAction, { color: theme.blue }]}>Change</Text></Pressable>
+              <AppPressable accessibilityRole="button" accessibilityLabel="Change retention" onPress={() => navigation.navigate('SettingsDetail', { section: 'trash' })} style={styles.bannerTarget}><Text style={[styles.bannerAction, { color: theme.blue }]}>Change</Text></AppPressable>
             </>
           )}
         </View>
@@ -619,8 +621,8 @@ export function FilesFolderScreen({ navigation, route }: Props) {
         <View style={[styles.banner, { backgroundColor: theme.fill }]}>
           <SymbolView name="sparkles" size={15} tintColor={theme.green} />
           <Text style={[styles.bannerText, { color: theme.text }]}>The agent suggested this folder.</Text>
-          <Pressable accessibilityRole="button" onPress={() => runAction(folder, 'accept-suggestion')}><Text style={[styles.bannerAction, { color: theme.blue }]}>Keep</Text></Pressable>
-          <Pressable accessibilityRole="button" onPress={() => runAction(folder, 'reject-suggestion')}><Text style={[styles.bannerAction, { color: theme.red }]}>Remove</Text></Pressable>
+          <AppPressable accessibilityRole="button" onPress={() => runAction(folder, 'accept-suggestion')} style={styles.bannerTarget}><Text style={[styles.bannerAction, { color: theme.blue }]}>Keep</Text></AppPressable>
+          <AppPressable accessibilityRole="button" onPress={() => runAction(folder, 'reject-suggestion')} style={styles.bannerTarget}><Text style={[styles.bannerAction, { color: theme.red }]}>Remove</Text></AppPressable>
         </View>
       ) : null}
       {localUploads.map(renderUpload)}
@@ -635,9 +637,9 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       <SymbolView name={isFilesDisabledError(listing.error) ? 'folder.badge.questionmark' : 'exclamationmark.triangle'} size={40} tintColor={theme.tertiary} />
       <Text style={[styles.emptyTitle, { color: theme.text }]}>{inTrash && !trash.folderId ? 'Couldn’t open the trash' : 'Couldn’t open this folder'}</Text>
       <Text style={[styles.emptyBody, { color: theme.secondary }]}>{filesErrorMessage(listing.error)}</Text>
-      <Pressable accessibilityRole="button" onPress={() => { void listing.refetch() }} style={styles.retry}><Text style={[styles.retryLabel, { color: theme.blue }]}>Try Again</Text></Pressable>
+      <AppPressable accessibilityRole="button" onPress={() => { void listing.refetch() }} style={styles.retry}><Text style={[styles.retryLabel, { color: theme.blue }]}>Try Again</Text></AppPressable>
       {/* A trashed folder that was restored or deleted meanwhile is gone from the trash. */}
-      {trash?.folderId ? <Pressable accessibilityRole="button" onPress={showTrashRoot} style={styles.retry}><Text style={[styles.retryLabel, { color: theme.blue }]}>Back to Trash</Text></Pressable> : null}
+      {trash?.folderId ? <AppPressable accessibilityRole="button" onPress={showTrashRoot} style={styles.retry}><Text style={[styles.retryLabel, { color: theme.blue }]}>Back to Trash</Text></AppPressable> : null}
     </View>
   ) : (
     <FlatList
@@ -659,10 +661,10 @@ export function FilesFolderScreen({ navigation, route }: Props) {
           <Text style={[styles.emptyTitle, { color: theme.text }]}>{search ? 'No matches' : 'This folder is empty'}</Text>
           {!search ? <Text style={[styles.emptyBody, { color: theme.secondary }]}>Create a document or folder, or upload photos and files.</Text> : null}
           {!search ? (
-            <Pressable accessibilityRole="button" onPress={() => { void newDocument() }} style={[styles.emptyButton, { backgroundColor: theme.fillStrong }]} testID="files-empty-new-document">
+            <AppPressable accessibilityRole="button" onPress={() => { void newDocument() }} style={[styles.emptyButton, { backgroundColor: theme.fillStrong }]} testID="files-empty-new-document">
               <SymbolView name="doc.badge.plus" size={17} tintColor={theme.blue} />
               <Text style={[styles.emptyButtonLabel, { color: theme.blue }]}>New Document</Text>
-            </Pressable>
+            </AppPressable>
           ) : null}
         </View>
       )}
@@ -689,10 +691,10 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       <Text style={[styles.selectionCount, { color: theme.secondary }]}>{selectionTitle}</Text>
       <View style={styles.selectionActions}>
         {selectionActions.map((action) => (
-          <Pressable key={action.label} accessibilityLabel={action.label} accessibilityRole="button" accessibilityState={{ disabled: action.disabled }} disabled={action.disabled} onPress={action.onPress} style={({ pressed }) => [styles.selectionAction, pressed && { opacity: 0.6 }]} testID={`files-selection-${action.label.toLowerCase().replace(/ /g, '-')}`}>
+          <AppPressable key={action.label} accessibilityLabel={action.label} accessibilityRole="button" accessibilityState={{ disabled: action.disabled }} disabled={action.disabled} onPress={action.onPress} style={({ pressed }) => [styles.selectionAction, pressed && { opacity: 0.6 }]} testID={`files-selection-${action.label.toLowerCase().replace(/ /g, '-')}`}>
             <SymbolView name={action.icon as never} size={22} tintColor={action.disabled ? theme.tertiary : action.destructive ? theme.red : theme.blue} />
             <Text style={[styles.selectionLabel, { color: action.disabled ? theme.tertiary : action.destructive ? theme.red : theme.blue }]}>{action.label}</Text>
-          </Pressable>
+          </AppPressable>
         ))}
       </View>
     </View>
@@ -762,6 +764,8 @@ const styles = StyleSheet.create({
   banner: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 16, marginTop: 8, marginBottom: 4, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10 },
   bannerText: { flex: 1, fontSize: 14, lineHeight: 19 },
   bannerAction: { fontSize: 15, fontWeight: '600', paddingHorizontal: 4 },
+  // Android: a banner action's own bounds reach 48 dp; the negative margins keep the banner's layout.
+  bannerTarget: Platform.OS === 'android' ? { minHeight: 48, justifyContent: 'center', paddingVertical: 14, marginVertical: -14, paddingHorizontal: 4, marginHorizontal: -4, borderRadius: 24 } : {},
   uploadRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingLeft: 24, paddingRight: 16, minHeight: 60 },
   uploadText: { flex: 1 },
   uploadName: { fontSize: 17 },

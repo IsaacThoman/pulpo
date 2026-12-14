@@ -1,7 +1,7 @@
 import { FILE_SCOPE_ROOT, fileReferenceHref, type FileNode } from '@pulpo/contracts'
 import { useQueries } from '@tanstack/react-query'
 import { Haptics } from '../../../platform/haptics'
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Modal, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { AppPressable } from '../../../platform/AppPressable'
 import { MaterialButton } from '../../../platform/MaterialUI'
@@ -99,9 +99,9 @@ export function ChatFilesAccessSheet({ namespace, access, onClose, onOpen }: Pro
         <View style={[styles.header, { borderBottomColor: theme.separator }]}>
           <View style={styles.headerSide} />
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.headerTitle, { color: theme.text }]}>Files Access</Text>
-          <Pressable accessibilityRole="button" hitSlop={10} onPress={onClose} style={[styles.headerSide, styles.headerTrailing]}>
+          <AppPressable accessibilityRole="button" hitSlop={10} onPress={onClose} style={[styles.headerSide, styles.headerTrailing]}>
             <Text style={[styles.headerButton, styles.headerDone, { color: theme.blue }]}>Done</Text>
-          </Pressable>
+          </AppPressable>
         </View>
         {content}
       </SafeAreaView>
@@ -144,7 +144,7 @@ function Row({ symbol, tint, title, detail, onOpen, action, onAction, last }: {
   }
   return (
     <View style={[styles.row, !last && { borderBottomColor: theme.separator, borderBottomWidth: StyleSheet.hairlineWidth }]}>
-      <Pressable
+      <AppPressable
         accessibilityRole={onOpen ? 'button' : undefined}
         accessibilityLabel={onOpen ? `Open ${title}` : undefined}
         disabled={!onOpen}
@@ -156,10 +156,10 @@ function Row({ symbol, tint, title, detail, onOpen, action, onAction, last }: {
           <Text numberOfLines={2} style={[styles.rowTitle, { color: theme.text }]}>{title}</Text>
           {detail ? <Text numberOfLines={1} style={[styles.rowDetail, { color: theme.secondary }]}>{detail}</Text> : null}
         </View>
-      </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel={`${action} ${title}`} hitSlop={8} onPress={onAction} style={({ pressed }) => [styles.rowAction, pressed && styles.pressed]}>
+      </AppPressable>
+      <AppPressable accessibilityRole="button" accessibilityLabel={`${action} ${title}`} hitSlop={8} onPress={onAction} style={({ pressed }) => [styles.rowAction, pressed && styles.pressed]}>
         <Text style={[styles.rowActionText, { color: theme.red }]}>{action}</Text>
-      </Pressable>
+      </AppPressable>
     </View>
   )
 }

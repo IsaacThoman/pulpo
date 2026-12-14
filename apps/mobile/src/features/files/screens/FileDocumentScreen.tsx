@@ -6,7 +6,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Haptics } from '../../../platform/haptics'
 import * as WebBrowser from 'expo-web-browser'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ActivityIndicator, Alert, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Alert, Keyboard, Linking, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { AppPressable } from '../../../platform/AppPressable'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { SafeMarkdown } from '../../../components/SafeMarkdown'
@@ -281,9 +282,9 @@ export function FileDocumentScreen({ navigation, route }: Props) {
             <Text style={[styles.bannerTitle, { color: theme.text }]}>{problem.title}</Text>
             <Text style={[styles.bannerDetail, { color: theme.secondary }]}>{problem.detail}</Text>
           </View>
-          {problem.action === 'restore' && node ? <Pressable accessibilityRole="button" onPress={() => { void operations.restore([node]).then(() => nodeQuery.refetch()).then(restartSession) }}><Text style={[styles.bannerAction, { color: theme.blue }]}>Restore</Text></Pressable> : null}
-          {problem.action === 'retry' ? <Pressable accessibilityRole="button" onPress={restartSession}><Text style={[styles.bannerAction, { color: theme.blue }]}>Retry</Text></Pressable> : null}
-          {problem.action === 'back' ? <Pressable accessibilityRole="button" onPress={() => navigation.goBack()}><Text style={[styles.bannerAction, { color: theme.blue }]}>Close</Text></Pressable> : null}
+          {problem.action === 'restore' && node ? <AppPressable accessibilityRole="button" onPress={() => { void operations.restore([node]).then(() => nodeQuery.refetch()).then(restartSession) }} style={styles.bannerTarget}><Text style={[styles.bannerAction, { color: theme.blue }]}>Restore</Text></AppPressable> : null}
+          {problem.action === 'retry' ? <AppPressable accessibilityRole="button" onPress={restartSession} style={styles.bannerTarget}><Text style={[styles.bannerAction, { color: theme.blue }]}>Retry</Text></AppPressable> : null}
+          {problem.action === 'back' ? <AppPressable accessibilityRole="button" onPress={() => navigation.goBack()} style={styles.bannerTarget}><Text style={[styles.bannerAction, { color: theme.blue }]}>Close</Text></AppPressable> : null}
         </View>
       )
     }
@@ -292,11 +293,11 @@ export function FileDocumentScreen({ navigation, route }: Props) {
         <View style={[styles.banner, { backgroundColor: theme.fill }]}>
           <SymbolView name="sparkles" size={16} tintColor={theme.green} />
           <Text style={[styles.flex, styles.bannerDetail, { color: theme.text }]}>The agent suggested this document.</Text>
-          <Pressable accessibilityRole="button" onPress={() => { void operations.resolveSuggestion(node, 'accept').then(() => nodeQuery.refetch()) }}><Text style={[styles.bannerAction, { color: theme.blue }]}>Keep</Text></Pressable>
-          <Pressable accessibilityRole="button" onPress={() => showAlert(`Remove “${node.name}”?`, 'The agent suggested this document. Removing it deletes it.', [
+          <AppPressable accessibilityRole="button" onPress={() => { void operations.resolveSuggestion(node, 'accept').then(() => nodeQuery.refetch()) }} style={styles.bannerTarget}><Text style={[styles.bannerAction, { color: theme.blue }]}>Keep</Text></AppPressable>
+          <AppPressable accessibilityRole="button" onPress={() => showAlert(`Remove “${node.name}”?`, 'The agent suggested this document. Removing it deletes it.', [
             { text: 'Cancel', style: 'cancel' },
             { text: 'Remove', style: 'destructive', onPress: () => { void operations.resolveSuggestion(node, 'reject').then((result) => { if (result === null) navigation.goBack() }) } },
-          ])}><Text style={[styles.bannerAction, { color: theme.red }]}>Remove</Text></Pressable>
+          ])} style={styles.bannerTarget}><Text style={[styles.bannerAction, { color: theme.red }]}>Remove</Text></AppPressable>
         </View>
       )
     }
@@ -346,8 +347,8 @@ export function FileDocumentScreen({ navigation, route }: Props) {
           {suggestions.index !== null ? `Suggestion ${suggestions.index + 1} of ${suggestions.count}` : `${suggestions.count} ${suggestions.count === 1 ? 'suggestion' : 'suggestions'}`}
         </Text>
         <View style={styles.reviewNav}>
-          <Pressable accessibilityLabel="Previous suggestion" accessibilityRole="button" hitSlop={8} onPress={() => editor.current?.review('previous')}><SymbolView name="chevron.up" size={17} tintColor={theme.blue} /></Pressable>
-          <Pressable accessibilityLabel="Next suggestion" accessibilityRole="button" hitSlop={8} onPress={() => editor.current?.review('next')}><SymbolView name="chevron.down" size={17} tintColor={theme.blue} /></Pressable>
+          <AppPressable accessibilityLabel="Previous suggestion" accessibilityRole="button" android_ripple={{ borderless: true }} hitSlop={8} onPress={() => editor.current?.review('previous')}><SymbolView name="chevron.up" size={17} tintColor={theme.blue} /></AppPressable>
+          <AppPressable accessibilityLabel="Next suggestion" accessibilityRole="button" android_ripple={{ borderless: true }} hitSlop={8} onPress={() => editor.current?.review('next')}><SymbolView name="chevron.down" size={17} tintColor={theme.blue} /></AppPressable>
         </View>
       </View>
       <Text numberOfLines={2} style={[styles.reviewDescription, { color: theme.text }]}>
@@ -355,19 +356,19 @@ export function FileDocumentScreen({ navigation, route }: Props) {
       </Text>
       {editable ? (
         <View style={styles.reviewActions}>
-          <Pressable accessibilityRole="button" disabled={!suggestions.active} onPress={() => { Haptics.selectionAsync(); editor.current?.review('reject') }} style={[styles.reviewButton, { backgroundColor: theme.fill, opacity: suggestions.active ? 1 : 0.4 }]} testID="doc-review-reject">
+          <AppPressable accessibilityRole="button" disabled={!suggestions.active} onPress={() => { Haptics.selectionAsync(); editor.current?.review('reject') }} style={[styles.reviewButton, { backgroundColor: theme.fill, opacity: suggestions.active ? 1 : 0.4 }]} testID="doc-review-reject">
             <SymbolView name="xmark" size={14} tintColor={theme.red} /><Text style={[styles.reviewButtonLabel, { color: theme.red }]}>Reject</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" disabled={!suggestions.active} onPress={() => { Haptics.selectionAsync(); editor.current?.review('accept') }} style={[styles.reviewButton, { backgroundColor: theme.fill, opacity: suggestions.active ? 1 : 0.4 }]} testID="doc-review-accept">
+          </AppPressable>
+          <AppPressable accessibilityRole="button" disabled={!suggestions.active} onPress={() => { Haptics.selectionAsync(); editor.current?.review('accept') }} style={[styles.reviewButton, { backgroundColor: theme.fill, opacity: suggestions.active ? 1 : 0.4 }]} testID="doc-review-accept">
             <SymbolView name="checkmark" size={14} tintColor={theme.green} /><Text style={[styles.reviewButtonLabel, { color: theme.green }]}>Accept</Text>
-          </Pressable>
-          <Pressable accessibilityLabel="Review all suggestions" accessibilityRole="button" onPress={() => showAlert('All suggestions', `${suggestions.count} ${suggestions.count === 1 ? 'suggestion' : 'suggestions'} in this document.`, [
+          </AppPressable>
+          <AppPressable accessibilityLabel="Review all suggestions" accessibilityRole="button" onPress={() => showAlert('All suggestions', `${suggestions.count} ${suggestions.count === 1 ? 'suggestion' : 'suggestions'} in this document.`, [
             { text: 'Accept All', onPress: () => editor.current?.review('acceptAll') },
             { text: 'Reject All', style: 'destructive', onPress: () => editor.current?.review('rejectAll') },
             { text: 'Cancel', style: 'cancel' },
           ])} style={[styles.reviewButton, { backgroundColor: theme.fill }]} testID="doc-review-all">
             <SymbolView name="checklist" size={14} tintColor={theme.blue} /><Text style={[styles.reviewButtonLabel, { color: theme.blue }]}>All…</Text>
-          </Pressable>
+          </AppPressable>
         </View>
       ) : null}
     </View>
@@ -440,6 +441,8 @@ const styles = StyleSheet.create({
   bannerTitle: { fontSize: 15, fontWeight: '600' },
   bannerDetail: { fontSize: 14, lineHeight: 19 },
   bannerAction: { fontSize: 15, fontWeight: '600', paddingHorizontal: 4 },
+  // Android: a banner action's own bounds reach 48 dp; the negative margins keep the banner's layout.
+  bannerTarget: Platform.OS === 'android' ? { minHeight: 48, justifyContent: 'center', paddingVertical: 14, marginVertical: -14, paddingHorizontal: 4, marginHorizontal: -4, borderRadius: 24 } : {},
   reviewBar: { position: 'absolute', left: 12, right: 12, borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingVertical: 12, gap: 8, shadowColor: '#000', shadowOpacity: 0.12, shadowRadius: 18, shadowOffset: { width: 0, height: 6 } },
   reviewHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   reviewCount: { fontSize: 13, fontWeight: '500' },

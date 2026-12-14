@@ -5,7 +5,8 @@ import { setAudioModeAsync, setIsAudioActiveAsync, useAudioPlayer, useAudioPlaye
 import * as Clipboard from 'expo-clipboard'
 import { File } from 'expo-file-system'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { AccessibilityInfo, ActivityIndicator, AppState, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { showAlert } from '../../../platform/materialActions'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { GlassIconButton, NativeSwitch, PageHeader, PrimaryButton } from '../../../mockup5/src/components/PrototypeUI'
 import type { RootStackParamList } from '../../../mockup5/src/navigation'
@@ -102,7 +103,7 @@ export function AudioPreviewScreen({ navigation, route }: Props) {
   }
 
   const share = useCallback(() => {
-    void shareLocalFile(uri, name, mimeType).catch(() => Alert.alert('Couldn’t share audio'))
+    void shareLocalFile(uri, name, mimeType).catch(() => showAlert('Couldn’t share audio'))
   }, [uri, name, mimeType])
 
   useLayoutEffect(() => {
@@ -153,7 +154,7 @@ export function AudioPreviewScreen({ navigation, route }: Props) {
               <GlassIconButton icon="doc.on.doc" label="Copy transcript" onPress={() => {
                 void Clipboard.setStringAsync(transcript.text)
                   .then(() => AccessibilityInfo.announceForAccessibility('Transcript copied'))
-                  .catch(() => Alert.alert('Couldn’t copy transcript'))
+                  .catch(() => showAlert('Couldn’t copy transcript'))
               }} />
             </View>
             {Boolean(transcript.segments?.length) && (

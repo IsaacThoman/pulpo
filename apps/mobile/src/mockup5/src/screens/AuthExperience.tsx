@@ -5,7 +5,9 @@ import { announce, useAccessibilityAnnouncement } from '../../../platform/access
 import { DeleteAccountAction } from '../../../components/DeleteAccount';
 import type { ComponentProps, PropsWithChildren, ReactNode, RefObject } from 'react';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, AppState, Image, KeyboardAvoidingView, Linking, Platform, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { AppPressable } from '../../../platform/AppPressable';
+import { showAlert } from '../../../platform/materialActions';
 import { KeyboardAvoidingView as FrameSyncedKeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SymbolView } from '../../../platform/SymbolView';
@@ -173,9 +175,9 @@ function PrimaryAuthButton({ label, colors, loading = false, disabled = false, i
   const inactive = disabled || loading;
   const backgroundColor = inactive ? colors.border : colors.accent;
   const foregroundColor = inactive ? colors.textMuted : colors.accentText;
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={inactive} onPress={onPress} style={[styles.primaryButton, compact && styles.compactPrimaryButton, { backgroundColor }]}>
+  return <AppPressable accessibilityRole="button" accessibilityLabel={label} disabled={inactive} onPress={onPress} style={[styles.primaryButton, compact && styles.compactPrimaryButton, { backgroundColor }]}>
     {loading ? <ActivityIndicator color={foregroundColor} /> : <><Text style={[styles.primaryButtonText, { color: foregroundColor }]}>{label}</Text>{icon ? <SymbolView name={icon} tintColor={foregroundColor} size={16} weight="semibold" /> : null}</>}
-  </Pressable>;
+  </AppPressable>;
 }
 
 function SecondaryAuthButton({ label, colors, loading = false, disabled = false, tonal = false, icon, onPress }: {
@@ -190,9 +192,9 @@ function SecondaryAuthButton({ label, colors, loading = false, disabled = false,
   const compact = useCompactAuthLayout();
   if (Platform.OS === 'android') return <AndroidAuthButton label={label} variant="secondary" onPress={onPress} disabled={disabled} loading={loading} icon={typeof icon === 'string' ? icon : undefined} />;
   const inactive = disabled || loading;
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={inactive} onPress={onPress} style={[styles.secondaryButton, compact && styles.compactSecondaryButton, { borderColor: colors.border }, tonal && { backgroundColor: colors.surface }, inactive && !loading && styles.inactiveButton]}>
+  return <AppPressable accessibilityRole="button" accessibilityLabel={label} disabled={inactive} onPress={onPress} style={[styles.secondaryButton, compact && styles.compactSecondaryButton, { borderColor: colors.border }, tonal && { backgroundColor: colors.surface }, inactive && !loading && styles.inactiveButton]}>
     {loading ? <ActivityIndicator color={colors.text} /> : <>{icon ? <SymbolView name={icon} tintColor={colors.text} size={16} weight="semibold" /> : null}<Text style={[styles.secondaryButtonText, { color: colors.text }]}>{label}</Text></>}
-  </Pressable>;
+  </AppPressable>;
 }
 
 function InviteCodeField({ colors, value, disabled, error, onChangeText, onSubmit }: { colors: AuthColors; value: string; disabled: boolean; error: string; onChangeText: (value: string) => void; onSubmit: () => void }) {
@@ -248,7 +250,7 @@ function AuthNoticeBanner({ notice, colors, retrying, onRetry }: { notice: AuthN
 }
 
 function BackToSignIn({ colors, onPress, label = 'Back to sign in' }: { colors: AuthColors; onPress: () => void; label?: string }) {
-  return <Pressable accessibilityRole="link" onPress={onPress} style={styles.backLink}><Text style={[styles.backLinkText, { color: colors.textMuted }]}>{label}</Text></Pressable>;
+  return <AppPressable accessibilityRole="link" onPress={onPress} style={styles.backLink}><Text style={[styles.backLinkText, { color: colors.textMuted }]}>{label}</Text></AppPressable>;
 }
 
 export function AuthExperience() {
@@ -455,7 +457,7 @@ export function AuthExperience() {
       return;
     }
     // Every signed-in account belongs to this server, so switching signs them all out.
-    void unsyncedEditsNote(productionInstanceUrl, signedInAccounts.map((account) => account.id)).then((note) => Alert.alert(
+    void unsyncedEditsNote(productionInstanceUrl, signedInAccounts.map((account) => account.id)).then((note) => showAlert(
       'Change server?',
       `Using another server signs out of every account on this one.${note}`,
       [{ text: 'Cancel', style: 'cancel' }, { text: 'Change Server', style: 'destructive', onPress: change }],
@@ -620,11 +622,11 @@ export function AuthExperience() {
   </AuthShell>;
 
   return <AuthShell colors={colors} notice={noticeBanner} title={signedInAccounts.length ? 'Add an account' : firstRun ? 'Sign in' : 'Welcome back'} subtitle={signedInAccounts.length ? 'Sign in to another Pulpo account. Your other accounts stay signed in.' : 'Sign in with your Pulpo account to sync conversations, models, and settings.'} footer={
-    <Pressable accessibilityRole="button" accessibilityLabel={`Change server, currently ${instance.url}`} onPress={() => goTo('instance')} style={styles.instanceButton}>
+    <AppPressable accessibilityRole="button" accessibilityLabel={`Change server, currently ${instance.url}`} onPress={() => goTo('instance')} style={styles.instanceButton}>
       <SymbolView name="server.rack" tintColor={colors.textFaint} size={14} />
       <Text style={[styles.instanceText, { color: colors.textMuted }]} numberOfLines={2}>{instance.url}</Text>
       <Text style={[styles.change, { color: colors.text }]}>Change</Text>
-    </Pressable>
+    </AppPressable>
   }>
     <AuthField colors={colors} icon="envelope" label="Email" value={email} onChangeText={setEmail} autoComplete="email" autoCorrect={IDENTIFIER_AUTO_CORRECT} keyboardType="email-address" nextField={passwordField} />
     <AuthField colors={colors} icon="lock" label="Password" value={password} onChangeText={setPassword} autoComplete="current-password" secureTextEntry returnKeyType="go" onSubmitEditing={submitLogin} fieldRef={passwordField} />
@@ -635,8 +637,8 @@ export function AuthExperience() {
       ? <SecondaryAuthButton label={passkeyFallback ? 'Try passkey in browser' : 'Sign in with a passkey'} colors={colors} icon="person.badge.key" loading={passkeyLoading} disabled={loading && !passkeyLoading} onPress={() => submitPasskey(passkeyFallback)} />
       : <BackToSignIn colors={colors} label="More login options" onPress={() => goTo('login-options')} />}
     <View style={styles.links}>
-      {instance.signupOpen ? <Pressable accessibilityRole="link" onPress={() => goTo('signup')} style={styles.linkTarget}><Text style={[styles.link, { color: colors.text }]}>Create account</Text></Pressable> : null}
-      <Pressable accessibilityRole="link" onPress={() => goTo('forgot')} style={styles.linkTarget}><Text style={[styles.link, { color: colors.textMuted }]}>Forgot password?</Text></Pressable>
+      {instance.signupOpen ? <AppPressable accessibilityRole="link" onPress={() => goTo('signup')} style={styles.linkTarget}><Text style={[styles.link, { color: colors.text }]}>Create account</Text></AppPressable> : null}
+      <AppPressable accessibilityRole="link" onPress={() => goTo('forgot')} style={styles.linkTarget}><Text style={[styles.link, { color: colors.textMuted }]}>Forgot password?</Text></AppPressable>
     </View>
     {signedInAccounts.map((account) => <BackToSignIn key={account.id} colors={colors} label={`Back to ${account.name}`} onPress={() => { void run(() => switchAccount(account.id)); }} />)}
   </AuthShell>;
@@ -676,11 +678,13 @@ const styles = StyleSheet.create({
   inactiveButton: { opacity: 0.5 },
   secondaryButtonText: { fontSize: 16, fontWeight: '600' },
   links: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', columnGap: 10 },
-  linkTarget: { minHeight: 44, maxWidth: '100%', justifyContent: 'center', paddingHorizontal: 6 },
+  linkTarget: Platform.OS === 'android'
+    ? { minHeight: 48, maxWidth: '100%', justifyContent: 'center', paddingHorizontal: 12, borderRadius: 24 }
+    : { minHeight: 44, maxWidth: '100%', justifyContent: 'center', paddingHorizontal: 6 },
   link: { fontSize: 13.5, fontWeight: '600', textAlign: 'center' },
-  backLink: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  backLink: { minHeight: Platform.OS === 'android' ? 48 : 44, alignItems: 'center', justifyContent: 'center', borderRadius: Platform.OS === 'android' ? 24 : undefined },
   backLinkText: { fontSize: 13.5, fontWeight: '600' },
-  instanceButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 12 },
+  instanceButton: { minHeight: Platform.OS === 'android' ? 48 : 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 12, borderRadius: Platform.OS === 'android' ? 24 : undefined },
   instanceText: { maxWidth: 210, flexShrink: 1, fontSize: 12.5 },
   change: { fontSize: 12.5, fontWeight: '600' },
   note: { fontSize: 12.5, lineHeight: 18, textAlign: 'center', paddingHorizontal: 10 },
