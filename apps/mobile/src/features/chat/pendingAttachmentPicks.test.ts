@@ -145,6 +145,14 @@ describe('running an attachment pick', () => {
     expect(f.events).toEqual(['begin', 'settle', 'failed'])
   })
 
+  it('reports a failure for a draft the user has left as a misplaced pick', async () => {
+    const f = fixture('draft-changed')
+    const pending = f.run()
+    f.picker.reject(new Error('export failed'))
+    await pending
+    expect(f.events).toEqual(['begin', 'settle', 'misplaced'])
+  })
+
   it('reports a result that could not be added', async () => {
     const f = fixture()
     f.deliver.mockImplementation(() => { throw new Error('bad asset') })

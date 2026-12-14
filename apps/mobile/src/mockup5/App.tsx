@@ -6356,7 +6356,8 @@ const ChatView = memo(function ChatView({
   };
 
   const beginQueueEdit = async (item: MobileQueuedMessage) => {
-    if (!chatId || !draftNamespace || messageEdit) return;
+    // Checked before begin_edit reaches the server, so there is nothing to undo.
+    if (!chatId || !draftNamespace || messageEdit || isAttachmentPickPending()) return;
     const selected = models.find((candidate) => candidate.id === item.modelId) ?? model;
     if (!selected.id) { Alert.alert('Model unavailable', 'Choose an available model before editing this queued message.'); return; }
     const editingChatId = chatId;
@@ -6392,11 +6393,13 @@ const ChatView = memo(function ChatView({
   const handleMessageEditAction = useCallback((message: Message, content: string) => {
     if (isDictationBusy()) return;
     if (message.role === 'user') {
+      // Editing would set the draft aside without the photos still on their way to it.
+      if (isAttachmentPickPending()) return;
       beginMessageEdit(message);
       return;
     }
     void onEdit(message, content);
-  }, [beginMessageEdit, onEdit, isDictationBusy]);
+  }, [beginMessageEdit, onEdit, isAttachmentPickPending, isDictationBusy]);
 
   const resolvePreviewImageUri = useCallback(async (item: AttachmentImagePreviewItem): Promise<string> => {
     const source = previewSource({ ...item, kind: 'image' });
@@ -6568,9 +6571,16 @@ const ChatView = memo(function ChatView({
     Alert.alert('Attachment limit reached', `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items.`);
   }, []);
 
+  // A pick is bound to the draft it opens in, so none may start while that draft is about
+  // to move: during a temporary-mode handoff, or while a new chat's first send starts the
+  // chat and carries the composer over to it.
+  const attachmentPickBlocked = useCallback(
+    () => handoffBusyRef.current || (!chatId && sendingRef.current),
+    [chatId],
+  );
+
   const pickPhotos = useCallback(async () => {
-    // A pick is bound to the draft it opens in; mid-handoff that draft is not settled yet.
-    if (handoffBusyRef.current) return;
+    if (attachmentPickBlocked()) return;
     const remaining = MAX_COMPOSER_ATTACHMENTS - attachmentsRef.current.length;
     if (remaining <= 0) {
       reportAttachmentLimit();
@@ -6608,10 +6618,10 @@ const ChatView = memo(function ChatView({
       // Reached when Photos could not open and when an export fails after the picker closed.
       failed: () => Alert.alert('Couldn’t add photos', 'Please try again or choose the image from Files.'),
     });
-  }, [addAttachments, beginAttachmentPick, reportAttachmentLimit, reportMisplacedPick]);
+  }, [addAttachments, attachmentPickBlocked, beginAttachmentPick, reportAttachmentLimit, reportMisplacedPick]);
 
   const takePhoto = useCallback(async () => {
-    if (handoffBusyRef.current) return;
+    if (attachmentPickBlocked()) return;
     const reportCameraUnavailable = () => Alert.alert('Camera unavailable', 'Pulpo could not open the camera on this device.');
     if (attachmentsRef.current.length >= MAX_COMPOSER_ATTACHMENTS) {
       reportAttachmentLimit();
@@ -6659,10 +6669,10 @@ const ChatView = memo(function ChatView({
       misplaced: reportMisplacedPick,
       failed: reportCameraUnavailable,
     });
-  }, [addAttachments, beginAttachmentPick, reportAttachmentLimit, reportMisplacedPick]);
+  }, [addAttachments, attachmentPickBlocked, beginAttachmentPick, reportAttachmentLimit, reportMisplacedPick]);
 
   const pickFiles = useCallback(async () => {
-    if (handoffBusyRef.current) return;
+    if (attachmentPickBlocked()) return;
     if (attachmentsRef.current.length >= MAX_COMPOSER_ATTACHMENTS) {
       reportAttachmentLimit();
       return;
@@ -6697,7 +6707,7 @@ const ChatView = memo(function ChatView({
       misplaced: reportMisplacedPick,
       failed: () => Alert.alert('Couldn’t open Files', 'Please try choosing the file again.'),
     });
-  }, [addAttachments, guardAttachmentPick, reportAttachmentLimit, reportMisplacedPick]);
+  }, [addAttachments, attachmentPickBlocked, guardAttachmentPick, reportAttachmentLimit, reportMisplacedPick]);
 
   const pasteContext = useCallback(() => activeDraftRef.current?.scope ?? null, []);
   const pasteFiles = useCallback((pasted: PastedFiles, startedInScope: string | null) => {

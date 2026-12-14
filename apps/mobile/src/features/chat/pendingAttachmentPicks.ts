@@ -87,7 +87,11 @@ export async function runAttachmentPick<Picked>(options: {
   try {
     picked = await options.pick()
   } catch {
-    if (settle() !== 'dismissed') options.failed()
+    // A failure for a draft the user has left is reported like any other result that
+    // arrived too late, rather than as a photo error inside an unrelated chat.
+    const failedOutcome = settle()
+    if (failedOutcome === 'deliver') options.failed()
+    else if (failedOutcome === 'draft-changed') options.misplaced()
     return
   }
   // No await from here on: a frame between ending the pick and adding its result would
