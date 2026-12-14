@@ -209,7 +209,6 @@ import {
   KeyboardEvents,
   KeyboardStickyView,
   type KeyboardChatScrollViewRef,
-  useKeyboardHandler,
   useKeyboardState,
   useReanimatedKeyboardAnimation,
 } from 'react-native-keyboard-controller';
@@ -411,7 +410,7 @@ type ChatScrollViewProps = ScrollViewProps & {
   onContentInsetChange?: (insets: { top: number }) => void;
   composerPadding: SharedValue<number>;
   blankSpace: SharedValue<number>;
-  freezeKeyboardLayout: boolean | SharedValue<boolean>;
+  freezeKeyboardLayout: boolean;
   keyboardOffset: number;
 };
 
@@ -451,8 +450,6 @@ function chatScrollMetrics(event: NativeSyntheticEvent<NativeScrollEvent>, inver
 /** Touching the chat hides the on-screen keyboard; typing on a hardware keyboard carries on in the composer. */
 /** How far (dp) a scroll without a drag must move the chat before it ends a text selection. */
 const WHEEL_SELECTION_CLEAR_DISTANCE = 4;
-/** The longest a drag holds the chat's keyboard layout while the keyboard closes. */
-const READER_DRAG_FREEZE_LIMIT_MS = 1000;
 
 function dismissOnScreenKeyboard(): void {
   if (!hardwareKeyboardAttached()) Keyboard.dismiss();
@@ -6302,6 +6299,7 @@ const ChatTranscript = memo(function ChatTranscript({
   const inverted = usesBottomAnchoredTranscript(messages.length, SINGLE_TRANSCRIPT_LIST);
   const data = useMemo(() => transcriptListMessages(messages, inverted), [inverted, messages]);
   const maintainReaderAnchor = useSyncExternalStore(readerAnchor.subscribe, readerAnchor.get);
+  const { hardwareKeyboard } = useInputDevices();
   const listContentStyle = useMemo(
     () => SINGLE_TRANSCRIPT_LIST ? [contentContainerStyle, transcriptListStyles.fill] : contentContainerStyle,
     [contentContainerStyle],
@@ -6336,15 +6334,17 @@ const ChatTranscript = memo(function ChatTranscript({
       inverted={inverted}
       // Skip the newest row: it grows in place while streaming, so anchoring
       // to it never compensates and the reader keeps being carried along.
-      maintainVisibleContentPosition={inverted && maintainReaderAnchor ? { minIndexForVisible: 1 } : undefined}
+      // Android counts the list's views, and its header (the pending reply and
+      // free space) always comes first.
+      maintainVisibleContentPosition={inverted && maintainReaderAnchor ? { minIndexForVisible: SINGLE_TRANSCRIPT_LIST ? 2 : 1 } : undefined}
       maxToRenderPerBatch={TRANSCRIPT_BATCH_ROWS}
       updateCellsBatchingPeriod={16}
       windowSize={7}
       removeClippedSubviews={Platform.OS === 'android' ? false : undefined}
       initialNumToRender={INITIAL_TRANSCRIPT_ROWS}
-      // Android has no interactive dismissal: the chat closes the keyboard itself as a drag begins (a finger
-      // resting on a message doesn't), once it has held its keyboard layout still for the drag.
-      keyboardDismissMode={Platform.OS === 'android' ? 'none' : 'interactive'}
+      // Android has no interactive dismissal: a drag closes the keyboard, a finger resting on a message doesn't.
+      // Typing on a hardware keyboard carries on in the composer while the chat scrolls.
+      keyboardDismissMode={Platform.OS === 'android' ? (hardwareKeyboard ? 'none' : 'on-drag') : 'interactive'}
       keyboardShouldPersistTaps="handled"
       testID={`chat-transcript-${chatId ?? 'unsaved-chat'}`}
       keyExtractor={messageKeyExtractor}
@@ -6563,20 +6563,6 @@ const ChatView = memo(function ChatView({
   const transcriptFreeSpace = useSharedValue(0);
   const transcriptExtraPadding = useDerivedValue(() => composerPadding.value - transcriptFreeSpace.value);
   const updateTranscriptFreeSpace = useCallback((height: number) => { transcriptFreeSpace.value = height; }, [transcriptFreeSpace]);
-  // Android: holds the chat's keyboard layout while a drag closes the keyboard, so the transcript
-  // follows the finger rather than the closing keyboard.
-  const readerDragFreeze = useSharedValue(false);
-  const readerDragFreezeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const keyboardLayoutFrozen = useDerivedValue(() => !keyboardLayoutEnabled || readerDragFreeze.value, [keyboardLayoutEnabled]);
-  useKeyboardHandler({
-    onEnd: () => {
-      'worklet';
-      readerDragFreeze.value = false;
-    },
-  }, []);
-  useEffect(() => () => {
-    if (readerDragFreezeTimer.current !== null) clearTimeout(readerDragFreezeTimer.current);
-  }, []);
   const composerHeight = useSharedValue(CHAT_COMPOSER_BOTTOM_PADDING - CHAT_COMPOSER_MESSAGE_GAP);
   const preferredAgentMode = usePreferencesStore((state) => state.agentModes[model.id] ?? true);
   const agentAvailable = usePrototypeStore((state) => state.agentAvailable);
@@ -6778,10 +6764,10 @@ const ChatView = memo(function ChatView({
       onContentInsetChange={updateTranscriptInset}
       blankSpace={keyboardBlankSpace}
       composerPadding={SINGLE_TRANSCRIPT_LIST ? transcriptExtraPadding : composerPadding}
-      freezeKeyboardLayout={Platform.OS === 'android' ? keyboardLayoutFrozen : !keyboardLayoutEnabled}
+      freezeKeyboardLayout={!keyboardLayoutEnabled}
       keyboardOffset={keyboardSafeAreaOffset}
     />
-  ), [bottomAnchored, composerPadding, keyboardBlankSpace, keyboardLayoutEnabled, keyboardLayoutFrozen, keyboardSafeAreaOffset, transcriptExtraPadding, updateTranscriptInset]);
+  ), [bottomAnchored, composerPadding, keyboardBlankSpace, keyboardLayoutEnabled, keyboardSafeAreaOffset, transcriptExtraPadding, updateTranscriptInset]);
   const emptyStateAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{
       translateY: Platform.OS === 'android'
@@ -7958,30 +7944,13 @@ const ChatView = memo(function ChatView({
     cancelTailSettle();
   }, [cancelPendingFollow, cancelTailSettle, chatId, setMaintainReaderAnchor]);
 
-  // Android closes the on-screen keyboard as a drag begins; typing on a hardware keyboard carries on in the
-  // composer while the chat scrolls.
-  const closeKeyboardForDrag = useCallback(() => {
-    if (hardwareKeyboardAttached()) return;
-    if (systemKeyboardIsVisible()) {
-      readerDragFreeze.value = true;
-      // The keyboard's own end releases the hold; this covers a keyboard that never moves.
-      if (readerDragFreezeTimer.current !== null) clearTimeout(readerDragFreezeTimer.current);
-      readerDragFreezeTimer.current = setTimeout(() => {
-        readerDragFreezeTimer.current = null;
-        readerDragFreeze.value = false;
-      }, READER_DRAG_FREEZE_LIMIT_MS);
-    }
-    Keyboard.dismiss();
-  }, [readerDragFreeze]);
-
   // Momentum continues the drag, so only a drag records where the gesture began.
   const beginReaderDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     clearTextSelection();
-    if (Platform.OS === 'android') closeKeyboardForDrag();
     readerDragStartDistance.current = chatBottomDistance(chatScrollMetrics(event, bottomAnchored));
     readerDragged.current = true;
     beginReaderInteraction();
-  }, [beginReaderInteraction, bottomAnchored, closeKeyboardForDrag]);
+  }, [beginReaderInteraction, bottomAnchored]);
 
   // Android reports a mouse wheel or touchpad scroll as momentum with no drag before it, so that
   // scroll begins here.

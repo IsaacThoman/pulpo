@@ -1,14 +1,20 @@
 package expo.modules.pulposhortcuts
 
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.content.Context
+import android.os.Build
+import android.os.Bundle
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
+import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.ScrollView
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.views.ExpoView
@@ -27,6 +33,8 @@ class InvertedWheelView(context: Context, appContext: AppContext) : ExpoView(con
       updateReadingOrder()
     }
 
+  private var orderedScrollView: ScrollView? = null
+  private var orderedScrollViewDelegate: View.AccessibilityDelegate? = null
   private var orderedContent: ViewGroup? = null
   private var orderedContentImportance = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
   private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { updateReadingOrder() }
@@ -68,27 +76,60 @@ class InvertedWheelView(context: Context, appContext: AppContext) : ExpoView(con
   }
 
   /**
+   * Tab moves through each view group's children in their laid-out order, which in the flipped list
+   * is newest first. The list's rows are handed over oldest first, as they appear on screen.
+   */
+  override fun addFocusables(views: ArrayList<View>, direction: Int, focusableMode: Int) {
+    val start = views.size
+    super.addFocusables(views, direction, focusableMode)
+    val content = orderedContent ?: return
+    val first = (start until views.size).firstOrNull { rowIn(content, views[it]) != null } ?: return
+    val last = (start until views.size).last { rowIn(content, views[it]) != null }
+    val rows = views.subList(first, last + 1)
+    val reordered = rowsReversed(content, rows)
+    rows.clear()
+    rows.addAll(reordered)
+  }
+
+  /**
    * The list's rows are laid out newest first. Screen readers read them in that order unless told
    * otherwise, so the list content reports its rows to accessibility services oldest first, as they
-   * appear on screen.
+   * appear on screen, and the list's scroll actions are mirrored to match: scrolling forward moves
+   * toward newer messages.
    */
   private fun updateReadingOrder() {
-    val content = if (inverted) findScrollView(this)?.getChildAt(0) as? ViewGroup else null
-    if (content === orderedContent) return
+    val scrollView = if (inverted) findScrollView(this) else null
+    val content = scrollView?.getChildAt(0) as? ViewGroup
+    if (scrollView === orderedScrollView && content === orderedContent) return
     releaseReadingOrder()
-    if (content == null) return
+    if (scrollView == null || content == null) return
+    orderedScrollView = scrollView
     orderedContent = content
     orderedContentImportance = content.importantForAccessibility
     // The content view must have a node of its own for its children's order to apply.
     content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
     content.setAccessibilityDelegate(ReversedRowOrder)
+    // The list keeps React Native's own delegate; it can only be read back, and wrapped, on Android 10+.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      val original = scrollView.accessibilityDelegate
+      orderedScrollViewDelegate = original
+      scrollView.accessibilityDelegate = MirroredScrollActions(original)
+    }
   }
 
   private fun releaseReadingOrder() {
-    val content = orderedContent ?: return
+    val scrollView = orderedScrollView
+    val content = orderedContent
+    orderedScrollView = null
     orderedContent = null
-    content.setAccessibilityDelegate(null)
-    content.importantForAccessibility = orderedContentImportance
+    if (content != null) {
+      content.setAccessibilityDelegate(null)
+      content.importantForAccessibility = orderedContentImportance
+    }
+    if (scrollView != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      scrollView.accessibilityDelegate = orderedScrollViewDelegate
+    }
+    orderedScrollViewDelegate = null
   }
 
   // React Native measures and positions the list; LinearLayout must not lay it out again.
@@ -105,33 +146,83 @@ class InvertedWheelView(context: Context, appContext: AppContext) : ExpoView(con
       val children = ArrayList<View>()
       content.addChildrenForAccessibility(children)
       if (children.size < 2) return
-      // Each row reports its own children together; keep them in order and reverse the rows.
-      val rows = ArrayList<ArrayList<View>>()
-      var currentRow: View? = null
-      for (child in children) {
-        val row = rowOf(content, child)
-        if (row !== currentRow) {
-          rows.add(ArrayList())
-          currentRow = row
-        }
-        rows.last().add(child)
-      }
-      if (rows.size < 2) return
       for (child in children) info.removeChild(child)
-      for (row in rows.asReversed()) for (child in row) info.addChild(child)
+      for (child in rowsReversed(content, children)) info.addChild(child)
+    }
+  }
+
+  /** The list's own accessibility delegate, with its scroll actions mirrored as the list is drawn. */
+  @TargetApi(Build.VERSION_CODES.Q)
+  private class MirroredScrollActions(original: View.AccessibilityDelegate?) : View.AccessibilityDelegate() {
+    private val original = original ?: View.AccessibilityDelegate()
+
+    override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+      original.onInitializeAccessibilityNodeInfo(host, info)
+      val scrollActions = info.actionList.mapNotNull { action -> mirroredScrollAction(action.id)?.let { action to it } }
+      for ((action, _) in scrollActions) info.removeAction(action)
+      for ((_, mirrored) in scrollActions) info.addAction(mirrored)
     }
 
-    private fun rowOf(content: ViewGroup, descendant: View): View {
-      var view = descendant
-      while (true) {
-        val parent = view.parent as? View ?: return view
-        if (parent === content) return view
-        view = parent
-      }
+    override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean =
+      original.performAccessibilityAction(host, mirroredScrollAction(action)?.id ?: action, args)
+
+    override fun sendAccessibilityEvent(host: View, eventType: Int) = original.sendAccessibilityEvent(host, eventType)
+
+    override fun sendAccessibilityEventUnchecked(host: View, event: AccessibilityEvent) =
+      original.sendAccessibilityEventUnchecked(host, event)
+
+    override fun dispatchPopulateAccessibilityEvent(host: View, event: AccessibilityEvent): Boolean =
+      original.dispatchPopulateAccessibilityEvent(host, event)
+
+    override fun onPopulateAccessibilityEvent(host: View, event: AccessibilityEvent) =
+      original.onPopulateAccessibilityEvent(host, event)
+
+    override fun onInitializeAccessibilityEvent(host: View, event: AccessibilityEvent) =
+      original.onInitializeAccessibilityEvent(host, event)
+
+    override fun addExtraDataToAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo, extraDataKey: String, arguments: Bundle?) =
+      original.addExtraDataToAccessibilityNodeInfo(host, info, extraDataKey, arguments)
+
+    override fun onRequestSendAccessibilityEvent(host: ViewGroup, child: View, event: AccessibilityEvent): Boolean =
+      original.onRequestSendAccessibilityEvent(host, child, event)
+
+    override fun getAccessibilityNodeProvider(host: View): AccessibilityNodeProvider? = original.getAccessibilityNodeProvider(host)
+
+    private fun mirroredScrollAction(id: Int): AccessibilityAction? = when (id) {
+      AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> AccessibilityAction.ACTION_SCROLL_BACKWARD
+      AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> AccessibilityAction.ACTION_SCROLL_FORWARD
+      android.R.id.accessibilityActionScrollUp -> AccessibilityAction.ACTION_SCROLL_DOWN
+      android.R.id.accessibilityActionScrollDown -> AccessibilityAction.ACTION_SCROLL_UP
+      else -> null
     }
   }
 
   companion object {
+    /** The list row (a child of `content`) that holds `view`, or null when `view` is outside the list. */
+    internal fun rowIn(content: ViewGroup, view: View): View? {
+      var current = view
+      while (true) {
+        val parent = current.parent as? View ?: return null
+        if (parent === content) return current
+        current = parent
+      }
+    }
+
+    /** `views`, all inside `content`, with their rows in reverse order; each row keeps its views' order. */
+    internal fun rowsReversed(content: ViewGroup, views: List<View>): List<View> {
+      val rows = ArrayList<ArrayList<View>>()
+      var currentRow: View? = null
+      for (view in views) {
+        val row = rowIn(content, view)
+        if (rows.isEmpty() || row !== currentRow) {
+          rows.add(ArrayList())
+          currentRow = row
+        }
+        rows.last().add(view)
+      }
+      return rows.asReversed().flatten()
+    }
+
     /** The first scroll view inside `view`: the list itself, inside its keyboard-inset wrapper. */
     internal fun findScrollView(view: View): ScrollView? {
       if (view is ScrollView) return view
