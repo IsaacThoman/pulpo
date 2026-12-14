@@ -72,6 +72,9 @@ export interface SheetSnapshot {
   tabColor: string | null
   rowCount: number
   colCount: number
+  /** Stable Yjs row/column identities matching indices `0..rowCount-1` / `0..colCount-1` (omitted from `modelHash`). */
+  rowIds?: string[]
+  colIds?: string[]
   frozenRows: number
   frozenCols: number
   defaultRowHeight: number
@@ -173,6 +176,8 @@ function sheetSnapshot(sheet: Sheet, name: string, styles: Set<string>): SheetSn
     tabColor: sheet.tabColor,
     rowCount: axes.rowCount,
     colCount: axes.colCount,
+    rowIds: [...axes.rowIds],
+    colIds: [...axes.colIds],
     frozenRows: sheet.frozen.rows,
     frozenCols: sheet.frozen.cols,
     defaultRowHeight: sheet.defaultRowHeight,
@@ -273,7 +278,7 @@ function hashable(snapshot: WorkbookSnapshot): Array<[string, unknown]> {
     ['workbook', { names: snapshot.names.map(({ scope: _scope, ...name }) => name), calc: snapshot.calc, defaultFont: snapshot.defaultFont, protection: snapshot.protection, styles: snapshot.styles }],
   ]
   for (const sheet of snapshot.sheets) {
-    const { id: _id, cells, conditionalFormats, validations, threads, drawings, ...rest } = sheet
+    const { id: _id, rowIds: _rowIds, colIds: _colIds, cells, conditionalFormats, validations, threads, drawings, ...rest } = sheet
     parts.push(['sheet', {
       ...rest,
       // Kept by id in the document, so their order is put in a canonical one here.

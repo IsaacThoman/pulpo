@@ -4,11 +4,12 @@
  */
 import * as Y from 'yjs'
 import { MAX_COLUMNS, MAX_ROWS, normalizeRange, uniqueSheetName, type CellRange } from './address.js'
+import { shiftFormula, type StructuralEdit } from './formula-refs.js'
 import { stableStringify } from './hash.js'
 import { newId } from './ids.js'
-import { workbookSnapshot, type SheetSnapshot, type SnapshotCell, type SnapshotDrawing, type WorkbookSnapshot } from './snapshot.js'
+import { workbookSnapshot, type SheetSnapshot, type SnapshotCell, type SnapshotDrawing, type SnapshotThread, type WorkbookSnapshot } from './snapshot.js'
 import { normalizeStyle, styleIdOf } from './styles.js'
-import type { CellComment, CellStyle, Drawing, DrawingAnchor, DrawingPoint, IdRange, RowMeta, SheetProtection } from './types.js'
+import type { CellComment, CellContent, CellStyle, Drawing, DrawingAnchor, DrawingPoint, IdRange, RowMeta, SheetProtection } from './types.js'
 import {
   createSheetMap,
   DEFAULT_COLUMN_COUNT,
@@ -34,6 +35,11 @@ export interface WorkbookDiffApplyOptions {
   mode?: 'merge' | 'restore'
   /** Override preservation guard (default: true in `'merge'`, false in `'restore'`). */
   preserveMissingDrawings?: boolean
+  /**
+   * Trust `target.sheets[*].rowIds` / `colIds` directly instead of running content-based LCS
+   * alignment (used when applying the output of `mergeWorkbooksThreeWay`).
+   */
+  trustIds?: boolean
 }
 
 export interface WorkbookDiffApplyResult {
@@ -47,6 +53,9 @@ export interface WorkbookDiffSummary {
   changedSheets: number
   addedSheets: string[]
   deletedSheets: string[]
+  touchedSheets: string[]
+  structuralChanges: boolean
+  reorderedSheets: boolean
   summary: string
 }
 
@@ -162,36 +171,74 @@ function usedExtent(sheet: SheetSnapshot): { rows: number; cols: number } {
   return { rows, cols }
 }
 
+function cleanupDeletedAxisIds(map: Y.Map<unknown>, axis: 'row' | 'col', deletedIds: readonly string[]): void {
+  if (!deletedIds.length) return
+  const metaField = axis === 'row' ? SHEET_FIELDS.rowMeta : SHEET_FIELDS.colMeta
+  const deletedSet = new Set(deletedIds)
+  const meta = map.get(metaField) as Y.Map<unknown> | undefined
+  for (const id of deletedSet) meta?.delete(id)
+  for (const mapField of [SHEET_FIELDS.cells, SHEET_FIELDS.formats, SHEET_FIELDS.notes, SHEET_FIELDS.links] as const) {
+    const targetMap = map.get(mapField) as Y.Map<unknown> | undefined
+    if (!targetMap) continue
+    for (const key of [...targetMap.keys()]) {
+      const [rId, cId] = key.split(':')
+      if ((axis === 'row' && deletedSet.has(rId!)) || (axis === 'col' && deletedSet.has(cId!))) {
+        targetMap.delete(key)
+      }
+    }
+  }
+}
+
+/**
+ * Reconciles a live sheet's `rows` or `cols` Y.Array directly to an explicit `targetIds` list
+ * (from `mergeWorkbooksThreeWay`), preserving shared stable ids without heuristic LCS.
+ */
+function alignAxisByIds(map: Y.Map<unknown>, axis: 'row' | 'col', targetIds: readonly string[]): boolean {
+  const field = axis === 'row' ? SHEET_FIELDS.rows : SHEET_FIELDS.cols
+  const maxAllowed = axis === 'row' ? MAX_ROWS : MAX_COLUMNS
+  const ids = map.get(field) as Y.Array<string>
+  const currentIds = ids.toArray()
+  const desired = targetIds.slice(0, maxAllowed)
+  if (currentIds.length === desired.length && currentIds.every((id, i) => id === desired[i])) return false
+  const desiredSet = new Set(desired)
+  const deletedIds = currentIds.filter((id) => !desiredSet.has(id))
+  if (ids.length) ids.delete(0, ids.length)
+  if (desired.length) ids.push(desired)
+  cleanupDeletedAxisIds(map, axis, deletedIds)
+  return true
+}
+
 /**
  * Aligns a live sheet's `rows` or `cols` Y.Array to `target` using bounded LCS over content
  * signatures so inserted/deleted rows or columns keep untouched rows' stable Yjs ids.
+ * Returns any structural edits detected so unchanged formulas can shift their references.
  */
 function alignAxis(
   map: Y.Map<unknown>,
+  sheetName: string,
   liveSheet: SheetSnapshot,
   targetSheet: SheetSnapshot,
   axis: 'row' | 'col',
   liveStyleOf: (id: string | undefined) => string | undefined,
   targetStyleOf: (id: string | undefined) => string | undefined,
-): boolean {
+): { changed: boolean; edits: StructuralEdit[] } {
   const liveExtent = usedExtent(liveSheet)
   const targetExtent = usedExtent(targetSheet)
   const liveUsed = axis === 'row' ? liveExtent.rows : liveExtent.cols
   const targetUsed = axis === 'row' ? targetExtent.rows : targetExtent.cols
-  if (!liveUsed || !targetUsed) return false
+  if (!liveUsed || !targetUsed) return { changed: false, edits: [] }
 
   const liveSigs = axisSignatures(liveSheet.cells, axis, liveUsed, liveStyleOf)
   const targetSigs = axisSignatures(targetSheet.cells, axis, targetUsed, targetStyleOf)
   const pairs = boundedLcs(liveSigs, targetSigs)
-  if (!pairs) return false
+  if (!pairs) return { changed: false, edits: [] }
 
   // Only mutate the axis when there is an actual structural shift (insertion/deletion in the middle),
   // not plain in-place cell edits.
   const shifted = pairs.some(([oldIdx, newIdx]) => oldIdx !== newIdx)
-  if (!shifted) return false
+  if (!shifted) return { changed: false, edits: [] }
 
   const field = axis === 'row' ? SHEET_FIELDS.rows : SHEET_FIELDS.cols
-  const metaField = axis === 'row' ? SHEET_FIELDS.rowMeta : SHEET_FIELDS.colMeta
   const ids = map.get(field) as Y.Array<string>
   const currentIds = ids.toArray()
   const maxAllowed = axis === 'row' ? MAX_ROWS : MAX_COLUMNS
@@ -201,7 +248,11 @@ function alignAxis(
   const nextPrefix: string[] = []
   let oldCursor = 0
   let newCursor = 0
+  let shiftOffset = 0
   const deletedIds: string[] = []
+  const edits: StructuralEdit[] = []
+  const editAxis = axis === 'row' ? 'row' : 'column'
+
   for (const [oldIdx, newIdx] of [...pairs, [liveUsed, targetUsed] satisfies [number, number]]) {
     // Unmatched gap: pair up positional edits in place when both sides have items (avoid churning ids
     // on an in-place edit), then delete surplus old rows or insert fresh ids for surplus new rows.
@@ -213,12 +264,22 @@ function alignAxis(
       kept.add(id)
       nextPrefix.push(id)
     }
-    for (let k = inPlace; k < oldGap; k++) {
-      const id = currentIds[oldCursor + k]
-      if (id !== undefined) deletedIds.push(id)
+    if (oldGap > inPlace) {
+      const delCount = oldGap - inPlace
+      edits.push({ sheet: sheetName, axis: editAxis, index: oldCursor + inPlace + shiftOffset, count: -delCount })
+      shiftOffset -= delCount
+      for (let k = inPlace; k < oldGap; k++) {
+        const id = currentIds[oldCursor + k]
+        if (id !== undefined) deletedIds.push(id)
+      }
     }
-    for (let k = inPlace; k < newGap; k++) {
-      nextPrefix.push(newId())
+    if (newGap > inPlace) {
+      const insCount = newGap - inPlace
+      edits.push({ sheet: sheetName, axis: editAxis, index: oldCursor + inPlace + shiftOffset, count: insCount })
+      shiftOffset += insCount
+      for (let k = inPlace; k < newGap; k++) {
+        nextPrefix.push(newId())
+      }
     }
     if (oldIdx < liveUsed && newIdx < targetUsed) {
       const id = currentIds[oldIdx]!
@@ -234,22 +295,8 @@ function alignAxis(
   if (liveUsed > 0) ids.delete(0, Math.min(liveUsed, ids.length))
   if (targetLen > 0) ids.insert(0, nextPrefix.slice(0, targetLen))
 
-  if (deletedIds.length) {
-    const deletedSet = new Set(deletedIds)
-    const meta = map.get(metaField) as Y.Map<unknown> | undefined
-    for (const id of deletedSet) meta?.delete(id)
-    for (const mapField of [SHEET_FIELDS.cells, SHEET_FIELDS.formats, SHEET_FIELDS.notes, SHEET_FIELDS.links] as const) {
-      const targetMap = map.get(mapField) as Y.Map<unknown> | undefined
-      if (!targetMap) continue
-      for (const key of [...targetMap.keys()]) {
-        const [rId, cId] = key.split(':')
-        if ((axis === 'row' && deletedSet.has(rId!)) || (axis === 'col' && deletedSet.has(cId!))) {
-          targetMap.delete(key)
-        }
-      }
-    }
-  }
-  return true
+  cleanupDeletedAxisIds(map, axis, deletedIds)
+  return { changed: true, edits }
 }
 
 function idAnchor(drawing: SnapshotDrawing, axes: SheetAxes): DrawingAnchor | null {
@@ -284,26 +331,81 @@ function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`
 }
 
-function applyPreservationGuard(
-  sheetName: string,
+function planPreservedDrawings(
   liveDrawings: readonly SnapshotDrawing[],
   targetDrawings: readonly SnapshotDrawing[],
-  notes: string[],
-): SnapshotDrawing[] {
+): { drawings: SnapshotDrawing[]; preservedImages: SnapshotDrawing[]; preservedCharts: SnapshotDrawing[] } {
   const liveImages = liveDrawings.filter((d) => d.kind === 'image')
   const targetImages = targetDrawings.filter((d) => d.kind === 'image')
   const liveCharts = liveDrawings.filter((d) => d.kind === 'chart')
   const targetCharts = targetDrawings.filter((d) => d.kind === 'chart')
   const result = [...targetDrawings]
+  const preservedImages: SnapshotDrawing[] = []
+  const preservedCharts: SnapshotDrawing[] = []
   if (liveImages.length > 0 && targetImages.length === 0) {
     result.push(...liveImages)
-    notes.push(`Preserved ${plural(liveImages.length, 'image')} on "${sheetName}" that your file did not include (tools like openpyxl drop some drawing objects); remove ${liveImages.length === 1 ? 'it' : 'them'} in the editor if intended`)
+    preservedImages.push(...liveImages)
   }
   if (liveCharts.length > 0 && targetCharts.length === 0) {
     result.push(...liveCharts)
-    notes.push(`Preserved ${plural(liveCharts.length, 'chart')} on "${sheetName}" that your file did not include (tools like openpyxl drop some drawing objects); remove ${liveCharts.length === 1 ? 'it' : 'them'} in the editor if intended`)
+    preservedCharts.push(...liveCharts)
   }
-  return result
+  return { drawings: result, preservedImages, preservedCharts }
+}
+
+function isDrawingValidForAxes(drawing: Drawing, axes: SheetAxes): boolean {
+  if (!axes.rowIndex.has(drawing.anchor.from.row) || !axes.colIndex.has(drawing.anchor.from.col)) return false
+  if (drawing.anchor.to && (!axes.rowIndex.has(drawing.anchor.to.row) || !axes.colIndex.has(drawing.anchor.to.col))) return false
+  return true
+}
+
+function resolveDrawingForAxes(id: string, drawing: Drawing, axes: SheetAxes): SnapshotDrawing | null {
+  const fromRow = axes.rowIndex.get(drawing.anchor.from.row)
+  const fromCol = axes.colIndex.get(drawing.anchor.from.col)
+  if (fromRow === undefined || fromCol === undefined) return null
+  let to: { row: number; col: number; dx: number; dy: number } | undefined
+  if (drawing.anchor.to) {
+    const toRow = axes.rowIndex.get(drawing.anchor.to.row)
+    const toCol = axes.colIndex.get(drawing.anchor.to.col)
+    if (toRow === undefined || toCol === undefined) return null
+    to = { row: toRow, col: toCol, dx: drawing.anchor.to.dx, dy: drawing.anchor.to.dy }
+  }
+  return {
+    ...drawing,
+    id,
+    anchor: { ...drawing.anchor, from: { row: fromRow, col: fromCol, dx: drawing.anchor.from.dx, dy: drawing.anchor.from.dy }, ...(to ? { to } : {}) },
+  } as SnapshotDrawing
+}
+
+function reconcilePreservedDrawing(
+  drawing: SnapshotDrawing,
+  preAlignedYjs: Drawing | undefined,
+  axes: SheetAxes,
+): SnapshotDrawing {
+  const clampPoint = (
+    p: { row: number; col: number; dx: number; dy: number },
+    yjsPoint?: DrawingPoint,
+  ) => {
+    const row = yjsPoint && axes.rowIndex.has(yjsPoint.row)
+      ? axes.rowIndex.get(yjsPoint.row)!
+      : Math.max(0, Math.min(p.row, axes.rowCount - 1))
+    const col = yjsPoint && axes.colIndex.has(yjsPoint.col)
+      ? axes.colIndex.get(yjsPoint.col)!
+      : Math.max(0, Math.min(p.col, axes.colCount - 1))
+    const rowDeleted = Boolean(yjsPoint && !axes.rowIndex.has(yjsPoint.row))
+    const colDeleted = Boolean(yjsPoint && !axes.colIndex.has(yjsPoint.col))
+    return { row, col, dx: colDeleted ? 0 : p.dx, dy: rowDeleted ? 0 : p.dy }
+  }
+  const from = clampPoint(drawing.anchor.from, preAlignedYjs?.anchor.from)
+  const to = drawing.anchor.to ? clampPoint(drawing.anchor.to, preAlignedYjs?.anchor.to) : undefined
+  return {
+    ...drawing,
+    anchor: { ...drawing.anchor, from, ...(to ? { to } : {}) },
+  } as SnapshotDrawing
+}
+
+function preservationNotice(sheetName: string, count: number, kind: 'image' | 'chart'): string {
+  return `Preserved ${plural(count, kind)} on "${sheetName}" that your file did not include (tools like openpyxl drop some drawing objects); remove ${count === 1 ? 'it' : 'them'} in the editor if intended`
 }
 
 function ensureGridCapacity(map: Y.Map<unknown>, neededRows: number, neededCols: number): boolean {
@@ -329,7 +431,12 @@ function syncSheetMap(
   targetSheet: SheetSnapshot,
   liveStyleOf: (id: string | undefined) => string | undefined,
   targetStyleOf: (id: string | undefined) => string | undefined,
-  options: { mode: 'merge' | 'restore'; preserveMissingDrawings: boolean },
+  options: {
+    mode: 'merge' | 'restore'
+    preserveMissingDrawings: boolean
+    skipAxisAlign?: boolean
+    structuralEdits?: readonly StructuralEdit[]
+  },
   notes: string[],
 ): boolean {
   let changed = false
@@ -338,11 +445,15 @@ function syncSheetMap(
     changed = true
   }
 
-  // Align rows & columns before cell diffing in merge mode so inserted/deleted rows keep existing ids.
-  if (options.mode === 'merge') {
-    if (alignAxis(map, liveSheet, targetSheet, 'row', liveStyleOf, targetStyleOf)) changed = true
-    if (alignAxis(map, liveSheet, targetSheet, 'col', liveStyleOf, targetStyleOf)) changed = true
+  // Align rows & columns before cell diffing in merge mode unless caller already aligned axes.
+  const localEdits: StructuralEdit[] = []
+  if (options.mode === 'merge' && !options.skipAxisAlign) {
+    const rowRes = alignAxis(map, targetSheet.name, liveSheet, targetSheet, 'row', liveStyleOf, targetStyleOf)
+    if (rowRes.changed) { changed = true; localEdits.push(...rowRes.edits) }
+    const colRes = alignAxis(map, targetSheet.name, liveSheet, targetSheet, 'col', liveStyleOf, targetStyleOf)
+    if (colRes.changed) { changed = true; localEdits.push(...colRes.edits) }
   }
+  const structuralEdits = options.structuralEdits ?? localEdits
 
   const extent = usedExtent(targetSheet)
   const wantRows = options.mode === 'restore' ? Math.max(targetSheet.rowCount, extent.rows) : Math.max(extent.rows, (map.get(SHEET_FIELDS.rows) as Y.Array<string>).length)
@@ -378,8 +489,22 @@ function syncSheetMap(
     if (!key) continue
     targetCellKeys.add(key)
 
-    const nextContent = cell.content ? normalizeContent(cell.content) : null
-    const prevContent = cellsMap.get(key)
+    let nextContent = cell.content ? normalizeContent(cell.content) : null
+    const prevContent = cellsMap.get(key) as CellContent | undefined
+    // If structural row/col edits were detected (e.g. openpyxl insert_rows) and the formula text
+    // at this stable cell identity was left untouched by the importing tool, shift its references.
+    if (
+      structuralEdits.length > 0
+      && nextContent?.f
+      && prevContent
+      && typeof prevContent === 'object'
+      && typeof prevContent.f === 'string'
+      && prevContent.f === nextContent.f
+    ) {
+      let shifted = nextContent.f
+      for (const edit of structuralEdits) shifted = shiftFormula(shifted, targetSheet.name, edit)
+      if (shifted !== nextContent.f) nextContent = { ...nextContent, f: shifted }
+    }
     if (nextContent) {
       if (stableStringify(prevContent ?? null) !== stableStringify(nextContent)) {
         cellsMap.set(key, nextContent)
@@ -588,22 +713,54 @@ function syncSheetMap(
     changed = true
   }
 
-  // Drawings (with openpyxl preservation guard when enabled).
-  const finalDrawings = options.preserveMissingDrawings
-    ? applyPreservationGuard(targetSheet.name, liveSheet.drawings, targetSheet.drawings, notes)
-    : targetSheet.drawings
-  const liveDrawingKeys = canonicalOrder(liveSheet.drawings.map(drawingKey))
+  // Drawings (with openpyxl preservation guard reconciled AFTER axis alignment).
+  const drawingsMap = nested<Drawing>(SHEET_FIELDS.drawings)
+  const existingYjsDrawings = new Map<string, Drawing>()
+  const currentValidDrawings: SnapshotDrawing[] = []
+  let hasBrokenAnchor = false
+  for (const [id, drawing] of drawingsMap.entries()) {
+    existingYjsDrawings.set(id, drawing)
+    const resolved = resolveDrawingForAxes(id, drawing, axes)
+    if (resolved) currentValidDrawings.push(resolved)
+    else hasBrokenAnchor = true
+  }
+  const planned = options.preserveMissingDrawings
+    ? planPreservedDrawings(liveSheet.drawings, targetSheet.drawings)
+    : { drawings: targetSheet.drawings, preservedImages: [], preservedCharts: [] }
+  const preservedIds = new Set([...planned.preservedImages, ...planned.preservedCharts].map((d) => d.id))
+  const finalDrawings = planned.drawings.map((drawing) =>
+    preservedIds.has(drawing.id)
+      ? reconcilePreservedDrawing(drawing, existingYjsDrawings.get(drawing.id), axes)
+      : drawing,
+  )
+  const currentValidKeys = canonicalOrder(currentValidDrawings.map(drawingKey))
   const finalDrawingKeys = canonicalOrder(finalDrawings.map(drawingKey))
-  if (stableStringify(liveDrawingKeys) !== stableStringify(finalDrawingKeys)) {
-    const drawingsMap = nested<Drawing>(SHEET_FIELDS.drawings)
+  if (hasBrokenAnchor || stableStringify(currentValidKeys) !== stableStringify(finalDrawingKeys)) {
     for (const key of [...drawingsMap.keys()]) drawingsMap.delete(key)
     for (const drawing of finalDrawings) {
       const anchor = idAnchor(drawing, axes)
       if (!anchor) continue
-      const { id: _id, anchor: _anchor, ...rest } = drawing
-      drawingsMap.set(newId(), { ...rest, anchor } as Drawing)
+      const { id, anchor: _anchor, ...rest } = drawing
+      const targetId = id && !drawingsMap.has(id) ? id : newId()
+      drawingsMap.set(targetId, { ...rest, anchor } as Drawing)
     }
     changed = true
+  }
+  // Verify preserved drawings are genuinely present with valid anchors before emitting notices.
+  if (planned.preservedImages.length || planned.preservedCharts.length) {
+    let validImages = 0
+    let validCharts = 0
+    for (const drawing of drawingsMap.values()) {
+      if (!isDrawingValidForAxes(drawing, axes)) continue
+      if (drawing.kind === 'image') validImages++
+      else if (drawing.kind === 'chart') validCharts++
+    }
+    if (planned.preservedImages.length > 0 && validImages > 0) {
+      notes.push(preservationNotice(targetSheet.name, Math.min(planned.preservedImages.length, validImages), 'image'))
+    }
+    if (planned.preservedCharts.length > 0 && validCharts > 0) {
+      notes.push(preservationNotice(targetSheet.name, Math.min(planned.preservedCharts.length, validCharts), 'chart'))
+    }
   }
 
   // Protection.
@@ -627,12 +784,22 @@ function syncSheetMap(
   return changed
 }
 
-/** Matches target sheets to live sheets by exact name, case-insensitive name, then positional rename. */
-function matchSheets(liveSheets: readonly SheetSnapshot[], targetSheets: readonly SheetSnapshot[]): Map<number, number> {
+/** Matches target sheets to live sheets by stable id (when shared), exact name, case-insensitive name, then positional rename. */
+function matchSheets(liveSheets: readonly SheetSnapshot[], targetSheets: readonly SheetSnapshot[], preferIds = false): Map<number, number> {
   const targetToLive = new Map<number, number>()
   const usedLive = new Set<number>()
+  // Pass 0: stable sheet id when requested (3-way merge / restore)
+  if (preferIds) {
+    for (let ti = 0; ti < targetSheets.length; ti++) {
+      const id = targetSheets[ti]!.id
+      if (!id) continue
+      const li = liveSheets.findIndex((s, i) => !usedLive.has(i) && s.id === id)
+      if (li >= 0) { targetToLive.set(ti, li); usedLive.add(li) }
+    }
+  }
   // Pass 1: exact name
   for (let ti = 0; ti < targetSheets.length; ti++) {
+    if (targetToLive.has(ti)) continue
     const li = liveSheets.findIndex((s, i) => !usedLive.has(i) && s.name === targetSheets[ti]!.name)
     if (li >= 0) { targetToLive.set(ti, li); usedLive.add(li) }
   }
@@ -663,6 +830,7 @@ export function applyWorkbookDiff(
 ): WorkbookDiffApplyResult {
   const mode = options.mode ?? 'merge'
   const preserveMissingDrawings = options.preserveMissingDrawings ?? (mode === 'merge')
+  const trustIds = options.trustIds === true
   const workbook = new Workbook(doc, { origin: options.origin })
   const live = workbookSnapshot(workbook)
   const notes: string[] = []
@@ -673,7 +841,7 @@ export function applyWorkbookDiff(
     const liveStyleOf = (id: string | undefined) => id
     const targetStyleOf = (id: string | undefined) => id === undefined ? undefined : targetStyleMap.get(id)
 
-    const targetToLive = matchSheets(live.sheets, target.sheets)
+    const targetToLive = matchSheets(live.sheets, target.sheets, trustIds || mode === 'restore')
     const matchedLiveIndices = new Set(targetToLive.values())
     const nextOrder: string[] = []
     const targetSheetIdToLiveId = new Map<string, string>()
@@ -689,19 +857,57 @@ export function applyWorkbookDiff(
       }
     }
 
+    // Prepare target sheet names and run Pass 1 axis alignment across all matched sheets so
+    // structural edits (row/col insertions & deletions) can rewrite cross-sheet formulas too.
+    const plannedSheets: Array<{
+      ti: number
+      li: number | undefined
+      sheetToSync: SheetSnapshot
+    }> = []
     for (let ti = 0; ti < target.sheets.length; ti++) {
       const targetSheet = target.sheets[ti]!
       const li = targetToLive.get(ti)
       const uniqueName = uniqueSheetName(targetSheet.name, takenNames)
       const sheetToSync = uniqueName === targetSheet.name ? targetSheet : { ...targetSheet, name: uniqueName }
+      plannedSheets.push({ ti, li, sheetToSync })
+    }
+
+    const structuralEdits: StructuralEdit[] = []
+    if (mode === 'merge') {
+      for (const { li, sheetToSync } of plannedSheets) {
+        if (li === undefined) continue
+        const liveSheet = live.sheets[li]!
+        const map = workbook.sheetMaps.get(liveSheet.id) as Y.Map<unknown>
+        if (trustIds && sheetToSync.rowIds?.length && sheetToSync.colIds?.length) {
+          if (alignAxisByIds(map, 'row', sheetToSync.rowIds)) changed = true
+          if (alignAxisByIds(map, 'col', sheetToSync.colIds)) changed = true
+        } else {
+          const rowRes = alignAxis(map, sheetToSync.name, liveSheet, sheetToSync, 'row', liveStyleOf, targetStyleOf)
+          if (rowRes.changed) { changed = true; structuralEdits.push(...rowRes.edits) }
+          const colRes = alignAxis(map, sheetToSync.name, liveSheet, sheetToSync, 'col', liveStyleOf, targetStyleOf)
+          if (colRes.changed) { changed = true; structuralEdits.push(...colRes.edits) }
+        }
+      }
+    }
+
+    // Pass 2: sync cells, formulas (shifting unchanged formulas for any structural edits), and metadata.
+    for (const { li, sheetToSync } of plannedSheets) {
       if (li !== undefined) {
         const liveSheet = live.sheets[li]!
         const map = workbook.sheetMaps.get(liveSheet.id) as Y.Map<unknown>
-        if (syncSheetMap(map, liveSheet, sheetToSync, liveStyleOf, targetStyleOf, { mode, preserveMissingDrawings }, notes)) {
+        if (syncSheetMap(
+          map,
+          liveSheet,
+          sheetToSync,
+          liveStyleOf,
+          targetStyleOf,
+          { mode, preserveMissingDrawings, skipAxisAlign: true, structuralEdits },
+          notes,
+        )) {
           changed = true
         }
         nextOrder.push(liveSheet.id)
-        targetSheetIdToLiveId.set(targetSheet.id, liveSheet.id)
+        targetSheetIdToLiveId.set(sheetToSync.id, liveSheet.id)
       } else {
         const id = `sheet-${newId()}`
         const extent = usedExtent(sheetToSync)
@@ -715,9 +921,9 @@ export function applyWorkbookDiff(
           rows: [], cols: [], cells: [], merges: [], conditionalFormats: [], validations: [], filter: null, sort: null, threads: [],
           drawings: [], protection: null,
         }
-        syncSheetMap(map, emptyLive, sheetToSync, liveStyleOf, targetStyleOf, { mode: 'restore', preserveMissingDrawings: false }, notes)
+        syncSheetMap(map, emptyLive, sheetToSync, liveStyleOf, targetStyleOf, { mode: 'restore', preserveMissingDrawings: false, skipAxisAlign: true }, notes)
         nextOrder.push(id)
-        targetSheetIdToLiveId.set(targetSheet.id, id)
+        targetSheetIdToLiveId.set(sheetToSync.id, id)
         changed = true
       }
     }
@@ -775,6 +981,37 @@ export function applyWorkbookDiff(
   return { changed, notes }
 }
 
+function normalizeAxisMetaList(
+  entries: SheetSnapshot['rows'],
+  styleOf: (id: string | undefined) => string | undefined,
+): Array<{ index: number } & RowMeta> {
+  return entries.map((entry) => {
+    const style = entry.style !== undefined ? styleOf(entry.style) : undefined
+    const { style: _drop, ...rest } = entry
+    return style ? { ...rest, style } : rest
+  })
+}
+
+function normalizeThreadsForCompare(threads: readonly SnapshotThread[]): unknown[] {
+  return canonicalOrder(
+    threads.map(({ id: _id, messages, ...rest }) => ({
+      ...rest,
+      messages: messages.map(({ id: _m, ...m }) => m),
+    })),
+  )
+}
+
+function hasReorderedSheetMatches(length: number, toBase: ReadonlyMap<number, number>): boolean {
+  let lastBase = -1
+  for (let i = 0; i < length; i++) {
+    const bi = toBase.get(i)
+    if (bi === undefined) continue
+    if (bi < lastBase) return true
+    lastBase = bi
+  }
+  return false
+}
+
 /** Computes a human-readable structured diff summary between two workbook snapshots (for Suggest review). */
 export function diffWorkbooks(base: WorkbookSnapshot, proposed: WorkbookSnapshot): WorkbookDiffSummary {
   const baseStyleOf = (id: string | undefined) => {
@@ -787,13 +1024,15 @@ export function diffWorkbooks(base: WorkbookSnapshot, proposed: WorkbookSnapshot
     const norm = s ? normalizeStyle(s) : null
     return norm ? styleIdOf(norm) : undefined
   }
-  const matched = matchSheets(base.sheets, proposed.sheets)
+  const matched = matchSheets(base.sheets, proposed.sheets, true)
   const matchedBaseIndices = new Set(matched.values())
   const addedSheets: string[] = []
   const deletedSheets: string[] = []
   const touchedSheetNames: string[] = []
   let changedCells = 0
   let structuralChanges = false
+  const reorderedSheets = hasReorderedSheetMatches(proposed.sheets.length, matched)
+  if (reorderedSheets) structuralChanges = true
 
   for (let bi = 0; bi < base.sheets.length; bi++) {
     if (!matchedBaseIndices.has(bi)) deletedSheets.push(base.sheets[bi]!.name)
@@ -817,17 +1056,35 @@ export function diffWorkbooks(base: WorkbookSnapshot, proposed: WorkbookSnapshot
       if (sig && !propCells.has(key)) sheetDiff++
     }
     const metaChanged = baseSheet.name !== propSheet.name
+      || baseSheet.state !== propSheet.state
+      || baseSheet.tabColor !== propSheet.tabColor
+      || baseSheet.frozenRows !== propSheet.frozenRows
+      || baseSheet.frozenCols !== propSheet.frozenCols
+      || baseSheet.showGridlines !== propSheet.showGridlines
+      || baseSheet.rightToLeft !== propSheet.rightToLeft
+      || stableStringify(normalizeAxisMetaList(baseSheet.rows, baseStyleOf)) !== stableStringify(normalizeAxisMetaList(propSheet.rows, propStyleOf))
+      || stableStringify(normalizeAxisMetaList(baseSheet.cols, baseStyleOf)) !== stableStringify(normalizeAxisMetaList(propSheet.cols, propStyleOf))
       || stableStringify(baseSheet.merges) !== stableStringify(propSheet.merges)
-      || stableStringify(baseSheet.drawings.map(drawingKey)) !== stableStringify(propSheet.drawings.map(drawingKey))
-      || stableStringify(baseSheet.conditionalFormats.map(({ id: _i, ...r }) => r)) !== stableStringify(propSheet.conditionalFormats.map(({ id: _i, ...r }) => r))
-      || stableStringify(baseSheet.validations.map(({ id: _i, ...r }) => r)) !== stableStringify(propSheet.validations.map(({ id: _i, ...r }) => r))
+      || stableStringify(canonicalOrder(baseSheet.drawings.map(drawingKey))) !== stableStringify(canonicalOrder(propSheet.drawings.map(drawingKey)))
+      || stableStringify(canonicalOrder(baseSheet.conditionalFormats.map(({ id: _i, ...r }) => r))) !== stableStringify(canonicalOrder(propSheet.conditionalFormats.map(({ id: _i, ...r }) => r)))
+      || stableStringify(canonicalOrder(baseSheet.validations.map(({ id: _i, ...r }) => r))) !== stableStringify(canonicalOrder(propSheet.validations.map(({ id: _i, ...r }) => r)))
+      || stableStringify(baseSheet.filter) !== stableStringify(propSheet.filter)
+      || stableStringify(baseSheet.sort) !== stableStringify(propSheet.sort)
+      || stableStringify(normalizeThreadsForCompare(baseSheet.threads)) !== stableStringify(normalizeThreadsForCompare(propSheet.threads))
+      || stableStringify(baseSheet.protection) !== stableStringify(propSheet.protection)
     if (sheetDiff > 0 || metaChanged) {
       changedCells += sheetDiff
       touchedSheetNames.push(propSheet.name)
       if (metaChanged) structuralChanges = true
     }
   }
-  if (stableStringify(base.names.map(({ scope: _s, ...r }) => r)) !== stableStringify(proposed.names.map(({ scope: _s, ...r }) => r))) {
+  if (
+    stableStringify(canonicalOrder(base.names.map(({ scope: _s, ...r }) => ({ ...r, ref: r.ref.replace(/^=+/, '') }))))
+    !== stableStringify(canonicalOrder(proposed.names.map(({ scope: _s, ...r }) => ({ ...r, ref: r.ref.replace(/^=+/, '') }))))
+  ) {
+    structuralChanges = true
+  }
+  if (stableStringify(base.protection) !== stableStringify(proposed.protection)) {
     structuralChanges = true
   }
 
@@ -841,6 +1098,8 @@ export function diffWorkbooks(base: WorkbookSnapshot, proposed: WorkbookSnapshot
     parts.push(`${plural(editedCells, 'cell')} ${scope}`)
   } else if (touchedSheetNames.length > 0 && !parts.length) {
     parts.push(`updated ${touchedSheetNames.length === 1 ? touchedSheetNames[0] : `${touchedSheetNames.length} sheets`}`)
+  } else if (reorderedSheets && !parts.length) {
+    parts.push('reordered sheets')
   }
   const summary = parts.length ? parts.join(', ') : (changed ? 'workbook updated' : 'no changes')
   return {
@@ -849,14 +1108,18 @@ export function diffWorkbooks(base: WorkbookSnapshot, proposed: WorkbookSnapshot
     changedSheets: touchedSheetNames.length + addedSheets.length + deletedSheets.length,
     addedSheets,
     deletedSheets,
+    touchedSheets: touchedSheetNames,
+    structuralChanges,
+    reorderedSheets,
     summary,
   }
 }
 
 /**
- * 3-way cell-level merge for accepting a spreadsheet suggestion: applies only what changed
- * between `base` and `proposed` onto `current`, preserving any concurrent edits the user made
- * to unrelated cells, sheets, or drawings since the suggestion was created.
+ * 3-way identity-aware cell-level merge for accepting a spreadsheet suggestion: applies only what
+ * changed between `base` and `proposed` onto `current`, translating proposed edits onto stable
+ * sheet/row/column identities and merging comments, conditional formats, validations, drawings,
+ * row/col metadata, defined names, and sheet order item-by-item without clobbering concurrent work.
  */
 export function mergeWorkbooksThreeWay(
   base: WorkbookSnapshot,
@@ -884,55 +1147,105 @@ export function mergeWorkbooksThreeWay(
   const propStyleOf = (id: string | undefined) => resolveStyle(proposed.styles, id)
   const currStyleOf = (id: string | undefined) => resolveStyle(current.styles, id)
 
-  const propToBase = matchSheets(base.sheets, proposed.sheets)
-  const currToBase = matchSheets(base.sheets, current.sheets)
+  const propToBase = matchSheets(base.sheets, proposed.sheets, true)
+  const currToBase = matchSheets(base.sheets, current.sheets, true)
   const baseToCurr = new Map<number, number>()
   for (const [ci, bi] of currToBase) baseToCurr.set(bi, ci)
   const baseToProp = new Map<number, number>()
   for (const [pi, bi] of propToBase) baseToProp.set(bi, pi)
 
-  const mergedSheets: SheetSnapshot[] = []
-  const handledCurrent = new Set<number>()
-
+  // Group concurrently added user sheets by the preceding surviving base sheet index (or -1 if first).
+  const userAddedAfter = new Map<number, SheetSnapshot[]>()
+  let lastSurvivingBase = -1
   for (let ci = 0; ci < current.sheets.length; ci++) {
     const currSheet = current.sheets[ci]!
     const bi = currToBase.get(ci)
     if (bi === undefined) {
-      // Sheet added concurrently by the user: keep as-is!
-      mergedSheets.push(remapSheetStyles(currSheet, currStyleOf))
-      handledCurrent.add(ci)
-      continue
+      const bucket = userAddedAfter.get(lastSurvivingBase) ?? []
+      bucket.push(remapSheetStyles(currSheet, currStyleOf))
+      userAddedAfter.set(lastSurvivingBase, bucket)
+    } else if (baseToProp.has(bi)) {
+      lastSurvivingBase = bi
     }
-    const pi = baseToProp.get(bi)
-    if (pi === undefined) {
-      // Sheet was deleted in the proposal: drop it.
-      handledCurrent.add(ci)
-      continue
-    }
-    const baseSheet = base.sheets[bi]!
-    const propSheet = proposed.sheets[pi]!
-    mergedSheets.push(mergeSheetThreeWay(baseSheet, propSheet, currSheet, baseStyleOf, propStyleOf, currStyleOf, preserveMissingDrawings, notes))
-    handledCurrent.add(ci)
   }
 
-  // Sheets newly added in `proposed` (not in `base`): append if not already matched.
-  const existingNames = new Set(mergedSheets.map((s) => s.name.toLocaleUpperCase('en-US')))
-  for (let pi = 0; pi < proposed.sheets.length; pi++) {
-    if (propToBase.has(pi)) continue
-    const propSheet = proposed.sheets[pi]!
-    if (existingNames.has(propSheet.name.toLocaleUpperCase('en-US'))) continue
-    mergedSheets.push(remapSheetStyles(propSheet, propStyleOf))
-    existingNames.add(propSheet.name.toLocaleUpperCase('en-US'))
+  const propReordered = hasReorderedSheetMatches(proposed.sheets.length, propToBase)
+  const mergedSheets: SheetSnapshot[] = []
+  const existingNames = new Set<string>()
+  const pushSheet = (sheet: SheetSnapshot) => {
+    mergedSheets.push(sheet)
+    existingNames.add(sheet.name.toLocaleUpperCase('en-US'))
   }
 
-  const namesChanged = stableStringify(base.names.map(({ scope: _s, ...r }) => r)) !== stableStringify(proposed.names.map(({ scope: _s, ...r }) => r))
+  if (propReordered) {
+    for (const added of userAddedAfter.get(-1) ?? []) pushSheet(added)
+    for (let pi = 0; pi < proposed.sheets.length; pi++) {
+      const propSheet = proposed.sheets[pi]!
+      const bi = propToBase.get(pi)
+      if (bi === undefined) {
+        if (!existingNames.has(propSheet.name.toLocaleUpperCase('en-US'))) {
+          pushSheet(remapSheetStyles(propSheet, propStyleOf))
+        }
+        continue
+      }
+      const ci = baseToCurr.get(bi)
+      if (ci === undefined) continue
+      const baseSheet = base.sheets[bi]!
+      const currSheet = current.sheets[ci]!
+      pushSheet(mergeSheetThreeWay(baseSheet, propSheet, currSheet, baseStyleOf, propStyleOf, currStyleOf, preserveMissingDrawings, notes))
+      for (const added of userAddedAfter.get(bi) ?? []) pushSheet(added)
+    }
+  } else {
+    for (let ci = 0; ci < current.sheets.length; ci++) {
+      const currSheet = current.sheets[ci]!
+      const bi = currToBase.get(ci)
+      if (bi === undefined) {
+        pushSheet(remapSheetStyles(currSheet, currStyleOf))
+        continue
+      }
+      const pi = baseToProp.get(bi)
+      if (pi === undefined) continue
+      const baseSheet = base.sheets[bi]!
+      const propSheet = proposed.sheets[pi]!
+      pushSheet(mergeSheetThreeWay(baseSheet, propSheet, currSheet, baseStyleOf, propStyleOf, currStyleOf, preserveMissingDrawings, notes))
+    }
+    for (let pi = 0; pi < proposed.sheets.length; pi++) {
+      if (propToBase.has(pi)) continue
+      const propSheet = proposed.sheets[pi]!
+      if (existingNames.has(propSheet.name.toLocaleUpperCase('en-US'))) continue
+      pushSheet(remapSheetStyles(propSheet, propStyleOf))
+    }
+  }
+
+  // Merge defined names item-by-item by key so concurrent owner names survive.
+  const nameKey = (n: WorkbookSnapshot['names'][number]) => definedNameKey(n.name, n.scopeName ?? n.scope)
+  const normName = (n: WorkbookSnapshot['names'][number]) => stableStringify({
+    name: n.name,
+    scopeName: n.scopeName ?? null,
+    ref: n.ref.replace(/^=+/, ''),
+    comment: n.comment ?? null,
+    hidden: Boolean(n.hidden),
+  })
+  const baseNames = new Map(base.names.map((n) => [nameKey(n), n]))
+  const propNames = new Map(proposed.names.map((n) => [nameKey(n), n]))
+  const currNames = new Map(current.names.map((n) => [nameKey(n), n]))
+  const mergedNames: WorkbookSnapshot['names'] = []
+  for (const key of new Set([...currNames.keys(), ...propNames.keys()])) {
+    const b = baseNames.get(key)
+    const p = propNames.get(key)
+    const c = currNames.get(key)
+    if (b && !p) continue // deleted in proposal
+    if (p && (!b || normName(b) !== normName(p))) mergedNames.push(p)
+    else if (c) mergedNames.push(c)
+  }
+
   const protectionChanged = stableStringify(base.protection) !== stableStringify(proposed.protection)
 
   return {
     snapshot: {
       sheets: mergedSheets,
       styles: mergedStyles,
-      names: namesChanged ? proposed.names : current.names,
+      names: mergedNames,
       calc: current.calc,
       defaultFont: current.defaultFont,
       protection: protectionChanged ? proposed.protection : current.protection,
@@ -951,6 +1264,108 @@ function remapSheetStyles(sheet: SheetSnapshot, styleOf: (id: string | undefined
   }
 }
 
+function hasSharedAxisIds(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (!a?.length || !b?.length) return false
+  const setA = new Set(a)
+  return b.some((id) => setA.has(id))
+}
+
+function positionalIds(count: number, prefix: string): string[] {
+  return Array.from({ length: count }, (_, i) => `${prefix}${i}`)
+}
+
+function mergeAxisIdLists(baseIds: readonly string[], propIds: readonly string[], currIds: readonly string[]): string[] {
+  const baseSet = new Set(baseIds)
+  const propSet = new Set(propIds)
+  const currSet = new Set(currIds)
+  const deletedByProp = new Set(baseIds.filter((id) => !propSet.has(id)))
+
+  const propAddedAfter = new Map<string | null, string[]>()
+  let lastSurviving: string | null = null
+  for (const id of propIds) {
+    if (!baseSet.has(id)) {
+      const bucket = propAddedAfter.get(lastSurviving) ?? []
+      bucket.push(id)
+      propAddedAfter.set(lastSurviving, bucket)
+    } else if (currSet.has(id) && !deletedByProp.has(id)) {
+      lastSurviving = id
+    }
+  }
+
+  const merged: string[] = []
+  const emitted = new Set<string>()
+  const emit = (id: string) => {
+    if (emitted.has(id)) return
+    emitted.add(id)
+    merged.push(id)
+  }
+  for (const id of propAddedAfter.get(null) ?? []) emit(id)
+  for (const id of currIds) {
+    if (deletedByProp.has(id)) continue
+    emit(id)
+    for (const added of propAddedAfter.get(id) ?? []) emit(added)
+  }
+  return merged
+}
+
+function translateRangeByIds(
+  range: CellRange,
+  fromRows: readonly string[],
+  fromCols: readonly string[],
+  toRowIdx: ReadonlyMap<string, number>,
+  toColIdx: ReadonlyMap<string, number>,
+): CellRange | null {
+  const r0Id = fromRows[range.startRow]
+  const r1Id = fromRows[range.endRow]
+  const c0Id = fromCols[range.startColumn]
+  const c1Id = fromCols[range.endColumn]
+  const r0 = r0Id !== undefined ? toRowIdx.get(r0Id) : undefined
+  const r1 = r1Id !== undefined ? toRowIdx.get(r1Id) : undefined
+  const c0 = c0Id !== undefined ? toColIdx.get(c0Id) : undefined
+  const c1 = c1Id !== undefined ? toColIdx.get(c1Id) : undefined
+  if (r0 === undefined || r1 === undefined || c0 === undefined || c1 === undefined) return null
+  return normalizeRange({ startRow: r0, startColumn: c0, endRow: r1, endColumn: c1 })
+}
+
+function canonicalRangeByIds(range: CellRange, rows: readonly string[], cols: readonly string[]): string {
+  const n = normalizeRange(range)
+  return `${rows[n.startRow] ?? n.startRow}:${cols[n.startColumn] ?? n.startColumn}:${rows[n.endRow] ?? n.endRow}:${cols[n.endColumn] ?? n.endColumn}`
+}
+
+/** Item-by-item 3-way set merge by canonical signature, preserving concurrent owner additions. */
+function mergeItemsBySignature<T>(
+  baseItems: readonly T[],
+  propItems: readonly T[],
+  currItems: readonly T[],
+  baseSig: (item: T) => string,
+  propSig: (item: T) => string,
+  currSig: (item: T) => string,
+  translateProp: (item: T) => T | null,
+  translateCurr: (item: T) => T | null,
+): T[] {
+  const baseSet = new Set(baseItems.map(baseSig))
+  const propSet = new Set(propItems.map(propSig))
+  const out: T[] = []
+  const seen = new Set<string>()
+  for (const item of currItems) {
+    const sig = currSig(item)
+    if (baseSet.has(sig) && !propSet.has(sig)) continue // explicitly deleted by proposal
+    const mapped = translateCurr(item)
+    if (!mapped) continue
+    out.push(mapped)
+    seen.add(sig)
+  }
+  for (const item of propItems) {
+    const sig = propSig(item)
+    if (baseSet.has(sig) || seen.has(sig)) continue // already present or unchanged
+    const mapped = translateProp(item)
+    if (!mapped) continue
+    out.push(mapped)
+    seen.add(sig)
+  }
+  return out
+}
+
 function mergeSheetThreeWay(
   base: SheetSnapshot,
   proposed: SheetSnapshot,
@@ -961,51 +1376,255 @@ function mergeSheetThreeWay(
   preserveMissingDrawings: boolean,
   notes: string[],
 ): SheetSnapshot {
-  const baseByKey = new Map(base.cells.map((c) => [`${c.row}:${c.col}`, c]))
-  const propByKey = new Map(proposed.cells.map((c) => [`${c.row}:${c.col}`, c]))
-  const currByKey = new Map(current.cells.map((c) => [`${c.row}:${c.col}`, c]))
+  const maxRows = Math.max(base.rowCount, proposed.rowCount, current.rowCount, usedExtent(base).rows, usedExtent(proposed).rows, usedExtent(current).rows, 1)
+  const maxCols = Math.max(base.colCount, proposed.colCount, current.colCount, usedExtent(base).cols, usedExtent(proposed).cols, usedExtent(current).cols, 1)
+
+  const useStableRowIds = hasSharedAxisIds(base.rowIds, current.rowIds) && hasSharedAxisIds(base.rowIds, proposed.rowIds)
+  const useStableColIds = hasSharedAxisIds(base.colIds, current.colIds) && hasSharedAxisIds(base.colIds, proposed.colIds)
+
+  const baseRowIds = useStableRowIds ? base.rowIds! : positionalIds(maxRows, 'r:')
+  const propRowIds = useStableRowIds ? proposed.rowIds! : positionalIds(maxRows, 'r:')
+  const currRowIds = useStableRowIds ? current.rowIds! : positionalIds(maxRows, 'r:')
+
+  const baseColIds = useStableColIds ? base.colIds! : positionalIds(maxCols, 'c:')
+  const propColIds = useStableColIds ? proposed.colIds! : positionalIds(maxCols, 'c:')
+  const currColIds = useStableColIds ? current.colIds! : positionalIds(maxCols, 'c:')
+
+  const mergedRowIds = useStableRowIds ? mergeAxisIdLists(baseRowIds, propRowIds, currRowIds) : positionalIds(maxRows, 'r:')
+  const mergedColIds = useStableColIds ? mergeAxisIdLists(baseColIds, propColIds, currColIds) : positionalIds(maxCols, 'c:')
+  const mergedRowIndex = new Map<string, number>(mergedRowIds.map((id, i) => [id, i]))
+  const mergedColIndex = new Map<string, number>(mergedColIds.map((id, i) => [id, i]))
+
+  const cellIdKey = (cell: SnapshotCell, rIds: readonly string[], cIds: readonly string[]): string | null => {
+    const rId = rIds[cell.row]
+    const cId = cIds[cell.col]
+    return rId !== undefined && cId !== undefined ? `${rId}\u0000${cId}` : null
+  }
+
+  const baseByKey = new Map<string, SnapshotCell>()
+  for (const c of base.cells) { const k = cellIdKey(c, baseRowIds, baseColIds); if (k) baseByKey.set(k, c) }
+  const propByKey = new Map<string, SnapshotCell>()
+  for (const c of proposed.cells) { const k = cellIdKey(c, propRowIds, propColIds); if (k) propByKey.set(k, c) }
+  const currByKey = new Map<string, SnapshotCell>()
+  for (const c of current.cells) { const k = cellIdKey(c, currRowIds, currColIds); if (k) currByKey.set(k, c) }
+
   const allKeys = new Set([...baseByKey.keys(), ...propByKey.keys(), ...currByKey.keys()])
   const cells: SnapshotCell[] = []
+  let skippedDeletedTargets = 0
 
   for (const key of allKeys) {
+    const [rId, cId] = key.split('\u0000')
     const b = baseByKey.get(key)
     const p = propByKey.get(key)
     const c = currByKey.get(key)
     const bSig = canonicalCellSignature(b, baseStyleOf)
     const pSig = canonicalCellSignature(p, propStyleOf)
+    const row = mergedRowIndex.get(rId!)
+    const col = mergedColIndex.get(cId!)
     if (bSig !== pSig) {
-      if (p) cells.push({ ...p, ...(p.style ? { style: propStyleOf(p.style) } : {}) })
-    } else if (c) {
-      cells.push({ ...c, ...(c.style ? { style: currStyleOf(c.style) } : {}) })
+      if (row === undefined || col === undefined) {
+        if (p) skippedDeletedTargets++
+        continue
+      }
+      if (p) cells.push({ ...p, row, col, ...(p.style ? { style: propStyleOf(p.style) } : {}) })
+    } else if (c && row !== undefined && col !== undefined) {
+      cells.push({ ...c, row, col, ...(c.style ? { style: currStyleOf(c.style) } : {}) })
     }
   }
   cells.sort((a, b) => a.row - b.row || a.col - b.col)
+  if (skippedDeletedTargets > 0) {
+    notes.push(`Skipped ${plural(skippedDeletedTargets, 'cell edit')} on "${current.name}" because the target row or column was deleted`)
+  }
+
+  // Merge row & column metadata item-by-item by stable id.
+  const mergeAxisMeta = (
+    bEntries: SheetSnapshot['rows'],
+    pEntries: SheetSnapshot['rows'],
+    cEntries: SheetSnapshot['rows'],
+    bIds: readonly string[],
+    pIds: readonly string[],
+    cIds: readonly string[],
+    mIdx: ReadonlyMap<string, number>,
+  ): SheetSnapshot['rows'] => {
+    const normEntry = (entry: SheetSnapshot['rows'][number] | undefined, styleOf: (id: string | undefined) => string | undefined) => {
+      if (!entry) return ''
+      const { index: _i, style, ...rest } = entry
+      const s = style !== undefined ? styleOf(style) : undefined
+      return stableStringify(s ? { ...rest, style: s } : rest)
+    }
+    const bMap = new Map(bEntries.flatMap((e) => bIds[e.index] ? [[bIds[e.index]!, e] as const] : []))
+    const pMap = new Map(pEntries.flatMap((e) => pIds[e.index] ? [[pIds[e.index]!, e] as const] : []))
+    const cMap = new Map(cEntries.flatMap((e) => cIds[e.index] ? [[cIds[e.index]!, e] as const] : []))
+    const out: SheetSnapshot['rows'] = []
+    for (const id of new Set([...bMap.keys(), ...pMap.keys(), ...cMap.keys()])) {
+      const idx = mIdx.get(id)
+      if (idx === undefined) continue
+      const b = bMap.get(id)
+      const p = pMap.get(id)
+      const c = cMap.get(id)
+      if (normEntry(b, baseStyleOf) !== normEntry(p, propStyleOf)) {
+        if (p) {
+          const s = p.style !== undefined ? propStyleOf(p.style) : undefined
+          const { style: _drop, ...rest } = p
+          out.push({ ...rest, index: idx, ...(s ? { style: s } : {}) })
+        }
+      } else if (c) {
+        const s = c.style !== undefined ? currStyleOf(c.style) : undefined
+        const { style: _drop, ...rest } = c
+        out.push({ ...rest, index: idx, ...(s ? { style: s } : {}) })
+      }
+    }
+    return out.sort((a, b) => a.index - b.index)
+  }
+
+  const mergedRowsMeta = mergeAxisMeta(base.rows, proposed.rows, current.rows, baseRowIds, propRowIds, currRowIds, mergedRowIndex)
+  const mergedColsMeta = mergeAxisMeta(base.cols, proposed.cols, current.cols, baseColIds, propColIds, currColIds, mergedColIndex)
+
+  // Merge merges item-by-item.
+  const mergedMerges = mergeItemsBySignature(
+    base.merges,
+    proposed.merges,
+    current.merges,
+    (r) => canonicalRangeByIds(r, baseRowIds, baseColIds),
+    (r) => canonicalRangeByIds(r, propRowIds, propColIds),
+    (r) => canonicalRangeByIds(r, currRowIds, currColIds),
+    (r) => translateRangeByIds(r, propRowIds, propColIds, mergedRowIndex, mergedColIndex),
+    (r) => translateRangeByIds(r, currRowIds, currColIds, mergedRowIndex, mergedColIndex),
+  )
+
+  // Merge conditional formats item-by-item independently of generated IDs.
+  const cfSig = (cf: SheetSnapshot['conditionalFormats'][number], rIds: readonly string[], cIds: readonly string[]) => {
+    const { id: _id, ranges, ...rest } = cf
+    return stableStringify({ ...rest, ranges: ranges.map((r) => canonicalRangeByIds(r, rIds, cIds)) })
+  }
+  const translateCf = (cf: SheetSnapshot['conditionalFormats'][number], rIds: readonly string[], cIds: readonly string[]) => {
+    const ranges = cf.ranges.map((r) => translateRangeByIds(r, rIds, cIds, mergedRowIndex, mergedColIndex)).filter((r): r is CellRange => r !== null)
+    return ranges.length ? { ...cf, ranges } : null
+  }
+  const mergedCfs = mergeItemsBySignature(
+    base.conditionalFormats,
+    proposed.conditionalFormats,
+    current.conditionalFormats,
+    (cf) => cfSig(cf, baseRowIds, baseColIds),
+    (cf) => cfSig(cf, propRowIds, propColIds),
+    (cf) => cfSig(cf, currRowIds, currColIds),
+    (cf) => translateCf(cf, propRowIds, propColIds),
+    (cf) => translateCf(cf, currRowIds, currColIds),
+  )
+
+  // Merge validations item-by-item independently of generated IDs.
+  const valSig = (v: SheetSnapshot['validations'][number], rIds: readonly string[], cIds: readonly string[]) => {
+    const { id: _id, ranges, ...rest } = v
+    return stableStringify({ ...rest, ranges: ranges.map((r) => canonicalRangeByIds(r, rIds, cIds)) })
+  }
+  const translateVal = (v: SheetSnapshot['validations'][number], rIds: readonly string[], cIds: readonly string[]) => {
+    const ranges = v.ranges.map((r) => translateRangeByIds(r, rIds, cIds, mergedRowIndex, mergedColIndex)).filter((r): r is CellRange => r !== null)
+    return ranges.length ? { ...v, ranges } : null
+  }
+  const mergedVals = mergeItemsBySignature(
+    base.validations,
+    proposed.validations,
+    current.validations,
+    (v) => valSig(v, baseRowIds, baseColIds),
+    (v) => valSig(v, propRowIds, propColIds),
+    (v) => valSig(v, currRowIds, currColIds),
+    (v) => translateVal(v, propRowIds, propColIds),
+    (v) => translateVal(v, currRowIds, currColIds),
+  )
+
+  // Merge comment threads item-by-item independently of generated IDs so concurrent owner comments always survive.
+  const threadSig = (t: SnapshotThread, rIds: readonly string[], cIds: readonly string[]) => {
+    const { id: _id, messages, row, col, ...rest } = t
+    return stableStringify({
+      ...rest,
+      r: rIds[row] ?? row,
+      c: cIds[col] ?? col,
+      messages: messages.map(({ id: _m, ...m }) => m),
+    })
+  }
+  const translateThread = (t: SnapshotThread, rIds: readonly string[], cIds: readonly string[]): SnapshotThread | null => {
+    const rId = rIds[t.row]
+    const cId = cIds[t.col]
+    const row = rId !== undefined ? mergedRowIndex.get(rId) : undefined
+    const col = cId !== undefined ? mergedColIndex.get(cId) : undefined
+    return row !== undefined && col !== undefined ? { ...t, row, col } : null
+  }
+  const mergedThreads = mergeItemsBySignature(
+    base.threads,
+    proposed.threads,
+    current.threads,
+    (t) => threadSig(t, baseRowIds, baseColIds),
+    (t) => threadSig(t, propRowIds, propColIds),
+    (t) => threadSig(t, currRowIds, currColIds),
+    (t) => translateThread(t, propRowIds, propColIds),
+    (t) => translateThread(t, currRowIds, currColIds),
+  )
+
+  // Merge drawings item-by-item with openpyxl preservation guard so concurrent owner drawings survive.
+  const drawingIdSig = (d: SnapshotDrawing, rIds: readonly string[], cIds: readonly string[]) => {
+    const { id: _id, anchor, ...rest } = d
+    const mapPt = (pt: { row: number; col: number; dx: number; dy: number }) => ({
+      r: rIds[pt.row] ?? pt.row,
+      c: cIds[pt.col] ?? pt.col,
+      dx: pt.dx,
+      dy: pt.dy,
+    })
+    return stableStringify({
+      ...rest,
+      anchor: { ...anchor, from: mapPt(anchor.from), ...(anchor.to ? { to: mapPt(anchor.to) } : {}) },
+    })
+  }
+  const translateDrawing = (d: SnapshotDrawing, rIds: readonly string[], cIds: readonly string[]): SnapshotDrawing => {
+    const mapPt = (pt: { row: number; col: number; dx: number; dy: number }) => {
+      const rId = rIds[pt.row]
+      const cId = cIds[pt.col]
+      const row = rId !== undefined && mergedRowIndex.has(rId) ? mergedRowIndex.get(rId)! : Math.max(0, Math.min(pt.row, mergedRowIds.length - 1))
+      const col = cId !== undefined && mergedColIndex.has(cId) ? mergedColIndex.get(cId)! : Math.max(0, Math.min(pt.col, mergedColIds.length - 1))
+      return { row, col, dx: pt.dx, dy: pt.dy }
+    }
+    return {
+      ...d,
+      anchor: { ...d.anchor, from: mapPt(d.anchor.from), ...(d.anchor.to ? { to: mapPt(d.anchor.to) } : {}) },
+    } as SnapshotDrawing
+  }
+  const propDrawingsSafe = preserveMissingDrawings
+    ? planPreservedDrawings(base.drawings, proposed.drawings).drawings
+    : proposed.drawings
+  const mergedDrawings = mergeItemsBySignature(
+    base.drawings,
+    propDrawingsSafe,
+    current.drawings,
+    (d) => drawingIdSig(d, baseRowIds, baseColIds),
+    (d) => drawingIdSig(d, propRowIds, propColIds),
+    (d) => drawingIdSig(d, currRowIds, currColIds),
+    (d) => translateDrawing(d, propRowIds, propColIds),
+    (d) => translateDrawing(d, currRowIds, currColIds),
+  )
 
   const pick = <T>(bVal: T, pVal: T, cVal: T): T => stableStringify(bVal) !== stableStringify(pVal) ? pVal : cVal
-  const mergedDrawings = stableStringify(canonicalOrder(base.drawings.map(drawingKey))) !== stableStringify(canonicalOrder(proposed.drawings.map(drawingKey)))
-    ? (preserveMissingDrawings ? applyPreservationGuard(current.name, current.drawings, proposed.drawings, notes) : proposed.drawings)
-    : current.drawings
 
   return {
     ...current,
     name: proposed.name !== base.name ? proposed.name : current.name,
     state: pick(base.state, proposed.state, current.state),
     tabColor: pick(base.tabColor, proposed.tabColor, current.tabColor),
-    rowCount: Math.max(current.rowCount, proposed.rowCount),
-    colCount: Math.max(current.colCount, proposed.colCount),
+    rowCount: Math.max(mergedRowIds.length, current.rowCount, proposed.rowCount),
+    colCount: Math.max(mergedColIds.length, current.colCount, proposed.colCount),
+    ...(useStableRowIds ? { rowIds: mergedRowIds } : {}),
+    ...(useStableColIds ? { colIds: mergedColIds } : {}),
     frozenRows: pick(base.frozenRows, proposed.frozenRows, current.frozenRows),
     frozenCols: pick(base.frozenCols, proposed.frozenCols, current.frozenCols),
     showGridlines: pick(base.showGridlines, proposed.showGridlines, current.showGridlines),
     rightToLeft: pick(base.rightToLeft, proposed.rightToLeft, current.rightToLeft),
-    rows: remapSheetStyles({ ...current, rows: pick(base.rows, proposed.rows, current.rows) }, stableStringify(base.rows) !== stableStringify(proposed.rows) ? propStyleOf : currStyleOf).rows,
-    cols: remapSheetStyles({ ...current, cols: pick(base.cols, proposed.cols, current.cols) }, stableStringify(base.cols) !== stableStringify(proposed.cols) ? propStyleOf : currStyleOf).cols,
+    rows: mergedRowsMeta,
+    cols: mergedColsMeta,
     cells,
-    merges: pick(base.merges, proposed.merges, current.merges),
-    conditionalFormats: pick(base.conditionalFormats, proposed.conditionalFormats, current.conditionalFormats),
-    validations: pick(base.validations, proposed.validations, current.validations),
+    merges: mergedMerges,
+    conditionalFormats: mergedCfs,
+    validations: mergedVals,
     filter: pick(base.filter, proposed.filter, current.filter),
     sort: pick(base.sort, proposed.sort, current.sort),
-    threads: pick(base.threads, proposed.threads, current.threads),
+    threads: mergedThreads,
     drawings: mergedDrawings,
     protection: pick(base.protection, proposed.protection, current.protection),
   }

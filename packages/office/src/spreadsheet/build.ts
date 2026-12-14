@@ -24,6 +24,11 @@ import {
 export interface BuildOptions {
   /** Yjs transaction origin. */
   origin?: unknown
+  /**
+   * Reuse sheet, row, column, comment, conditional format, validation, and drawing ids from the
+   * snapshot (for scratch workbooks used to build 3-way merge proposals).
+   */
+  preserveIds?: boolean
 }
 
 /** Ids for a sheet built from a snapshot. */
@@ -75,16 +80,34 @@ export function buildWorkbook(doc: Y.Doc, snapshot: WorkbookSnapshot, options: B
     if (snapshot.protection) workbook.root.set(WORKBOOK_FIELDS.protection, snapshot.protection)
 
     const takenNames = new Set<string>()
+    const usedSheetIds = new Set<string>()
     const sheets = snapshot.sheets.length ? snapshot.sheets : [emptySheet()]
     for (const sheet of sheets) {
-      const id = `sheet-${newId()}`
+      const id = options.preserveIds && sheet.id && !usedSheetIds.has(sheet.id) ? sheet.id : `sheet-${newId()}`
+      usedSheetIds.add(id)
       const name = uniqueSheetName(sheet.name, takenNames)
       const size = gridSize(sheet)
       const map = createSheetMap({ name, rows: size.rows, cols: size.cols })
       workbook.sheetMaps.set(id, map)
       workbook.order.push([id])
+      if (options.preserveIds) {
+        if (sheet.rowIds?.length) {
+          const rowsArr = map.get(SHEET_FIELDS.rows) as Y.Array<string>
+          const preserved = sheet.rowIds.slice(0, size.rows)
+          while (preserved.length < size.rows) preserved.push(newId())
+          rowsArr.delete(0, rowsArr.length)
+          rowsArr.push(preserved)
+        }
+        if (sheet.colIds?.length) {
+          const colsArr = map.get(SHEET_FIELDS.cols) as Y.Array<string>
+          const preserved = sheet.colIds.slice(0, size.cols)
+          while (preserved.length < size.cols) preserved.push(newId())
+          colsArr.delete(0, colsArr.length)
+          colsArr.push(preserved)
+        }
+      }
       built.push({ from: sheet.id, id })
-      writeSheet(map, sheet, styleOf)
+      writeSheet(map, sheet, styleOf, Boolean(options.preserveIds))
     }
     const sheetIds = new Map(built.map((entry) => [entry.from, entry.id]))
     for (const name of snapshot.names) {
@@ -111,7 +134,7 @@ function emptySheet(): SheetSnapshot {
   }
 }
 
-function writeSheet(map: Y.Map<unknown>, sheet: SheetSnapshot, styleOf: (id: string | undefined) => string | undefined): void {
+function writeSheet(map: Y.Map<unknown>, sheet: SheetSnapshot, styleOf: (id: string | undefined) => string | undefined, preserveIds = false): void {
   const rowIds = (map.get(SHEET_FIELDS.rows) as Y.Array<string>).toArray()
   const colIds = (map.get(SHEET_FIELDS.cols) as Y.Array<string>).toArray()
   const axes = new SheetAxes(rowIds, colIds)
@@ -203,14 +226,14 @@ function writeSheet(map: Y.Map<unknown>, sheet: SheetSnapshot, styleOf: (id: str
 
   const idRanges = (ranges: CellRange[]) => ranges.map((range) => axes.toIdRange(range)).filter((range): range is IdRange => range !== null)
   const condFormats = nested<unknown>(SHEET_FIELDS.condFormats)
-  for (const { id: _id, ranges, ...format } of sheet.conditionalFormats) {
+  for (const { id, ranges, ...format } of sheet.conditionalFormats) {
     const resolved = idRanges(ranges)
-    if (resolved.length) condFormats.set(newId(), { ...format, ranges: resolved })
+    if (resolved.length) condFormats.set(preserveIds && id && !condFormats.has(id) ? id : newId(), { ...format, ranges: resolved })
   }
   const validations = nested<unknown>(SHEET_FIELDS.validations)
-  for (const { id: _id, ranges, ...validation } of sheet.validations) {
+  for (const { id, ranges, ...validation } of sheet.validations) {
     const resolved = idRanges(ranges)
-    if (resolved.length) validations.set(newId(), { ...validation, ranges: resolved })
+    if (resolved.length) validations.set(preserveIds && id && !validations.has(id) ? id : newId(), { ...validation, ranges: resolved })
   }
 
   if (sheet.filter) {
@@ -245,18 +268,21 @@ function writeSheet(map: Y.Map<unknown>, sheet: SheetSnapshot, styleOf: (id: str
     const key = axes.key(thread.row, thread.col)
     const [first, ...replies] = thread.messages
     if (!key || !first) continue
-    const threadId = newId()
+    const threadId = preserveIds && thread.id && !comments.has(thread.id) ? thread.id : newId()
     const { id: _first, ...message } = first
     comments.set(threadId, { ...message, cell: key, ...(thread.resolved ? { resolved: true } : {}) })
-    for (const { id: _reply, ...reply } of replies) comments.set(newId(), { ...reply, parent: threadId })
+    for (const { id: replyId, ...reply } of replies) {
+      const targetReplyId = preserveIds && replyId && !comments.has(replyId) ? replyId : newId()
+      comments.set(targetReplyId, { ...reply, parent: threadId })
+    }
   }
 
   const drawings = nested<Drawing>(SHEET_FIELDS.drawings)
   for (const drawing of sheet.drawings) {
     const anchor = idAnchor(drawing, axes)
     if (!anchor) continue
-    const { id: _id, anchor: _anchor, ...rest } = drawing
-    drawings.set(newId(), { ...rest, anchor } as Drawing)
+    const { id, anchor: _anchor, ...rest } = drawing
+    drawings.set(preserveIds && id && !drawings.has(id) ? id : newId(), { ...rest, anchor } as Drawing)
   }
 
   if (sheet.protection) {
