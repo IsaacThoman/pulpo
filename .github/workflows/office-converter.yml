@@ -11,6 +11,9 @@ on:
     paths:
       - infra/office-converter/**
       - packages/office-converter/**
+      - package.json
+      - package-lock.json
+      - scripts/security/vendor/braces/**
       - .github/workflows/office-converter.yml
   push:
     branches: [main]
@@ -18,6 +21,9 @@ on:
     paths:
       - infra/office-converter/**
       - packages/office-converter/**
+      - package.json
+      - package-lock.json
+      - scripts/security/vendor/braces/**
       - .github/workflows/office-converter.yml
 
 permissions:

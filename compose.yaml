@@ -106,8 +106,13 @@ services:
   # server, and OFFICE_CONVERTER_URL=http://office-converter:8790 for the server. Documents are
   # untrusted, so it runs read-only, unprivileged and without capabilities, refuses requests
   # without the token, resolves no outside names, and LibreOffice routes HTTP(S) to a dead proxy.
-  # It shares the default network here so this file leaves the other services' networks alone;
-  # docs/self-hosting.md moves it onto an internal network with no route out.
+  #
+  # SECURITY REQUIREMENT: always pair this service with `compose.office.yaml`
+  # (COMPOSE_FILE=compose.yaml:compose.office.yaml, or append `:compose.office.yaml` to your
+  # existing COMPOSE_FILE) so office-converter runs on an `internal: true` network shared only
+  # with api and worker. Running it on the default network exposes unauthenticated internal
+  # services (Redis, SeaweedFS, Ollama) and direct-IP egress. Root compose.yaml leaves other
+  # services' networks untouched for Coolify compatibility; see docs/self-hosting.md.
   office-converter:
     profiles: ["office"]
     build:

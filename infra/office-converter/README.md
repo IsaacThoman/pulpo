@@ -130,11 +130,13 @@ other files, reach the network, or exhaust resources.
   job has a slot, so queued uploads wait in their sockets rather than in memory.
 - **Network.** The service needs no network access of its own. Its DNS resolves no outside
   names (`dns: 127.0.0.1`), and Compose requires the token
-  (`OFFICE_CONVERTER_REQUIRE_TOKEN=true`). The `office` profile in the root `compose.yaml`
-  shares the default network so the file leaves the API's and worker's networks alone;
-  `docs/self-hosting.md` adds an `internal` network that only the API and worker share, which
-  leaves the converter no route out. CI runs the smoke test with `--network=none` under the
-  same restrictions as Compose.
+  (`OFFICE_CONVERTER_REQUIRE_TOKEN=true`). Root `compose.yaml` leaves the other services'
+  networks untouched for Coolify compatibility; always pair it with `compose.office.yaml`
+  (`COMPOSE_FILE=compose.yaml:compose.office.yaml`, or appended to your self-hosting
+  `COMPOSE_FILE`) so `office-converter` runs on an `internal: true` network shared only
+  with `api` and `worker` — running it on the default network would expose unauthenticated
+  internal services (Redis, SeaweedFS, Ollama) and direct-IP egress. CI runs the smoke
+  test with `--network=none` under the same restrictions as Compose.
 
 ## Fonts
 
@@ -184,8 +186,8 @@ and release tags. Pin it by digest when deploying.
 ## Running it
 
 - Self-hosting: see "Office documents" in `docs/self-hosting.md`.
-- Local Compose: `docker compose --profile office up -d`, then set
-  `OFFICE_CONVERTER_URL=http://office-converter:8790` and a shared `OFFICE_CONVERTER_TOKEN`.
+- Local Compose: `COMPOSE_FILE=compose.yaml:compose.override.yaml:compose.office.yaml docker compose --profile office up -d`,
+  then set `OFFICE_CONVERTER_URL=http://office-converter:8790` and a shared `OFFICE_CONVERTER_TOKEN`.
 - Hosted Pulpo (Coolify): not deployed yet. PR previews deploy the root `compose.yaml`; the
   `office` profile keeps the converter out of them unless `COMPOSE_PROFILES` enables it, and
   without `OFFICE_CONVERTER_URL` their server hides conversion. Keep it that way until

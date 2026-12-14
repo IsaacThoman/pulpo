@@ -1,0 +1,28 @@
+# Network isolation overlay for the optional office-converter service.
+# Enable alongside compose.yaml (and compose.selfhost.yaml on a server):
+#   COMPOSE_FILE=compose.yaml:compose.office.yaml
+#   COMPOSE_PROFILES=office
+#
+# Security requirement: office-converter parses untrusted documents with LibreOffice.
+# Keeping it on an `internal: true` network shared only with `api` and `worker`
+# prevents a compromised converter process from reaching unauthenticated internal
+# services (Redis, SeaweedFS, Ollama) on the default network or making direct-IP
+# egress connections to the internet or local network.
+services:
+  office-converter:
+    networks:
+      - office
+
+  api:
+    networks:
+      - default
+      - office
+
+  worker:
+    networks:
+      - default
+      - office
+
+networks:
+  office:
+    internal: true

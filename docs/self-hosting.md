@@ -370,7 +370,7 @@ runs read-only and unprivileged, accepts only requests carrying its token, and n
 fetches anything a document links to. It needs about 1.3 GB of disk for its image and
 up to 4 GB of RAM while converting large files.
 
-Add to `.env`:
+Add to `.env`, and include `compose.office.yaml` in `COMPOSE_FILE`:
 
 ```sh
 cat >> .env <<EOF
@@ -380,26 +380,27 @@ OFFICE_CONVERTER_TOKEN=$(openssl rand -hex 32)
 EOF
 ```
 
-The same token reaches both the converter and the API. To give the converter no route to
-the internet, put it on an internal network that only the API and worker share: add these
-to `compose.selfhost.yaml`, merging them into the existing `services:` and `networks:`
-sections:
+Update `COMPOSE_FILE` in `.env` to append `compose.office.yaml`:
 
-```yaml
-services:
-  office-converter:
-    networks: [office]
-  api:
-    networks: [default, office]
-  worker:
-    networks: [default, office]
-
-networks:
-  office:
-    internal: true
+```dotenv
+COMPOSE_FILE=compose.yaml:compose.selfhost.yaml:compose.office.yaml
 ```
 
-Then `docker compose up -d --build` and `docker compose restart web`. The first build of
+(If you run locally without `compose.selfhost.yaml`, use
+`COMPOSE_FILE=compose.yaml:compose.override.yaml:compose.office.yaml` or
+`COMPOSE_FILE=compose.yaml:compose.office.yaml`.)
+
+> **Security requirement:** Always enable `compose.office.yaml` (or an equivalent
+> `internal: true` Docker network shared only with `api` and `worker`). Because the
+> converter runs LibreOffice on untrusted user files, running it on the `default` network
+> exposes unauthenticated internal services (Redis, SeaweedFS, Ollama) to a compromised
+> converter process and allows direct-IP egress to the internet or local network even
+> though DNS is disabled (`dns: 127.0.0.1`). `compose.office.yaml` isolates
+> `office-converter` onto an `internal: true` network with no route out and attaches only
+> `api` and `worker` to it.
+
+The same token reaches both the converter and the API. Then `docker compose up -d --build`
+and `docker compose restart web`. The first build of
 the converter takes a few minutes. `docker compose ps` should show `office-converter` as
 `healthy`; the options appear in Files within a minute. `infra/office-converter/README.md`
 describes the converter's security model and limits.
@@ -494,6 +495,9 @@ manages providers, models, users, and settings from a terminal.
 - Turn on two-factor authentication for administrator accounts in their account
   settings.
 - Publish only ports 80 and 443. The Compose file for servers publishes nothing else.
+- If you enable the [office converter](#office-documents), always include `compose.office.yaml`
+  in `COMPOSE_FILE` so it runs on an `internal: true` network isolated from Redis,
+  SeaweedFS, Ollama, and outbound internet/LAN routes.
 - Keep `.env` private (`chmod 600`) and backed up.
 - Update regularly.
 
