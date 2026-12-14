@@ -26,15 +26,15 @@ export const MARKDOWN_ROOTS = Object.freeze({
 export const DOCUMENT_ROOTS = Object.freeze({
   /** `Y.XmlFragment`: the body, bound by TipTap Collaboration (`field: 'body'`). */
   body: 'body',
-  /** `Y.Map`: page setup, document properties, and settings kept for round trips. */
+  /** `Y.Map`: document settings and properties (page setup is per section, in `docSections`). */
   meta: 'docMeta',
-  /** `Y.Map`: sections by the id of the block that starts them (page size, margins, columns, header links). */
+  /** `Y.Map`: sections by id (`default`, then the id on each `sectionBreak`): page size, margins, columns, header links. */
   sections: 'docSections',
   /** `Y.Map`: named paragraph, character, and table styles, and document defaults. */
   styles: 'docStyles',
   /** `Y.Map`: list (numbering) definitions by list id. */
   lists: 'docLists',
-  /** `Y.Map`: comment threads by id; each a `Y.Map` with its content as a `Y.XmlFragment`. */
+  /** `Y.Map`: comments and replies by id; each a `Y.Map` (plain text; replies name their thread in `parentId`). */
   comments: 'docComments',
   /** `Y.Map`: footnotes and endnotes by id; each a `Y.XmlFragment`. */
   notes: 'docNotes',
