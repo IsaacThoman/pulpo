@@ -13,3 +13,8 @@ android {
     versionName '1.0.0'
   }
 }
+
+dependencies {
+  // The version expo-web-browser already brings.
+  implementation "androidx.browser:browser:1.6.0"
+}

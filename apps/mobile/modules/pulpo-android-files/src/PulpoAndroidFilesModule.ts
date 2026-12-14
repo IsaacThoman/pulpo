@@ -13,6 +13,11 @@ declare class PulpoAndroidFilesModule extends NativeModule {
   share(uri: string, name: string, mimeType: string): Promise<void>
   /** Puts a content URI on the clipboard. */
   copyToClipboard(uri: string, name: string): Promise<void>
+  /**
+   * Opens a web page in a Custom Tab with the page title, a share action and `#RRGGBB` bars in the
+   * dark or light scheme; rejects with `ERR_NO_CUSTOM_TABS` when no browser supports them.
+   */
+  openCustomTab(url: string, barColor: string, dark: boolean): Promise<void>
 }
 
 /** Null on iOS. */

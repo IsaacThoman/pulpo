@@ -4,12 +4,12 @@ import { sessionColor, type DocSessionSnapshot, type DocSyncStatus } from '@pulp
 import type { NativeStackHeaderItem, NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Haptics } from '../../../platform/haptics'
-import * as WebBrowser from 'expo-web-browser'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ActivityIndicator, Alert, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { SafeMarkdown } from '../../../components/SafeMarkdown'
+import { openInCustomTab } from '../../../native/customTab'
 import { PageHeader } from '../../../mockup5/src/components/PrototypeUI'
 import { showActions, showAlert } from '../../../platform/materialActions'
 import { MaterialIconButton } from '../../../platform/MaterialUI'
@@ -331,7 +331,7 @@ export function FileDocumentScreen({ navigation, route }: Props) {
       onLink={(href) => {
         // Files links on this instance open here, as on the web.
         if (openFilesLinkInApp(href, useSessionStore.getState().instanceUrl)) return
-        if (/^https?:/i.test(href)) void WebBrowser.openBrowserAsync(href).catch(() => undefined)
+        if (/^https?:/i.test(href)) void openInCustomTab(href).catch(() => undefined)
         else if (/^mailto:/i.test(href)) void Linking.openURL(href).catch(() => undefined)
       }}
     />

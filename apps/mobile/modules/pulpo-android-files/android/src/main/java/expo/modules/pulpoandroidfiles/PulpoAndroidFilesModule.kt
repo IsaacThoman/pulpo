@@ -15,7 +15,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Saving the app's files to the phone (the gallery, Downloads, or a place the user picks) and
- * handing them to other apps to open, share or paste.
+ * handing them to other apps to open, share or paste; and opening web links in a Custom Tab.
  */
 class PulpoAndroidFilesModule : Module() {
   private val context: Context
@@ -59,6 +59,11 @@ class PulpoAndroidFilesModule : Module() {
 
     AsyncFunction("copyToClipboard") { uri: String, name: String ->
       FileHandoff.copy(context, Uri.parse(uri), name)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("openCustomTab") { url: String, barColor: String, dark: Boolean ->
+      val activity = appContext.currentActivity ?: throw Exceptions.MissingActivity()
+      CustomTabs.open(activity, Uri.parse(url), barColor, dark)
     }.runOnQueue(Queues.MAIN)
   }
 
