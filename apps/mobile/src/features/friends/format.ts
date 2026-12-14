@@ -77,3 +77,14 @@ export const poolDisclosure = {
     confirm: 'Join and Share',
   },
 }
+
+/** A person's actions as Material menu groups: each `separated` action starts a new group. */
+export function menuSections<T extends { separated?: boolean }>(actions: readonly T[]): { id: string; actions: T[] }[] {
+  const sections: { id: string; actions: T[] }[] = []
+  for (const action of actions) {
+    const current = sections.at(-1)
+    if (current && !action.separated) current.actions.push(action)
+    else sections.push({ id: `group-${sections.length}`, actions: [action] })
+  }
+  return sections
+}

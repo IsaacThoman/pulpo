@@ -1,4 +1,4 @@
-import { Platform, Text } from 'react-native'
+import { Platform } from 'react-native'
 import { Button, Section, Text as NativeText, Toggle } from '@expo/ui/swift-ui'
 import { disabled, foregroundStyle } from '@expo/ui/swift-ui/modifiers'
 import { useQuery } from '@tanstack/react-query'
@@ -7,13 +7,11 @@ import { apiRequest } from '../../api/client'
 import { usePreferencesStore } from '../../store/preferences'
 import { useSessionStore } from '../../store/session'
 import { usePrototypeStore } from '../../mockup5/src/store/prototypeStore'
-import { useAppTheme } from '../../mockup5/src/theme'
-import { Card, ListRow, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
-import { MaterialButton, MaterialToggleRow } from '../../platform/MaterialUI'
+import { Card, ListRow, LoadError, SectionFooter, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
+import { MaterialToggleRow } from '../../platform/MaterialUI'
 import { SpeechPicker as ModelPicker } from '../speech/SpeechPicker'
 
 export function ImageGenerationSettings() {
-  const theme = useAppTheme()
   const preferences = usePreferencesStore(s => s.imageGeneration)
   const setPreference = usePrototypeStore(s => s.setPreference)
   const instanceUrl = useSessionStore(s => s.instanceUrl)
@@ -33,7 +31,8 @@ export function ImageGenerationSettings() {
   return <>
     <SectionTitle>Image generation</SectionTitle><Card>
       <MaterialToggleRow title="Enable image generation" value={preferences.enabled} onChange={changeEnabled} />
-      {catalog.isError ? <MaterialButton label="Image models could not be loaded. Tap to retry." variant="secondary" onPress={() => void catalog.refetch()} /> : <ListRow title="Image model" last>{picker}</ListRow>}
-    </Card>{help && <Text style={{ color: theme.secondary, paddingHorizontal: 16 }}>{help}</Text>}
+      {catalog.isError ? null : <ListRow title="Image model" last>{picker}</ListRow>}
+    </Card>
+    {catalog.isError ? <LoadError title="Image models couldn’t load" message="Check your connection and try again." onRetry={() => void catalog.refetch()} /> : help ? <SectionFooter>{help}</SectionFooter> : null}
   </>
 }

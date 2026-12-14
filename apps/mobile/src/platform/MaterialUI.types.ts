@@ -4,9 +4,9 @@ export type Action = { id?: string; image?: ImageSourcePropType; keepOpen?: bool
 export type ButtonProps = { label: string; icon?: string; onPress: () => void; disabled?: boolean; loading?: boolean; variant?: 'primary' | 'secondary' | 'destructive' | 'plain'; compact?: boolean; /** Standard 40dp height for buttons inside list rows; implies compact. */ dense?: boolean; /** Screen-reader label when the visible label needs more context. */ accessibilityLabel?: string };
 export type IconButtonProps = { label: string; icon: string; onPress: () => void; disabled?: boolean; selected?: boolean; prominent?: boolean; size?: number; color?: ColorValue; containerColor?: ColorValue };
 export type FieldHandle = { focus: () => void };
-export type FieldProps = TextInputProps & { label?: string; error?: string; icon?: string; trailingAction?: { label: string; icon: string; onPress: () => void }; /** Lets a form move focus here, e.g. from the previous field's Next key. */ fieldRef?: Ref<FieldHandle> };
+export type FieldProps = TextInputProps & { label?: string; error?: string; /** Help shown under the field while there is no error. */ supportingText?: string; icon?: string; trailingAction?: { label: string; icon: string; onPress: () => void }; /** Lets a form move focus here, e.g. from the previous field's Next key. */ fieldRef?: Ref<FieldHandle> };
 export type DialogProps = { visible: boolean; title: string; onClose: () => void; children: ReactNode; contentHeight?: number; fullScreen?: boolean };
-export type RowProps = { title: string; detail?: string; detailLines?: number; value?: string; image?: ImageSourcePropType; icon?: string; destructive?: boolean; selected?: boolean; onPress?: () => void };
+export type RowProps = { title: string; detail?: string; detailLines?: number; value?: string; image?: ImageSourcePropType; icon?: string; destructive?: boolean; selected?: boolean; /** Shown dimmed and not pressable, for an action that is unavailable right now. */ disabled?: boolean; onPress?: () => void };
 export type ContextMenuProps = { children: ReactNode; title: string; actions: Action[]; style?: StyleProp<ViewStyle> };
 export type PromptOptions = { title: string; message?: string; value?: string; multiline?: boolean; confirmLabel?: string; fieldLabel?: string; /** Allows submitting an empty value. */ optional?: boolean; /** A web address keyboard, without capitals or autocorrection. */ keyboardType?: 'url'; onSubmit: (value: string) => void };
 
@@ -17,5 +17,5 @@ export type MenuProps = { label: string; icon: string; actions?: Action[]; secti
 
 export type SuggestionButtonProps = { label: string; onPress: () => void; fullWidth?: boolean; containerColor: ColorValue; contentColor: ColorValue };
 export type CardProps = { children: ReactNode; style?: StyleProp<ViewStyle> };
-export type SearchFieldProps = { value: string; onChange: (value: string) => void; onFocusChange: (focused: boolean) => void; fieldRef?: Ref<{ blur: () => Promise<void> }>; placeholder?: string };
+export type SearchFieldProps = { value: string; onChange: (value: string) => void; onFocusChange?: (focused: boolean) => void; fieldRef?: Ref<{ blur: () => Promise<void> }>; placeholder?: string; /** Shows a progress indicator at the end of the field while results load. */ loading?: boolean; style?: StyleProp<ViewStyle> };
 export type NavigationRowProps = { title: string; icon?: string; value?: string; expanded?: boolean; onPress: () => void };

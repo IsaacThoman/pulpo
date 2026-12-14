@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('react-native', () => ({ useWindowDimensions: () => ({ width: 412 }) }))
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: () => null }))
+vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: () => null }))
 vi.mock('react-native-gesture-handler', () => ({ Gesture: {}, GestureDetector: () => null }))
 vi.mock('./materialIcons', () => ({ materialIcon: (name: string) => name }))
 vi.mock('./haptics', () => ({ Haptics: {} }))

@@ -7,6 +7,7 @@ vi.mock('react-native', () => ({ Keyboard: { dismiss: native.dismiss } }))
 vi.mock('./materialIcons', () => ({ materialIcon: (name: string) => name }))
 vi.mock('./haptics', () => ({ Haptics: {} }))
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: () => null }))
+vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: () => null }))
 vi.mock('react-native-gesture-handler', () => ({ Gesture: {}, GestureDetector: () => null }))
 vi.mock('@expo/ui/jetpack-compose/modifiers', () => ({ fillMaxWidth: () => ({}), semantics: () => ({}) }))
 vi.mock('@expo/ui/jetpack-compose', async () => {
@@ -23,7 +24,7 @@ vi.mock('@expo/ui/jetpack-compose', async () => {
       native.transformation = visualTransformation
       native.focus = onFocusChanged
       return createElement('div', null, children)
-    }, { Label: Container, TrailingIcon: Container }),
+    }, { Label: Container, TrailingIcon: Container, SupportingText: ({ children }: { children: ReactNode }) => createElement('p', null, children) }),
     useNativeState: (initial: string) => {
       const value = useRef(initial)
       return { get: () => value.current, set: (next: string) => { value.current = next } }
@@ -82,4 +83,10 @@ it('keeps the password keyboard while a password is shown', async () => {
   await act(async () => root.render(<MaterialField label="Password" value="secret" keyboardType="visible-password" />))
   expect(native.options.keyboardType).toBe('password')
   expect(native.transformation).toBe('none')
+})
+it('shows help under the field until an error takes its place', async () => {
+  await act(async () => root.render(<MaterialField label="Username" value="ada" supportingText="Friends can find you by it." />))
+  expect(container.querySelector('p')?.textContent).toBe('Friends can find you by it.')
+  await act(async () => root.render(<MaterialField label="Username" value="_ada" supportingText="Friends can find you by it." error="Usernames must begin with a letter." />))
+  expect([...container.querySelectorAll('p')].map((node) => node.textContent)).toEqual(['Usernames must begin with a letter.'])
 })

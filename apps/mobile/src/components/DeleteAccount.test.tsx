@@ -2,9 +2,9 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ request: vi.fn(), deleteAccount: vi.fn(), logout: vi.fn(), alert: vi.fn(), cancelQueries: vi.fn(), removeQueries: vi.fn(), manage: vi.fn(), credits: vi.fn(() => false) }))
+const mocks = vi.hoisted(() => ({ platform: 'ios', request: vi.fn(), deleteAccount: vi.fn(), logout: vi.fn(), alert: vi.fn(), cancelQueries: vi.fn(), removeQueries: vi.fn(), manage: vi.fn(), credits: vi.fn(() => false) }))
 vi.mock('react-native', () => ({
-  Platform: { OS: 'ios' },
+  Platform: { get OS() { return mocks.platform } },
   KeyboardAvoidingView: ({ children }: { children: import('react').ReactNode }) => createElement('div', null, children),
   Alert: { alert: mocks.alert }, Linking: { openURL: vi.fn() },
   Button: ({ title, onPress, disabled }: { title: string; onPress: () => void; disabled?: boolean }) => createElement('button', { onClick: onPress, disabled }, title),
@@ -14,6 +14,19 @@ vi.mock('react-native', () => ({
   ScrollView: ({ children }: { children: import('react').ReactNode }) => createElement('div', null, children),
   Text: ({ children }: { children: import('react').ReactNode }) => createElement('span', null, children),
   View: ({ children }: { children: import('react').ReactNode }) => createElement('div', null, children),
+}))
+vi.mock('../platform/materialActions', () => ({ showAlert: mocks.alert }))
+vi.mock('../platform/MaterialUI', () => ({
+  MaterialButton: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) => createElement('button', { onClick: onPress, disabled }, label),
+  MaterialField: ({ label, value, onChangeText }: { label: string; value: string; onChangeText: (value: string) => void }) => createElement('input', { 'aria-label': label, value, onChange: (event: { target: { value: string } }) => onChangeText(event.target.value) }),
+}))
+vi.mock('../mockup5/src/components/PrototypeUI', () => ({
+  Screen: ({ children }: { children: import('react').ReactNode }) => createElement('main', null, children),
+  Card: ({ children }: { children: import('react').ReactNode }) => createElement('div', null, children),
+  PageHeader: ({ title, onBack }: { title: string; onBack: () => void }) => createElement('header', null, createElement('button', { onClick: onBack, 'aria-label': 'Back' }), title),
+  ListRow: ({ title, detail }: { title: string; detail?: string }) => createElement('div', null, title, detail),
+  LoadingState: ({ label }: { label: string }) => createElement('div', { role: 'progressbar', 'aria-label': label }),
+  LoadError: ({ title, message, onRetry }: { title: string; message?: string; onRetry: () => void }) => createElement('div', { role: 'alert' }, title, message, createElement('button', { onClick: onRetry }, 'Retry')),
 }))
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: { children: import('react').ReactNode }) => createElement('div', null, children) }))
 vi.mock('../mockup5/src/theme', () => ({ useAppTheme: () => ({ background: '#fff', text: '#111', secondary: '#333', separator: '#888', red: '#b00' }) }))
@@ -28,7 +41,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 let root: Root
 let container: HTMLDivElement
 beforeEach(() => {
-  vi.resetAllMocks(); mocks.logout.mockResolvedValue(undefined)
+  vi.resetAllMocks(); mocks.logout.mockResolvedValue(undefined); mocks.platform = 'ios'
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
 })
 afterEach(async () => { await act(async () => root.unmount()); container.remove() })
@@ -133,4 +146,37 @@ describe('mobile account deletion', () => {
     expect(mocks.alert).toHaveBeenLastCalledWith('Account deletion started', expect.stringContaining('Some data on this device could not be removed'))
   })
 
+})
+
+describe('Android account deletion', () => {
+  beforeEach(() => { mocks.platform = 'android' })
+  it('is a screen with a back arrow instead of a Cancel button, and closes from it', async () => {
+    const onClose = vi.fn()
+    mocks.request.mockImplementation(async (path: string) => path === '/api/me/deletion' ? { twoFactorEnabled: false } : { accountDeletionEnabled: true })
+    await act(async () => root.render(<DeleteAccountForm onClose={onClose} />))
+    expect(container.querySelector('header')?.textContent).toBe('Delete account')
+    expect(container.textContent).toContain('me@example.testhttps://instance.test')
+    expect(Array.from(container.querySelectorAll('button')).map((button) => button.textContent)).not.toContain('Cancel')
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Back"]')!.click())
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+  it('shows progress while checking, then an error with a retry', async () => {
+    let fail: (error: Error) => void = () => {}
+    mocks.request.mockResolvedValueOnce({ accountDeletionEnabled: true }).mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    await act(async () => root.render(<DeleteAccountForm onClose={() => {}} />))
+    expect(container.querySelector('[role=progressbar]')).not.toBeNull()
+    await act(async () => fail(new Error('offline')))
+    expect(container.querySelector('[role=progressbar]')).toBeNull()
+    expect(container.querySelector('[role=alert]')?.textContent).toContain('Couldn’t check account deletion')
+    mocks.request.mockImplementation(async (path: string) => path === '/api/me/deletion' ? { twoFactorEnabled: false } : { accountDeletionEnabled: true })
+    await act(async () => Array.from(container.querySelectorAll('button')).find((button) => button.textContent === 'Retry')!.click())
+    expect(container.querySelector('input[aria-label="Current password"]')).not.toBeNull()
+    expect(container.querySelector('[role=alert]')).toBeNull()
+  })
+  it('explains where to cancel an App Store subscription, without an Apple-only button', async () => {
+    mocks.request.mockImplementation(async (path: string) => path === '/api/me/deletion' ? { twoFactorEnabled: false, appStoreSubscriptionRenews: true } : { accountDeletionEnabled: true })
+    await act(async () => root.render(<DeleteAccountForm onClose={() => {}} />))
+    expect(container.textContent).toContain('Cancel it from Settings on an iPhone, iPad, or Mac')
+    expect(Array.from(container.querySelectorAll('button')).map((button) => button.textContent)).not.toContain('Manage Subscription')
+  })
 })

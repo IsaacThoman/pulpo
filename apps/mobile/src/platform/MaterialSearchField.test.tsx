@@ -7,13 +7,15 @@ vi.mock('react-native', () => ({ Keyboard: { dismiss: native.dismiss } }))
 vi.mock('./materialIcons', () => ({ materialIcon: (name: string) => name }))
 vi.mock('./haptics', () => ({ Haptics: {} }))
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: () => null }))
+vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: () => null }))
 vi.mock('react-native-gesture-handler', () => ({ Gesture: {}, GestureDetector: () => null }))
-vi.mock('@expo/ui/jetpack-compose/modifiers', () => ({ fillMaxWidth: () => ({}) }))
+vi.mock('@expo/ui/jetpack-compose/modifiers', () => ({ fillMaxWidth: () => ({}), size: () => ({}) }))
 vi.mock('@expo/ui/jetpack-compose', async () => {
   const { createElement, useImperativeHandle, useState } = await import('react')
   const Container = ({ children }: { children: ReactNode }) => createElement('div', null, children)
   return {
-    Host: Container, Text: Container,
+    Host: Container, Text: Container, Row: Container,
+    LoadingIndicator: () => createElement('span', { role: 'progressbar' }),
     Icon: ({ contentDescription }: { contentDescription?: string }) => createElement('span', null, contentDescription),
     IconButton: ({ children, onClick }: { children: ReactNode; onClick: () => void }) => createElement('button', { onClick }, children),
     TextField: Object.assign(({ ref, onValueChange, onFocusChanged, keyboardActions, children }: {
@@ -75,4 +77,12 @@ it('does not blur an unbound hidden field and tolerates disposal during dismissa
   native.blur.mockRejectedValueOnce(new Error('No handler registered for AsyncFunction blur'))
   await act(async () => fieldRef.current!.blur())
   expect(native.blur).toHaveBeenCalledOnce()
+})
+it('shows progress in the trailing slot while results load, without needing a focus listener', async () => {
+  await act(async () => root.render(<MaterialSearchField value="ada" loading onChange={vi.fn()} />))
+  expect(container.querySelector('[role="progressbar"]')).not.toBeNull()
+  expect(container.querySelector('button')).not.toBeNull()
+  await act(async () => native.focus(true))
+  await act(async () => root.render(<MaterialSearchField value="ada" onChange={vi.fn()} />))
+  expect(container.querySelector('[role="progressbar"]')).toBeNull()
 })

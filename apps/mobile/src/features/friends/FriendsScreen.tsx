@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Platform, Pressable, StyleSheet, Text } from 'react-native'
+import { Platform, StyleSheet, Text } from 'react-native'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import type { FriendSearchResult } from '@pulpo/contracts'
 import {
@@ -34,14 +34,12 @@ import {
   textInputAutocapitalization,
   tint,
 } from '@expo/ui/swift-ui/modifiers'
-import { MaterialButton, MaterialIconButton, MaterialNavigationRow } from '../../platform/MaterialUI'
-import { showActions } from '../../platform/materialActions'
-import { SymbolView } from '../../platform/SymbolView'
-import { Card, EmptyState, Field, ListRow, PageHeader, Screen, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
+import { MaterialButton, MaterialIconButton, MaterialMenu, MaterialNavigationRow, MaterialSearchField } from '../../platform/MaterialUI'
+import { Card, EmptyState, ListRow, LoadError, LoadingState, PageHeader, Screen, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
 import { useAppTheme } from '../../mockup5/src/theme'
 import type { RootStackParamList } from '../../mockup5/src/navigation'
 import { NativeUsageLimit, UsageLimitCard } from '../usage-limits/UsageLimitsSettings'
-import { invitationMembersLabel, mutualFriendsLabel, poolMembersLabel, poolUsageRows } from './format'
+import { invitationMembersLabel, menuSections, mutualFriendsLabel, poolMembersLabel, poolUsageRows } from './format'
 import { MaterialPersonRow, NativeCountHeader, NativePersonRow, NativeRowButton } from './FriendRows'
 import { useFriendsScreen, type FriendMenuAction, type FriendsScreenModel } from './useFriendsScreen'
 
@@ -49,6 +47,7 @@ const EMPTY_TITLE = 'Add friends'
 const EMPTY_DETAIL = 'Find someone by their name or Pulpo username.'
 const ALL_IN_POOL = 'All your friends are in your Pool.'
 const SEARCH_PLACEHOLDER = 'Name or username'
+const SEARCH_MAX_LENGTH = 120
 const POOL_SEATS_FOOTER = 'Pending invitations reserve a Pool seat.'
 const TRANSFER_FIRST = 'Transfer ownership before leaving this Pool.'
 const LEAVE_CURRENT_FIRST = 'Leave your current Pool before joining another.'
@@ -225,7 +224,7 @@ function NativeFriends({ model }: { model: FriendsScreenModel }) {
 
 function MaterialMenuButton({ name, actions }: { name: string; actions: FriendMenuAction[] }) {
   if (!actions.length) return null
-  return <MaterialIconButton icon="ellipsis" label={`More options for ${name}`} onPress={() => showActions(name, actions)} />
+  return <MaterialMenu icon="ellipsis" label={`More options for ${name}`} sections={menuSections(actions)} />
 }
 
 function MaterialCollapsible({ title, count, open, onToggle, children }: { title: string; count: number; open: boolean; onToggle: () => void; children: ReactNode }) {
@@ -241,23 +240,26 @@ function MaterialFriends({ model, onBack }: { model: FriendsScreenModel; onBack:
   const [sentOpen, setSentOpen] = useState(false)
   const [blockedOpen, setBlockedOpen] = useState(false)
   const data = list.data
-  const status = search.ready ? searchStatus(model) : null
+  // The field shows its own progress while a search runs.
+  const status = search.ready && search.state !== 'loading' ? searchStatus(model) : null
   const viewerId = user?.id
   const usageRows = currentPool ? poolUsageRows(currentPool) : []
+  const canGenerateCode = !busy && model.inviteCodesRemaining > 0
 
-  return <Screen>
+  return <Screen onRefresh={model.refresh}>
     <PageHeader title="Friends" onBack={onBack} />
-    {user ? <Pressable accessibilityRole="button" accessibilityLabel={`Copy @${user.username}`} onPress={actions.copyHandle} style={styles.handle}>
-      <Text style={[styles.helper, { color: theme.secondary }]}>Your handle is <Text style={{ color: theme.text }}>{`@${user.username}`}</Text></Text>
-      <SymbolView name={copied === 'handle' ? 'checkmark' : 'doc.on.doc'} size={14} tintColor={copied === 'handle' ? theme.green : theme.secondary} />
-    </Pressable> : null}
-    <Field label="Search friends" placeholder={SEARCH_PLACEHOLDER} value={model.searchInput} onChangeText={model.setSearchInput} autoCapitalize="none" autoCorrect={false} maxLength={120} />
-    {search.ready ? <Card>
-      {status ? <Text style={[styles.status, { color: theme.secondary }]}>{status}</Text> : null}
-      {search.results.map((result, index) => <MaterialPersonRow key={result.profile.id} profile={result.profile} last={index === search.results.length - 1} onOpen={() => model.openProfile(result.profile)}>
+    {user ? <Card style={styles.spacedBelow}>
+      <ListRow title={`@${user.username}`} detail="Friends can find you by this handle or your name.">
+        <MaterialIconButton icon={copied === 'handle' ? 'checkmark' : 'doc.on.doc'} label={copied === 'handle' ? 'Handle copied' : `Copy @${user.username}`} onPress={actions.copyHandle} />
+      </ListRow>
+    </Card> : null}
+    <MaterialSearchField value={model.searchInput} onChange={(value) => model.setSearchInput(value.slice(0, SEARCH_MAX_LENGTH))} placeholder={SEARCH_PLACEHOLDER} loading={search.state === 'loading'} style={styles.search} />
+    {search.ready && (status || search.results.length > 0) ? <Card>
+      {status ? <Text accessibilityLiveRegion="polite" style={[styles.status, { color: theme.secondary }]}>{status}</Text> : null}
+      {search.results.map((result) => <MaterialPersonRow key={result.profile.id} profile={result.profile} onOpen={() => model.openProfile(result.profile)}>
         {result.relationship === 'none' ? <MaterialButton dense label="Add" icon="person.badge.plus" loading={pending.has(`request:${result.profile.id}`)} onPress={() => actions.sendRequest(result)} />
           : result.relationship === 'incoming' ? <MaterialButton dense label="Accept" loading={pending.has(`accept:${result.requestId}`)} onPress={() => actions.acceptSearchResult(result)} />
-            : <Text style={[styles.helper, { color: result.relationship === 'friends' ? theme.green : theme.secondary }]}>{result.relationship === 'friends' ? 'Friends' : result.relationship === 'outgoing' ? 'Request sent' : 'You'}</Text>}
+            : <Text style={[styles.relationship, { color: result.relationship === 'friends' ? theme.green : theme.secondary }]}>{result.relationship === 'friends' ? 'Friends' : result.relationship === 'outgoing' ? 'Request sent' : 'You'}</Text>}
       </MaterialPersonRow>)}
     </Card> : null}
 
@@ -268,16 +270,16 @@ function MaterialFriends({ model, onBack }: { model: FriendsScreenModel; onBack:
           <MaterialIconButton icon={copied === code.id ? 'checkmark' : 'doc.on.doc'} label={`Copy ${code.code}`} onPress={() => actions.copyInviteCode(code.id, code.code)} />
           <MaterialIconButton icon="trash" label={`Revoke ${code.code}`} disabled={busy} onPress={() => actions.revokeInviteCode(code.id)} />
         </ListRow>)}
-        <ListRow icon="plus" title="Generate invite code" detail={`${model.inviteCodesRemaining} of ${inviteCodes.quota} remaining`} last onPress={busy || model.inviteCodesRemaining <= 0 ? undefined : actions.generateInviteCode} />
+        <ListRow icon="plus" title="Generate invite code" detail={model.inviteCodesRemaining > 0 ? `${model.inviteCodesRemaining} of ${inviteCodes.quota} remaining` : 'No invite codes remaining'} disabled={!canGenerateCode} onPress={actions.generateInviteCode} />
       </Card>
     </> : null}
 
-    {list.isLoading ? <Text style={[styles.status, { color: theme.secondary }]}>Loading friends…</Text> : null}
-    {list.error ? <Card><ListRow icon="arrow.clockwise" iconColor={theme.blue} title="Friends could not be loaded" detail={`${list.error.message} Tap to retry.`} last onPress={() => void list.refetch()} /></Card> : null}
+    {list.isLoading ? <LoadingState label="Loading friends" /> : null}
+    {list.error ? <LoadError title="Friends couldn’t load" message={list.error.message} onRetry={() => void list.refetch()} /> : null}
 
     {data && data.incoming.length > 0 ? <>
       <SectionTitle trailing={<Text style={[styles.helper, { color: theme.secondary }]}>{data.incoming.length}</Text>}>Friend requests</SectionTitle>
-      <Card>{data.incoming.map((connection, index) => <MaterialPersonRow key={connection.requestId} profile={connection.profile} detail={model.requestDetail('Requested', connection)} last={index === data.incoming.length - 1} onOpen={() => model.openProfile(connection.profile)}>
+      <Card>{data.incoming.map((connection) => <MaterialPersonRow key={connection.requestId} profile={connection.profile} detail={model.requestDetail('Requested', connection)} onOpen={() => model.openProfile(connection.profile)}>
         <MaterialButton dense label="Accept" loading={pending.has(`accept:${connection.requestId}`)} onPress={() => actions.accept(connection)} />
         <MaterialMenuButton name={connection.profile.displayName} actions={model.requestMenu(connection)} />
       </MaterialPersonRow>)}</Card>
@@ -285,54 +287,54 @@ function MaterialFriends({ model, onBack }: { model: FriendsScreenModel; onBack:
 
     {poolInvitations.length > 0 ? <>
       <SectionTitle>Pool invitations</SectionTitle>
-      <Card>{poolInvitations.map((invitation, index) => <MaterialPersonRow key={invitation.id} profile={invitation.inviter} detail={invitationMembersLabel(invitation.memberCount)} last={index === poolInvitations.length - 1} onOpen={() => model.openProfile(invitation.inviter)}>
+      <Card>{poolInvitations.map((invitation) => <MaterialPersonRow key={invitation.id} profile={invitation.inviter} detail={invitationMembersLabel(invitation.memberCount)} onOpen={() => model.openProfile(invitation.inviter)}>
         <MaterialButton dense label="Join" disabled={busy || Boolean(currentPool) || !pool.isSuccess} onPress={() => actions.joinPool(invitation)} />
         <MaterialMenuButton name={invitation.inviter.displayName} actions={model.poolInvitationMenu(invitation)} />
       </MaterialPersonRow>)}</Card>
       {currentPool ? <Text style={[styles.helper, styles.footer, { color: theme.secondary }]}>{LEAVE_CURRENT_FIRST}</Text> : null}
     </> : null}
 
-    {pool.error ? <Card style={styles.spaced}><ListRow icon="arrow.clockwise" iconColor={theme.blue} title="Pool could not be loaded" detail={`${pool.error.message} Tap to retry.`} last onPress={() => void pool.refetch()} /></Card> : null}
+    {pool.error ? <LoadError title="Pool couldn’t load" message={pool.error.message} onRetry={() => void pool.refetch()} /> : null}
     {currentPool ? <>
       <SectionTitle trailing={<Text style={[styles.helper, { color: theme.secondary }]}>{poolMembersLabel(currentPool)}</Text>}>Pool</SectionTitle>
       {usageRows.length ? <Card style={styles.usage}>{usageRows.map((row, index) => <UsageLimitCard key={row.key} row={row} last={index === usageRows.length - 1} />)}</Card> : null}
-      <Card>{currentPool.members.map((member, index) => {
+      <Card>{currentPool.members.map((member) => {
         const self = member.profile.id === viewerId
-        return <MaterialPersonRow key={member.profile.id} profile={member.profile} owner={member.owner} detail={self ? 'You' : undefined} last={index === currentPool.members.length - 1} onOpen={() => model.openProfile(member.profile)}>
+        return <MaterialPersonRow key={member.profile.id} profile={member.profile} owner={member.owner} detail={self ? 'You' : undefined} onOpen={() => model.openProfile(member.profile)}>
           {self ? null : <MaterialMenuButton name={member.profile.displayName} actions={model.memberMenu(member)} />}
         </MaterialPersonRow>
       })}</Card>
       {overview.isOwner && currentPool.pendingInvitations.length > 0 ? <>
         <SectionTitle>Pending invitations</SectionTitle>
-        <Card>{currentPool.pendingInvitations.map((invitation, index) => <MaterialPersonRow key={invitation.id} profile={invitation.invitee} last={index === currentPool.pendingInvitations.length - 1} onOpen={() => model.openProfile(invitation.invitee)}>
+        <Card>{currentPool.pendingInvitations.map((invitation) => <MaterialPersonRow key={invitation.id} profile={invitation.invitee} onOpen={() => model.openProfile(invitation.invitee)}>
           <MaterialButton dense variant="plain" label="Cancel" disabled={busy} onPress={() => actions.cancelPoolInvitation(invitation)} />
         </MaterialPersonRow>)}</Card>
         <Text style={[styles.helper, styles.footer, { color: theme.secondary }]}>{POOL_SEATS_FOOTER}</Text>
       </> : null}
-      <Card style={styles.spaced}><ListRow icon="rectangle.portrait.and.arrow.right" iconColor={theme.red} title="Leave Pool" detail={overview.mustTransfer ? TRANSFER_FIRST : undefined} destructive last onPress={busy || overview.mustTransfer ? undefined : actions.leavePool} /></Card>
+      <Card style={styles.spaced}><ListRow icon="rectangle.portrait.and.arrow.right" iconColor={theme.red} title="Leave Pool" detail={overview.mustTransfer ? TRANSFER_FIRST : undefined} destructive disabled={busy || overview.mustTransfer} onPress={actions.leavePool} /></Card>
     </> : null}
 
     {data ? <>
       <SectionTitle trailing={<Text style={[styles.helper, { color: theme.secondary }]}>{overview.friends.length}</Text>}>Friends</SectionTitle>
-      {overview.friends.length ? <Card>{overview.friends.map((connection, index) => <MaterialPersonRow key={connection.requestId} profile={connection.profile} detail={overview.invitedIds.has(connection.profile.id) ? 'Invitation sent' : undefined} last={index === overview.friends.length - 1} onOpen={() => model.openProfile(connection.profile)}>
+      {overview.friends.length ? <Card>{overview.friends.map((connection) => <MaterialPersonRow key={connection.requestId} profile={connection.profile} detail={overview.invitedIds.has(connection.profile.id) ? 'Invitation sent' : undefined} onOpen={() => model.openProfile(connection.profile)}>
         <MaterialMenuButton name={connection.profile.displayName} actions={model.friendRowMenu(connection.profile)} />
       </MaterialPersonRow>)}</Card>
         : data.friends.length ? <Card><Text style={[styles.status, { color: theme.secondary }]}>{ALL_IN_POOL}</Text></Card>
           : <EmptyState icon="person.2" title={EMPTY_TITLE} detail={EMPTY_DETAIL} />}
       {model.suggestions.length > 0 ? <>
         <SectionTitle trailing={<Text style={[styles.helper, { color: theme.secondary }]}>{model.suggestions.length}</Text>}>People you may know</SectionTitle>
-        <Card>{model.suggestions.map((suggestion, index) => <MaterialPersonRow key={suggestion.profile.id} profile={suggestion.profile} detail={mutualFriendsLabel(suggestion.mutualFriends.length)} last={index === model.suggestions.length - 1} onOpen={() => model.openProfile(suggestion.profile)}>
+        <Card>{model.suggestions.map((suggestion) => <MaterialPersonRow key={suggestion.profile.id} profile={suggestion.profile} detail={mutualFriendsLabel(suggestion.mutualFriends.length)} onOpen={() => model.openProfile(suggestion.profile)}>
           <MaterialIconButton icon="xmark" label={`Dismiss ${suggestion.profile.displayName}`} disabled={suggestionBusy(pending, suggestion.profile.id)} onPress={() => actions.dismissSuggestion(suggestion)} />
           <MaterialButton dense label="Add" icon="person.badge.plus" loading={pending.has(`request:${suggestion.profile.id}`)} disabled={pending.has(`dismiss:${suggestion.profile.id}`)} onPress={() => actions.sendSuggestion(suggestion)} />
         </MaterialPersonRow>)}</Card>
       </> : null}
       {data.outgoing.length > 0 ? <MaterialCollapsible title="Sent requests" count={data.outgoing.length} open={sentOpen} onToggle={() => setSentOpen((open) => !open)}>
-        {data.outgoing.map((connection, index) => <MaterialPersonRow key={connection.requestId} profile={connection.profile} detail={model.requestDetail('Sent', connection)} last={index === data.outgoing.length - 1} onOpen={() => model.openProfile(connection.profile)}>
+        {data.outgoing.map((connection) => <MaterialPersonRow key={connection.requestId} profile={connection.profile} detail={model.requestDetail('Sent', connection)} onOpen={() => model.openProfile(connection.profile)}>
           <MaterialButton dense variant="plain" label="Cancel" loading={pending.has(`cancel:${connection.requestId}`)} onPress={() => actions.cancelRequest(connection)} />
         </MaterialPersonRow>)}
       </MaterialCollapsible> : null}
       {data.blocked.length > 0 ? <MaterialCollapsible title="Blocked users" count={data.blocked.length} open={blockedOpen} onToggle={() => setBlockedOpen((open) => !open)}>
-        {data.blocked.map((profile, index) => <MaterialPersonRow key={profile.id} profile={profile} last={index === data.blocked.length - 1}>
+        {data.blocked.map((profile) => <MaterialPersonRow key={profile.id} profile={profile}>
           <MaterialButton dense variant="secondary" label="Unblock" loading={pending.has(`unblock:${profile.id}`)} onPress={() => actions.unblock(profile)} />
         </MaterialPersonRow>)}
       </MaterialCollapsible> : null}
@@ -342,7 +344,9 @@ function MaterialFriends({ model, onBack }: { model: FriendsScreenModel; onBack:
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  handle: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 14, paddingHorizontal: 4 },
+  spacedBelow: { marginBottom: 12 },
+  search: { marginHorizontal: 0, marginTop: 0, marginBottom: 12 },
+  relationship: { fontSize: 14, lineHeight: 20, letterSpacing: 0.25 },
   helper: { fontSize: 12, lineHeight: 18 },
   footer: { marginTop: 8, paddingHorizontal: 4 },
   status: { fontSize: 14, lineHeight: 20, padding: 15, textAlign: 'center' },

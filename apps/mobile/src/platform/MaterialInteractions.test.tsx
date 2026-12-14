@@ -12,17 +12,18 @@ const native = vi.hoisted(() => ({
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react')
-  type ViewProps = { children?: ReactNode; accessible?: boolean; accessibilityRole?: string; accessibilityLabel?: string; accessibilityState?: { checked?: boolean }; importantForAccessibility?: string; pointerEvents?: string; onAccessibilityAction?: () => void }
+  type ViewProps = { children?: ReactNode; accessible?: boolean; accessibilityRole?: string; accessibilityLabel?: string; accessibilityState?: { checked?: boolean; disabled?: boolean }; importantForAccessibility?: string; pointerEvents?: string; onAccessibilityAction?: () => void }
   return {
     Keyboard: { dismiss: () => {} },
     useWindowDimensions: () => ({ width: 412, height: 915, fontScale: 1 }),
     View: ({ children, accessible, accessibilityRole, accessibilityLabel, accessibilityState, importantForAccessibility, pointerEvents, onAccessibilityAction }: ViewProps) => createElement('div', {
-      'data-accessible': accessible, role: accessibilityRole, 'aria-label': accessibilityLabel, 'aria-checked': accessibilityState?.checked,
+      'data-accessible': accessible, role: accessibilityRole, 'aria-label': accessibilityLabel, 'aria-checked': accessibilityState?.checked, 'aria-disabled': accessibilityState?.disabled,
       'data-important-for-accessibility': importantForAccessibility, 'data-pointer-events': pointerEvents, onDoubleClick: onAccessibilityAction,
     }, children),
   }
 })
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: () => null }))
+vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: () => null }))
 vi.mock('react-native-gesture-handler', () => {
   const gesture = {
     minDuration: (ms: number) => { native.longPress.minDuration = ms; return gesture },
@@ -201,6 +202,17 @@ describe('Android selection semantics', () => {
     await act(async () => root.render(<><MaterialRow title="No folder" selected={false} onPress={move} /><MaterialRow title="Work" selected onPress={move} /><MaterialRow title="Open" onPress={move} /></>))
     expect([...container.querySelectorAll('[data-row]')].map((row) => [row.getAttribute('data-row'), row.getAttribute('data-selected'), row.getAttribute('data-role')]))
       .toEqual([['selectable', 'false', 'radioButton'], ['selectable', 'true', 'radioButton'], ['clickable', null, null]])
+  })
+  it('dims an unavailable action, drops its click and says it is disabled', async () => {
+    const generate = vi.fn()
+    await act(async () => root.render(<MaterialRow title="Generate invite code" detail="No invite codes remaining" disabled onPress={generate} />))
+    const row = container.querySelector('[data-row]') as HTMLElement
+    expect(row.getAttribute('data-row')).toBe('static')
+    row.click()
+    expect(generate).not.toHaveBeenCalled()
+    const stop = container.querySelector('[data-accessible=true]')!
+    expect([stop.getAttribute('role'), stop.getAttribute('aria-label'), stop.getAttribute('aria-disabled')]).toEqual(['button', 'Generate invite code, No invite codes remaining', 'true'])
+    expect(stop.querySelector('[data-important-for-accessibility=no-hide-descendants]')).not.toBeNull()
   })
 })
 

@@ -16,7 +16,7 @@ import {
 import { buttonStyle, controlSize, disabled, font, foregroundStyle, frame, lineLimit, padding, tint } from '@expo/ui/swift-ui/modifiers'
 import { MaterialButton } from '../../platform/MaterialUI'
 import { SymbolView } from '../../platform/SymbolView'
-import { Card, ListRow, PageHeader, Screen, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
+import { Card, LoadError, LoadingState, PageHeader, Screen, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
 import { useAppTheme } from '../../mockup5/src/theme'
 import type { RootStackParamList } from '../../mockup5/src/navigation'
 import { FriendAvatar, MaterialPersonRow, NativeCountHeader, NativePersonRow } from './FriendRows'
@@ -93,10 +93,10 @@ function MaterialProfileAction({ action }: { action: FriendProfileAction }) {
 function MaterialFriendProfile({ model, onOpenProfile, onBack }: { model: FriendProfileModel; onOpenProfile: (profile: FriendProfile) => void; onBack: () => void }) {
   const theme = useAppTheme()
   const { query, detail, action, friendsSince, showMutualFriends } = model
-  return <Screen>
+  return <Screen onRefresh={() => query.refetch()}>
     <PageHeader title="Profile" onBack={onBack} />
-    {query.isLoading ? <Text style={[styles.message, { color: theme.secondary }]}>Loading profile…</Text> : null}
-    {query.error ? <Card><ListRow icon="arrow.clockwise" iconColor={theme.blue} title="Profile could not be loaded" detail={`${query.error.message} Tap to retry.`} last onPress={() => void query.refetch()} /></Card> : null}
+    {query.isLoading ? <LoadingState label="Loading profile" /> : null}
+    {query.error ? <LoadError title="Profile couldn’t load" message={query.error.message} onRetry={() => void query.refetch()} /> : null}
     {detail ? <Card style={styles.identity}>
       <FriendAvatar profile={detail.profile} size={88} />
       <Text style={[styles.name, { color: theme.text }]} numberOfLines={2}>{detail.profile.displayName}</Text>
@@ -107,7 +107,7 @@ function MaterialFriendProfile({ model, onOpenProfile, onBack }: { model: Friend
     {detail && showMutualFriends ? <>
       <SectionTitle trailing={<Text style={[styles.since, { color: theme.secondary }]}>{detail.mutualFriends.length}</Text>}>Mutual friends</SectionTitle>
       {detail.mutualFriends.length
-        ? <Card>{detail.mutualFriends.map((friend, index) => <MaterialPersonRow key={friend.id} profile={friend} last={index === detail.mutualFriends.length - 1} onOpen={() => onOpenProfile(friend)} />)}</Card>
+        ? <Card>{detail.mutualFriends.map((friend) => <MaterialPersonRow key={friend.id} profile={friend} onOpen={() => onOpenProfile(friend)} />)}</Card>
         : <Card><Text style={[styles.message, { color: theme.secondary }]}>{NO_MUTUAL_FRIENDS}</Text></Card>}
     </> : null}
   </Screen>
