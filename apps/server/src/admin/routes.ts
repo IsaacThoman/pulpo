@@ -25,6 +25,7 @@ import { poolPeerIds } from '../pools/service.js'
 import { apiKeyOwnerCanSpend } from '../api-keys/access.js'
 import { availableUserModels } from '../catalog/user-models.js'
 import { preferencesWithModelDefaults } from '../settings/model-preferences.js'
+import { lockUserSettings } from '../settings/account-preferences.js'
 
 const patchUserSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
@@ -153,8 +154,8 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
     ].some((value) => value !== undefined)
     const relatedChanges = await db.transaction(async (tx) => {
       await lockAccountAdministration(tx)
-      // Acquire the settings lock before user/preference row locks, matching account PATCH.
-      if (patch.defaultModelId !== undefined || patch.favoriteModelIds !== undefined) await tx.execute(sql`select pg_advisory_xact_lock(1886747744)`)
+      // Acquire the per-user settings lock before user/preference row locks, matching account PATCH.
+      if (patch.defaultModelId !== undefined || patch.favoriteModelIds !== undefined) await lockUserSettings(tx, id)
       const [current] = await tx.select().from(users).where(eq(users.id, id)).limit(1)
       if (!current) throw notFound('User')
       if (current.deletionRequestedAt) throw new AppError(409, 'account_deleting', 'This account is being permanently deleted')

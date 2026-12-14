@@ -6,6 +6,7 @@ import type {
   AppPreferences, PersistedPrototypeState,
   PrototypeChat, PrototypeFolder, PrototypeMessage, SessionState,
 } from '../domain';
+import type { MobileQueuedMessage } from '../../../types';
 import { createInitialState } from '../initialState';
 import { productionActions, runProductionAction } from '../production/productionActions';
 import { useRealtimeStore } from '../../../providers/realtimeStore';
@@ -20,6 +21,12 @@ type PrototypeActions = {
   agentAvailable: boolean;
   phoneToolsAccess: boolean;
   workspaceScreen: boolean;
+  /** Per-chat transcript messages, decoupled from `chats` summaries so 10 Hz streaming never invalidates summary subscribers. */
+  messagesByChatId: Record<string, PrototypeMessage[]>;
+  /** Per-chat detail-loaded flags, decoupled from `chats` summaries. */
+  detailLoadedByChatId: Record<string, boolean>;
+  /** Per-chat queued messages, decoupled from `chats` summaries. */
+  queuedMessagesByChatId: Record<string, MobileQueuedMessage[] | undefined>;
   updateProfile: (patch: Partial<NonNullable<SessionState['user']>>) => void;
   setPreference: <K extends keyof AppPreferences>(key: K, value: AppPreferences[K]) => void;
   addFolder: (name: string) => string;
@@ -118,9 +125,53 @@ function runOptimisticAction(key: string, action: Promise<unknown>, rollback: ()
   });
 }
 
+export const EMPTY_PROTOTYPE_MESSAGES: PrototypeMessage[] = [];
+
+export function selectChatMessages(state: PrototypeStore, chatId: string | null | undefined): PrototypeMessage[] {
+  if (!chatId) return EMPTY_PROTOTYPE_MESSAGES;
+  return state.messagesByChatId[chatId]
+    ?? state.chats.find((chat) => chat.id === chatId)?.messages
+    ?? EMPTY_PROTOTYPE_MESSAGES;
+}
+
+export function selectChatDetailLoaded(state: PrototypeStore, chatId: string | null | undefined): boolean {
+  if (!chatId) return false;
+  if (chatId in state.detailLoadedByChatId) return state.detailLoadedByChatId[chatId] === true;
+  const chat = state.chats.find((candidate) => candidate.id === chatId);
+  return Boolean(chat && chat.detailLoaded !== false);
+}
+
+export function selectChatQueuedMessages(
+  state: PrototypeStore,
+  chatId: string | null | undefined,
+): MobileQueuedMessage[] | undefined {
+  if (!chatId) return undefined;
+  if (chatId in state.queuedMessagesByChatId) return state.queuedMessagesByChatId[chatId];
+  return state.chats.find((chat) => chat.id === chatId)?.queuedMessages;
+}
+
+function omitChatKeys<T>(record: Record<string, T>, ids: ReadonlySet<string>): Record<string, T> {
+  let changed = false;
+  for (const id of ids) {
+    if (id in record) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return record;
+  const next: Record<string, T> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (!ids.has(key)) next[key] = value;
+  }
+  return next;
+}
+
 export const usePrototypeStore = create<PrototypeStore>()((set, get) => ({
   ...createInitialState(),
   productionNamespace: null, productionScopeReady: false, modelPickerScopeReady: false, modelCatalogReady: false, agentAvailable: false, phoneToolsAccess: false, workspaceScreen: false,
+  messagesByChatId: {},
+  detailLoadedByChatId: {},
+  queuedMessagesByChatId: {},
   updateProfile: (patch) => set((state) => state.session.user ? { session: { ...state.session, user: { ...state.session.user, ...patch, initials: patch.name ? initialsFor(patch.name) : state.session.user.initials } } } : {}),
   setPreference: (key, value) => {
     const previous = get().preferences[key];
@@ -173,8 +224,27 @@ export const usePrototypeStore = create<PrototypeStore>()((set, get) => ({
       });
     });
   },
-  upsertChat: (chat) => set((state) => ({ chats: state.chats.some((item) => item.id === chat.id) ? state.chats.map((item) => item.id === chat.id ? chat : item) : [chat, ...state.chats] })),
-  discardChat: (chatId) => set((state) => ({ chats: state.chats.filter((chat) => chat.id !== chatId) })),
+  upsertChat: (chat) => set((state) => ({
+    chats: state.chats.some((item) => item.id === chat.id) ? state.chats.map((item) => item.id === chat.id ? chat : item) : [chat, ...state.chats],
+    messagesByChatId: chat.messages.length > 0 || !(chat.id in state.messagesByChatId)
+      ? { ...state.messagesByChatId, [chat.id]: chat.messages }
+      : state.messagesByChatId,
+    detailLoadedByChatId: chat.detailLoaded !== undefined
+      ? { ...state.detailLoadedByChatId, [chat.id]: chat.detailLoaded }
+      : state.detailLoadedByChatId,
+    queuedMessagesByChatId: chat.queuedMessages !== undefined
+      ? { ...state.queuedMessagesByChatId, [chat.id]: chat.queuedMessages }
+      : state.queuedMessagesByChatId,
+  })),
+  discardChat: (chatId) => set((state) => {
+    const removed = new Set([chatId]);
+    return {
+      chats: state.chats.filter((chat) => chat.id !== chatId),
+      messagesByChatId: omitChatKeys(state.messagesByChatId, removed),
+      detailLoadedByChatId: omitChatKeys(state.detailLoadedByChatId, removed),
+      queuedMessagesByChatId: omitChatKeys(state.queuedMessagesByChatId, removed),
+    };
+  }),
   renameChat: (chatId, title) => {
     const previous = get().chats.find((chat) => chat.id === chatId);
     const trimmed = truncateChatTitle(title);
@@ -331,38 +401,100 @@ export const usePrototypeStore = create<PrototypeStore>()((set, get) => ({
   permanentlyDeleteChat: (chatId) => {
     const previous = get().chats.find((chat) => chat.id === chatId);
     const previousIndex = get().chats.findIndex((chat) => chat.id === chatId);
-    set((state) => ({ chats: state.chats.filter((chat) => chat.id !== chatId) }));
+    const previousMessages = get().messagesByChatId[chatId];
+    const previousDetailLoaded = get().detailLoadedByChatId[chatId];
+    const previousQueued = get().queuedMessagesByChatId[chatId];
+    set((state) => {
+      const removed = new Set([chatId]);
+      return {
+        chats: state.chats.filter((chat) => chat.id !== chatId),
+        messagesByChatId: omitChatKeys(state.messagesByChatId, removed),
+        detailLoadedByChatId: omitChatKeys(state.detailLoadedByChatId, removed),
+        queuedMessagesByChatId: omitChatKeys(state.queuedMessagesByChatId, removed),
+      };
+    });
     runOptimisticAction(`chat:${chatId}:permanent`, productionActions.permanentlyDeleteChat(chatId), () => {
       if (!previous) return;
       set((state) => {
         if (state.chats.some((chat) => chat.id === chatId)) return state;
         const chats = [...state.chats];
         chats.splice(Math.max(0, previousIndex), 0, previous);
-        return { chats };
+        return {
+          chats,
+          ...(previousMessages !== undefined ? { messagesByChatId: { ...state.messagesByChatId, [chatId]: previousMessages } } : {}),
+          ...(previousDetailLoaded !== undefined ? { detailLoadedByChatId: { ...state.detailLoadedByChatId, [chatId]: previousDetailLoaded } } : {}),
+          ...(previousQueued !== undefined ? { queuedMessagesByChatId: { ...state.queuedMessagesByChatId, [chatId]: previousQueued } } : {}),
+        };
       });
     });
   },
   emptyTrash: () => {
-    const previousDeleted = get().chats.filter((chat) => chat.deletedAt !== null);
-    set((state) => ({ chats: state.chats.filter((chat) => chat.deletedAt === null) }));
+    const snapshot = get();
+    const previousDeleted = snapshot.chats.filter((chat) => chat.deletedAt !== null);
+    const removedIds = new Set(previousDeleted.map((chat) => chat.id));
+    const previousMessages: PrototypeStore['messagesByChatId'] = {};
+    const previousDetailLoaded: PrototypeStore['detailLoadedByChatId'] = {};
+    const previousQueued: PrototypeStore['queuedMessagesByChatId'] = {};
+    for (const chat of previousDeleted) {
+      if (snapshot.messagesByChatId[chat.id] !== undefined) previousMessages[chat.id] = snapshot.messagesByChatId[chat.id]!;
+      if (snapshot.detailLoadedByChatId[chat.id] !== undefined) previousDetailLoaded[chat.id] = snapshot.detailLoadedByChatId[chat.id]!;
+      if (snapshot.queuedMessagesByChatId[chat.id] !== undefined) previousQueued[chat.id] = snapshot.queuedMessagesByChatId[chat.id]!;
+    }
+    set((state) => ({
+      chats: state.chats.filter((chat) => chat.deletedAt === null),
+      messagesByChatId: omitChatKeys(state.messagesByChatId, removedIds),
+      detailLoadedByChatId: omitChatKeys(state.detailLoadedByChatId, removedIds),
+      queuedMessagesByChatId: omitChatKeys(state.queuedMessagesByChatId, removedIds),
+    }));
     runOptimisticAction('trash:all:permanent', productionActions.emptyTrash(), () => set((state) => {
       const currentIds = new Set(state.chats.map((chat) => chat.id));
-      return { chats: [...state.chats, ...previousDeleted.filter((chat) => !currentIds.has(chat.id))] };
+      const restored = previousDeleted.filter((chat) => !currentIds.has(chat.id));
+      if (restored.length === 0) return state;
+      const nextMessages = { ...state.messagesByChatId };
+      const nextDetailLoaded = { ...state.detailLoadedByChatId };
+      const nextQueued = { ...state.queuedMessagesByChatId };
+      for (const chat of restored) {
+        if (previousMessages[chat.id] !== undefined && nextMessages[chat.id] === undefined) nextMessages[chat.id] = previousMessages[chat.id]!;
+        if (previousDetailLoaded[chat.id] !== undefined && nextDetailLoaded[chat.id] === undefined) nextDetailLoaded[chat.id] = previousDetailLoaded[chat.id]!;
+        if (previousQueued[chat.id] !== undefined && nextQueued[chat.id] === undefined) nextQueued[chat.id] = previousQueued[chat.id]!;
+      }
+      return {
+        chats: [...state.chats, ...restored],
+        messagesByChatId: nextMessages,
+        detailLoadedByChatId: nextDetailLoaded,
+        queuedMessagesByChatId: nextQueued,
+      };
     }));
   },
-  appendMessage: (chatId, message) => set((state) => ({ chats: state.chats.map((chat) => chat.id === chatId ? {
-    ...chat,
-    messages: chat.messages.some((candidate) => candidate.id === message.id)
-      ? chat.messages.map((candidate) => candidate.id === message.id ? { ...candidate, ...message } : candidate)
-      : [...chat.messages, message],
-    updatedAt: Date.now(),
-  } : chat) })),
-  updateMessage: (chatId, messageId, patch) => set((state) => ({ chats: state.chats.map((chat) => chat.id === chatId ? { ...chat, messages: chat.messages.map((message) => message.id === messageId ? { ...message, ...patch } : message), updatedAt: Date.now() } : chat) })),
-  deleteMessageCascade: (chatId, messageId) => set((state) => ({ chats: state.chats.map((chat) => {
-    if (chat.id !== chatId) return chat;
-    const index = chat.messages.findIndex((message) => message.id === messageId);
-    return index < 0 ? chat : { ...chat, messages: chat.messages.slice(0, index), updatedAt: Date.now() };
-  }) })),
+  appendMessage: (chatId, message) => set((state) => {
+    const current = state.messagesByChatId[chatId] ?? state.chats.find((chat) => chat.id === chatId)?.messages ?? EMPTY_PROTOTYPE_MESSAGES;
+    const nextMessages = current.some((candidate) => candidate.id === message.id)
+      ? current.map((candidate) => candidate.id === message.id ? { ...candidate, ...message } : candidate)
+      : [...current, message];
+    return {
+      messagesByChatId: { ...state.messagesByChatId, [chatId]: nextMessages },
+    };
+  }),
+  updateMessage: (chatId, messageId, patch) => set((state) => {
+    const current = state.messagesByChatId[chatId] ?? state.chats.find((chat) => chat.id === chatId)?.messages;
+    if (!current || !current.some((message) => message.id === messageId)) return state;
+    return {
+      messagesByChatId: {
+        ...state.messagesByChatId,
+        [chatId]: current.map((message) => message.id === messageId ? { ...message, ...patch } : message),
+      },
+    };
+  }),
+  deleteMessageCascade: (chatId, messageId) => set((state) => {
+    const current = state.messagesByChatId[chatId] ?? state.chats.find((chat) => chat.id === chatId)?.messages;
+    const index = current ? current.findIndex((message) => message.id === messageId) : -1;
+    if (index < 0 || !current) return state;
+    const sliced = current.slice(0, index);
+    return {
+      messagesByChatId: { ...state.messagesByChatId, [chatId]: sliced },
+      chats: state.chats.map((chat) => chat.id === chatId ? { ...chat, messages: sliced, updatedAt: Date.now() } : chat),
+    };
+  }),
   setDefaultModel: (defaultModelId) => {
     const previous = get().defaultModelId;
     set({ defaultModelId });

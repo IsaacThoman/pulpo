@@ -4,10 +4,10 @@ import type { SearchAttemptOutcome, SearchRequestAttempt, SearchRequestOutcome, 
 import { db } from '../database/client.js'
 import { searchRequests } from '../database/schema.js'
 
-type Phase = keyof SearchRequestPhases | 'cacheMs'
+type Phase = keyof SearchRequestPhases | 'cacheMs' | 'firstResultMs'
 
 const SERVER_TIMING_PHASES: Array<[Phase, string]> = [
-  ['requestMs', 'request'], ['cacheMs', 'cache'], ['settingsMs', 'settings'], ['reserveMs', 'reserve'], ['releaseMs', 'release'], ['settleMs', 'settle'],
+  ['requestMs', 'request'], ['cacheMs', 'cache'], ['settingsMs', 'settings'], ['reserveMs', 'reserve'], ['firstResultMs', 'first_result'], ['releaseMs', 'release'], ['settleMs', 'settle'],
 ]
 
 const round = (ms: number) => Math.max(0, Math.round(ms))
@@ -67,7 +67,11 @@ export class SearchTimer {
     this.totals.set('cacheMs', durationMs)
   }
 
-  phases(): SearchRequestPhases & { cacheMs?: number } {
+  firstResult(durationMs = this.elapsed()) {
+    if (!this.totals.has('firstResultMs')) this.totals.set('firstResultMs', durationMs)
+  }
+
+  phases(): SearchRequestPhases & { cacheMs?: number; firstResultMs?: number } {
     return Object.fromEntries([...this.totals].map(([phase, ms]) => [phase, round(ms)]))
   }
 

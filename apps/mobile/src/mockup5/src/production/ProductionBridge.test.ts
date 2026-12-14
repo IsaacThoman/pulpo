@@ -55,7 +55,7 @@ vi.mock('./optimisticBranches', () => ({
   clearOptimisticBranchSelections: vi.fn(), reconcileOptimisticBranchSelection: vi.fn((_namespace, chat) => chat),
 }))
 
-import { hydrateProductionChatPreview, hydrateProductionScope, mergeProductionChatDetail, usageMeta } from './ProductionBridge'
+import { applyProductionChatTranscript, hydrateProductionChatPreview, hydrateProductionScope, mergeProductionChatDetail, usageMeta } from './ProductionBridge'
 import { mergeServerFolders } from './folderMetadata'
 import { createInitialState } from '../initialState'
 import { usePrototypeStore } from '../store/prototypeStore'
@@ -244,6 +244,48 @@ describe('chat preview hydration', () => {
 
     expect(fetchQuery).not.toHaveBeenCalled()
   })
+})
+
+it('keeps state.chats referentially identical during 10 Hz streaming transcript updates', () => {
+  const summary = chat('stream-1', 'Streaming chat')
+  const existingSummary = {
+    id: summary.id,
+    title: summary.title,
+    modelId: summary.modelId,
+    createdAt: Date.parse(summary.createdAt),
+    updatedAt: Date.parse(summary.updatedAt),
+    pinned: false,
+    folderId: null,
+    inFilesRoot: false,
+    sortOrder: 0,
+    temporary: false,
+    expiresAt: null,
+    expired: false,
+    detailLoaded: true,
+    messages: [],
+    queuedMessages: undefined,
+    deletedAt: null,
+    purgeAt: null,
+    fileScopeIds: [],
+    fileScopeAccess: {},
+    fileChangeMode: undefined,
+    filesBrowseAllowed: false,
+  }
+  const initialState = {
+    chats: [existingSummary],
+    messagesByChatId: {
+      'stream-1': [{ id: 'm1', role: 'assistant' as const, text: 'Hel', createdAt: 1, status: 'streaming' as const }],
+    },
+    detailLoadedByChatId: { 'stream-1': true },
+    queuedMessagesByChatId: { 'stream-1': undefined },
+  }
+  const detail = { ...summary, responses: [] }
+  const nextPatch = applyProductionChatTranscript(initialState, detail, [
+    { id: 'm1', role: 'assistant', text: 'Hello world', createdAt: 1, status: 'streaming' },
+  ])
+  expect(nextPatch).not.toBeNull()
+  expect(nextPatch?.chats).toBeUndefined()
+  expect(nextPatch?.messagesByChatId?.['stream-1']?.[0]?.text).toBe('Hello world')
 })
 
 describe('message usage footer', () => {

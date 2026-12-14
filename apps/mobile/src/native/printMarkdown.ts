@@ -1,5 +1,4 @@
 import * as Print from 'expo-print'
-import { PRINT_MARGIN_PT, printableMarkdownHtml } from '../features/chat/printHtml'
 
 /** iOS rejects with this when the person closes the print sheet without printing. */
 const PRINT_CANCELLED_CODE = 'ERR_PRINT_INCOMPLETE'
@@ -9,6 +8,8 @@ const PRINT_CANCELLED_CODE = 'ERR_PRINT_INCOMPLETE'
  * print sheet is dismissed without printing, since that's the person's choice, not a failure.
  */
 export async function printMarkdown(markdown: string): Promise<void> {
+  // Defer loading marked + katex until the person actually prints a message.
+  const { PRINT_MARGIN_PT, printableMarkdownHtml } = await import('../features/chat/printHtml')
   try {
     await Print.printAsync({
       html: printableMarkdownHtml(markdown),

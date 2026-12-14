@@ -35,25 +35,26 @@ function linkedId(value: unknown): string | undefined {
 const wikimediaThumbnailHosts = new Set(['upload.wikimedia.org', 'thumb.wikimedia.org'])
 
 /** Resolve an English Wikipedia summary and augment it with Wikidata claims and linked entities. */
-export function createWikimediaResolver(options: AdapterOptions & { cache?: SearchCache; userAgent?: string } = {}) {
+export function createWikimediaResolver(options: AdapterOptions & { cache?: SearchCache; userAgent?: string; wikidataTimeoutMs?: number } = {}) {
   const fetcher = options.fetch ?? globalThis.fetch
   const headers = { Accept: 'application/json', 'User-Agent': options.userAgent ?? 'PulpoSearch/1.0 (https://search.pulpo.baby)' }
+  const wikidataBudgetMs = options.wikidataTimeoutMs ?? 400
   return async (query: string, signal?: AbortSignal): Promise<EngineKnowledge | undefined> => {
     const title = query.trim().replace(/\s+/g, ' ').normalize('NFC')
     if (!/[\p{L}\p{N}]/u.test(title) || title.length > 180) return
     const key = 'search:wikimedia:v2:' + title
-    const deadline = requestSignal(signal, options.timeoutMs ?? 1_500)
-    const work = cached(options.cache, key, 86_400, async () => {
+    const deadline = requestSignal(signal, options.timeoutMs ?? 1_200)
+    const work = cached<EngineKnowledge | null>(options.cache, key, 86_400, async () => {
       deadline.throwIfAborted()
       const endpoint = 'https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(title.replaceAll(' ', '_').replace(/\p{Cs}/gu, '\ufffd'))
-      const response = await fetcher(endpoint, { signal: deadline, headers })
-      if (response.status === 404) return
+      const response = await untilAborted(fetcher(endpoint, { signal: deadline, headers }), deadline)
+      if (response.status === 404) return null
       if (!response.ok) throw new Error('Wikipedia returned HTTP ' + response.status)
-      const summary = await response.json() as Summary
+      const summary = await untilAborted(response.json() as Promise<Summary>, deadline)
       const name = resultText(summary.title ?? summary.displaytitle, 200)
       const extract = resultText(summary.extract, 1_200)
       const url = resultUrl(summary.content_urls?.desktop?.page) ?? 'https://en.wikipedia.org/wiki/' + encodeURIComponent(name.replaceAll(' ', '_').replace(/\p{Cs}/gu, '\ufffd'))
-      if (!name || !extract || ['disambiguation', 'no-extract'].includes(summary.type ?? '')) return
+      if (!name || !extract || ['disambiguation', 'no-extract'].includes(summary.type ?? '')) return null
       const thumbnail = resultUrl(summary.thumbnail?.source, true)
       const description = resultText(summary.description, 250) || undefined
       const result: EngineKnowledge = {
@@ -63,12 +64,14 @@ export function createWikimediaResolver(options: AdapterOptions & { cache?: Sear
       const id = summary.wikibase_item
       if (!id || !entityId.test(id)) return result
 
+      const wikidataDeadline = AbortSignal.any([deadline, AbortSignal.timeout(wikidataBudgetMs)])
       async function entities(ids: string[], props: string): Promise<Record<string, Entity>> {
+        wikidataDeadline.throwIfAborted()
         const url = new URL('https://www.wikidata.org/w/api.php')
         url.search = new URLSearchParams({ action: 'wbgetentities', ids: ids.join('|'), props, languages: 'en', sitefilter: 'enwiki', format: 'json' }).toString()
-        const response = await fetcher(url, { signal: deadline, headers })
+        const response = await untilAborted(fetcher(url, { signal: wikidataDeadline, headers }), wikidataDeadline)
         if (!response.ok) throw new Error('Wikidata returned HTTP ' + response.status)
-        return (await response.json() as { entities?: Record<string, Entity> }).entities ?? {}
+        return (await untilAborted(response.json() as Promise<{ entities?: Record<string, Entity> }>, wikidataDeadline)).entities ?? {}
       }
       const source = await entities([id], 'claims').catch((): Record<string, Entity> => ({}))
       const claims = source[id]?.claims ?? {}
@@ -102,7 +105,8 @@ export function createWikimediaResolver(options: AdapterOptions & { cache?: Sear
       }).slice(0, 6)
       if (related.length) result.relatedEntities = related
       return result
-    })
-    return untilAborted(work, deadline)
+    }, { negativeTtl: 21_600 })
+    const resolved = await untilAborted(work, deadline)
+    return resolved ?? undefined
   }
 }

@@ -6,7 +6,7 @@ import { Directory, File, Paths } from 'expo-file-system'
 import * as Crypto from 'expo-crypto'
 import * as Sharing from 'expo-sharing'
 import { attachmentValidationError, createUploadQueue, retryBusyUpload } from '@pulpo/client-core'
-import { MESSAGE_REPORT_CONTEXT_MAX_LENGTH, type FileAccessMode, type FilesPermissionDecision, type PhoneSelection, type ResponseSnapshot } from '@pulpo/contracts'
+import { MESSAGE_REPORT_CONTEXT_MAX_LENGTH, type FileAccessMode, type FilesPermissionDecision, type PhoneSelection, type ResponseSnapshot, type ShareSelection } from '@pulpo/contracts'
 import { apiOrigin, apiRequest, apiUrl, isNetworkError, nativeAuthorizationHeaders } from '../../api/client'
 import { cacheNamespace, cachedAttachmentUri, recordCachedAttachment, removeCachedAttachment } from '../../data/database'
 import { queueOfflineMutation } from '../../data/mutations'
@@ -329,9 +329,9 @@ export async function reportMessage(messageId: string, context: string): Promise
   await apiRequest('/api/message-reports', { method: 'POST', body: { messageId, context: context.trim().slice(0, MESSAGE_REPORT_CONTEXT_MAX_LENGTH) } })
 }
 
-export async function shareChat(id: string): Promise<string> {
-  const result = await apiRequest<{ token: string }>('/api/chat-shares', {
-    method: 'POST', idempotencyKey: Crypto.randomUUID(), body: { chatId: id, expiresAt: null },
+export async function shareChat(id: string, selection: ShareSelection): Promise<string> {
+  const result = await apiRequest<{ token: string }>('/api/chat-shares/create', {
+    method: 'POST', idempotencyKey: Crypto.randomUUID(), body: { chatId: id, ...selection },
   })
   return `${apiOrigin()}/share/${result.token}`
 }

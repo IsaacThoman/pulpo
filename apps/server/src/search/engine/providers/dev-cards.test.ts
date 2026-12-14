@@ -35,4 +35,26 @@ describe('developer package cards', () => {
     await expect(resolve({ registry: 'pypi', name: 'missing' })).resolves.toBeUndefined()
     expect(fetch).toHaveBeenCalledOnce()
   })
+
+  it('caches resolved package cards and negative-caches 404 misses when a cache is provided', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async value => String(value).includes('missing')
+      ? new Response(null, { status: 404 })
+      : Response.json({ info: { name: 'httpx', version: '0.28.0' } }))
+    const store = new Map<string, string>()
+    const cache = {
+      get: vi.fn(async (key: string) => store.get(key) ?? null),
+      set: vi.fn(async (key: string, value: string) => { store.set(key, value) }),
+    }
+    const resolve = createDevCardResolver({ fetch, cache })
+    const first = await resolve({ registry: 'pypi', name: 'httpx' })
+    const second = await resolve({ registry: 'pypi', name: 'httpx' })
+    expect(second).toEqual(first)
+    expect(cache.set).toHaveBeenCalledWith('search:devcard:v1:pypi:httpx', expect.any(String), 'EX', 3_600)
+
+    await expect(resolve({ registry: 'pypi', name: 'missing' })).resolves.toBeUndefined()
+    await expect(resolve({ registry: 'pypi', name: 'missing' })).resolves.toBeUndefined()
+    expect(cache.set).toHaveBeenCalledWith('search:devcard:v1:pypi:missing', 'null', 'EX', 600)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(cache.get).toHaveBeenCalledTimes(2)
+  })
 })

@@ -1,4 +1,5 @@
-import { ui, uit } from '@/i18n/ui'
+import { create } from 'zustand'
+import { uit } from '@/i18n/ui'
 import { apiRequest } from '@/lib/api'
 import type { Chat } from '@/lib/types'
 import { useChat } from '@/stores/chat'
@@ -13,15 +14,14 @@ import { filesErrorMessage } from '@/features/files/file-display'
 const toast = (message: string, options: { tone?: 'error'; undo?: () => Promise<unknown> } = {}) =>
   useFileToasts.getState().show({ message, ...options })
 
-/** Copies a link to the chat's share page, saying so (or why not) in a toast. */
-export async function copyChatShareLink(chatId: string): Promise<void> {
-  try {
-    const url = await useChat.getState().shareChat(chatId)
-    await navigator.clipboard.writeText(url)
-    toast(ui("Copied share link"))
-  } catch (cause) {
-    toast(filesErrorMessage(cause), { tone: 'error' })
-  }
+export const useShareDialog = create<{ chatId: string | null; onClose?: () => void }>(() => ({ chatId: null }))
+
+export function dismissShareDialog(): void {
+  useShareDialog.setState({ chatId: null, onClose: undefined })
+}
+
+export function openShareDialog(chatId: string, onClose?: () => void): void {
+  useShareDialog.setState({ chatId, onClose })
 }
 
 /** Copies chats, history included, beside the originals, and offers to undo it. Resolves with the copies' ids. */

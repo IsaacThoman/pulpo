@@ -22,7 +22,11 @@ vi.mock('../database/client.js', () => ({
 }))
 vi.mock('../responses/service.js', () => ({ createResponse: mocks.createResponse }))
 vi.mock('../redis.js', () => ({ createRedis: vi.fn() }))
-vi.mock('../responses/events.js', () => ({ readResponseEvents: vi.fn() }))
+vi.mock('../responses/events.js', () => ({
+  readResponseEvents: vi.fn(),
+  responseLiveEventsChannel: (id: string) => `pulpo:response:${id}:events:live`,
+  responseLiveSnapshotsChannel: (id: string) => `pulpo:response:${id}:snapshots:live`,
+}))
 vi.mock('../catalog/model-access.js', () => ({ assertModelsAccessibleToUser: vi.fn(async () => undefined) }))
 vi.mock('../chats/temporary.js', () => ({
   accessibleChatCondition: vi.fn(() => ({})),

@@ -1,6 +1,6 @@
 import { SEARCH_LINKED_PANELS, searchProviders, type SearchCategory, type SearchLinkedPanel } from '@pulpo/contracts/search'
 import { ArrowUpRight, ChevronDown, CreditCard, ExternalLink, FolderBookmark, Keyboard, LogOut, MapPin, Settings2 } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { pulpoUrl, useAccountSummary } from './account'
 import { AccountAvatar, AccountCredits, LimitAction } from './AccountParts'
 import {
@@ -13,14 +13,12 @@ import { firstResultQuery, resolveBang, unknownBang, type CustomBang } from './b
 import { Calculator } from './Calculator'
 import { ClockAnswer } from './ClockAnswer'
 import { CoinFlip } from './CoinFlip'
-import { CollectionsPanel } from './CollectionsPanel'
 import { CurrencyAnswer } from './CurrencyAnswer'
 import { parseCurrencyQuery } from './currency'
 import { DevToolAnswer } from './DevToolAnswer'
 import { DiceAnswer } from './DiceAnswer'
 import { DictionaryAnswer } from './DictionaryAnswer'
 import { instantAnswer } from './instant-answer'
-import { LensEditor } from './LensEditor'
 import { categories, homeLocation, isDirectVertical, lensSelection, localMapSearch, MAX_QUERY_LENGTH, parseSearchLocation, recentNewsQuery, safeHttpUrl, searchPath, searchScopes, withoutSiteOperators, type SearchLocation } from './navigation'
 import { PlacesAnswer, PlacesLocation } from './PlacesAnswer'
 import { placeIntent } from './places'
@@ -33,7 +31,7 @@ import { useRecentQueries } from './recent-queries'
 import { Results } from './Results'
 import { SearchBox } from './SearchBox'
 import { SearchFilters } from './SearchFilters'
-import { Bangs, BrowserSetup, Modal, Settings, Shortcuts, type Panel } from './Settings'
+import type { Panel } from './Settings'
 import { TimerAnswer } from './TimerAnswer'
 import { UnitConversion } from './UnitConversion'
 import { parseClockLocation, useClockAnswer } from './use-clock'
@@ -47,6 +45,14 @@ import { useSearch } from './use-search'
 import { useSearchPreferences } from './use-search-preferences'
 import { WeatherAnswer } from './WeatherAnswer'
 import { useWeatherAlerts, useWeatherAnswer, weatherLocation } from './weather'
+
+const Modal = lazy(() => import('./Settings').then(module => ({ default: module.Modal })))
+const Settings = lazy(() => import('./Settings').then(module => ({ default: module.Settings })))
+const Bangs = lazy(() => import('./Settings').then(module => ({ default: module.Bangs })))
+const BrowserSetup = lazy(() => import('./Settings').then(module => ({ default: module.BrowserSetup })))
+const Shortcuts = lazy(() => import('./Settings').then(module => ({ default: module.Shortcuts })))
+const LensEditor = lazy(() => import('./LensEditor').then(module => ({ default: module.LensEditor })))
+const CollectionsPanel = lazy(() => import('./CollectionsPanel').then(module => ({ default: module.CollectionsPanel })))
 
 const smiley = new URL('../../web/public/pulpo-smiley.png', import.meta.url).href
 const labels = { web: 'Web', images: 'Images', news: 'News', videos: 'Videos', podcasts: 'Podcasts', academic: 'Academic', discussions: 'Discussions' } as const
@@ -517,6 +523,19 @@ export function App({ callback }: { callback: Callback }) {
   }
 
   const [shownCount, setShownCount] = useState<{ path: string; count: number }>()
+  const [coldGalleryLimit, setColdGalleryLimit] = useState<{ path: string; limit: number }>()
+  const { setGalleryLimit: setMoreGalleryLimit } = more
+  const effectiveGalleryLimit = coldGalleryLimit?.path === resultsPath
+    ? Math.max(more.galleryLimit, coldGalleryLimit.limit) : more.galleryLimit
+  const setEffectiveGalleryLimit = useCallback((value: number | ((current: number) => number)) => {
+    const next = typeof value === 'function' ? value(effectiveGalleryLimit) : value
+    if (searchKey) {
+      setColdGalleryLimit(undefined)
+      setMoreGalleryLimit(next)
+    } else {
+      setColdGalleryLimit({ path: resultsPath, limit: next })
+    }
+  }, [effectiveGalleryLimit, resultsPath, searchKey, setMoreGalleryLimit])
   const reportShown = useCallback((count: number) => setShownCount(previous => (
     previous?.path === resultsPath && previous.count === count ? previous : { path: resultsPath, count }
   )), [resultsPath])
@@ -581,9 +600,10 @@ export function App({ callback }: { callback: Callback }) {
       setConfig(next)
     }).catch(() => {}).finally(() => setReloadingConfig(current => current === searchKey ? '' : current))
   }, [searchKey, staleConfig])
+  const immediateResults = state.status === 'success' && !searchRetrying && !luckyQuery && !bang && !unrecognizedBang && !view.invalidDateRange && user !== null
   // One live region that stays mounted, so screen readers hear each change instead of regions that appear already filled.
   const announcement = !isResults || !showWebResults || unrecognizedBang || user === null || configError || view.invalidDateRange ? ''
-    : bang || waitingForSession || currencyPending || !config || !preferencesReady || state.status === 'loading' || searchRetrying
+    : bang || currencyPending || searchRetrying || (!immediateResults && (waitingForSession || !config || !preferencesReady || state.status === 'loading'))
       ? (luckyQuery ? 'Opening first result…' : 'Searching…')
     : state.status === 'error' ? (state.error.status === 401 ? '' : state.error.status === 402 ? 'Search limit reached.' : 'Couldn’t complete the search. ' + state.error.message)
     : state.status !== 'success' ? ''
@@ -1022,7 +1042,7 @@ export function App({ callback }: { callback: Callback }) {
                 <button className="secondary-button" onClick={() => go({ ...view, web: true })}>Search the web</button>
               </section>
             ) : null}
-            {!unrecognizedBang && showWebResults && (bang || waitingForSession || currencyPending ? <LoadingResults /> : user === null ? (
+            {!unrecognizedBang && showWebResults && (bang || currencyPending ? <LoadingResults /> : user === null ? (
               <section className="search-message">
                 <h2>Sign in to search</h2>
                 <p>Use your Pulpo account and shared credits.</p>
@@ -1039,28 +1059,7 @@ export function App({ callback }: { callback: Callback }) {
                 <p>{configError}</p>
                 <button className="secondary-button" onClick={() => { setConfigError(''); setConfigAttempt(value => value + 1) }}>Try again</button>
               </section>
-            ) : !config || !preferencesReady || state.status === 'loading' || searchRetrying ? <LoadingResults images={view.category === 'images'} /> : reuse && (!config.reusableImages || view.query.length > 200) ? (
-              <section className="search-message">
-                <h2>{config.reusableImages ? 'Shorten your image query' : 'Reusable images are unavailable'}</h2>
-                {config.reusableImages && <p>Reusable images supports up to 200 characters.</p>}
-                <button className="secondary-button" onClick={() => changeReusableImages(undefined)}>Search all images</button>
-              </section>
-            ) : vertical && !verticalEnabled ? (
-              <section className="search-message"><h2>{labels[view.category]} search is unavailable</h2>
-                <button className="secondary-button" onClick={() => changeCategory('web')}>Try Web results</button>
-              </section>
-            ) : !reuse && !vertical && !order.length ? (
-              <section className="search-message"><h2>No search providers available</h2>
-                {view.provider ? <button className="secondary-button" onClick={() => go({ ...view, provider: undefined })}>Use default providers</button>
-                  : <p>Ask your Pulpo administrator to enable a search provider.</p>}
-              </section>
-            ) : !reuse && !vertical && !compatible.length ? (
-              <section className="search-message"><h2>These filters are unavailable</h2><p>Try Web results with no filters.</p>
-                <button className="secondary-button" onClick={() => go({
-                  ...view, category: 'web', date: '', dateRange: undefined, region: '',
-                })}>Reset filters</button>
-              </section>
-            ) : state.status === 'success' && luckyQuery ? <LoadingResults /> : state.status === 'success' ? (
+            ) : state.status === 'success' && luckyQuery ? <LoadingResults /> : state.status === 'success' && !searchRetrying ? (
               <>
                 {noResults ? (
                   <section className="search-message">
@@ -1091,15 +1090,36 @@ export function App({ callback }: { callback: Callback }) {
                 ) : <Results key={resultsPath} onShown={reportShown} data={resultsData ?? state.data} location={{ ...view, date: effectiveDate }} preferences={preferences}
                   pageColor={pageColor} setDomain={setDomain} onQuery={onSearch}
                   onVerbatimQuery={submitVerbatim} spellingFallback={view.category === 'web' && !view.verbatim}
-                  pulpoOrigin={pulpoOrigin} summarizeEnabled={Boolean(config.summarize)} collections={collections.collections}
+                  pulpoOrigin={pulpoOrigin} summarizeEnabled={Boolean(config?.summarize)} collections={collections.collections}
                   onSaveToCollection={collections.ready ? saveToCollection : undefined}
                   highlightedUrl={citation?.path === resultsPath ? citation.url : undefined} imageRefinements={imageRefinements} imageToolbar={imageToolbar}
                   mediaToolbar={mediaToolbar} batchOf={more.batchOf} more={moreControl}
-                  gallery={{ limit: more.galleryLimit, setLimit: more.setGalleryLimit }} stats={resultStats} />}
+                  gallery={{ limit: effectiveGalleryLimit, setLimit: setEffectiveGalleryLimit }} stats={resultStats} />}
                 {!!state.data.results.length && shorterImageQuery && <div className="image-show-more">
                   <button className="secondary-button" onClick={() => onSearch(shorterImageQuery)}>Search for “{shorterImageQuery}”</button>
                 </div>}
               </>
+            ) : waitingForSession || !config || !preferencesReady || state.status === 'loading' || searchRetrying ? <LoadingResults images={view.category === 'images'} /> : reuse && (!config.reusableImages || view.query.length > 200) ? (
+              <section className="search-message">
+                <h2>{config.reusableImages ? 'Shorten your image query' : 'Reusable images are unavailable'}</h2>
+                {config.reusableImages && <p>Reusable images supports up to 200 characters.</p>}
+                <button className="secondary-button" onClick={() => changeReusableImages(undefined)}>Search all images</button>
+              </section>
+            ) : vertical && !verticalEnabled ? (
+              <section className="search-message"><h2>{labels[view.category]} search is unavailable</h2>
+                <button className="secondary-button" onClick={() => changeCategory('web')}>Try Web results</button>
+              </section>
+            ) : !reuse && !vertical && !order.length ? (
+              <section className="search-message"><h2>No search providers available</h2>
+                {view.provider ? <button className="secondary-button" onClick={() => go({ ...view, provider: undefined })}>Use default providers</button>
+                  : <p>Ask your Pulpo administrator to enable a search provider.</p>}
+              </section>
+            ) : !reuse && !vertical && !compatible.length ? (
+              <section className="search-message"><h2>These filters are unavailable</h2><p>Try Web results with no filters.</p>
+                <button className="secondary-button" onClick={() => go({
+                  ...view, category: 'web', date: '', dateRange: undefined, region: '',
+                })}>Reset filters</button>
+              </section>
             ) : state.status === 'error' && state.error.status !== 401 ? (
               <section className="search-message" role="alert">
                 <h2>{state.error.status === 402 ? 'Search limit reached' : 'Couldn’t complete the search'}</h2>
@@ -1131,20 +1151,22 @@ export function App({ callback }: { callback: Callback }) {
         </div>
       </footer>
       {panel && (
-        <Modal title={titles[panel]} close={() => { setPanel(null); setPendingSave(undefined) }} settings={panel === 'settings'}>
-          {panel === 'settings' && <Settings config={config} preferences={preferences} update={update} syncStatus={syncStatus} retrySync={retrySync}
-            recentQueryCount={recentQueries.length} clearRecentQueries={clearRecentQueries} onOpenLenses={() => setPanel('lenses')}
-            onSyncRecentQueries={enabled => update({ ...preferences, syncRecentQueries: enabled,
-              recentQueries: enabled ? [...recentQueries] : [] })} />}
-          {panel === 'bangs' && <Bangs customBangs={preferences.bangs} update={bangs => update({ ...preferences, bangs })} onChooseBang={handleBang} />}
-          {panel === 'shortcuts' && <Shortcuts singleKeys={preferences.keyboardShortcuts} />}
-          {panel === 'browser' && <BrowserSetup />}
-          {panel === 'lenses' && <LensEditor lenses={preferences.lenses} onChange={lenses => update({ ...preferences, lenses })} />}
-          {panel === 'collections' && <div className="collections-dialog">
-            {pendingSave?.userId === userId && pendingSave && <p className="hint">Create a collection to save “{pendingSave.item.title}”.</p>}
-            <CollectionsPanel userId={collectionsEnabled ? userId : undefined} state={collections} />
-          </div>}
-        </Modal>
+        <Suspense fallback={null}>
+          <Modal title={titles[panel]} close={() => { setPanel(null); setPendingSave(undefined) }} settings={panel === 'settings'}>
+            {panel === 'settings' && <Settings config={config} preferences={preferences} update={update} syncStatus={syncStatus} retrySync={retrySync}
+              recentQueryCount={recentQueries.length} clearRecentQueries={clearRecentQueries} onOpenLenses={() => setPanel('lenses')}
+              onSyncRecentQueries={enabled => update({ ...preferences, syncRecentQueries: enabled,
+                recentQueries: enabled ? [...recentQueries] : [] })} />}
+            {panel === 'bangs' && <Bangs customBangs={preferences.bangs} update={bangs => update({ ...preferences, bangs })} onChooseBang={handleBang} />}
+            {panel === 'shortcuts' && <Shortcuts singleKeys={preferences.keyboardShortcuts} />}
+            {panel === 'browser' && <BrowserSetup />}
+            {panel === 'lenses' && <LensEditor lenses={preferences.lenses} onChange={lenses => update({ ...preferences, lenses })} />}
+            {panel === 'collections' && <div className="collections-dialog">
+              {pendingSave?.userId === userId && pendingSave && <p className="hint">Create a collection to save “{pendingSave.item.title}”.</p>}
+              <CollectionsPanel userId={collectionsEnabled ? userId : undefined} state={collections} />
+            </div>}
+          </Modal>
+        </Suspense>
       )}
     </div>
   )

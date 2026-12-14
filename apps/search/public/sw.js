@@ -1,5 +1,5 @@
 const cachePrefix = 'pulpo-search-shell-'
-const cacheName = cachePrefix + 'v1'
+const cacheName = cachePrefix + 'v2'
 const origin = self.location.origin
 const assetPath = /^\/assets\/[\w.-]+-[\w-]{8,}\.(?:js|css|woff2?)$/
 
@@ -60,12 +60,35 @@ function offlinePage() {
 </html>`, { status: 503, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
 }
 
-async function navigate(request, url) {
+async function revalidateShell() {
+  const shell = await fetchShellAsset('/')
+  if (!shell.headers.get('content-type')?.includes('text/html')) return
+  const html = await shell.clone().text()
+  const cache = await caches.open(cacheName)
+  const entryAssets = Array.from(new Set(Array.from(html.matchAll(/\b(?:src|href)="(\/assets\/[^"]+)"/g),
+    match => staticAsset(match[1])).filter(Boolean)))
+  await Promise.all(entryAssets.map(async asset => {
+    if (await cache.match(asset)) return
+    const response = await fetchShellAsset(asset)
+    await cache.put(asset, response)
+  }))
+  await cache.put('/', shell)
+}
+
+async function navigate(request, url, waitUntil) {
+  const isAppShell = url.pathname === '/' || url.pathname === '/search'
+  if (isAppShell) {
+    // Serve the precached public shell immediately; never fetch or cache private query URLs.
+    const cached = await caches.match('/', { cacheName }).catch(() => undefined)
+    if (cached) {
+      waitUntil(revalidateShell().catch(() => undefined))
+      return cached
+    }
+  }
   try {
-    // Search result URLs can contain private queries. Only the public home shell is precached.
     return await fetch(request)
   } catch {
-    if (url.pathname === '/' && !url.search) {
+    if (isAppShell) {
       const cached = await caches.match('/', { cacheName }).catch(() => undefined)
       if (cached) return cached
     }
@@ -97,7 +120,7 @@ self.addEventListener('fetch', event => {
   if (request.mode === 'navigate') {
     // Let MV3 extensions handle explicit bang searches at the network layer.
     if (url.pathname === '/search' && /^\?q=[^&]*(?:!|%21)/.test(url.search)) return
-    event.respondWith(navigate(request, url))
+    event.respondWith(navigate(request, url, promise => event.waitUntil(promise)))
   } else if (staticAsset(url.href)) {
     serveAsset(event)
   }

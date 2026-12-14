@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS chat_cache (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (namespace, chat_id)
 );
+CREATE INDEX IF NOT EXISTS chat_cache_namespace_updated ON chat_cache(namespace, updated_at DESC);
 CREATE TABLE IF NOT EXISTS chat_details (
   namespace TEXT NOT NULL,
   chat_id TEXT NOT NULL,

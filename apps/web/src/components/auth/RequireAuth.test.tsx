@@ -68,9 +68,9 @@ afterEach(() => {
 })
 
 describe('RequireAuth', () => {
-  it('shows the landing page at the root when signed out', () => {
+  it('shows the landing page at the root when signed out', async () => {
     renderAt('/')
-    expect(screen.getByRole('link', { name: 'Log in' }).getAttribute('href')).toBe('/login')
+    expect((await screen.findByRole('link', { name: 'Log in' })).getAttribute('href')).toBe('/login')
     expect(screen.queryByText('chat page')).toBeNull()
   })
 
@@ -125,10 +125,10 @@ describe('RequireAuth', () => {
     expect(screen.getByText('login page')).toBeTruthy()
   })
 
-  it('shows the landing page at the root while the session is still being checked', () => {
+  it('shows the landing page at the root while the session is still being checked', async () => {
     authState.checkingSession = true
     renderAt('/')
-    expect(screen.getByRole('link', { name: 'Log in' }).getAttribute('href')).toBe('/login')
+    expect((await screen.findByRole('link', { name: 'Log in' })).getAttribute('href')).toBe('/login')
     authState.checkingSession = false
   })
 

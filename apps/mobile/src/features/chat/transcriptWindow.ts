@@ -1,4 +1,4 @@
-export const INITIAL_TRANSCRIPT_ROWS = 1
+export const INITIAL_TRANSCRIPT_ROWS = 6
 export const SHORT_TRANSCRIPT_ROWS = 8
 
 type Row = { id: string }

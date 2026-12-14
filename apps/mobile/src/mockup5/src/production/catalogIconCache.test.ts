@@ -106,4 +106,22 @@ describe('catalog icon cache', () => {
     expect(cachedCatalogIconUri(icon, 'light')).toBeNull()
     expect(cachedCatalogIconUri(icon, 'dark')).not.toBeNull()
   })
+
+  it('batches cache revision notifications once per warmup and avoids file.exists in cachedCatalogIconUri', async () => {
+    const existsSpy = vi.spyOn(mocks.File.prototype, 'exists', 'get')
+    const { cachedCatalogIconUri, warmModelCatalogIcons } = await import('./catalogIconCache')
+    const iconA: MobileCatalogIcon = { id: 'batch-a', mode: 'original', lightUrl: '/a-l.png', darkUrl: '/a-d.png' }
+    const iconB: MobileCatalogIcon = { id: 'batch-b', mode: 'original', lightUrl: '/b-l.png', darkUrl: '/b-d.png' }
+
+    await warmModelCatalogIcons([
+      { ...model(), id: 'm-a', customIcon: iconA, lab: null },
+      { ...model(), id: 'm-b', customIcon: iconB, lab: null },
+    ])
+
+    existsSpy.mockClear()
+    expect(cachedCatalogIconUri(iconA, 'light')).not.toBeNull()
+    expect(cachedCatalogIconUri(iconB, 'dark')).not.toBeNull()
+    expect(existsSpy).not.toHaveBeenCalled()
+    existsSpy.mockRestore()
+  })
 })

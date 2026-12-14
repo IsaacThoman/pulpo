@@ -736,7 +736,7 @@ describe('Search timing', () => {
     const response = await query({ query: 'secret topic', category: 'news', providers: ['kagi', 'firecrawl'], region: 'ca', date: 'year' })
     expect(response.statusCode).toBe(200)
     expect(timing(response.headers['server-timing'])).toEqual([
-      'settings;dur=N', 'reserve;dur=N', 'release;dur=N', 'settle;dur=N',
+      'settings;dur=N', 'reserve;dur=N', 'release;dur=N',
       'kagi;dur=N;desc="error"', 'firecrawl;dur=N;desc="success"', 'total;dur=N',
     ])
     const row = await recorded()
@@ -747,7 +747,7 @@ describe('Search timing', () => {
         { provider: 'kagi', outcome: 'error', startMs: expect.any(Number), durationMs: expect.any(Number) },
         { provider: 'firecrawl', outcome: 'success', resultCount: 1, startMs: expect.any(Number), durationMs: expect.any(Number) },
       ],
-      phases: { settingsMs: expect.any(Number), reserveMs: expect.any(Number), providerMs: expect.any(Number), settleMs: expect.any(Number), releaseMs: expect.any(Number) },
+      phases: { settingsMs: expect.any(Number), reserveMs: expect.any(Number), providerMs: expect.any(Number), releaseMs: expect.any(Number) },
     })
     expect(row.durationMs).toBeGreaterThanOrEqual(row.phases.providerMs)
     expect(JSON.stringify(row)).not.toContain('secret')
@@ -883,7 +883,7 @@ describe('Search provider chain', () => {
 
       timeout.mockClear()
       mocks.fetch.mockResolvedValueOnce(kagiResults())
-      await query({ query: 'chain', providers: ['kagi', 'firecrawl'] })
+      await query({ query: 'chain primary', providers: ['kagi', 'firecrawl'] })
       expect(timeout).toHaveBeenCalledWith(4_500)
       expect(timeout).not.toHaveBeenCalledWith(12_000)
 
@@ -907,11 +907,11 @@ describe('Search provider chain', () => {
     mocks.reserve.mockReset().mockResolvedValue('hold')
     for (let attempt = 0; attempt < 3; attempt += 1) {
       mocks.fetch.mockResolvedValueOnce(kagiFailure()).mockResolvedValueOnce(firecrawlResults())
-      expect((await query({ query: 'flaky', providers: ['kagi', 'firecrawl'] })).json().provider).toBe('firecrawl')
+      expect((await query({ query: 'flaky ' + attempt, providers: ['kagi', 'firecrawl'] })).json().provider).toBe('firecrawl')
     }
     mocks.fetch.mockClear().mockResolvedValueOnce(firecrawlResults())
     mocks.record.mockClear()
-    const skipped = await query({ query: 'flaky', providers: ['kagi', 'firecrawl'] })
+    const skipped = await query({ query: 'flaky skipped', providers: ['kagi', 'firecrawl'] })
     expect(skipped.json().provider).toBe('firecrawl')
     expect(mocks.fetch).toHaveBeenCalledTimes(1)
     expect(mocks.fetch.mock.calls[0]![0]).toContain('firecrawl')
@@ -920,7 +920,7 @@ describe('Search provider chain', () => {
     expect(mocks.record.mock.calls[0]![0]).toMatchObject({ fallback: true, attempts: [{ provider: 'kagi', outcome: 'skipped_unhealthy' }, { provider: 'firecrawl', outcome: 'success' }] })
 
     mocks.fetch.mockClear().mockResolvedValueOnce(kagiResults())
-    expect((await query({ query: 'flaky', providers: ['kagi'] })).json().provider).toBe('kagi')
+    expect((await query({ query: 'flaky only', providers: ['kagi'] })).json().provider).toBe('kagi')
     expect(mocks.fetch).toHaveBeenCalledTimes(1)
   })
 
@@ -1282,5 +1282,295 @@ describe('orchestrated Search', () => {
     expect(response.body).toContain('data: {"type":"done"}')
     expect(mocks.fetch).not.toHaveBeenCalled()
     expect(mocks.reserve).not.toHaveBeenCalled()
+  })
+})
+
+describe('Search performance overhaul & progressive SSE stream', () => {
+  const queryStream = (payload: Record<string, unknown>, headers?: Record<string, string>) =>
+    app.inject({ method: 'POST', url: '/api/search/query/stream', payload, headers })
+  const parseSse = (body: string) =>
+    body.split(/\r?\n\r?\n/).flatMap(frame => {
+      const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n')
+      return data ? [JSON.parse(data)] : []
+    })
+  const hit = (url: string, title: string) => ({
+    url, title, description: 'A useful description with more than thirty-five characters.',
+  })
+
+  it('settles billing asynchronously without blocking the response and retries once after 250ms on failure', async () => {
+    mocks.settle.mockReset()
+      .mockRejectedValueOnce(new Error('transient db lock'))
+      .mockResolvedValueOnce(12_000)
+    mocks.fetch.mockResolvedValueOnce(Response.json({ data: { search: [
+      { url: 'https://example.com/async', title: 'Async settle', snippet: 'Fast result.' },
+    ] } }))
+    const started = performance.now()
+    const response = await query({ query: 'async settlement', providers: ['kagi'] })
+    const elapsed = performance.now() - started
+    expect(response.statusCode).toBe(200)
+    expect(elapsed).toBeLessThan(200)
+    expect(mocks.settle).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(mocks.settle).toHaveBeenCalledTimes(2), { timeout: 1_000 })
+  })
+
+  it('does not block a winning hedge on a slow losing-provider release', async () => {
+    mocks.release.mockReset().mockImplementation(() => new Promise(() => {}))
+    mocks.fetch
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(Response.json({ success: true, data: { web: [
+        { url: 'https://example.com/winner', title: 'Fast fallback', description: 'Won the hedge.' },
+      ] } }))
+    const started = performance.now()
+    const response = await query({ query: 'nonblocking hedge release', providers: ['kagi', 'firecrawl'] })
+    const elapsed = performance.now() - started
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toMatchObject({ provider: 'firecrawl', results: [{ title: 'Fast fallback' }] })
+    expect(elapsed).toBeLessThan(1_000)
+    await vi.waitFor(() => expect(mocks.release).toHaveBeenCalledWith('kagi-hold'))
+  })
+
+  it('caps Brave Web poolLimit at 20 for limit 10/20 so Brave performs a single upstream call', async () => {
+    mocks.braveKey = 'brave-key'
+    mocks.reserve.mockReset().mockResolvedValue('brave-hold')
+    mocks.fetch.mockResolvedValueOnce(Response.json({
+      web: { results: [hit('https://example.com/one', 'Brave One')] },
+    }))
+    const response = await query({ query: 'single brave call', providers: ['brave'], limit: 10 })
+    expect(response.statusCode).toBe(200)
+    expect(mocks.fetch).toHaveBeenCalledTimes(1)
+    const [url] = mocks.fetch.mock.calls[0]!
+    expect(url.searchParams.get('count')).toBe('20')
+    expect(mocks.reserve).toHaveBeenCalledExactlyOnceWith({ userId: 'search-user', costMicros: 5_000 })
+  })
+
+  it('reuses per-provider cached results with zero upstream calls and zero billing reservation', async () => {
+    mocks.reserve.mockReset().mockResolvedValue('kagi-hold')
+    mocks.fetch.mockResolvedValueOnce(Response.json({ data: { search: [
+      { url: 'https://example.com/cached-prov', title: 'Cached Provider Hit', snippet: 'Useful snippet for caching.' },
+    ] } }))
+    const first = await query({ query: 'provider cache reuse', providers: ['kagi', 'firecrawl'] })
+    expect(first.statusCode).toBe(200)
+    expect(mocks.fetch).toHaveBeenCalledTimes(1)
+    expect(mocks.reserve).toHaveBeenCalledTimes(1)
+
+    // Different provider list misses serpCache, but Kagi hits per-provider cache in 0ms without billing!
+    const second = await query({ query: 'provider cache reuse', providers: ['kagi'] })
+    expect(second.statusCode).toBe(200)
+    expect(second.json()).toMatchObject({
+      provider: 'kagi',
+      results: [{ url: 'https://example.com/cached-prov', title: 'Cached Provider Hit' }],
+    })
+    expect(mocks.fetch).toHaveBeenCalledTimes(1)
+    expect(mocks.reserve).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns fast-first blended results after the soft grace window instead of waiting on a slow peer', async () => {
+    mocks.braveKey = 'brave-key'
+    mocks.exaKey = 'exa-key'
+    mocks.reserve.mockReset().mockResolvedValue('hold')
+    let exaSignal: AbortSignal | undefined
+    mocks.fetch.mockImplementation(async (url, init) => {
+      if (String(url).includes('brave.com')) {
+        return Response.json({ web: { results: [hit('https://brave.example/fast', 'Fast Brave')] } })
+      }
+      exaSignal = init?.signal ?? undefined
+      return new Promise(() => {})
+    })
+    const started = performance.now()
+    const response = await query({ query: 'blended grace cap', mode: 'blended', providers: ['brave', 'exa'], limit: 5 })
+    const elapsed = performance.now() - started
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toMatchObject({
+      provider: 'brave', providers: ['brave'], blended: false,
+      results: [{ title: 'Fast Brave' }],
+    })
+    expect(elapsed).toBeLessThan(1_200)
+    expect(exaSignal?.aborted).toBe(true)
+    expect(mocks.settle).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns standard JSON errors on pre-stream failures and streams cache hits & matchesNothing in a single flush', async () => {
+    mocks.authenticated = false
+    expect((await queryStream({ query: 'unauth' })).statusCode).toBe(401)
+    mocks.authenticated = true
+    expect((await queryStream({ query: 'too many', limit: 41 })).statusCode).toBe(400)
+    expect((await queryStream({ query: 'bad page', page: 2, providers: ['firecrawl'] })).statusCode).toBe(400)
+
+    const emptyFiltered = await queryStream({ query: 'climate site:reddit.com', scope: 'academic' })
+    expect(emptyFiltered.statusCode).toBe(200)
+    expect(emptyFiltered.headers['content-type']).toContain('text/event-stream')
+    expect(parseSse(emptyFiltered.body)).toEqual([
+      { type: 'results', data: { provider: 'kagi', providers: [], blended: false, cached: false, results: [] }, final: true },
+      { type: 'done' },
+    ])
+
+    // Populate cache via /query, then verify /query/stream serves fast cached SSE with zero provider calls.
+    mocks.fetch.mockResolvedValueOnce(Response.json({ data: { search: [
+      { url: 'https://example.com/stream-cache', title: 'Stream Cached', snippet: 'Cached body text.' },
+    ] } }))
+    expect((await query({ query: 'stream cache hit', providers: ['kagi'] })).statusCode).toBe(200)
+    expect(mocks.fetch).toHaveBeenCalledTimes(1)
+
+    const hitStream = await queryStream({ query: 'stream cache hit', providers: ['kagi'] })
+    expect(hitStream.statusCode).toBe(200)
+    expect(hitStream.headers['content-type']).toContain('text/event-stream')
+    expect(hitStream.headers['cache-control']).toBe('no-store, no-transform')
+    expect(hitStream.headers['x-accel-buffering']).toBe('no')
+    const events = parseSse(hitStream.body)
+    expect(events).toEqual([
+      {
+        type: 'results',
+        data: expect.objectContaining({
+          provider: 'kagi', cached: true,
+          results: [expect.objectContaining({ title: 'Stream Cached' })],
+        }),
+        final: true,
+      },
+      { type: 'done' },
+    ])
+    expect(mocks.fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('streams initial results immediately with enricherWaitMs=0, then patches late Wikimedia knowledge and updates cache', async () => {
+    mocks.wikimedia.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 60))
+      return Response.json({
+        title: 'Marie Curie',
+        extract: 'Polish and French physicist.',
+        thumbnail: { source: 'https://upload.wikimedia.org/curie.jpg' },
+      })
+    })
+    mocks.fetch.mockResolvedValueOnce(Response.json({ data: { search: [
+      { url: 'https://example.org/curie', title: 'Marie Curie Biography', snippet: 'Scientist biography.' },
+    ] } }))
+
+    const response = await queryStream({ query: 'Who is Marie Curie?', providers: ['kagi'] })
+    expect(response.statusCode).toBe(200)
+    const events = parseSse(response.body)
+    expect(events[0]).toMatchObject({
+      type: 'results',
+      final: false,
+      data: {
+        provider: 'kagi',
+        results: [expect.objectContaining({ title: 'Marie Curie Biography' })],
+      },
+    })
+    expect(events[0].data.knowledge).toBeUndefined()
+    expect(events[1]).toMatchObject({
+      type: 'patch',
+      patch: {
+        knowledge: {
+          title: 'Marie Curie',
+          thumbnailUrl: 'https://upload.wikimedia.org/curie.jpg',
+        },
+      },
+    })
+    expect(events[2]).toEqual({ type: 'done' })
+
+    // Verify the enriched knowledge panel was persisted back into serpCache for subsequent requests.
+    const cachedFollowUp = await query({ query: 'Who is Marie Curie?', providers: ['kagi'] })
+    expect(cachedFollowUp.json()).toMatchObject({
+      cached: true,
+      knowledge: { title: 'Marie Curie', thumbnailUrl: 'https://upload.wikimedia.org/curie.jpg' },
+    })
+    expect(mocks.fetch).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(mocks.record).toHaveBeenCalled())
+    expect(mocks.record.mock.calls[0]![0].phases).toMatchObject({ firstResultMs: expect.any(Number) })
+  })
+
+  it('streams fast-first blended results immediately on first provider and patches fused results when second arrives', async () => {
+    mocks.braveKey = 'brave-key'
+    mocks.exaKey = 'exa-key'
+    mocks.reserve.mockReset().mockResolvedValue('hold')
+    mocks.fetch.mockImplementation(async url => {
+      if (String(url).includes('brave.com')) {
+        return Response.json({
+          web: { results: [hit('https://one.example/a', 'Brave First')] },
+        })
+      }
+      await new Promise(resolve => setTimeout(resolve, 60))
+      return Response.json({
+        results: [
+          { ...hit('https://two.example/b', 'Exa Second'), highlights: ['Exa highlight'] },
+          { ...hit('https://one.example/a', 'Brave First'), highlights: ['Corroborated'] },
+        ],
+      })
+    })
+    const response = await queryStream({ query: 'progressive blended stream', mode: 'blended', providers: ['brave', 'exa'], limit: 5 })
+    expect(response.statusCode).toBe(200)
+    const events = parseSse(response.body)
+    expect(events[0]).toMatchObject({
+      type: 'results',
+      final: false,
+      data: {
+        provider: 'brave',
+        providers: ['brave'],
+        blended: false,
+        results: [expect.objectContaining({ title: 'Brave First' })],
+      },
+    })
+    expect(events[1]).toMatchObject({
+      type: 'patch',
+      patch: {
+        providers: ['brave', 'exa'],
+        blended: true,
+        results: expect.arrayContaining([
+          expect.objectContaining({ title: 'Brave First', sources: ['brave', 'exa'] }),
+          expect.objectContaining({ title: 'Exa Second', sources: ['exa'] }),
+        ]),
+      },
+    })
+    expect(events[2]).toEqual({ type: 'done' })
+  })
+
+  it('streams Brave News results immediately and patches missing OG thumbnails asynchronously', async () => {
+    mocks.braveKey = 'brave-key'
+    mocks.reserve.mockReset().mockResolvedValue('brave-hold')
+    const entries = new Map<string, string>([
+      ['search:og:v1:https://daily.example.com/story', '"https://daily.example.com/og-thumb.jpg"'],
+    ])
+    mocks.redis.status = 'ready'
+    mocks.redis.get.mockImplementation(async key => entries.get(key) ?? null)
+    mocks.redis.set.mockImplementation(async (key, value) => { entries.set(key, value) })
+
+    mocks.fetch.mockResolvedValueOnce(Response.json({
+      results: [
+        { ...hit('https://daily.example.com/story', 'Breaking Transit Update'), page_age: new Date().toISOString() },
+      ],
+    }))
+    const response = await queryStream({ query: 'breaking transit update', category: 'news', providers: ['brave'] })
+    expect(response.statusCode).toBe(200)
+    const events = parseSse(response.body)
+    expect(events[0]).toMatchObject({
+      type: 'results',
+      final: false,
+      data: {
+        provider: 'brave',
+        results: [expect.objectContaining({ url: 'https://daily.example.com/story' })],
+      },
+    })
+    expect(events[0].data.results[0].thumbnailUrl).toBeUndefined()
+    expect(events[1]).toEqual({
+      type: 'patch',
+      patch: { thumbnails: { 'https://daily.example.com/story': 'https://daily.example.com/og-thumb.jpg' } },
+    })
+    expect(events[2]).toEqual({ type: 'done' })
+  })
+
+  it('emits a clean SSE error frame on mid-stream budget or provider failures', async () => {
+    mocks.reserve.mockReset().mockRejectedValueOnce(new AppError(402, 'insufficient_balance', 'Insufficient balance'))
+    const budget = await queryStream({ query: 'unfunded stream', providers: ['kagi'] })
+    expect(budget.statusCode).toBe(200)
+    expect(parseSse(budget.body)).toEqual([
+      { type: 'error', status: 402, code: 'insufficient_balance', message: 'Insufficient balance' },
+    ])
+
+    mocks.reserve.mockReset().mockResolvedValue('kagi-hold')
+    mocks.fetch.mockResolvedValueOnce(Response.json({ error: [{ message: 'Down' }] }, { status: 503 }))
+    const failed = await queryStream({ query: 'failing stream', providers: ['kagi'] })
+    expect(failed.statusCode).toBe(200)
+    expect(parseSse(failed.body)).toEqual([
+      { type: 'error', status: 502, code: 'search_failed', message: 'Search is temporarily unavailable. Try again.' },
+    ])
   })
 })

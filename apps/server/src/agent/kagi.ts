@@ -1,3 +1,5 @@
+import type { WebSource } from '@pulpo/contracts'
+import { compactWebPage, pageEvidence, searchEvidence } from './web-evidence.js'
 import { truncateUtf8 } from './output.js'
 import {
   normalizeResult, resultSnippet, resultText, resultUrl, searchQueryTokens, shortenResultText, uniqueResults,
@@ -90,6 +92,7 @@ export interface KagiSearchInput {
 }
 
 export interface KagiResult {
+  sources?: WebSource[]
   output: string
   trace?: string
   emptyReason?: string
@@ -98,6 +101,7 @@ export interface KagiResult {
 /** A fetched page whose `output` is its whole Markdown, before anything trims it for the model. */
 export interface WebPage extends KagiResult {
   sourceUrl: string
+  date?: string
   title?: string
   requestId?: string
 }
@@ -105,11 +109,13 @@ export interface WebPage extends KagiResult {
 /** What web_fetch gives the model: the page's source, then its Markdown cut at `maxBytes`. */
 export function webFetchOutput(page: WebPage, maxBytes: number): WebPage {
   if (!page.output) return page
-  const truncated = Buffer.byteLength(page.output, 'utf8') > maxBytes
-  const content = truncated ? truncateUtf8(page.output, maxBytes) : page.output
+  const cleaned = compactWebPage(page.output)
+  const truncated = Buffer.byteLength(cleaned, 'utf8') > maxBytes
+  const content = truncated ? truncateUtf8(cleaned, maxBytes) : cleaned
   return {
     ...page,
-    output: [`Source: ${page.sourceUrl}`, '', content, ...(truncated ? ['', `[Content truncated at ${maxBytes} bytes]`] : [])].join('\n'),
+    sources: pageEvidence(page.sourceUrl, page.title, content, page.date),
+    output: [`Source: ${page.sourceUrl}`, ...(page.date ? [`Date: ${resultText(page.date, 80)}`] : []), '', content, ...(truncated ? ['', `[Content truncated at ${maxBytes} bytes]`] : [])].join('\n'),
   }
 }
 
@@ -232,14 +238,8 @@ export class KagiClient {
     const payload = await this.querySearch(input, limit, signal)
     const results = Object.entries(payload.data ?? {}).flatMap(([kind, rows]) => (
       Array.isArray(rows) ? rows.map((row) => ({ kind, ...row })) : []
-    )).filter((row) => row.url && row.title).slice(0, limit)
-    if (!results.length) return { output: '', trace: payload.meta?.trace, emptyReason: 'no search results' }
-    const output = results.map((row, index) => [
-      `${index + 1}. [${row.title}](${row.url})`,
-      `   Type: ${row.kind}${row.time ? ` · Date: ${row.time}` : ''}`,
-      ...(row.snippet ? [`   ${row.snippet.replace(/\s+/g, ' ').trim()}`] : []),
-    ].join('\n')).join('\n\n')
-    return { output, trace: payload.meta?.trace }
+    )).filter(row => row?.url && row?.title)
+    return { ...searchEvidence(results.map(row => ({ ...row, date: row.time })), input.query, limit), trace: payload.meta?.trace }
   }
 
   async searchResults(input: ProviderSearchInput, signal?: AbortSignal): Promise<SearchResults> {

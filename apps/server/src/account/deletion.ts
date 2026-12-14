@@ -48,7 +48,7 @@ export async function acceptAccountDeletion(userId: string, options: { requested
     await tx.delete(sessions).where(eq(sessions.userId, userId))
     await tx.update(apiKeys).set({ status: 'disabled', disabledAt: now }).where(eq(apiKeys.userId, userId))
     await tx.update(managementTokens).set({ revokedAt: now }).where(eq(managementTokens.userId, userId))
-    await tx.update(chatShares).set({ revokedAt: now }).where(eq(chatShares.userId, userId))
+    await tx.update(chatShares).set({ revokedAt: now, snapshot: null }).where(eq(chatShares.userId, userId))
     await tx.update(chats).set({ deletedAt: now, updatedAt: now }).where(eq(chats.userId, userId))
     await tx.delete(queuedMessages).where(eq(queuedMessages.userId, userId))
     await tx.update(poolMembers).set({ leftAt: now }).where(and(eq(poolMembers.userId, userId), isNull(poolMembers.leftAt)))

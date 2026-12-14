@@ -1,6 +1,6 @@
 import { normalizeResult } from '../../../agent/search-results.js'
 import { freshnessBounds } from '../lenses.js'
-import { requestSignal, type AdapterOptions, type DiscussionResult, type ProviderInput, type ProviderResultList } from '../types.js'
+import { requestSignal, settledWithGrace, type AdapterOptions, type DiscussionResult, type ProviderInput, type ProviderResultList } from '../types.js'
 
 interface HackerNews {
   objectID?: string; title?: string; story_text?: string; created_at?: string; points?: number; num_comments?: number; url?: string
@@ -11,25 +11,26 @@ interface StackExcerpt {
 }
 
 /** Query Hacker News and Stack Overflow concurrently, preserving their independent ranks for fusion. */
-export function createDiscussionsSearch(options: AdapterOptions = {}) {
+export function createDiscussionsSearch(options: AdapterOptions & { graceMs?: number } = {}) {
   const fetcher = options.fetch ?? globalThis.fetch
+  const graceMs = options.graceMs ?? 350
   return async (input: ProviderInput, signal?: AbortSignal): Promise<ProviderResultList[]> => {
     if (!input.text.trim()) return []
     const deadline = requestSignal(signal, options.timeoutMs ?? 1_500)
     const dates = input.freshness ? freshnessBounds(input.freshness) : undefined
     const from = dates?.from ? Date.parse(dates.from) / 1_000 : undefined
     const to = dates?.to ? Date.parse(dates.to + 'T23:59:59Z') / 1_000 : undefined
-    async function json<T>(url: URL): Promise<T> {
-      const response = await fetcher(url, { signal: deadline, headers: { Accept: 'application/json' } })
+    async function json<T>(url: URL, sourceSignal: AbortSignal): Promise<T> {
+      const response = await fetcher(url, { signal: sourceSignal, headers: { Accept: 'application/json' } })
       if (!response.ok) throw new Error('Discussion provider returned HTTP ' + response.status)
       return response.json() as Promise<T>
     }
-    async function hn(): Promise<ProviderResultList> {
+    async function hn(sourceSignal: AbortSignal): Promise<ProviderResultList> {
       const url = new URL('https://hn.algolia.com/api/v1/search')
       url.search = new URLSearchParams({ query: input.text, tags: 'story', hitsPerPage: String(input.limit), page: String(input.page - 1) }).toString()
       const filters = [from !== undefined ? 'created_at_i>=' + from : '', to !== undefined ? 'created_at_i<=' + to : ''].filter(Boolean)
       if (filters.length) url.searchParams.set('numericFilters', filters.join(','))
-      const data = await json<{ hits?: HackerNews[]; nbPages?: number }>(url)
+      const data = await json<{ hits?: HackerNews[]; nbPages?: number }>(url, sourceSignal)
       const results = (data.hits ?? []).flatMap((row): DiscussionResult[] => {
         if (!row.objectID || !/^\d+$/.test(row.objectID)) return []
         const result = normalizeResult({
@@ -40,7 +41,7 @@ export function createDiscussionsSearch(options: AdapterOptions = {}) {
       })
       return { provider: 'hackernews', results, hasMore: input.page < (data.nbPages ?? input.page) }
     }
-    async function stack(): Promise<ProviderResultList> {
+    async function stack(sourceSignal: AbortSignal): Promise<ProviderResultList> {
       const url = new URL('https://api.stackexchange.com/2.3/search/excerpts')
       url.search = new URLSearchParams({
         site: 'stackoverflow', q: input.text, sort: 'relevance', order: 'desc',
@@ -48,7 +49,7 @@ export function createDiscussionsSearch(options: AdapterOptions = {}) {
       }).toString()
       if (from !== undefined) url.searchParams.set('fromdate', String(from))
       if (to !== undefined) url.searchParams.set('todate', String(to))
-      const data = await json<{ items?: StackExcerpt[]; has_more?: boolean }>(url)
+      const data = await json<{ items?: StackExcerpt[]; has_more?: boolean }>(url, sourceSignal)
       const results = (data.items ?? []).flatMap((row): DiscussionResult[] => {
         if (!Number.isSafeInteger(row.question_id) || row.question_id! <= 0) return []
         const date = new Date((row.creation_date ?? NaN) * 1_000)
@@ -60,7 +61,7 @@ export function createDiscussionsSearch(options: AdapterOptions = {}) {
       })
       return { provider: 'stackexchange', results, hasMore: data.has_more }
     }
-    const settled = await Promise.allSettled([hn(), stack()])
+    const settled = await settledWithGrace([hn, stack], deadline, graceMs, list => list.results.length > 0)
     const lists = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
     if (!lists.length) throw new AggregateError(settled.flatMap(result => result.status === 'rejected' ? [result.reason] : []), 'Discussion indexes unavailable')
     return lists

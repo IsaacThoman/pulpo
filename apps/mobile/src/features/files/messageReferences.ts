@@ -1,3 +1,4 @@
+import { stripCalculatorBlocks } from '@pulpo/client-core/calculator'
 import { splitFileReferences, type FileReference } from '@pulpo/contracts'
 
 /**
@@ -15,6 +16,7 @@ export function sentMessageParts(role: 'user' | 'assistant', content: string): {
  * links, or the names of the items it mentions when that is all it has.
  */
 export function sentMessageReadableText(role: 'user' | 'assistant', content: string): string {
+  if (role === 'assistant') return stripCalculatorBlocks(content)
   const { text, references } = sentMessageParts(role, content)
   return text || references.map((reference) => reference.name).join(', ')
 }

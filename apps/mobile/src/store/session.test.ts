@@ -45,7 +45,17 @@ vi.mock('expo-secure-store', () => ({
 vi.mock('../data/database', () => ({
   cacheNamespace: (instanceUrl: string, userId: string) => `${new URL(instanceUrl).origin}|${userId}`,
   clearNamespace: mocks.clearNamespace,
+  kvLookupKey: (namespace: string, key: string) => `${namespace}\u0000${key}`,
   getValue: vi.fn(async (namespace: string, key: string) => mocks.values.get(`${namespace}:${key}`) ?? null),
+  getValues: vi.fn(async (pairs: ReadonlyArray<readonly [string, string]>) => {
+    const result = new Map<string, unknown>()
+    for (const [namespace, key] of pairs) {
+      if (mocks.values.has(`${namespace}:${key}`)) {
+        result.set(`${namespace}\u0000${key}`, mocks.values.get(`${namespace}:${key}`))
+      }
+    }
+    return result
+  }),
   setValue: vi.fn(async (namespace: string, key: string, value: unknown) => {
     mocks.values.set(`${namespace}:${key}`, value)
   }),

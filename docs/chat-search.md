@@ -8,6 +8,14 @@ Explicit search accepts plain text. It removes conversational filler and dedupli
 
 The best passage from each conversation is selected before each retrieval source's candidate limit. Title, text, and semantic evidence are combined by chat. Explicit search defaults to the balanced moderate semantic threshold, independently of the automatic-recall preference; automatic recall retains its configured stricter evidence gates and conjunctive text query. These thresholds are heuristics, not confidence probabilities. Results are candidates for verification with `read_chat`.
 
+## Using Memories in a reply
+
+Turn on **Memories** to let eligible app chats use your profile and relevant past chats. Open the activity above a reply to inspect a recalled excerpt, its chat’s update date, and the source conversation. **Draft a correction** and **Ask to ignore recalled chats** put editable text in your composer. Review it before sending. These requests guide the next answer and leave your memory settings and original chats unchanged.
+
+Automatic recall starts with the current message text. After interpreting an attachment, an agent with history access can search for a distinctive model or business name if a missing fact would change the answer. It can pass the matched `responseId` as `response_id` to `read_chat` to verify the speaker, date and text of that turn on the active branch. Current corrections take priority over historical estimates. The agent is instructed to keep private details out of public queries.
+
+Agent, Responses and Codex generation share the same memory policy. Public API calls and isolated quick answers receive no account memory. Local provider diagnostics record a versioned recall outcome (such as disabled, insufficient query, no match, profile duplicate or timeout), source count, profile presence and reasoning effort alongside the effective provider and model. Recall metadata excludes queries, profile text and excerpts.
+
 ## Indexing and availability
 
 Visible user and assistant text is indexed in passages of up to 2,400 characters with 300 characters of overlap. Long-turn tails are retained. Short turns keep the user and assistant together. Hidden reasoning, tool output, and attachments are not indexed.

@@ -4,14 +4,14 @@ import { MemoryRouter } from 'react-router-dom'
 import { SharedChatView, type SharedChat } from './SharedChatPage'
 
 const sharedChat: SharedChat = {
-  chat: { title: 'Markdown in shared chats', createdAt: '2026-08-20T12:00:00.000Z' },
+  chat: { id: 'chat', modelId: 'Pulpo', title: 'Markdown in shared chats', createdAt: '2026-08-20T12:00:00.000Z' },
   responses: [{
     id: 'response-1',
     modelId: 'model-1',
     model: { id: 'model-1', name: 'Pulpo Thinking', logo: 'pulpo' },
     status: 'completed',
     input: [{ role: 'user', content: '**Does markdown work?**' }],
-    output: [{ type: 'message', content: [{ text: 'Yes.\n\n- One\n- Two' }] }],
+    output: [{ type: 'message', content: [{ type: 'output_text', text: 'Yes.\n\n- One\n- Two' }] }],
     createdAt: '2026-08-20T12:00:01.000Z',
   }],
 }

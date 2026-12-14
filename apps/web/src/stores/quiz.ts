@@ -27,3 +27,7 @@ export const useQuizStore = create<QuizState>()((set) => ({
     return { progress: { ...state.progress, [key]: { ...current, ...next } } }
   }),
 }))
+
+export function resetQuizStore(): void {
+  useQuizStore.setState({ progress: {} })
+}

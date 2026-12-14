@@ -10,7 +10,8 @@ vi.mock('../mockup5/src/store/prototypeStore', () => ({ usePrototypeStore: {
   getState: () => ({ productionNamespace: mocks.namespace, chats: mocks.chats }),
   setState: (fn: (state: { chats: PrototypeChat[] }) => { chats: PrototypeChat[] }) => { mocks.chats = fn({ chats: mocks.chats }).chats },
 } }))
-import { startTranscriptResidency } from './transcriptResidency'
+import { estimateChatBytes, startTranscriptResidency } from './transcriptResidency'
+import { rememberCachedChatBytes } from '../data/cachedChatBytes'
 import { useRealtimeStore } from './realtimeStore'
 import { resetTranscriptResidency } from '../data/transcriptResidency'
 beforeEach(() => { resetTranscriptResidency(); useRealtimeStore.getState().resetSnapshots(); mocks.chats = []; mocks.pending.clear(); mocks.namespace = 'n'; vi.clearAllMocks() })
@@ -47,4 +48,31 @@ it('coordinates query garbage collection with projected state and terminal snaps
   expect(useRealtimeStore.getState().snapshots.response).toBeUndefined()
   expect(client.getQueryData(['chat', 'n', 'chat'])).toBeUndefined()
   owner.dispose(); client.clear()
+})
+
+it('estimates chat bytes without JSON.stringify and prefers stored SQLite payload_bytes when available', () => {
+  const stringifySpy = vi.spyOn(JSON, 'stringify')
+  const networkChat = {
+    id: 'chat-large',
+    title: 'Large chat',
+    modelId: 'model-1',
+    responses: Array.from({ length: 50 }, (_, index) => ({
+      id: `resp-${index}`,
+      modelId: 'model-1',
+      status: 'completed',
+      input: 'prompt '.repeat(50),
+      output: [{ type: 'message', content: [{ type: 'output_text', text: 'answer '.repeat(200) }] }],
+    })),
+    attachments: [{ id: 'att-1', originalName: 'doc.pdf', mimeType: 'application/pdf', sizeBytes: 1024 }],
+    queuedMessages: [],
+  } as unknown as ServerChat
+
+  const estimated = estimateChatBytes(networkChat)
+  expect(stringifySpy).not.toHaveBeenCalled()
+  expect(estimated).toBeGreaterThan(50_000)
+
+  rememberCachedChatBytes(networkChat, 123_456)
+  expect(estimateChatBytes(networkChat)).toBe(123_456)
+  expect(stringifySpy).not.toHaveBeenCalled()
+  stringifySpy.mockRestore()
 })

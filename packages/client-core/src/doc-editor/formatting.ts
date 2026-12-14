@@ -11,8 +11,10 @@ export const FORMAT_COMMANDS = [
 ] as const
 export type FormatCommand = typeof FORMAT_COMMANDS[number]
 
+const FORMAT_COMMAND_SET: ReadonlySet<string> = new Set(FORMAT_COMMANDS)
+
 export function isFormatCommand(value: unknown): value is FormatCommand {
-  return typeof value === 'string' && (FORMAT_COMMANDS as readonly string[]).includes(value)
+  return typeof value === 'string' && FORMAT_COMMAND_SET.has(value)
 }
 
 export interface FormattingState {
@@ -56,28 +58,46 @@ export function formattingState(editor: Editor): FormattingState {
   const can = editor.can()
   const item = listItemType(editor)
   const disabled: FormatCommand[] = []
-  if (!editable) disabled.push(...FORMAT_COMMANDS)
-  else {
-    if (!can.undo()) disabled.push('undo')
-    if (!can.redo()) disabled.push('redo')
+  let canUndo = false
+  let canRedo = false
+  if (!editable) {
+    disabled.push(...FORMAT_COMMANDS)
+  } else {
+    canUndo = can.undo()
+    canRedo = can.redo()
+    if (!canUndo) disabled.push('undo')
+    if (!canRedo) disabled.push('redo')
     if (!item || !can.sinkListItem(item)) disabled.push('indent')
     if (!item || !can.liftListItem(item)) disabled.push('outdent')
     if (!can.insertTable({ rows: 3, cols: 3, withHeaderRow: true })) disabled.push('table')
   }
+  const active: FormatCommand[] = []
+  for (let i = 0; i < ACTIVE_CHECKS.length; i += 1) {
+    const [command, check] = ACTIVE_CHECKS[i]!
+    if (check(editor)) active.push(command)
+  }
   return {
     editable,
-    canUndo: editable && !disabled.includes('undo'),
-    canRedo: editable && !disabled.includes('redo'),
-    active: ACTIVE_CHECKS.filter(([, check]) => check(editor)).map(([command]) => command),
+    canUndo,
+    canRedo,
+    active,
     disabled,
     linkHref: (editor.getAttributes('link').href as string | undefined) ?? null,
   }
 }
 
+function sameCommandList(left: readonly FormatCommand[], right: readonly FormatCommand[]): boolean {
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
 export function sameFormattingState(left: FormattingState, right: FormattingState): boolean {
   return left.editable === right.editable && left.canUndo === right.canUndo && left.canRedo === right.canRedo
     && left.linkHref === right.linkHref
-    && left.active.join() === right.active.join() && left.disabled.join() === right.disabled.join()
+    && sameCommandList(left.active, right.active) && sameCommandList(left.disabled, right.disabled)
 }
 
 /**

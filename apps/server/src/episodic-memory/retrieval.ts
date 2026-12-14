@@ -222,7 +222,8 @@ export async function searchEpisodicChats(input: {
   try {
     if (generation) {
       diagnostics.index = !active || generation.indexVersion !== CHAT_INDEX_VERSION ? 'incomplete' : 'ready'
-      if (input.onDiagnostics) {
+      // Only explicit searches need the two extra index-completeness probes.
+      if (explicit && input.onDiagnostics) {
         const [[pending], [unindexed]] = await Promise.all([
           db.select({ id: chatTurnEmbeddings.id }).from(chatTurnEmbeddings)
             .innerJoin(chats, eq(chats.id, chatTurnEmbeddings.chatId))

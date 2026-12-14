@@ -106,4 +106,66 @@ describe('search orchestrator', () => {
     expect(knowledge).toHaveBeenCalledOnce()
     expect(devCard).toHaveBeenCalledOnce()
   })
+
+  it('returns primary results immediately without blocking on slow Wikimedia or DevCard enrichers', async () => {
+    const primary = adapter('main', [row('https://example.com/ada', 'Ada Lovelace')])
+    let resolveKnowledge!: (value: { title: string; summary: string; url: string; facts: Array<{ label: string; value: string }> }) => void
+    const knowledge = vi.fn(() => new Promise<{ title: string; summary: string; url: string; facts: Array<{ label: string; value: string }> }>(r => {
+      resolveKnowledge = r
+    }))
+    let resolveCard!: (value: { name: string; registry: 'npm'; repoUrl?: string }) => void
+    const devCard = vi.fn(() => new Promise<{ name: string; registry: 'npm'; repoUrl?: string }>(r => {
+      resolveCard = r
+    }))
+    const onEnrichment = vi.fn()
+    const run = createSearchOrchestrator({
+      providers: [primary],
+      enricherWaitMs: 0,
+      onEnrichment,
+      enrichers: { knowledge, devCard, academic: false, discussions: false, news: false },
+    })
+
+    const started = performance.now()
+    const res = await run({ query: 'Who is Ada Lovelace?' })
+    expect(performance.now() - started).toBeLessThan(50)
+    expect(res.results).toHaveLength(1)
+    expect(res.knowledge).toBeUndefined()
+    expect(res.pendingEnrichment).toBeDefined()
+    expect(JSON.parse(JSON.stringify(res))).not.toHaveProperty('pendingEnrichment')
+    expect(onEnrichment).not.toHaveBeenCalled()
+
+    const panel = { title: 'Ada Lovelace', summary: 'Mathematician', url: 'https://en.wikipedia.org/wiki/Ada_Lovelace', facts: [] }
+    resolveKnowledge(panel)
+    const patch = await res.pendingEnrichment
+    expect(patch).toEqual({ knowledge: panel })
+    expect(onEnrichment).toHaveBeenCalledWith({ knowledge: panel })
+
+    onEnrichment.mockClear()
+    const pkgRes = await run({ query: 'npm vitest', domainRules: { 'blocked.example.com': 'block' } })
+    expect(pkgRes.devCard).toBeUndefined()
+    expect(pkgRes.pendingEnrichment).toBeDefined()
+    resolveCard({ name: 'vitest', registry: 'npm', repoUrl: 'https://blocked.example.com/vitest' })
+    await expect(pkgRes.pendingEnrichment).resolves.toBeUndefined()
+    expect(onEnrichment).not.toHaveBeenCalled()
+  })
+
+  it('skips Wikimedia for non-entity general queries while still enriching likely entities', async () => {
+    const primary = adapter('main', [row('https://example.com/a', 'Result')])
+    const knowledge = vi.fn(async (name: string) => ({
+      title: name, summary: 'Summary', url: 'https://en.wikipedia.org/wiki/' + encodeURIComponent(name), facts: [],
+    }))
+    const run = createSearchOrchestrator({
+      providers: [primary],
+      enrichers: { knowledge, devCard: false, academic: false, discussions: false, news: false },
+    })
+
+    for (const nonEntity of ['how to care for succulents', 'best headphones 2025', 'fix cors error', 'why is the sky blue?', 'react vs vue']) {
+      await run({ query: nonEntity })
+    }
+    expect(knowledge).not.toHaveBeenCalled()
+
+    await run({ query: 'photosynthesis' })
+    expect(knowledge).toHaveBeenCalledTimes(1)
+    expect(knowledge).toHaveBeenCalledWith('photosynthesis', expect.any(AbortSignal))
+  })
 })

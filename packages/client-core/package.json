@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -13,6 +14,10 @@
     "./code-preview": {
       "types": "./dist/code-preview.d.ts",
       "import": "./dist/code-preview.js"
+    },
+    "./calculator": {
+      "types": "./dist/calculator.d.ts",
+      "import": "./dist/calculator.js"
     },
     "./quiz": {
       "types": "./dist/quiz.d.ts",

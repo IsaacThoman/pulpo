@@ -1,3 +1,4 @@
+import { searchEvidence } from './web-evidence.js'
 import { searchDateRange } from '@pulpo/contracts/search'
 import { publicHttpsUrl, webFetchOutput, type KagiSearchInput, type KagiResult, type WebPage } from './kagi.js'
 import { normalizeResult, resultSnippet, searchTerms, textTerms, uniqueResults, type BasicSearchCategory, type ProviderSearchInput, type SearchResults } from './search-results.js'
@@ -39,7 +40,7 @@ type FirecrawlScrapeResponse = {
   success?: boolean
   data?: {
     markdown?: string | null
-    metadata?: { sourceURL?: string; url?: string; title?: string; error?: string }
+    metadata?: FirecrawlSearchResult['metadata'] & { sourceURL?: string; url?: string; title?: string; error?: string }
   }
   id?: string
   error?: string
@@ -158,16 +159,12 @@ export class FirecrawlClient {
     const payload = await this.querySearch(input, limit, signal)
     const rows = (payload.data?.web ?? []).filter((row): row is Required<Pick<FirecrawlSearchResult, 'title' | 'url'>> & FirecrawlSearchResult => (
       typeof row.title === 'string' && Boolean(row.title.trim()) && typeof row.url === 'string' && Boolean(row.url.trim())
-    )).slice(0, limit)
-    if (!rows.length) return {
-      output: '', requestId: payload.id, emptyReason: 'no search results',
-    }
+    ))
     return {
-      output: rows.map((row, index) => [
-        `${index + 1}. [${row.title}](${row.url})`,
-        '   Type: web',
-        ...(row.description ? [`   ${row.description.replace(/\s+/g, ' ').trim()}`] : []),
-      ].join('\n')).join('\n\n'),
+      ...searchEvidence(rows.map(row => ({
+        url: row.url, title: row.title, kind: 'web', snippet: row.description || row.snippet || row.metadata?.description,
+        date: row.date || publisherDate(row.metadata),
+      })), input.query, limit),
       requestId: payload.id,
     }
   }
@@ -242,6 +239,7 @@ export class FirecrawlClient {
     }, signal)
     const markdown = payload.data?.markdown
     const metadata = payload.data?.metadata
+    const date = publisherDate(metadata)
     const sourceUrl = metadata?.sourceURL || metadata?.url || parsed.toString()
     if (!markdown?.trim()) return {
       output: '',
@@ -252,6 +250,7 @@ export class FirecrawlClient {
     return {
       output: markdown,
       sourceUrl,
+      ...(date ? { date } : {}),
       ...(metadata?.title?.trim() ? { title: metadata.title.trim() } : {}),
       requestId: payload.id,
     }

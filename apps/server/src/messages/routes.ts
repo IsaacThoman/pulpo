@@ -1,3 +1,4 @@
+import { revokeDeletedSnapshots } from '../shares/cleanup.js'
 import { historyPageQuery, loadHistoryPage } from '../chats/history-page.js'
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
@@ -11,6 +12,7 @@ import { newId } from '../lib/ids.js'
 import { cascadeDeletionIds, hasOtherResponseVersion, leafAfterDeletion, newestDescendantId } from './branching.js'
 import { publishStateChange, requestCancellation } from '../responses/events.js'
 import { createResponse, toSnapshot } from '../responses/service.js'
+import { responseCompactionStrategy, responseSearchVectorSql } from '../responses/search-vector.js'
 import { replaceResponseUserInput, responseAttachmentIds, responseInputText, responseUserAttachmentIds } from './input.js'
 import { toPublicBranchActivation } from '../chats/public.js'
 import { accessibleChatCondition, temporaryChatIsExpired } from '../chats/temporary.js'
@@ -209,6 +211,8 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
         status: 'completed',
         idempotencyKey,
         output,
+        searchVector: responseSearchVectorSql(original.input, output),
+        compactionStrategy: responseCompactionStrategy(output, original.agentMode),
         completedAt: createdAt,
         createdAt,
         updatedAt: createdAt,
@@ -317,6 +321,7 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
       const now = new Date()
       const cancelling = turns.filter((turn) => deleting.has(turn.id) && ['queued', 'in_progress'].includes(turn.status)).map((turn) => turn.id)
       if (deleting.size) {
+        await revokeDeletedSnapshots(tx, original.chatId, deleting, now)
         await tx.update(responses).set({ deletedAt: now, updatedAt: now }).where(inArray(responses.id, [...deleting]))
       }
       const currentLeaf = chat?.activeBranchLeafId ?? chat?.activeResponseId ?? null

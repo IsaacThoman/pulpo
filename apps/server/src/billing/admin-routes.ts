@@ -20,6 +20,7 @@ import { AppError } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { publishStateChange } from '../responses/events.js'
 import { parseAuthSettings, parseBillingSettings, SIGNUP_PROMO_BUDGET_PERIODS, signupPromoSettingsSchema, usageTiersSchema } from '../settings/application-settings.js'
+import { invalidateApplicationSetting } from '../settings/cache.js'
 import { loadSignupPromoSettings, loadSignupPromoUsage, SIGNUP_PROMO_SETTINGS_KEY } from './signup-promo.js'
 import { getBillingEntitlements, loadBillingEntitlements } from './entitlements.js'
 import { loadDailySpend } from './usage-tiers.js'
@@ -318,6 +319,7 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
           .where(inArray(users.id, changedIds)).returning({ userId: users.id, revision: users.stateRevision })
         : []
     })
+    invalidateApplicationSetting(['billing', 'auth'])
     await Promise.all(changes.map((change) => publishStateChange({ ...change, scopes: ['billing', 'usage'] })))
     return next
   })
@@ -344,6 +346,7 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
         metadata: { previous: current, next: patch },
       })
     })
+    invalidateApplicationSetting(SIGNUP_PROMO_SETTINGS_KEY)
     return { settings: next, usage: await loadSignupPromoUsage(next) }
   })
 

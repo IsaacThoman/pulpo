@@ -68,11 +68,12 @@ export function mergeMarkdown(
   markdown: string,
   options: { mode: 'suggest' | 'write'; changeId: string; newId?: () => string },
 ): MergeMarkdownResult {
-  const target = markdownToDoc(markdown, current.type.schema)
   // Pushing back exactly what was pulled (give or take final newlines) changes nothing, even
   // where Markdown is lossy (blank paragraphs, …) and blocks would not match one by one.
   const proposed = docToMarkdown(docView(current, 'proposed'))
-  if (markdown.replace(/\n+$/, '') === proposed.replace(/\n+$/, '') || docToMarkdown(target) === proposed) return { doc: current, changed: false, hunks: 0 }
+  if (markdown.replace(/\n+$/, '') === proposed.replace(/\n+$/, '')) return { doc: current, changed: false, hunks: 0 }
+  const target = markdownToDoc(markdown, current.type.schema)
+  if (docToMarkdown(target) === proposed) return { doc: current, changed: false, hunks: 0 }
   const merge = new Merge(current, options.mode, options.changeId, options.newId ?? randomId)
   const children = merge.children(current, target, (child) => current.type.create(current.attrs, child), options.mode)
   const doc = current.type.create(current.attrs, Fragment.fromArray(children), current.marks)
@@ -470,7 +471,12 @@ class Merge {
     const oldBag = (i: number) => oldWords.get(i) ?? oldWords.set(i, words(oldView(i))).get(i)!
     const newBag = (j: number) => newWords.get(j) ?? newWords.set(j, words(next[j]!)).get(j)!
 
-    const alike = (i: number, j: number) => oldView(i) !== null && pairKey(visible[i]!) === pairKey(next[j]!) ? this.similarity(oldBag(i), newBag(j)) : -1
+    const oldPairKeys = new Map<number, string>()
+    const newPairKeys = new Map<number, string>()
+    const oldPairKey = (i: number) => oldPairKeys.get(i) ?? oldPairKeys.set(i, pairKey(visible[i]!)).get(i)!
+    const newPairKey = (j: number) => newPairKeys.get(j) ?? newPairKeys.set(j, pairKey(next[j]!)).get(j)!
+
+    const alike = (i: number, j: number) => oldView(i) !== null && oldPairKey(i) === newPairKey(j) ? this.similarity(oldBag(i), newBag(j)) : -1
     const pairs = commonSubsequence(visible.length, next.length, equal)
     const ops = editScript(pairs, visible.length, next.length, (oldFrom, oldTo, newFrom, newTo) => pairBlocks(oldFrom, oldTo, newFrom, newTo, alike))
 
@@ -566,14 +572,25 @@ class Merge {
     ])
     // A lone space between two changes joins them into one hunk ("the quick" → "a slow"),
     // unless an earlier suggestion inserted it: that one keeps it.
-    for (let k = 1; k < ops.length - 1; k++) {
+    const mergedOps: Op[] = []
+    for (let k = 0; k < ops.length; k += 1) {
       const op = ops[k]!
-      if (op.kind !== 'same' || ops[k - 1]!.kind === 'same' || ops[k + 1]!.kind === 'same') continue
-      const token = before.tokens[op.old]!
-      if (!token.space || token.parts.some(({ piece }) => inlineSuggestion(before.pieces[piece]!.node) === 'insert')) continue
-      ops.splice(k, 1, { kind: 'delete', old: op.old }, { kind: 'insert', new: op.new })
+      if (
+        k > 0
+        && k < ops.length - 1
+        && op.kind === 'same'
+        && ops[k - 1]!.kind !== 'same'
+        && ops[k + 1]!.kind !== 'same'
+      ) {
+        const token = before.tokens[op.old]!
+        if (token.space && !token.parts.some(({ piece }) => inlineSuggestion(before.pieces[piece]!.node) === 'insert')) {
+          mergedOps.push({ kind: 'delete', old: op.old }, { kind: 'insert', new: op.new })
+          continue
+        }
+      }
+      mergedOps.push(op)
     }
-    if (mode === 'suggest' && ops.some((op) => op.kind === 'delete' ? before.tokens[op.old]!.atom : op.kind === 'insert' && after.tokens[op.new]!.atom)) return null
+    if (mode === 'suggest' && mergedOps.some((op) => op.kind === 'delete' ? before.tokens[op.old]!.atom : op.kind === 'insert' && after.tokens[op.new]!.atom)) return null
 
     const out: ProseMirrorNode[] = []
     let cursor = 0
@@ -604,7 +621,7 @@ class Merge {
       deletes = []
       inserts = []
     }
-    for (const op of ops) {
+    for (const op of mergedOps) {
       if (op.kind === 'delete') deletes.push(op.old)
       else if (op.kind === 'insert') inserts.push(op.new)
       else {

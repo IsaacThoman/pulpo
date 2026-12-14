@@ -21,9 +21,12 @@ import {
 } from './cache'
 import { trackTranscriptWrite } from './transcriptResidency'
 import { createOperationQueue } from './operationQueue'
+import { rememberCachedChatBytes } from './cachedChatBytes'
 
 let databasePromise: Promise<SQLite.SQLiteDatabase> | undefined
 const enqueueDatabaseOperation = createOperationQueue()
+const nonEmptyOutboxNamespaces = new Set<string>()
+let outboxCountsInitialized = false
 
 export async function mobileDatabase(): Promise<SQLite.SQLiteDatabase> {
   databasePromise ??= SQLite.openDatabaseAsync('pulpo-mobile.db').then(async (database) => {
@@ -39,6 +42,10 @@ export async function mobileDatabase(): Promise<SQLite.SQLiteDatabase> {
       const namespaces = await database.getAllAsync<{ namespace: string }>('SELECT DISTINCT namespace FROM chat_details')
       for (const { namespace } of namespaces) await trimOpenedChatDetailsInDatabase(database, namespace, 50)
     }
+    const outboxRows = await database.getAllAsync<{ namespace: string }>('SELECT DISTINCT namespace FROM outbox')
+    nonEmptyOutboxNamespaces.clear()
+    for (const row of outboxRows) nonEmptyOutboxNamespaces.add(row.namespace)
+    outboxCountsInitialized = true
     return database
   })
   return databasePromise
@@ -48,6 +55,11 @@ function withDatabase<T>(operation: (database: SQLite.SQLiteDatabase) => Promise
   return enqueueDatabaseOperation(async () => operation(await mobileDatabase()))
 }
 
+/** Runs a read-only query directly on the opened WAL database without waiting behind queued writes. */
+async function withReadDatabase<T>(operation: (database: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
+  return operation(await mobileDatabase())
+}
+
 /** Runs an operation in the shared database queue, for feature stores (e.g. Files documents). */
 export function withMobileDatabase<T>(operation: (database: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
   return withDatabase(operation)
@@ -55,12 +67,40 @@ export function withMobileDatabase<T>(operation: (database: SQLite.SQLiteDatabas
 
 export { cacheNamespace }
 
+export function kvLookupKey(namespace: string, key: string): string {
+  return `${namespace}\u0000${key}`
+}
+
 export async function getValue<T>(namespace: string, key: string): Promise<T | null> {
-  return withDatabase(async (database) => {
+  return withReadDatabase(async (database) => {
     const row = await database.getFirstAsync<{ value: string }>(
       'SELECT value FROM kv WHERE namespace = ? AND key = ?', namespace, key,
     )
     return row ? JSON.parse(row.value) as T : null
+  })
+}
+
+/** Batches multiple `(namespace, key)` reads into a single SQLite SELECT. */
+export async function getValues(
+  pairs: ReadonlyArray<readonly [namespace: string, key: string]>,
+): Promise<Map<string, unknown>> {
+  const result = new Map<string, unknown>()
+  if (pairs.length === 0) return result
+  return withReadDatabase(async (database) => {
+    const clauses: string[] = []
+    const params: string[] = []
+    for (const [namespace, key] of pairs) {
+      clauses.push('(namespace = ? AND key = ?)')
+      params.push(namespace, key)
+    }
+    const rows = await database.getAllAsync<{ namespace: string; key: string; value: string }>(
+      `SELECT namespace, key, value FROM kv WHERE ${clauses.join(' OR ')}`,
+      ...params,
+    )
+    for (const row of rows) {
+      result.set(kvLookupKey(row.namespace, row.key), JSON.parse(row.value))
+    }
+    return result
   })
 }
 
@@ -87,11 +127,11 @@ export async function clearNamespace(namespace: string): Promise<string[]> {
     const draftRows = await database.getAllAsync<{ attachments: string }>('SELECT attachments FROM drafts WHERE namespace = ?', namespace)
     for (const row of draftRows) for (const a of JSON.parse(row.attachments) as Array<{ uri?: string }>) if (a.uri?.includes('/shelved-drafts/')) shelfSources.push(a.uri)
     await database.withTransactionAsync(async () => {
-      for (const table of ['kv', 'drafts', 'response_cursors', 'outbox', 'chat_cache', 'chat_access', 'attachment_cache', 'file_docs', 'file_doc_updates', 'file_cache']) {
+      for (const table of ['kv', 'drafts', 'response_cursors', 'outbox', 'chat_cache', 'chat_access', 'chat_fts', 'attachment_cache', 'file_docs', 'file_doc_updates', 'file_cache']) {
         await database.runAsync(`DELETE FROM ${table} WHERE namespace = ?`, namespace)
       }
-      await database.runAsync('DELETE FROM chat_fts WHERE namespace = ?', namespace)
     })
+    nonEmptyOutboxNamespaces.delete(namespace)
     return [...new Set([...files.map((file) => file.local_uri), ...shelfSources])]
   })
 }
@@ -102,10 +142,9 @@ export async function clearDownloadedData(namespace: string): Promise<string[]> 
       'SELECT local_uri FROM attachment_cache WHERE namespace = ? UNION ALL SELECT local_uri FROM file_cache WHERE namespace = ?', namespace, namespace,
     )
     await database.withTransactionAsync(async () => {
-      for (const table of ['chat_cache', 'chat_access', 'attachment_cache', 'file_cache']) {
+      for (const table of ['chat_cache', 'chat_access', 'chat_fts', 'attachment_cache', 'file_cache']) {
         await database.runAsync(`DELETE FROM ${table} WHERE namespace = ?`, namespace)
       }
-      await database.runAsync('DELETE FROM chat_fts WHERE namespace = ?', namespace)
       // Documents with edits not yet uploaded are the user's work, not downloaded data.
       await database.runAsync(`DELETE FROM file_doc_updates WHERE namespace = ? AND doc_id IN
         (SELECT doc_id FROM file_docs WHERE namespace = ? AND dirty = 0)`, namespace, namespace)
@@ -209,7 +248,7 @@ export async function saveDraft(namespace: string, chatId: string, body: string,
 
 export async function loadDraft<T>(namespace: string, chatId: string): Promise<{ body: string; attachments: T[] } | null> {
   if (chatId.startsWith('temporary:')) return null
-  return withDatabase(async (database) => {
+  return withReadDatabase(async (database) => {
     const row = await database.getFirstAsync<{ body: string; attachments: string }>(
       'SELECT body, attachments FROM drafts WHERE namespace = ? AND chat_id = ?', namespace, chatId,
     )
@@ -217,28 +256,19 @@ export async function loadDraft<T>(namespace: string, chatId: string): Promise<{
   })
 }
 
-function searchableText(chat: ServerChat): string {
-  return (chat.responses ?? []).flatMap((response) => [response.input, response.output])
-    .map((value) => JSON.stringify(value)).join(' ')
-}
-
 async function cacheChatsInDatabase(database: SQLite.SQLiteDatabase, namespace: string, chats: ServerChat[]): Promise<void> {
   await database.withTransactionAsync(async () => {
     // Account refreshes can contain thousands of unchanged summaries. Read their
-    // metadata in two batches instead of two native SQLite round trips per row.
+    // metadata in a single batch instead of one native SQLite round trip per row.
     const ids = chats.length > 1 ? JSON.stringify(chats.map((chat) => chat.id)) : undefined
     const summaries = ids ? new Map((await database.getAllAsync<{ chat_id: string; payload: string }>(
       'SELECT chat_id, payload FROM chat_cache WHERE namespace = ? AND chat_id IN (SELECT value FROM json_each(?))', namespace, ids,
-    )).map((row) => [row.chat_id, row])) : undefined
-    const titles = ids ? new Map((await database.getAllAsync<{ chat_id: string; title: string }>(
-      'SELECT chat_id, title FROM chat_fts WHERE namespace = ? AND chat_id IN (SELECT value FROM json_each(?))', namespace, ids,
     )).map((row) => [row.chat_id, row])) : undefined
     for (const chat of chats) {
       if (chat.temporary) {
         await database.runAsync('DELETE FROM chat_cache WHERE namespace = ? AND chat_id = ?', namespace, chat.id)
         await database.runAsync('DELETE FROM chat_access WHERE namespace = ? AND chat_id = ?', namespace, chat.id)
-        await database.runAsync('DELETE FROM chat_fts WHERE namespace = ? AND chat_id = ?', namespace, chat.id)
-        summaries?.delete(chat.id); titles?.delete(chat.id)
+        summaries?.delete(chat.id)
         continue
       }
       const current = summaries ? summaries.get(chat.id) : await database.getFirstAsync<{ payload: string }>(
@@ -252,7 +282,6 @@ async function cacheChatsInDatabase(database: SQLite.SQLiteDatabase, namespace: 
         namespace, chat.id, summaryPayload, Date.parse(summary.updatedAt) || Date.now(),
       )
       summaries?.set(chat.id, { chat_id: chat.id, payload: summaryPayload })
-      let body: string | undefined
       if (chat.responses !== undefined) {
         const detail = await database.getFirstAsync<{ payload: string }>(
           'SELECT payload FROM chat_details WHERE namespace = ? AND chat_id = ?', namespace, chat.id,
@@ -269,20 +298,13 @@ async function cacheChatsInDatabase(database: SQLite.SQLiteDatabase, namespace: 
           if (size!.bytes > MAX_CACHED_CHAT_DETAIL_BYTES) {
             await database.runAsync('DELETE FROM chat_details WHERE namespace = ? AND chat_id = ?', namespace, chat.id)
             await database.runAsync('DELETE FROM chat_access WHERE namespace = ? AND chat_id = ?', namespace, chat.id)
-            body = ''
           } else {
             await database.runAsync(`INSERT INTO chat_details(namespace, chat_id, payload, payload_bytes) VALUES (?, ?, ?, ?)
               ON CONFLICT(namespace, chat_id) DO UPDATE SET payload = excluded.payload, payload_bytes = excluded.payload_bytes`,
             namespace, chat.id, payload, size!.bytes)
-            body = searchableText(merged)
           }
         }
       }
-      const indexed = titles ? titles.get(chat.id) : await database.getFirstAsync<{ title: string }>('SELECT title FROM chat_fts WHERE namespace = ? AND chat_id = ?', namespace, chat.id)
-      if (!indexed) await database.runAsync('INSERT INTO chat_fts(namespace, chat_id, title, body) VALUES (?, ?, ?, ?)', namespace, chat.id, summary.title, body ?? '')
-      else if (body !== undefined) await database.runAsync('UPDATE chat_fts SET title = ?, body = ? WHERE namespace = ? AND chat_id = ?', summary.title, body, namespace, chat.id)
-      else if (indexed.title !== summary.title) await database.runAsync('UPDATE chat_fts SET title = ? WHERE namespace = ? AND chat_id = ?', summary.title, namespace, chat.id)
-      titles?.set(chat.id, { chat_id: chat.id, title: summary.title })
     }
   })
 }
@@ -305,7 +327,6 @@ async function trimOpenedChatDetailsInDatabase(database: SQLite.SQLiteDatabase, 
     for (const id of evicted) {
       await database.runAsync('DELETE FROM chat_details WHERE namespace = ? AND chat_id = ?', namespace, id)
       await database.runAsync('DELETE FROM chat_access WHERE namespace = ? AND chat_id = ?', namespace, id)
-      await database.runAsync("UPDATE chat_fts SET body = '' WHERE namespace = ? AND chat_id = ?", namespace, id)
     }
   })
 }
@@ -362,7 +383,6 @@ async function reconcileCachedChatScopeInternal(
         for (const chatId of removedIds) {
           await database.runAsync('DELETE FROM chat_cache WHERE namespace = ? AND chat_id = ?', namespace, chatId)
           await database.runAsync('DELETE FROM chat_access WHERE namespace = ? AND chat_id = ?', namespace, chatId)
-          await database.runAsync('DELETE FROM chat_fts WHERE namespace = ? AND chat_id = ?', namespace, chatId)
         }
       })
     }
@@ -409,7 +429,7 @@ export function trimCachedChats(namespace: string, limit: number): Promise<void>
 }
 
 export async function cachedChatSummaries(namespace: string): Promise<ServerChat[]> {
-  return withDatabase(async (database) => {
+  return withReadDatabase(async (database) => {
     const rows = await database.getAllAsync<{ payload: string }>(
       'SELECT payload FROM chat_cache WHERE namespace = ? ORDER BY updated_at DESC', namespace,
     )
@@ -418,30 +438,36 @@ export async function cachedChatSummaries(namespace: string): Promise<ServerChat
 }
 
 export async function cachedChat(namespace: string, chatId: string, beforeDecode?: () => Promise<void>): Promise<ServerChat | undefined> {
-  const row = await withDatabase((database) => database.getFirstAsync<{ summary: string; detail: string | null }>(
-    `SELECT c.payload AS summary, d.payload AS detail FROM chat_cache c
+  const row = await withReadDatabase((database) => database.getFirstAsync<{ summary: string; detail: string | null; detailBytes: number | null }>(
+    `SELECT c.payload AS summary, d.payload AS detail, d.payload_bytes AS detailBytes FROM chat_cache c
      LEFT JOIN chat_details d ON d.namespace = c.namespace AND d.chat_id = c.chat_id
      WHERE c.namespace = ? AND c.chat_id = ?`, namespace, chatId,
   ))
-  // Release the ordered SQLite queue before waiting for a native transition.
-  // Outbox and durability writes must remain free to proceed.
   await beforeDecode?.()
   if (!row) return undefined
   const chat = mergeCachedChat(row.detail ? JSON.parse(row.detail) : null, JSON.parse(row.summary))
-  return chat.temporary ? undefined : chat
+  if (chat.temporary) return undefined
+  if (row.detailBytes !== null && row.detailBytes !== undefined) rememberCachedChatBytes(chat, row.detailBytes)
+  return chat
 }
 
 export async function cachedChatBytes(namespace: string, chatId: string): Promise<number | undefined> {
-  return withDatabase(async (database) => (await database.getFirstAsync<{ payload_bytes: number }>(
+  return withReadDatabase(async (database) => (await database.getFirstAsync<{ payload_bytes: number }>(
     'SELECT payload_bytes FROM chat_details WHERE namespace = ? AND chat_id = ?', namespace, chatId,
   ))?.payload_bytes)
 }
 
+/** Lightweight title search over indexed `chat_cache(namespace, updated_at DESC)` without FTS5 write amplification. */
 export async function searchCachedChats(namespace: string, query: string): Promise<string[]> {
-  return withDatabase(async (database) => {
+  const trimmed = query.trim().toLowerCase()
+  if (!trimmed) return []
+  return withReadDatabase(async (database) => {
+    const pattern = `%${trimmed.replace(/[\\%_]/g, '\\$&')}%`
     const rows = await database.getAllAsync<{ chat_id: string }>(
-      `SELECT chat_id FROM chat_fts WHERE namespace = ? AND chat_fts MATCH ? ORDER BY rank LIMIT 50`,
-      namespace, query.replace(/["']/g, ' ').trim().split(/\s+/).map((term) => `"${term}"*`).join(' '),
+      `SELECT chat_id FROM chat_cache
+       WHERE namespace = ? AND lower(json_extract(payload, '$.title')) LIKE ? ESCAPE '\\'
+       ORDER BY updated_at DESC LIMIT 50`,
+      namespace, pattern,
     )
     return rows.map((row) => row.chat_id)
   })
@@ -456,15 +482,19 @@ export async function enqueueOutbox(record: OutboxRecord): Promise<void> {
       record.id, record.namespace, record.entityKey, record.method, record.path, record.body,
       record.createdAt, record.attempts, record.nextAttemptAt,
     )
+    nonEmptyOutboxNamespaces.add(record.namespace)
   })
 }
 
 export async function pendingOutbox(namespace: string): Promise<OutboxRecord[]> {
-  return withDatabase(async (database) => {
+  return withReadDatabase(async (database) => {
+    if (outboxCountsInitialized && !nonEmptyOutboxNamespaces.has(namespace)) return []
     const rows = await database.getAllAsync<{
       id: string; namespace: string; entity_key: string; method: OutboxRecord['method']; path: string;
       body: string | null; created_at: number; attempts: number; next_attempt_at: number;
     }>('SELECT * FROM outbox WHERE namespace = ?', namespace)
+    if (rows.length === 0) nonEmptyOutboxNamespaces.delete(namespace)
+    else nonEmptyOutboxNamespaces.add(namespace)
     return orderOutbox(rows.map((row) => ({
       id: row.id, namespace: row.namespace, entityKey: row.entity_key, method: row.method,
       path: row.path, body: row.body, createdAt: row.created_at, attempts: row.attempts,
@@ -525,7 +555,7 @@ export async function deleteResponseCursor(namespace: string, responseId: string
 }
 
 export async function responseCursors(namespace: string): Promise<Record<string, number>> {
-  return withDatabase(async (database) => {
+  return withReadDatabase(async (database) => {
     const rows = await database.getAllAsync<{ response_id: string; sequence: number }>(
       'SELECT response_id, sequence FROM response_cursors WHERE namespace = ?', namespace,
     )
@@ -556,7 +586,7 @@ export async function saveShelfCheckpoint(namespace: string, value: unknown, com
 }
 
 export async function shelfFileIsUsedByDraft(namespace: string, localId: string, serverId?: string): Promise<boolean> {
-  return withDatabase(async (database) => {
+  return withReadDatabase(async (database) => {
     const rows = await database.getAllAsync<{ attachments: string }>('SELECT attachments FROM drafts WHERE namespace = ?', namespace)
     return rows.some((row) => (JSON.parse(row.attachments) as Array<{ localId?: string; serverId?: string }>).some((a) => a.localId === localId || serverId && a.serverId === serverId))
   })

@@ -7,7 +7,14 @@ export const DATA_RETENTION_TAGS_SETTING_KEY = 'dataRetentionTags'
 export const DATA_RETENTION_TAG_NONE = 'none'
 export const MAX_DATA_RETENTION_TAGS = 20
 
-const lucideIconNames = new Set<string>(CHAT_PRESET_ICON_NAMES)
+let lucideIconNameSet: Set<string> | undefined
+
+/** Shared lazy lookup set for canonical Lucide icon names (used by both preset icons and data retention tags). */
+export function isLucideIconName(value: unknown): value is (typeof CHAT_PRESET_ICON_NAMES)[number] {
+  if (typeof value !== 'string') return false
+  lucideIconNameSet ??= new Set<string>(CHAT_PRESET_ICON_NAMES)
+  return lucideIconNameSet.has(value)
+}
 
 export const dataRetentionTagIdSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)
   .refine((id) => id !== DATA_RETENTION_TAG_NONE, 'This tag ID is reserved')
@@ -16,7 +23,7 @@ export const dataRetentionTagSchema = z.object({
   id: dataRetentionTagIdSchema,
   name: z.string().trim().min(1).max(40),
   description: z.string().trim().max(500).default(''),
-  icon: z.string().refine((icon) => lucideIconNames.has(icon), 'Unknown Lucide icon'),
+  icon: z.string().refine((icon) => isLucideIconName(icon), 'Unknown Lucide icon'),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Color must be a hex value such as #8b5cf6'),
 })
 export type DataRetentionTag = z.infer<typeof dataRetentionTagSchema>

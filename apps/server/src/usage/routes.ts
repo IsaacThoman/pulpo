@@ -12,10 +12,11 @@ import { activePoolMembers, activePoolMembership, poolBalanceMicros } from '../p
 import { usageAccess, visibleFriendUsageCircle } from './visibility.js'
 
 async function displayedBalance(userId: string, accountBalanceMicros: number) {
-  return db.transaction(async (tx) => {
-    const membership = await activePoolMembership(tx, userId)
-    return membership ? { balanceMicros: await poolBalanceMicros(tx, membership.pool.id), balanceKind: 'pool' as const } : { balanceMicros: accountBalanceMicros, balanceKind: 'account' as const }
-  })
+  const readDb = db as unknown as Parameters<typeof activePoolMembership>[0]
+  const membership = await activePoolMembership(readDb, userId)
+  return membership
+    ? { balanceMicros: await poolBalanceMicros(readDb, membership.pool.id), balanceKind: 'pool' as const }
+    : { balanceMicros: accountBalanceMicros, balanceKind: 'account' as const }
 }
 
 const usageRangeSchema = z.enum(['24h', '7d', '30d', '90d', 'all'])
@@ -108,6 +109,17 @@ export async function loadUsageModelAliases(): Promise<Map<string, UsageModelIde
 /** 53 weeks, so the first column of the contribution graph is always complete. */
 const CONTRIBUTION_WINDOW_MS = 53 * 7 * 86_400_000
 
+function earlierTimestamp(current: string | null, candidate: string | null | undefined): string | null {
+  if (!candidate) return current
+  if (!current) return candidate
+  const currentTime = Date.parse(current)
+  const candidateTime = Date.parse(candidate)
+  if (!Number.isNaN(currentTime) && !Number.isNaN(candidateTime) && candidateTime !== currentTime) {
+    return candidateTime < currentTime ? candidate : current
+  }
+  return candidate < current ? candidate : current
+}
+
 export async function loadUsageActivity(input: {
   userIds: string[] | null
   since: Date | null
@@ -118,16 +130,9 @@ export async function loadUsageActivity(input: {
   // The contribution graph spans a year; scanning older history only costs time.
   const contributionWhere = and(...eligibleUsageFilters(new Date(Date.now() - CONTRIBUTION_WINDOW_MS), input.userIds))
   const dayBucket = sql<string>`(${usageEvents.createdAt} at time zone ${input.timeZone})::date`
-  const [summary, daily, contribution, topModels, aliases] = await Promise.all([
-    db.select({
-      calls: sql<number>`count(*)::int`,
-      inputTokens: sql<number>`coalesce(sum(${usageEvents.inputTokens}), 0)::bigint`,
-      cacheWriteTokens: sql<number>`coalesce(sum(${usageEvents.cacheWriteTokens}), 0)::bigint`,
-      outputTokens: sql<number>`coalesce(sum(${usageEvents.outputTokens}), 0)::bigint`,
-      costMicros: sql<number>`coalesce(sum(${usageEvents.costMicros}), 0)::bigint`,
-      inferenceReferenceCostMicros: sql<number>`coalesce(sum(${usageEvents.inferenceReferenceCostMicros}), 0)::bigint`,
-      firstUsedAt: sql<string | null>`min(${usageEvents.createdAt})::text`,
-    }).from(usageEvents).innerJoin(users, eq(usageEvents.userId, users.id)).where(rangeWhere),
+  // Derive summary and topModels from the daily-by-model aggregate so usage_events is only scanned once
+  // for the selected range instead of three overlapping times.
+  const [daily, contribution, aliases] = await Promise.all([
     db.select({
       day: dayBucket,
       modelId: models.id,
@@ -139,6 +144,8 @@ export async function loadUsageActivity(input: {
       cacheWriteTokens: sql<number>`coalesce(sum(${usageEvents.cacheWriteTokens}), 0)::bigint`,
       outputTokens: sql<number>`coalesce(sum(${usageEvents.outputTokens}), 0)::bigint`,
       costMicros: sql<number>`coalesce(sum(${usageEvents.costMicros}), 0)::bigint`,
+      inferenceReferenceCostMicros: sql<number>`coalesce(sum(${usageEvents.inferenceReferenceCostMicros}), 0)::bigint`,
+      firstUsedAt: sql<string | null>`min(${usageEvents.createdAt})::text`,
     }).from(usageEvents).innerJoin(users, eq(usageEvents.userId, users.id)).innerJoin(models, eq(models.id, usageEvents.requestedModelId))
       .where(rangeWhere).groupBy(sql`1`, models.id).orderBy(sql`1 asc`),
     db.select({
@@ -150,24 +157,64 @@ export async function loadUsageActivity(input: {
       costMicros: sql<number>`coalesce(sum(${usageEvents.costMicros}), 0)::bigint`,
     }).from(usageEvents).innerJoin(users, eq(usageEvents.userId, users.id)).where(contributionWhere)
       .groupBy(sql`1`).orderBy(sql`1 asc`),
-    db.select({
-      modelId: models.id,
-      modelName: models.name,
-      modelLogo: models.logo,
-      modelVisible: models.visible,
-      calls: sql<number>`count(*)::int`,
-      inputTokens: sql<number>`coalesce(sum(${usageEvents.inputTokens}), 0)::bigint`,
-      cacheWriteTokens: sql<number>`coalesce(sum(${usageEvents.cacheWriteTokens}), 0)::bigint`,
-      outputTokens: sql<number>`coalesce(sum(${usageEvents.outputTokens}), 0)::bigint`,
-      costMicros: sql<number>`coalesce(sum(${usageEvents.costMicros}), 0)::bigint`,
-    }).from(usageEvents).innerJoin(users, eq(usageEvents.userId, users.id)).innerJoin(models, eq(models.id, usageEvents.requestedModelId))
-      .where(rangeWhere).groupBy(models.id).orderBy(desc(sql`sum(${usageEvents.costMicros})`)),
     loadUsageModelAliases(),
   ])
-  const totals = summary[0]
-  const resolvedTopModels = topModels.map((row) => resolveUsageModelAlias({
-    ...row, calls: Number(row.calls), costMicros: Number(row.costMicros),
-  }, aliases))
+
+  const summary = {
+    calls: 0,
+    inputTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 0,
+    costMicros: 0,
+    inferenceReferenceCostMicros: 0,
+    firstUsedAt: null as string | null,
+  }
+  const rawModels = new Map<string, {
+    modelId: string
+    modelName: string
+    modelLogo: string | null
+    modelVisible: boolean
+    calls: number
+    inputTokens: number
+    cacheWriteTokens: number
+    outputTokens: number
+    costMicros: number
+  }>()
+  for (const row of daily) {
+    const calls = Number(row.calls)
+    const inputTokens = Number(row.inputTokens)
+    const cacheWriteTokens = Number(row.cacheWriteTokens)
+    const outputTokens = Number(row.outputTokens)
+    const costMicros = Number(row.costMicros)
+    summary.calls += calls
+    summary.inputTokens += inputTokens
+    summary.cacheWriteTokens += cacheWriteTokens
+    summary.outputTokens += outputTokens
+    summary.costMicros += costMicros
+    summary.inferenceReferenceCostMicros += Number(row.inferenceReferenceCostMicros ?? 0)
+    summary.firstUsedAt = earlierTimestamp(summary.firstUsedAt, row.firstUsedAt)
+
+    const current = rawModels.get(row.modelId) ?? {
+      modelId: row.modelId,
+      modelName: row.modelName,
+      modelLogo: row.modelLogo,
+      modelVisible: row.modelVisible,
+      calls: 0,
+      inputTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 0,
+      costMicros: 0,
+    }
+    current.calls += calls
+    current.inputTokens += inputTokens
+    current.cacheWriteTokens += cacheWriteTokens
+    current.outputTokens += outputTokens
+    current.costMicros += costMicros
+    rawModels.set(row.modelId, current)
+  }
+
+  const topModels = [...rawModels.values()].sort((a, b) => b.costMicros - a.costMicros)
+  const resolvedTopModels = topModels.map((row) => resolveUsageModelAlias(row, aliases))
   const canonical = canonicalUsageModels(resolvedTopModels)
   const displayedModels = new Map([...canonical.entries()].map(([id, model]) => [
     id,
@@ -205,21 +252,15 @@ export async function loadUsageActivity(input: {
       outputTokens: 0,
       costMicros: 0,
     }
-    current.calls += Number(row.calls)
-    current.inputTokens += Number(row.inputTokens)
-    current.cacheWriteTokens += Number(row.cacheWriteTokens)
-    current.outputTokens += Number(row.outputTokens)
-    current.costMicros += Number(row.costMicros)
+    current.calls += row.calls
+    current.inputTokens += row.inputTokens
+    current.cacheWriteTokens += row.cacheWriteTokens
+    current.outputTokens += row.outputTokens
+    current.costMicros += row.costMicros
     topByModel.set(modelId, current)
   }
   return {
-    summary: {
-      calls: Number(totals?.calls ?? 0), inputTokens: Number(totals?.inputTokens ?? 0),
-      cacheWriteTokens: Number(totals?.cacheWriteTokens ?? 0),
-      outputTokens: Number(totals?.outputTokens ?? 0), costMicros: Number(totals?.costMicros ?? 0),
-      inferenceReferenceCostMicros: Number(totals?.inferenceReferenceCostMicros ?? 0),
-      firstUsedAt: totals?.firstUsedAt ?? null,
-    },
+    summary,
     daily: [...dailyByModel.values()],
     modelNames: Object.fromEntries([...displayedModels.values()].map((model) => [model.id, model.name])),
     contribution: contribution.map((row) => ({ ...row, calls: Number(row.calls), inputTokens: Number(row.inputTokens), cacheWriteTokens: Number(row.cacheWriteTokens), outputTokens: Number(row.outputTokens), costMicros: Number(row.costMicros) })),
@@ -296,15 +337,18 @@ export async function registerUsageRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/usage/summary', async (request) => {
     const user = requireUser(request)
     const since = sinceFromQuery(request.query)
-    const [summary] = await db.select({
-      calls: sql<number>`count(*)::int`,
-      inputTokens: sql<number>`coalesce(sum(${usageEvents.inputTokens}), 0)::bigint`,
-      cachedInputTokens: sql<number>`coalesce(sum(${usageEvents.cachedInputTokens}), 0)::bigint`,
-      cacheWriteTokens: sql<number>`coalesce(sum(${usageEvents.cacheWriteTokens}), 0)::bigint`,
-      outputTokens: sql<number>`coalesce(sum(${usageEvents.outputTokens}), 0)::bigint`,
-      costMicros: sql<number>`coalesce(sum(${usageEvents.costMicros}), 0)::bigint`,
-      averageLatencyMs: sql<number>`coalesce(avg(${usageEvents.latencyMs}), 0)::int`,
-    }).from(usageEvents).where(and(eq(usageEvents.userId, user.id), gte(usageEvents.createdAt, since)))
+    const [[summary], balance] = await Promise.all([
+      db.select({
+        calls: sql<number>`count(*)::int`,
+        inputTokens: sql<number>`coalesce(sum(${usageEvents.inputTokens}), 0)::bigint`,
+        cachedInputTokens: sql<number>`coalesce(sum(${usageEvents.cachedInputTokens}), 0)::bigint`,
+        cacheWriteTokens: sql<number>`coalesce(sum(${usageEvents.cacheWriteTokens}), 0)::bigint`,
+        outputTokens: sql<number>`coalesce(sum(${usageEvents.outputTokens}), 0)::bigint`,
+        costMicros: sql<number>`coalesce(sum(${usageEvents.costMicros}), 0)::bigint`,
+        averageLatencyMs: sql<number>`coalesce(avg(${usageEvents.latencyMs}), 0)::int`,
+      }).from(usageEvents).where(and(eq(usageEvents.userId, user.id), gte(usageEvents.createdAt, since))),
+      displayedBalance(user.id, user.balanceMicros),
+    ])
     return {
       calls: Number(summary?.calls ?? 0),
       inputTokens: Number(summary?.inputTokens ?? 0),
@@ -313,7 +357,7 @@ export async function registerUsageRoutes(app: FastifyInstance): Promise<void> {
       outputTokens: Number(summary?.outputTokens ?? 0),
       costMicros: Number(summary?.costMicros ?? 0),
       averageLatencyMs: Number(summary?.averageLatencyMs ?? 0),
-      ...await displayedBalance(user.id, user.balanceMicros),
+      ...balance,
       since: since.toISOString(),
     }
   })
@@ -321,14 +365,18 @@ export async function registerUsageRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/usage/activity', async (request) => {
     const user = requireUser(request)
     const query = usageQuerySchema.parse(request.query)
-    return {
-      ...await loadUsageActivity({
+    const [activity, balance] = await Promise.all([
+      loadUsageActivity({
         userIds: [user.id],
         since: usageSince(query.range),
         timeZone: query.timeZone,
         hidePrivateModels: false,
       }),
-      ...await displayedBalance(user.id, user.balanceMicros),
+      displayedBalance(user.id, user.balanceMicros),
+    ])
+    return {
+      ...activity,
+      ...balance,
     }
   })
 

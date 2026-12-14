@@ -20,7 +20,7 @@ describe('PresetIcon rendering', () => {
     loaders.brain.mockReturnValue(new Promise((done) => { resolve = done }))
     const first = render(<><PresetIcon name="brain" /><PresetIcon name="brain" /></>)
     expect(first.container.querySelectorAll('circle')).toHaveLength(2)
-    expect(loaders.brain).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(loaders.brain).toHaveBeenCalledTimes(1))
     await act(async () => { resolve({ __iconNode: brainNode }) })
     expect(first.getAllByTestId('brain')).toHaveLength(2)
     first.unmount()

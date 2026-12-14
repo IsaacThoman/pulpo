@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyResponseEventToSnapshot,
+  applyResponseEventsToSnapshot,
   bannerCreateInputSchema,
+  costLimitItemSchema,
   createChatSchema,
   truncateChatTitle,
   agentCostLimitMicros,
@@ -836,6 +838,68 @@ describe('response snapshot accumulation', () => {
     ])
     expect(findCostLimitItem([...result.output].reverse())).toMatchObject({ limit_micros: 200_000, status: 'awaiting_confirmation' })
     expect(findCostLimitItem([{ type: 'pulpo_cost_limit', cost_micros: 'lots' }])).toBeUndefined()
+    const firstItem = result.output[0]
+    expect(findCostLimitItems(result.output)[0]).toBe(firstItem)
+    const invalidCostLimits = [
+      { ...(firstItem as Record<string, unknown>), paused_at: '2026-02-30T00:00:00.000Z' },
+      { ...(firstItem as Record<string, unknown>), paused_at: 'not-a-date' },
+      { ...(firstItem as Record<string, unknown>), limit_micros: 0 },
+      { ...(firstItem as Record<string, unknown>), cost_micros: -1 },
+      { ...(firstItem as Record<string, unknown>), agent_turn: 1.5 },
+    ]
+    expect(findCostLimitItems(invalidCostLimits)).toEqual([])
+    for (const candidate of invalidCostLimits) {
+      expect(costLimitItemSchema.safeParse(candidate).success).toBe(false)
+    }
+  })
+
+  it('batch-applies response events identically to sequential applyResponseEventToSnapshot without mutating inputs', () => {
+    const responseId = streamingSnapshot.responseId
+    const existingTool = { id: 'tool-0', type: 'pulpo_tool', status: 'completed', output: 'old' }
+    const base: ResponseSnapshot = {
+      ...streamingSnapshot,
+      status: 'queued',
+      sequence: 2,
+      output: [existingTool],
+    }
+    const ev = (sequence: number, type: string, payload: Record<string, unknown>, extra: Partial<ResponseEvent> = {}): ResponseEvent => ({
+      responseId,
+      sequence,
+      type,
+      payload,
+      emittedAt: `2026-08-01T00:00:${String(sequence).padStart(2, '0')}.000Z`,
+      ...extra,
+    })
+    const events: ResponseEvent[] = [
+      ev(1, 'response.output_text.delta', { delta: 'stale' }),
+      ev(2, 'response.output_text.delta', { delta: 'duplicate' }),
+      ev(3, 'pulpo.agent.workspace.waiting', { id: 'ws', type: 'pulpo_workspace', state: 'waiting' }, { requestReceivedAt: '2026-08-01T00:00:00.500Z' }),
+      ev(4, 'response.reasoning_summary_text.delta', { delta: 'Think ', item_id: 'r-1' }),
+      ev(5, 'response.reasoning_summary_text.delta', { delta: 'deeply', item_id: 'r-1' }),
+      ev(6, 'pulpo.agent.reasoning.completed', { id: 'r-1', durationMs: 420 }),
+      ev(7, 'pulpo.agent.tool.queued', { id: 'tool-1', type: 'pulpo_tool', tool: 'bash', status: 'queued', output: '' }),
+      ev(8, 'pulpo.agent.tool.delta', { id: 'tool-1', delta: 'line 1' }),
+      ev(9, 'pulpo.agent.tool.delta', { id: 'tool-1', delta: 'line 1\nline 2' }),
+      ev(10, 'pulpo.agent.tool.delta', { id: 'tool-1', delta: 'line 1\nline 2\nline 3' }),
+      ev(11, 'pulpo.agent.tool.completed', { id: 'tool-1', output: 'done', isError: false }),
+      ev(12, 'response.output_text.delta', { delta: '', item_id: 'm-1' }),
+      ev(13, 'response.output_text.delta', { delta: 'Hello', item_id: 'm-1' }),
+      ev(14, 'response.output_text.delta', { delta: ' world', item_id: 'm-1' }),
+      ev(15, 'response.output_text.delta', { delta: '!', item_id: 'm-1' }),
+      ev(16, 'response.output_text.delta', { delta: 'Turn 2', item_id: 'm-2' }),
+      ev(17, 'pulpo.agent.attachment.created', { type: 'pulpo_attachment', attachment_id: 'att-1', name: 'out.txt' }),
+    ]
+
+    const sequential = events.reduce(applyResponseEventToSnapshot, base)
+    const batched = applyResponseEventsToSnapshot(base, events)
+
+    expect(batched).toEqual(sequential)
+    // Untouched items preserve referential identity and original snapshot is not mutated.
+    expect(batched.output[0]).toBe(existingTool)
+    expect(base.output).toEqual([existingTool])
+    expect(base.sequence).toBe(2)
+    expect(applyResponseEventsToSnapshot(base, [])).toBe(base)
+    expect(applyResponseEventsToSnapshot(base, [events[0]!, events[1]!])).toBe(base)
   })
 
   it('enables the Agent cost limit at $1 unless the account turned it off', () => {

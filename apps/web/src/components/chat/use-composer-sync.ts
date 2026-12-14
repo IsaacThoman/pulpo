@@ -1,5 +1,5 @@
 import { useComposerSyncPreference } from '@/stores/composer-sync-preference'
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { composerPatch, sameComposerContent } from '@pulpo/client-core'
 import type { ComposerState } from '@pulpo/contracts'
 import { webComposerSync } from '@/lib/local-first/composer-sync'
@@ -44,7 +44,7 @@ export function useComposerSync(userId: string | undefined, draftId: string, sta
     }).then((cleanup) => { if (disposed) cleanup(); else close = cleanup })
     return () => { disposed = true; opened.current = null; close?.() }
   }, [sync, draftId, hydrated, identity, generation])
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!hydrated || opened.current !== identity || !sync) return
     if (editing && !wasEditing.current) deferred.current ??= baseline.current
     wasEditing.current = editing
@@ -61,6 +61,6 @@ export function useComposerSync(userId: string | undefined, draftId: string, sta
     if (!sameComposerContent(baseline.current, state)) hiddenSubmission.current = null
     baseline.current = state
     sync.edit(draftId, patch)
-  })
+  }, [draftId, editing, hydrated, identity, paused, state, sync])
   return { sync, skipNextEdit: () => { hiddenSubmission.current = latest.current.state; applying.current = true } }
 }

@@ -69,4 +69,25 @@ describe('academic search', () => {
       : new Response(null, { status: 503 }))
     await expect(createAcademicSearch({ fetch })(input)).resolves.toMatchObject({ results: [{ title: 'Only paper' }], hasMore: false })
   })
+
+  it('returns after the soft grace window when one source responds and peers stall', async () => {
+    let stalledAborted = 0
+    const fetch = vi.fn<typeof globalThis.fetch>(async (value, init) => {
+      if (new URL(String(value)).hostname === 'api.openalex.org') {
+        return Response.json({ results: [{ id: 'https://openalex.org/W1', title: 'Fast paper' }], meta: { count: 1 } })
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          stalledAborted++
+          reject(init.signal?.reason)
+        }, { once: true })
+      })
+    })
+    const started = performance.now()
+    const result = await createAcademicSearch({ fetch, timeoutMs: 2_500, graceMs: 40 })(input)
+    const elapsed = performance.now() - started
+    expect(result.results).toMatchObject([{ title: 'Fast paper', academic: { source: 'openalex' } }])
+    expect(stalledAborted).toBe(2)
+    expect(elapsed).toBeLessThan(500)
+  })
 })

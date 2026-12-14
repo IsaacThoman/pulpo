@@ -98,11 +98,21 @@ function piMessageTokens(message: Record<string, unknown>): number {
   return toTokens({ bytes: cost.bytes + textBytes(message.toolName) + textBytes(message.toolCallId), tokens: cost.tokens })
 }
 
+const piToolBytes = new WeakMap<object, number>()
+
 export function estimatePiToolsTokens(tools: readonly unknown[] | undefined): number {
   if (!tools?.length) return 0
-  return approxTokensFromBytes(sum(tools.map((tool) => isRecord(tool)
-    ? textBytes(tool.name) + textBytes(tool.description) + jsonBytes(tool.parameters)
-    : 0)))
+  let totalBytes = 0
+  for (const tool of tools) {
+    if (!isRecord(tool)) continue
+    let bytes = piToolBytes.get(tool)
+    if (bytes === undefined) {
+      bytes = textBytes(tool.name) + textBytes(tool.description) + jsonBytes(tool.parameters)
+      piToolBytes.set(tool, bytes)
+    }
+    totalBytes += bytes
+  }
+  return approxTokensFromBytes(totalBytes)
 }
 
 /** Full context size reported by the provider for an assistant message; 0 when missing. */

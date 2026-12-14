@@ -31,7 +31,10 @@ vi.mock('@/lib/local-first/composer-sync', () => ({ bindWebComposerSocket: () =>
 vi.mock('@/lib/local-first/shelf', () => ({ bindWebShelfSocket: () => () => {} }))
 vi.mock('@/stores/composer-sync-preference', () => ({ useComposerSyncPreference: { getState: () => ({ enabled: false }) } }))
 vi.mock('@/lib/local-first/outbox', () => ({ flushOutbox: mocks.flushOutbox }))
-vi.mock('@/lib/local-first/database', () => ({ localAccountKey: (id: string) => id, localDb: { responseCursors: {
+vi.mock('@/lib/local-first/database', () => ({
+  hydrateCachedChat: vi.fn(async () => undefined),
+  localAccountKey: (id: string) => id,
+  localDb: { responseCursors: {
   where: () => ({ equals: () => ({ toArray: async () => [{ responseId: 'response-a', sequence: 10 }] }) }),
   get: async () => ({ sequence: 10 }), bulkPut: vi.fn(), delete: vi.fn(),
 } } }))

@@ -35,7 +35,8 @@ describe('Kagi client', () => {
     vi.stubGlobal('fetch', fetch)
     const result = await new KagiClient('secret').search({ query: 'pulpo', limit: 1, includeDomains: ['Example.com'] })
     expect(result.trace).toBe('trace-search')
-    expect(result.output).toContain('[One](https://one.example)')
+    expect(result.output).toContain('[One](https://one.example/)')
+    expect(result.sources).toMatchObject([{ url: 'https://one.example/', kind: 'snippet', excerpt: 'First result', date: '2026-08-03' }])
     expect(result.output).not.toContain('Two')
     expect(fetch).toHaveBeenCalledWith('https://kagi.com/api/v1/search', expect.objectContaining({
       method: 'POST', headers: expect.objectContaining({ authorization: 'Bearer secret' }),

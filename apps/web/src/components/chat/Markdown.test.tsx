@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Markdown } from './Markdown'
+import { loadKatex } from './markdown-katex'
+
+beforeAll(async () => {
+  await loadKatex()
+})
 
 describe('Markdown responsive containment', () => {
   it('renders currency signs as prose instead of pairing them as inline math', () => {
@@ -30,6 +35,22 @@ describe('Markdown responsive containment', () => {
     expect(markup).toContain('<strong class="font-semibold">$22.92</strong>')
     expect(markup).toContain('<strong class="font-semibold">$20.67/month</strong>')
     expect(markup).not.toContain('class="katex"')
+  })
+
+  it('keeps plus-suffixed currency ranges out of math spans', () => {
+    const content = 'Normally a standalone Touch ID repair is around $150–$200+, **but** because it\'s a liquid spill, Apple will refuse to swap just the button—instead quoting a full liquid-damage repair ($700+).'
+    const markup = renderToStaticMarkup(<Markdown content={content} />)
+
+    expect(markup).toContain('$150–$200+,')
+    expect(markup).toContain('<strong class="font-semibold">but</strong>')
+    expect(markup).toContain('($700+)')
+    expect(markup).not.toContain('class="katex"')
+  })
+
+  it('still renders numeric inline math with a plus operator', () => {
+    const markup = renderToStaticMarkup(<Markdown content={'Compute $1+2$ and $200+x$.'} />)
+
+    expect(markup.match(/class="katex"/g)).toHaveLength(2)
   })
 
   it('still renders explicit inline and display math delimiters', () => {

@@ -18,8 +18,11 @@ vi.mock('../database/client.js', async () => {
     select: vi.fn(() => chain()),
     update: vi.fn(() => chain()),
     insert: vi.fn((table: unknown) => ({
-      values: vi.fn((values: Record<string, unknown>) => {
-        if (table === responses) mocks.insertedResponses.push(values)
+      values: vi.fn((values: Record<string, unknown> | Array<Record<string, unknown>>) => {
+        if (table === responses) {
+          if (Array.isArray(values)) mocks.insertedResponses.push(...values)
+          else mocks.insertedResponses.push(values)
+        }
         return chain()
       }),
     })),

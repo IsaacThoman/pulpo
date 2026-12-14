@@ -8,7 +8,7 @@ import { createDevCardResolver, type DevPackageCard } from './providers/dev-card
 import { createDiscussionsSearch } from './providers/discussions.js'
 import { createWikimediaResolver } from './providers/wikimedia.js'
 import { rerankSearchResults, type DomainRules } from './rerank.js'
-import { requestSignal, untilAborted, type EngineCategory, type EngineResult, type EngineResults, type ProviderInput, type ProviderResultList, type SearchAdapter, type SearchCache } from './types.js'
+import { requestSignal, untilAborted, type EngineCategory, type EngineKnowledge, type EngineResult, type EngineResults, type ProviderInput, type ProviderResultList, type SearchAdapter, type SearchCache } from './types.js'
 
 export * from './types.js'
 export * from './planner.js'
@@ -23,6 +23,11 @@ export * from './providers/wikimedia.js'
 export * from './providers/dev-cards.js'
 export * from './providers/academic.js'
 export * from './providers/discussions.js'
+
+export interface EnrichmentPatch {
+  knowledge?: EngineKnowledge
+  devCard?: DevPackageCard
+}
 
 export interface OrchestratedSearchRequest {
   query: string | ParsedQuery
@@ -41,6 +46,10 @@ export interface OrchestratedSearchRequest {
   verbatim?: boolean
   signal?: AbortSignal
   freshness?: ProviderInput['freshness']
+  /** Max milliseconds to wait for panel/devCard after primary search completes. */
+  enricherWaitMs?: number
+  /** Invoked if a slow panel or devCard resolves after the primary response returns. */
+  onEnrichment?: (patch: EnrichmentPatch) => void
 }
 
 export interface OrchestratedSearchResponse extends FusedResults {
@@ -50,6 +59,8 @@ export interface OrchestratedSearchResponse extends FusedResults {
   providers: string[]
   /** Adapters that errored or timed out. Losing a hedge does not count as a failure. */
   failedProviders: string[]
+  /** Resolves with late-arriving knowledge/devCard enrichments that finished after the primary response. */
+  pendingEnrichment?: Promise<EnrichmentPatch | undefined>
 }
 
 export interface SearchOrchestratorOptions {
@@ -57,6 +68,10 @@ export interface SearchOrchestratorOptions {
   cache?: SearchCache
   timeoutMs?: number
   hedgeDelayMs?: number
+  /** Max milliseconds to wait for panel/devCard after primary search completes. */
+  enricherWaitMs?: number
+  /** Invoked when a slow panel or devCard resolves after the primary response returns. */
+  onEnrichment?: (patch: EnrichmentPatch) => void
   fusion?: Omit<FusionOptions, 'category'>
   executeProviders?: (
     providers: SearchAdapter[], input: ProviderInput, signal: AbortSignal, filter: (result: EngineResults) => EngineResults,
@@ -121,11 +136,44 @@ async function dispatch(
 const boundedInt = (value: number | undefined, fallback: number, max: number) =>
   Number.isFinite(value) ? Math.max(1, Math.min(max, Math.floor(value!))) : fallback
 
+const NON_ENTITY_PREFIX = /^(?:how(?:\s+to)?|why|when|where|can|could|should|would|do|does|did|is|are|was|were|best|top|compare|vs\.?|versus|fix|error|install|download|buy|cheap|free|review|tutorial|guide|examples?|list\s+of|convert|calculate)\b/i
+const NON_ENTITY_TERM = /\b(?:vs\.?|versus|error|tutorial|guide)\b/i
+const NON_ENTITY_CHARS = /[?\d/:=<>@#%^*()[\]{}\\;+]/
+
+function isLikelyEntityQuery(query: string): boolean {
+  const trimmed = query.trim()
+  if (!trimmed) return false
+  if (NON_ENTITY_CHARS.test(trimmed)) return false
+  if (NON_ENTITY_PREFIX.test(trimmed) || NON_ENTITY_TERM.test(trimmed)) return false
+  const words = trimmed.split(/\s+/)
+  if (words.length > 3 && !words.every(word => /^\p{Lu}/u.test(word))) return false
+  return true
+}
+
+interface TrackedTask<T> {
+  promise: Promise<T | undefined>
+  settled: boolean
+  value: T | undefined
+}
+
+function track<T>(promise: Promise<T | undefined> | undefined): TrackedTask<T> | undefined {
+  if (!promise) return undefined
+  const state: TrackedTask<T> = {
+    settled: false,
+    value: undefined,
+    promise: promise.then(
+      value => { state.settled = true; state.value = value; return value },
+      () => { state.settled = true; return undefined },
+    ),
+  }
+  return state
+}
+
 /** Create the route-facing engine. Direct enrichers can be overridden or disabled independently. */
 export function createSearchOrchestrator(options: SearchOrchestratorOptions) {
   const enrich = options.enrichers === false ? undefined : options.enrichers ?? {}
   const knowledge = enrich && (enrich.knowledge ?? createWikimediaResolver({ cache: options.cache }))
-  const devCard = enrich && (enrich.devCard ?? createDevCardResolver())
+  const devCard = enrich && (enrich.devCard ?? createDevCardResolver({ cache: options.cache }))
   const academic = enrich && (enrich.academic ?? createAcademicSearch())
   const discussions = enrich && (enrich.discussions ?? createDiscussionsSearch())
   const adapters = new Map(options.providers.map(adapter => [adapter.id, adapter]))
@@ -207,13 +255,36 @@ export function createSearchOrchestrator(options: SearchOrchestratorOptions) {
       }, signal))
     const directAcademic = academic && !plan.verbatim && category === 'academic' ? run('academic', () => academic(input, signal)) : undefined
     const directDiscussions = discussions && !plan.verbatim && category === 'discussions' ? run('discussions', () => discussions(input, signal)) : undefined
-    const entity = category === 'web' && page === 1 && ['entity', 'general'].includes(plan.intent) && plan.signals.entity
+    const entity = category === 'web' && page === 1 && plan.signals.entity
+      && (plan.intent === 'entity' || (plan.intent === 'general' && isLikelyEntityQuery(plan.signals.entity)))
+      ? plan.signals.entity : undefined
     const panel = knowledge && entity && request.lens !== 'pdfs' && !input.includeDomains.length && !plan.verbatim
       ? run('wikimedia', () => knowledge(entity, signal)) : undefined
     const target = plan.signals.package
     const card = devCard && category === 'web' && page === 1 && target && !plan.verbatim
       ? run('dev-card', () => devCard(target, signal)) : undefined
-    const [primary, papers, threads, entityPanel, packageCard] = await Promise.all([main, directAcademic, directDiscussions, panel, card])
+    const panelTask = track(panel)
+    const cardTask = track(card)
+    const [primary, papers, threads] = await Promise.all([main, directAcademic, directDiscussions])
+    if (request.signal?.aborted) return empty
+
+    const waitMs = request.enricherWaitMs ?? options.enricherWaitMs ?? (plan.intent === 'entity' || plan.signals.package ? 150 : 30)
+    if (waitMs > 0) {
+      const pending: Array<Promise<unknown>> = []
+      if (panelTask && !panelTask.settled) pending.push(panelTask.promise)
+      if (cardTask && !cardTask.settled) pending.push(cardTask.promise)
+      if (pending.length) {
+        const waitController = new AbortController()
+        try {
+          await Promise.race([
+            Promise.all(pending),
+            delay(waitMs, AbortSignal.any([signal, waitController.signal])),
+          ])
+        } finally {
+          waitController.abort()
+        }
+      }
+    }
     if (request.signal?.aborted) return empty
 
     const lists = [...primary, ...(papers ? [{ ...filter(papers), provider: 'academic' }] : []), ...(threads ?? []).map(list => ({ ...list, ...filter(list) }))]
@@ -224,16 +295,60 @@ export function createSearchOrchestrator(options: SearchOrchestratorOptions) {
     if (category === 'news' && enrich && enrich.news !== false && !signal.aborted) {
       results = await enrichMissingNewsThumbnails(results, { ...enrich.news, cache: options.cache, signal })
     }
-    const richerPanel = entityPanel && (!fused.knowledge ||
-      Number(Boolean(entityPanel.thumbnailUrl)) + Number(Boolean(entityPanel.officialUrl)) + entityPanel.facts.length >
-      Number(Boolean(fused.knowledge.thumbnailUrl)) + Number(Boolean(fused.knowledge.officialUrl)) + fused.knowledge.facts.length)
-    const knowledgePanel = richerPanel && entityPanel && allowed(entityPanel.url)
-      && eligible({ ...entityPanel, snippet: entityPanel.summary }) ? entityPanel : fused.knowledge
-    return {
+    const resolveKnowledge = (candidate: EngineKnowledge | undefined): EngineKnowledge | undefined => {
+      if (!candidate) return undefined
+      const richerPanel = !fused.knowledge ||
+        Number(Boolean(candidate.thumbnailUrl)) + Number(Boolean(candidate.officialUrl)) + candidate.facts.length >
+        Number(Boolean(fused.knowledge.thumbnailUrl)) + Number(Boolean(fused.knowledge.officialUrl)) + fused.knowledge.facts.length
+      return richerPanel && allowed(candidate.url) && eligible({ ...candidate, snippet: candidate.summary })
+        ? candidate : undefined
+    }
+    const resolveDevCard = (candidate: DevPackageCard | undefined): DevPackageCard | undefined =>
+      candidate && (!candidate.repoUrl || allowed(candidate.repoUrl)) ? candidate : undefined
+
+    const immediateKnowledge = panelTask?.settled ? resolveKnowledge(panelTask.value) : undefined
+    const knowledgePanel = immediateKnowledge ?? fused.knowledge
+    const resolvedCard = cardTask?.settled ? resolveDevCard(cardTask.value) : undefined
+
+    const latePanel = panelTask && !panelTask.settled ? panelTask : undefined
+    const lateCard = cardTask && !cardTask.settled ? cardTask : undefined
+    const notifyEnrichment = request.onEnrichment ?? options.onEnrichment
+    let pendingEnrichment: Promise<EnrichmentPatch | undefined> | undefined
+    if (latePanel || lateCard) {
+      pendingEnrichment = Promise.all([
+        latePanel?.promise,
+        lateCard?.promise,
+      ]).then(([lateKnowledgeRaw, lateCardRaw]) => {
+        if (request.signal?.aborted) return undefined
+        const lateKnowledge = resolveKnowledge(lateKnowledgeRaw)
+        const lateDevCard = resolveDevCard(lateCardRaw)
+        if (!lateKnowledge && !lateDevCard) return undefined
+        const patch: EnrichmentPatch = {
+          ...(lateKnowledge ? { knowledge: lateKnowledge } : {}),
+          ...(lateDevCard ? { devCard: lateDevCard } : {}),
+        }
+        try {
+          notifyEnrichment?.(patch)
+        } catch {
+          // Caller callback errors must not cause unhandled rejections.
+        }
+        return patch
+      })
+    }
+
+    const response: OrchestratedSearchResponse = {
       ...fused, plan, results, hasMore: Boolean(fused.hasMore || (!options.deferRanking && clustered.length > limit)),
       alteredQuery: plan.verbatim ? undefined : fused.alteredQuery, spellCorrection: plan.verbatim ? undefined : fused.spellCorrection,
-      knowledge: knowledgePanel, devCard: packageCard && (!packageCard.repoUrl || allowed(packageCard.repoUrl)) ? packageCard : undefined,
+      knowledge: knowledgePanel, devCard: resolvedCard,
       providers: lists.map(list => list.provider), failedProviders: [...failed].sort(),
     }
+    if (pendingEnrichment) {
+      Object.defineProperty(response, 'pendingEnrichment', {
+        value: pendingEnrichment,
+        enumerable: false,
+        configurable: true,
+      })
+    }
+    return response
   }
 }
