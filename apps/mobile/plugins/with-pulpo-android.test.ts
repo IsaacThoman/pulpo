@@ -199,11 +199,21 @@ describe('Android main activity manifest', () => {
   const filtersFor = (manifest: ReturnType<typeof createManifest>, action: string) => mainActivity(manifest)['intent-filter']
     .filter((filter) => filter.action.some((entry) => entry.$['android:name'] === action))
 
-  it('keeps the activity through font, density, locale and window changes without dropping what Expo declares', () => {
+  it('keeps the activity through font and window changes without dropping what Expo declares', () => {
     const changes = mainActivity(applyPulpoAndroidManifest(createManifest())).$['android:configChanges']!.split('|')
-    expect(changes).toEqual(expect.arrayContaining(ASSIST_ACTIVITY_CONFIG_CHANGES.split('|')))
-    expect(changes).toEqual(expect.arrayContaining(['fontScale', 'density', 'locale', 'layoutDirection', 'smallestScreenSize', 'assetsPaths']))
+    const restarts = ['density', 'locale', 'layoutDirection']
+    expect(changes).toEqual(expect.arrayContaining(ASSIST_ACTIVITY_CONFIG_CHANGES.split('|').filter((change: string) => !restarts.includes(change))))
+    expect(changes).toEqual(expect.arrayContaining(['fontScale', 'orientation', 'screenSize', 'smallestScreenSize', 'screenLayout', 'uiMode', 'assetsPaths']))
     expect(new Set(changes).size).toBe(changes.length)
+  })
+
+  it('restarts the activity for display size, language and layout direction changes, which React Native reads only at start', () => {
+    const manifest = createManifest()
+    mainActivity(manifest).$['android:configChanges'] += '|density|locale|layoutDirection'
+    const changes = mainActivity(applyPulpoAndroidManifest(manifest)).$['android:configChanges']!.split('|')
+    expect(changes).not.toContain('density')
+    expect(changes).not.toContain('locale')
+    expect(changes).not.toContain('layoutDirection')
   })
 
   it('makes Pulpo a share target for anything and an "Open with" choice for documents', () => {
