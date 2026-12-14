@@ -21,6 +21,8 @@ const LOCK_WAIT_MS = 60_000
 const LOCK_STALE_MS = 300_000
 // Daemons before hidden upload names staged pulls as `<name>.<uuid>.upload` next to the target.
 const LEGACY_UPLOAD = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.upload$/
+// Microsoft Office and LibreOffice lock/temp files (`~$Report.docx`, `.~lock.Report.docx#`, `~WRL0001.tmp`).
+const OFFICE_TEMP_FILE = /^(?:~\$|~WRL.*\.tmp$|\.~lock\..*#$)/i
 
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const isEntry = (value: unknown): value is ManifestEntry => isRecord(value) && ['remote', 'nodeId', 'version', 'sha256'].every((key) => typeof value[key] === 'string')
@@ -110,7 +112,7 @@ export function remotePath(value: string, mirrorRoot: string): string {
   return path === '.' ? '' : path
 }
 
-/** Regular files below a directory, skipping dot-names (editor droppings, uploads in progress) and symlinks. */
+/** Regular files below a directory, skipping dot-names, Office lock/temp files, uploads in progress, and symlinks. */
 export async function* walkFiles(directory: string): AsyncGenerator<string> {
   let entries
   try { entries = await readdir(directory, { withFileTypes: true }) } catch (error) {
@@ -118,7 +120,7 @@ export async function* walkFiles(directory: string): AsyncGenerator<string> {
     throw error
   }
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-    if (entry.name.startsWith('.') || LEGACY_UPLOAD.test(entry.name)) continue
+    if (entry.name.startsWith('.') || LEGACY_UPLOAD.test(entry.name) || OFFICE_TEMP_FILE.test(entry.name)) continue
     const path = join(directory, entry.name)
     if (entry.isDirectory()) yield* walkFiles(path)
     else if (entry.isFile()) yield path

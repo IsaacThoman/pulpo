@@ -247,4 +247,30 @@ describe('pulpo files over the relay socket', () => {
     expect((await run('mv', 'Projects/Plan.md', 'Archive')).stdout).toBe(`mv done\nRemoved the local copy ${join(context.mirrorRoot, 'Projects/Plan.md')}.\n`)
     expect(Object.values((await manifest()).files).map((entry) => entry.remote)).toEqual(['Projects/Notes.md'])
   })
+
+  it('forwards cat --sheet/--range/--slide selectors and ignores Office lock files on status/push', async () => {
+    const { run, calls, context, put } = await harness(async (call) => {
+      if (call.command === 'cat') return { body: { ok: true, output: `cat:${JSON.stringify(call.args)}` } }
+      return { body: { ok: true, output: '' } }
+    })
+    expect(await run('cat', 'Budget.xlsx', '--sheet', 'Q3', '--range', 'A1:D10')).toEqual({
+      code: 0,
+      stdout: 'cat:{"path":"Budget.xlsx","sheet":"Q3","range":"A1:D10"}\n',
+      stderr: '',
+    })
+    expect(await run('cat', 'Deck.pptx', '--slide', '2')).toEqual({
+      code: 0,
+      stdout: 'cat:{"path":"Deck.pptx","slide":2}\n',
+      stderr: '',
+    })
+    expect(calls.map((call) => call.args)).toEqual([
+      { path: 'Budget.xlsx', sheet: 'Q3', range: 'A1:D10' },
+      { path: 'Deck.pptx', slide: 2 },
+    ])
+
+    await put(join(context.mirrorRoot, 'Projects/~$Report.docx'), 'lock')
+    await put(join(context.mirrorRoot, 'Projects/.~lock.Report.docx#'), 'lock')
+    await put(join(context.mirrorRoot, 'Projects/~WRL1234.tmp'), 'tmp')
+    expect((await run('status')).stdout).toContain('No local changes.')
+  })
 })
