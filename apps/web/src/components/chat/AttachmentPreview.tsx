@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useState } from 'react'
 import { TableVirtuoso, type TableComponents } from 'react-virtuoso'
 import { Download, FileWarning, Loader2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -29,6 +29,10 @@ import { previewKindForFile } from '@/lib/code-preview'
 import { parseQuiz } from '@pulpo/client-core/quiz'
 import { QuizCard } from '@/components/chat/QuizCard'
 import { languageForFile } from '@/lib/syntax-highlight'
+import { PdfPreview } from '@/features/office/routes'
+
+// Office renderers are large; they load only when an Office attachment is opened.
+const OfficeAttachmentPreview = lazy(() => import('@/features/office/preview/OfficeAttachmentPreview').then((module) => ({ default: module.OfficeAttachmentPreview })))
 
 const TABLE_ROW_BATCH = 200
 
@@ -38,7 +42,8 @@ const tableComponents: TableComponents<string[]> = {
   TableRow: ({ item: _item, ...props }) => <tr {...props} className="odd:bg-muted/20 hover:bg-muted/35" />,
 }
 
-function TablePreview({ attachment, text }: { attachment: Attachment; text: string }) {
+/** A delimited file (.csv, .tsv) as a table; also used by Files for uploads that have no other preview. */
+export function TablePreview({ attachment, text }: { attachment: Pick<Attachment, 'name' | 'mimeType'>; text: string }) {
   // The reader is created inside the initializer so StrictMode's double call cannot consume a batch twice.
   const [{ reader, firstRows }] = useState(() => {
     const reader = createDelimitedReader(attachment.name, attachment.mimeType, text)!
@@ -163,6 +168,12 @@ function SandboxPreview({ attachment, text, truncated }: { attachment: Attachmen
   )
 }
 
+/** A PDF attachment in Pulpo's PDF viewer (find, zoom, thumbnails), the same as PDFs in Files. */
+function PdfBlobPreview({ blob, name }: { blob: Blob; name: string }) {
+  const load = useCallback(async () => blob, [blob])
+  return <div className="size-full bg-background" data-preview-kind="pdf"><PdfPreview load={load} name={name} /></div>
+}
+
 export function PreviewBody({
   attachment,
   kind,
@@ -209,6 +220,18 @@ export function PreviewBody({
   }
   if ((kind === 'markdown' || kind === 'text') && content.text !== null) {
     return <TextPreview attachment={attachment} text={content.text} truncated={content.textTruncated} markdown={kind === 'markdown'} />
+  }
+  if (kind === 'office' && content.blob) {
+    const blob = content.blob
+    return (
+      <Suspense fallback={<div className="grid size-full place-items-center"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>}>
+        <OfficeAttachmentPreview file={{ id: attachment.id, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.size }} blob={blob} />
+      </Suspense>
+    )
+  }
+  if (kind === 'pdf' && content.blob) {
+    const blob = content.blob
+    return <PdfBlobPreview key={attachment.id} blob={blob} name={attachment.name} />
   }
   if (!content.url) return null
   if (kind === 'image') {

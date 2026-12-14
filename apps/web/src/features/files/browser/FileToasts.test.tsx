@@ -20,6 +20,20 @@ describe('file toasts', () => {
     expect(region!.textContent).toContain('Moved to trash')
   })
 
+  it('keeps a pending toast with a spinner until it is updated', () => {
+    vi.useFakeTimers()
+    const view = render(<FileToasts />)
+    let id = ''
+    act(() => { id = useFileToasts.getState().show({ message: 'Preparing “Report.pdf”…', pending: true }) })
+    expect(view.container.querySelector('.animate-spin')).not.toBeNull()
+    act(() => { vi.advanceTimersByTime(20_000) })
+    expect(screen.queryByText('Preparing “Report.pdf”…')).not.toBeNull()
+    act(() => { useFileToasts.getState().update(id, { message: 'Ready', pending: false }) })
+    expect(view.container.querySelector('.animate-spin')).toBeNull()
+    act(() => { vi.advanceTimersByTime(6_000) })
+    expect(screen.queryByText('Ready')).toBeNull()
+  })
+
   it('pauses while the keyboard is on Undo, as while hovered', () => {
     vi.useFakeTimers()
     render(<FileToasts />)

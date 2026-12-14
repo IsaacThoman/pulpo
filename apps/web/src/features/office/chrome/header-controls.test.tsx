@@ -5,6 +5,7 @@ import type { FileNode } from '@pulpo/contracts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ApiError } from '@/lib/api'
+import { useFileToasts } from '@/features/files/browser/toasts'
 import { DownloadMenu } from './DownloadMenu'
 import { ModeSwitch } from './ModeSwitch'
 import { OfficeTitle } from './OfficeTitle'
@@ -125,6 +126,26 @@ describe('DownloadMenu', () => {
     await act(async () => { fireEvent.click((await open())[1]!) })
     expect(api.downloadDocExport).toHaveBeenCalledWith(node, 'spreadsheet', 'pdf', { sheet: undefined })
     expect(pdfFallback).toHaveBeenCalledOnce()
+  })
+
+  it('says a PDF is being prepared while the server converts it', async () => {
+    vi.useFakeTimers()
+    try {
+      auth.officeConversionEnabled = true
+      let finish!: () => void
+      api.downloadDocExport.mockReturnValue(new Promise<void>((resolve) => { finish = resolve }))
+      mount(<DownloadMenu node={node} kind="spreadsheet" onError={vi.fn()} />)
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Download' }), { key: 'Enter' })
+      fireEvent.click(screen.getAllByRole('menuitem')[1]!)
+      expect(useFileToasts.getState().toasts).toEqual([])
+      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+      expect(useFileToasts.getState().toasts).toMatchObject([{ message: 'Preparing “Budget.pdf”…', pending: true }])
+      await act(async () => { finish() })
+      expect(useFileToasts.getState().toasts).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      useFileToasts.setState({ toasts: [] })
+    }
   })
 
   it('reports a failed download', async () => {

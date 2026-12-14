@@ -12,15 +12,23 @@ import {
 } from '@/lib/attachment-previews'
 import { ui } from '@/i18n/ui'
 import { mediaMimeType } from '@pulpo/client-core/files'
+import { importKindForName } from '@pulpo/contracts/doc-kinds'
 
 export type PreviewContent =
   | { status: 'idle' }
   | { status: 'loading' }
-  | { status: 'ready'; url: string | null; text: string | null; textTruncated: boolean; audio?: Blob }
+  | { status: 'ready'; url: string | null; text: string | null; textTruncated: boolean; audio?: Blob; blob?: Blob }
   | { status: 'error'; message: string }
 
-function previewLabel(kind: AttachmentPreviewKind): string {
+function previewLabel(kind: AttachmentPreviewKind, name: string): string {
   if (kind === 'pdf') return ui("PDF preview")
+  if (kind === 'office') {
+    switch (importKindForName(name)) {
+      case 'spreadsheet': return ui("Spreadsheet preview")
+      case 'presentation': return ui("Presentation preview")
+      default: return ui("Document preview")
+    }
+  }
   if (kind === 'table') return ui("Table preview")
   if (kind === 'markdown') return ui("Markdown preview")
   if (kind === 'quiz') return ui("Quiz")
@@ -30,7 +38,7 @@ function previewLabel(kind: AttachmentPreviewKind): string {
 }
 
 export function attachmentDescription(attachment: Attachment, kind: AttachmentPreviewKind): string {
-  return [previewLabel(kind), attachment.size > 0 ? formatBytes(attachment.size) : null]
+  return [previewLabel(kind, attachment.name), attachment.size > 0 ? formatBytes(attachment.size) : null]
     .filter(Boolean)
     .join(' · ')
 }
@@ -87,6 +95,11 @@ export function usePreviewContent(
           if (!cancelled) setContent({ status: 'ready', url: null, text, textTruncated: false })
           return
         }
+        if (kind === 'office') {
+          // Office renderers read the bytes themselves.
+          if (!cancelled) setContent({ status: 'ready', url: null, text: null, textTruncated: false, blob })
+          return
+        }
         if (isTextPreviewKind(kind)) {
           const result = formatTextPreview(attachment.name, attachment.mimeType, await blob.text())
           if (!cancelled) setContent({ status: 'ready', url: null, text: result.text, textTruncated: result.truncated })
@@ -103,7 +116,7 @@ export function usePreviewContent(
             ? blob
             : new Blob([blob], { type: attachment.mimeType })
         objectUrl = URL.createObjectURL(typedBlob)
-        setContent({ status: 'ready', url: objectUrl, text: null, textTruncated: false, audio: kind === 'audio' ? typedBlob : undefined })
+        setContent({ status: 'ready', url: objectUrl, text: null, textTruncated: false, audio: kind === 'audio' ? typedBlob : undefined, blob: kind === 'pdf' ? typedBlob : undefined })
       } catch (cause) {
         if (!cancelled) setContent({
           status: 'error',

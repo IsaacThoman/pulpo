@@ -16,10 +16,10 @@ function ToastItem({ toast }: { toast: FileToast }) {
   const [focused, setFocused] = useState(false)
 
   useEffect(() => {
-    if (hovered || focused || undoing) return
+    if (hovered || focused || undoing || toast.pending) return
     const timer = window.setTimeout(() => dismiss(toast.id), TOAST_DURATION_MS)
     return () => window.clearTimeout(timer)
-  }, [dismiss, focused, hovered, toast.id, undoing])
+  }, [dismiss, focused, hovered, toast.id, toast.pending, undoing])
 
   const undo = async () => {
     if (!toast.undo) return
@@ -45,6 +45,7 @@ function ToastItem({ toast }: { toast: FileToast }) {
         toast.tone === 'error' && 'border-destructive/40 text-destructive',
       )}
     >
+      {toast.pending && <Loader2 aria-hidden className="size-4 shrink-0 animate-spin text-muted-foreground" />}
       <span className="min-w-0 flex-1 truncate">{toast.message}</span>
       {toast.action && (
         <button

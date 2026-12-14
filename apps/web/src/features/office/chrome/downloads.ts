@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { EXPORT_FORMAT_FILES, exportFormatsForKind, nativeExportFormat, type DocKind, type FileExportFormat, type FileNode } from '@pulpo/contracts'
-import { ui } from '@/i18n/ui'
+import { EXPORT_FORMAT_FILES, exportFileName, exportFormatsForKind, nativeExportFormat, type DocKind, type FileExportFormat, type FileNode } from '@pulpo/contracts'
+import { ui, uit } from '@/i18n/ui'
 import { useAuth } from '@/stores/auth'
 import { downloadDocExport } from '@/features/files/api'
 import { filesErrorMessage } from '@/features/files/file-display'
+import { withPendingToast } from '@/features/office/preview/download-progress'
 
 /** One way to download a live document. */
 export interface DownloadChoice {
@@ -60,7 +61,10 @@ export function useOfficeDownload(node: Pick<FileNode, 'id' | 'name'> | undefine
     }
     setBusy(choice.format)
     try {
-      await downloadDocExport(node, kind, choice.format, { sheet: choice.format === 'csv' ? options.sheet : undefined })
+      const run = () => downloadDocExport(node, kind, choice.format, { sheet: choice.format === 'csv' ? options.sheet : undefined })
+      // The conversion service can take a few seconds; say so where the reader is looking.
+      if (choice.needsConversion) await withPendingToast(uit`Preparing “${exportFileName(node.name, kind, choice.format)}”…`, run)
+      else await run()
     } catch (cause) {
       options.onError(filesErrorMessage(cause))
     } finally {

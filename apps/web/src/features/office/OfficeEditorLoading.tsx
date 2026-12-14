@@ -71,7 +71,13 @@ function PresentationSkeleton() {
  * What an Office editor shows while its engine or document loads: the shape of the editor (a
  * page, a grid, slides) with a quiet label, so the view doesn't jump when the editor arrives.
  */
-export function OfficeBodySkeleton({ kind }: { kind: OfficeDocKind }) {
+export function OfficeBodySkeleton({ kind, label, detail }: {
+  kind: OfficeDocKind
+  /** Replaces "Loading document…" and the like. */
+  label?: string
+  /** A second line under the label, e.g. why it takes a while. */
+  detail?: string
+}) {
   return (
     <div className="relative h-full min-h-48" role="status" aria-busy="true">
       <div aria-hidden className="h-full animate-pulse [animation-duration:2s]">
@@ -80,9 +86,12 @@ export function OfficeBodySkeleton({ kind }: { kind: OfficeDocKind }) {
         {kind === 'presentation' && <PresentationSkeleton />}
       </div>
       <div className="pointer-events-none absolute inset-x-0 top-1/3 flex justify-center">
-        <span className="flex items-center gap-2 rounded-full border bg-popover/95 px-3 py-1.5 text-sm text-muted-foreground shadow-sm backdrop-blur">
-          <Loader2 className="size-4 animate-spin" />
-          {loadingLabel(kind)}
+        <span className="flex max-w-[calc(100%-2rem)] flex-col items-center gap-0.5 rounded-2xl border bg-popover/95 px-3 py-1.5 text-center text-sm text-muted-foreground shadow-sm backdrop-blur">
+          <span className="flex items-center gap-2">
+            <Loader2 className="size-4 shrink-0 animate-spin" />
+            {label ?? loadingLabel(kind)}
+          </span>
+          {detail && <span className="text-xs">{detail}</span>}
         </span>
       </div>
     </div>
