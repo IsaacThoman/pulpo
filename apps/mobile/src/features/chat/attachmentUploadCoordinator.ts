@@ -57,8 +57,10 @@ export function settleUploadFailure<T extends CoordinatedUpload>(input: {
 
 export function attachmentSendPolicy(
   attachments: readonly CoordinatedUpload[],
-  options: { editing: boolean },
-): { allowed: boolean; reason?: 'failed' | 'uploading' } {
+  options: { editing: boolean; preparing?: boolean },
+): { allowed: boolean; reason?: 'failed' | 'uploading' | 'preparing' } {
+  // A picked photo that has not reached the composer yet would be left out of the message.
+  if (options.preparing) return { allowed: false, reason: 'preparing' }
   if (attachments.some((attachment) => attachment.state === 'failed')) {
     return { allowed: false, reason: 'failed' }
   }
