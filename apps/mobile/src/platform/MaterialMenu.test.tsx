@@ -3,7 +3,17 @@ import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const windowSize = vi.hoisted(() => ({ width: 412, fontScale: 1 }))
-vi.mock('react-native', () => ({ useWindowDimensions: () => windowSize }))
+vi.mock('react-native', async () => {
+  const { createElement } = await import('react')
+  type ViewProps = { children?: ReactNode; accessible?: boolean; accessibilityRole?: string; accessibilityLabel?: string; accessibilityState?: { expanded?: boolean; disabled?: boolean }; importantForAccessibility?: string; onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void }
+  return {
+    useWindowDimensions: () => windowSize,
+    View: ({ children, accessible, accessibilityRole, accessibilityLabel, accessibilityState, importantForAccessibility, onAccessibilityAction }: ViewProps) => createElement('div', {
+      'data-accessible': accessible, role: accessibilityRole, 'aria-label': accessibilityLabel, 'aria-expanded': accessibilityState?.expanded, 'aria-disabled': accessibilityState?.disabled,
+      'data-important-for-accessibility': importantForAccessibility, onDoubleClick: onAccessibilityAction ? () => onAccessibilityAction({ nativeEvent: { actionName: 'activate' } }) : undefined,
+    }, children),
+  }
+})
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: () => null }))
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: () => null }))
 vi.mock('react-native-gesture-handler', () => ({ Gesture: {}, GestureDetector: () => null }))
@@ -74,7 +84,7 @@ describe('native Android menu interactions', () => {
       { id: 'reasoning', title: 'Reasoning', actions: [{ id: 'high', label: 'High', onPress: reasoning }] },
       { id: 'verbosity', title: 'Verbosity', actions: [{ id: 'high', label: 'High', onPress: verbosity }] },
     ]} />))
-    await click('High · HighOptions')
+    await click('High · High')
     const menu = container.querySelector('[role=menu]')!
     expect(menu.textContent).toBe('ReasoningHighVerbosityHigh')
     const choices = menu.querySelectorAll('button')
@@ -93,6 +103,18 @@ describe('native Android menu interactions', () => {
     expect(selectLab).toHaveBeenCalledOnce()
     expect(container.querySelector('[role=menu]')).not.toBeNull()
     expect(container.querySelector('[role=menu]')!.textContent).toBe('Labs')
+  })
+  it('names a text trigger once, as a button that reports whether its menu is open', async () => {
+    await act(async () => root.render(<MaterialMenu label="Model, GPT-5" text="GPT-5" centered icon="chevron.down" actions={[{ label: 'GPT-5', selected: true, onPress: () => {} }]} />))
+    const trigger = container.querySelector<HTMLElement>('[data-accessible=true]')!
+    expect(trigger.getAttribute('role')).toBe('button')
+    expect(trigger.getAttribute('aria-label')).toBe('Model, GPT-5')
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(trigger.querySelector('[data-important-for-accessibility=no-hide-descendants]')).not.toBeNull()
+    expect(trigger.querySelector('[data-icon="chevron.down"]')!.textContent).toBe('')
+    await act(async () => trigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+    expect(container.querySelector('[role=menu]')).not.toBeNull()
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
   })
   it('lets text triggers grow with the font size instead of clipping them at 48 dp', async () => {
     const hostStyle = () => JSON.parse(container.querySelector('[data-host-style]')!.getAttribute('data-host-style')!)

@@ -11,7 +11,7 @@ import {
   useMaterialColors, useNativeState,
 } from '@expo/ui/jetpack-compose';
 import { clickable, defaultMinSize, fillMaxSize, fillMaxWidth, imePadding, padding, selectable, selectableGroup, semantics, size, toggleable, verticalScroll, weight, width, wrapContentWidth } from '@expo/ui/jetpack-compose/modifiers';
-import { closeAlert, getMaterialAlert, getMaterialOverlay, showActions, subscribe, update, type MaterialAlert } from './materialActions.android';
+import { closeAlert, getMaterialAlert, getMaterialOverlay, showActions, showAlert, subscribe, update, type MaterialAlert } from './materialActions.android';
 import { androidDialogBodyHeight, clampMenuAnchor } from './androidLayout';
 import { Haptics } from './haptics';
 import { materialTint } from './materialTint';
@@ -165,12 +165,12 @@ export const MaterialMenu = memo(function MaterialMenu({ label, icon, actions = 
   const { fontScale } = useWindowDimensions();
   const widthScale = centered || compact ? Math.min(Math.max(fontScale, 1), 1.5) : 1;
   const triggerWidth = text ? Math.round((compact ? 200 : 230) * widthScale) : 48;
-  return <Host matchContents={text ? { vertical: true } : undefined} style={{ width: triggerWidth, maxWidth: '100%', ...(text ? { minHeight: 48 } : { height: 48 }), flexShrink: text && compact ? 1 : 0 }} ignoreSafeAreaKeyboardInsets><DropdownMenu expanded={expanded && !disabled} onDismissRequest={dismiss} modifiers={text ? [wrapContentWidth(centered ? 'centerHorizontally' : 'start')] : undefined}>
+  const host = <Host matchContents={text ? { vertical: true } : undefined} style={{ width: triggerWidth, maxWidth: '100%', ...(text ? { minHeight: 48 } : { height: 48 }), flexShrink: text && compact ? 1 : 0 }} ignoreSafeAreaKeyboardInsets><DropdownMenu expanded={expanded && !disabled} onDismissRequest={dismiss} modifiers={text ? [wrapContentWidth(centered ? 'centerHorizontally' : 'start')] : undefined}>
     <DropdownMenu.Trigger>{text ? <TextButton enabled={!disabled} onClick={() => setExpanded(true)} modifiers={[defaultMinSize({ minHeight: 48 })]}>
       {image ? <><Icon source={image} tint={null} size={24} /><Spacer modifiers={[width(8)]} /></> : null}
       <Box contentAlignment="centerEnd">
         <Text style={{ typography: 'titleMedium' }} maxLines={1} overflow="ellipsis" modifiers={[padding(0, 0, 26, 0)]}>{text}</Text>
-        <Icon source={materialIcon(icon)} size={18} contentDescription={label} />
+        <Icon source={materialIcon(icon)} size={18} />
       </Box>
     </TextButton> : <IconButton enabled={!disabled} colors={{ contentColor: colors.onSurface, disabledContentColor: colors.outline }} onClick={() => setExpanded(true)}><Icon source={materialIcon(icon)} size={24} contentDescription={label} tint={disabled ? undefined : materialTint(color, colors)} /></IconButton>}</DropdownMenu.Trigger>
     <DropdownMenu.Items>{groups.map((group, index) => <Fragment key={group.id}>
@@ -179,6 +179,14 @@ export const MaterialMenu = memo(function MaterialMenu({ label, icon, actions = 
       <MenuItems actions={group.actions} onSelect={select} />
     </Fragment>)}</DropdownMenu.Items>
   </DropdownMenu></Host>;
+  if (!text) return host;
+  // Compose merges the label and the chevron into the button and can't say the menu is open, so an
+  // RN wrapper speaks for the trigger: its name once, the button role and expanded or collapsed.
+  return <View style={{ maxWidth: '100%', flexShrink: compact ? 1 : 0 }} accessible accessibilityRole="button" accessibilityLabel={label}
+    accessibilityState={{ expanded: expanded && !disabled, disabled: Boolean(disabled) }} accessibilityActions={[{ name: 'activate' }]}
+    onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === 'activate' && !disabled) setExpanded(true); }}>
+    <View importantForAccessibility="no-hide-descendants">{host}</View>
+  </View>;
 });
 
 // A dialog with a text field draws edge to edge and pads itself above the keyboard, so it rises
@@ -187,7 +195,7 @@ const KEYBOARD_AWARE_DIALOG = { decorFitsSystemWindows: false } as const;
 
 // Short forms stay centered; searchable catalogs can use a full-screen page
 // when the window or text size leaves too little room for a dialog.
-export function MaterialDialog({ visible, title, onClose, children, contentHeight = 320, fullScreen, action }: DialogProps) {
+export function MaterialDialog({ visible, title, onClose, children, contentHeight = 320, fullScreen, action, dismissLabel = 'Done' }: DialogProps) {
   const { height: screenHeight, width: screenWidth, fontScale } = useWindowDimensions();
   const colors = useMaterialColors();
   // Known as the keyboard starts to rise, so the body shrinks as the dialog moves rather than after.
@@ -208,7 +216,7 @@ export function MaterialDialog({ visible, title, onClose, children, contentHeigh
   return <Host style={{ position: 'absolute', width: 1, height: 1 }}><AlertDialog onDismissRequest={onClose} properties={{ ...KEYBOARD_AWARE_DIALOG, usePlatformDefaultWidth: false }} modifiers={[width(dialogWidth), imePadding()]}>
     <AlertDialog.Title><Text style={{ typography: 'headlineSmall' }}>{title}</Text></AlertDialog.Title>
     <AlertDialog.Text><RNHostView matchContents><View style={{ width: dialogWidth - 48, height: androidDialogBodyHeight(screenHeight - keyboardHeight, contentHeight * Math.min(fontScale, 1.5), fontScale) }}>{children}</View></RNHostView></AlertDialog.Text>
-    <AlertDialog.ConfirmButton><TextButton onClick={onClose}><Text>Done</Text></TextButton></AlertDialog.ConfirmButton>
+    <AlertDialog.ConfirmButton><TextButton onClick={onClose}><Text>{dismissLabel}</Text></TextButton></AlertDialog.ConfirmButton>
   </AlertDialog></Host>;
 }
 export function MaterialLoading() { return <Host style={{ width: 48, height: 48 }}><LoadingIndicator /></Host>; }
@@ -282,10 +290,15 @@ function FullScreenPrompt({ options }: { options: PromptOptions }) {
   const selection = useNativeState({ start: initial.length, end: initial.length });
   const canSubmit = Boolean(text.trim()) || Boolean(options.optional);
   const submit = () => { if (canSubmit) { update(null); options.onSubmit(text.trim()); } };
-  return <MaterialDialog visible fullScreen title={options.title} onClose={() => update(null)} action={{ label: options.confirmLabel ?? 'Save', disabled: !canSubmit, onPress: submit }}>
+  // Back, a back swipe or the arrow would otherwise drop an edit in progress.
+  const close = () => {
+    if (text === initial) { update(null); return; }
+    showAlert('Discard changes?', undefined, [{ text: 'Keep editing', style: 'cancel' }, { text: 'Discard', style: 'destructive', onPress: () => update(null) }]);
+  };
+  return <MaterialDialog visible fullScreen title={options.title} onClose={close} action={{ label: options.confirmLabel ?? 'Save', disabled: !canSubmit, onPress: submit }}>
     {options.message ? <RNText style={{ color: colors.onSurfaceVariant, fontSize: 14, lineHeight: 20, paddingBottom: 12 }}>{options.message}</RNText> : null}
     <Host style={{ flex: 1, minHeight: 120 }} ignoreSafeAreaKeyboardInsets>
-      <OutlinedTextField value={value} selection={selection} onValueChange={setText} autoFocus modifiers={[fillMaxSize()]}>
+      <OutlinedTextField value={value} selection={selection} onValueChange={setText} autoFocus keyboardOptions={{ capitalization: 'sentences', autoCorrectEnabled: true }} modifiers={[fillMaxSize()]}>
         <OutlinedTextField.Label><Text>{options.fieldLabel ?? 'Message'}</Text></OutlinedTextField.Label>
       </OutlinedTextField>
     </Host>
@@ -293,14 +306,21 @@ function FullScreenPrompt({ options }: { options: PromptOptions }) {
 }
 
 function Prompt({ options }: {options: PromptOptions}) {
-  const [text, setText] = useState(options.value ?? '');
-  const value = useNativeState(options.value ?? '');
-  const submit = () => { const next = text.trim(); if (next || options.optional) { update(null); options.onSubmit(next); } };
+  const initial = options.value ?? '';
+  const [text, setText] = useState(initial);
+  const value = useNativeState(initial);
+  // The field opens focused with the whole value selected, so typing replaces it, as platform rename dialogs do.
+  const selection = useNativeState({ start: 0, end: initial.length });
+  // The keyboard's action reports the field's text itself, which can be ahead of the last change event.
+  const submit = (current = text) => { const next = current.trim(); if (next || options.optional) { update(null); options.onSubmit(next); } };
+  const keyboardOptions = options.keyboardType === 'url'
+    ? { keyboardType: 'uri', capitalization: 'none', autoCorrectEnabled: false, imeAction: 'done' } as const
+    : { capitalization: 'sentences', imeAction: options.multiline ? 'default' : 'done' } as const;
   return <AlertDialog onDismissRequest={() => update(null)} properties={KEYBOARD_AWARE_DIALOG} modifiers={[imePadding()]}>
     <AlertDialog.Title><Text style={{ typography: 'headlineSmall' }}>{options.title}</Text></AlertDialog.Title>
-    <AlertDialog.Text><Column>{options.message ? <Text>{options.message}</Text> : null}<OutlinedTextField value={value} onValueChange={setText} keyboardOptions={options.keyboardType === 'url' ? { keyboardType: 'uri', capitalization: 'none', autoCorrectEnabled: false } : undefined} singleLine={!options.multiline} minLines={options.multiline ? 4 : 1} maxLines={options.multiline ? 10 : 1} modifiers={[fillMaxWidth()]}><OutlinedTextField.Label><Text>{options.fieldLabel ?? (options.multiline ? 'Message' : 'Name')}</Text></OutlinedTextField.Label></OutlinedTextField></Column></AlertDialog.Text>
+    <AlertDialog.Text><Column>{options.message ? <Text>{options.message}</Text> : null}<OutlinedTextField value={value} selection={selection} onValueChange={setText} autoFocus keyboardOptions={keyboardOptions} keyboardActions={{ onDone: submit }} singleLine={!options.multiline} minLines={options.multiline ? 4 : 1} maxLines={options.multiline ? 10 : 1} modifiers={[fillMaxWidth()]}><OutlinedTextField.Label><Text>{options.fieldLabel ?? (options.multiline ? 'Message' : 'Name')}</Text></OutlinedTextField.Label></OutlinedTextField></Column></AlertDialog.Text>
     <AlertDialog.DismissButton><TextButton onClick={() => update(null)}><Text>Cancel</Text></TextButton></AlertDialog.DismissButton>
-    <AlertDialog.ConfirmButton><TextButton enabled={Boolean(text.trim()) || Boolean(options.optional)} onClick={submit}><Text>{options.confirmLabel ?? 'Save'}</Text></TextButton></AlertDialog.ConfirmButton>
+    <AlertDialog.ConfirmButton><TextButton enabled={Boolean(text.trim()) || Boolean(options.optional)} onClick={() => submit()}><Text>{options.confirmLabel ?? 'Save'}</Text></TextButton></AlertDialog.ConfirmButton>
   </AlertDialog>;
 }
 function AlertOverlay({ alert }: { alert: MaterialAlert }) {
@@ -447,17 +467,20 @@ export function MaterialNavigationRow({ title, icon, value, expanded, onPress }:
   </Host>;
 }
 
-export function MaterialToggleRow({ title, detail, value, onChange }: { title: string; detail?: string; value: boolean; onChange: (value: boolean) => void }) {
+export function MaterialToggleRow({ title, detail, value, onChange, disabled }: { title: string; detail?: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean }) {
   const colors = useMaterialColors();
+  // Material 3 disabled content: onSurface at 38%.
+  const disabledColor = `${colors.onSurface.slice(0, 7)}61`;
+  const toggle = () => { if (!disabled) onChange(!value); };
   // The row and its Switch are separate Compose toggles, which TalkBack would
   // visit one after the other; this view stands in for both as one switch.
-  return <View accessible accessibilityRole="switch" accessibilityLabel={detail ? `${title}, ${detail}` : title} accessibilityState={{ checked: value }}
-    accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={() => onChange(!value)} onAccessibilityTap={() => onChange(!value)}>
+  return <View accessible accessibilityRole="switch" accessibilityLabel={detail ? `${title}, ${detail}` : title} accessibilityState={{ checked: value, disabled: Boolean(disabled) }}
+    accessibilityActions={disabled ? undefined : [{ name: 'activate' }]} onAccessibilityAction={toggle} onAccessibilityTap={toggle}>
     <View importantForAccessibility="no-hide-descendants"><Host matchContents={{ vertical: true }} style={{ width: '100%' }} ignoreSafeAreaKeyboardInsets>
-      <ListItem colors={{ containerColor: colors.surfaceContainerLow }} modifiers={[toggleable(value, () => onChange(!value), { role: 'switch' })]}>
+      <ListItem colors={disabled ? { containerColor: colors.surfaceContainerLow, contentColor: disabledColor } : { containerColor: colors.surfaceContainerLow }} modifiers={disabled ? [] : [toggleable(value, toggle, { role: 'switch' })]}>
         <ListItem.HeadlineContent><Text style={{ typography: 'bodyLarge' }}>{title}</Text></ListItem.HeadlineContent>
-        {detail ? <ListItem.SupportingContent><Text color={colors.onSurfaceVariant} style={{ typography: 'bodyMedium' }}>{detail}</Text></ListItem.SupportingContent> : null}
-        <ListItem.TrailingContent><Switch value={value} onCheckedChange={onChange} /></ListItem.TrailingContent>
+        {detail ? <ListItem.SupportingContent><Text color={disabled ? disabledColor : colors.onSurfaceVariant} style={{ typography: 'bodyMedium' }}>{detail}</Text></ListItem.SupportingContent> : null}
+        <ListItem.TrailingContent><Switch value={value} enabled={!disabled} onCheckedChange={onChange} /></ListItem.TrailingContent>
       </ListItem>
     </Host></View>
   </View>;

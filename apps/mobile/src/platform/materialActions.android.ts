@@ -26,10 +26,18 @@ export function materialAlertButtons(buttons?: AlertButton[]): AlertButton[] {
   return cancel ? [cancel, ...valid.filter((button) => button !== cancel)] : valid;
 }
 
-/** `Alert.alert` with a Material 3 dialog. As with React Native's Android alert, only `cancelable: true` lets Back or a tap outside dismiss it, and that calls `onDismiss` rather than a button. */
+/**
+ * `Alert.alert` with a Material 3 dialog. As platform dialogs do, Back or a tap outside dismisses it when it has
+ * a cancel button, whose handler then runs, or a single button, which it acknowledges. Several choices without
+ * a cancel must be answered with a button. `cancelable` overrides that either way, and `onDismiss` runs instead
+ * of the button's handler.
+ */
 export function showAlert(title: string, message?: string, buttons?: AlertButton[], options?: AlertOptions) {
   Keyboard.dismiss();
-  alerts = [...alerts, { id: nextAlertId++, title, message, buttons: materialAlertButtons(buttons), cancelable: options?.cancelable === true, onDismiss: options?.onDismiss }];
+  const shown = materialAlertButtons(buttons);
+  const dismissal = shown.find((button) => button.style === 'cancel') ?? (shown.length === 1 ? shown[0] : undefined);
+  const onDismiss = options?.onDismiss ?? (dismissal?.onPress ? () => dismissal.onPress?.() : undefined);
+  alerts = [...alerts, { id: nextAlertId++, title, message, buttons: shown, cancelable: options?.cancelable ?? Boolean(dismissal), onDismiss }];
   notify();
 }
 export function getMaterialAlert() { return alerts[0] ?? null; }
