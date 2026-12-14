@@ -11,6 +11,7 @@ import {
   emptyTrash,
   listFolder,
   listTrash,
+  lockFileTreeForUpload,
   moveFileNodes,
   mutateFileTree,
   restoreFileNode,
@@ -243,5 +244,28 @@ describe.skipIf(!enabled)('Files tree PostgreSQL behavior', () => {
     // The file to overwrite must still hold that name where the user saw it.
     await expect(saveAttachmentToFiles(userId, attachment!, { parentId: null, name: 'Other.pdf', replaceId: node.id }))
       .rejects.toMatchObject({ code: 'file_replace_conflict' })
+  })
+
+  it('reserves an upload while another tree change holds the lock, without deadlocking', async () => {
+    // A confirm (or any tree change) holds the tree lock and then bumps the user's revision; a
+    // reservation running meanwhile must wait for the tree lock before it share-locks that row.
+    let holding!: () => void
+    const held = new Promise<void>((resolve) => { holding = resolve })
+    let release!: () => void
+    const released = new Promise<void>((resolve) => { release = resolve })
+    const change = mutateFileTree(userId, async () => {
+      holding()
+      await released
+    })
+    await held
+    const reservation = withReservedStorage(userId, 1, (tx) => lockFileTreeForUpload(tx, userId))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    release()
+    await expect(Promise.all([change, reservation])).resolves.toBeDefined()
+  })
+
+  it('refuses an upload once account deletion has started', async () => {
+    await db.update(users).set({ deletionRequestedAt: new Date() }).where(eq(users.id, userId))
+    await expect(withReservedStorage(userId, 1, (tx) => lockFileTreeForUpload(tx, userId))).rejects.toMatchObject({ code: 'account_deleting' })
   })
 })

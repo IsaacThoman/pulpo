@@ -2,7 +2,7 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, sql, type SQL }
 import { DOC_KIND_MIME, docKindForName, FILE_TREE_MAX_DEPTH, isLiveNameForKind, isMarkdownName, nextAvailableName, type DocKind, type FileColor, type FileIcon, type FileListing, type FileNode, type FileNodeKind, type FileSystemRole, type StateInvalidationScope } from '@pulpo/contracts'
 import { assertStorageCapacity } from '../attachments/storage-quota.js'
 import { db } from '../database/client.js'
-import { chats, fileDocAssets, fileDocs, fileNodes, fileRenditions, fileVersions, userPreferences } from '../database/schema.js'
+import { chats, fileDocAssets, fileDocs, fileNodes, fileRenditions, fileVersions, userPreferences, users } from '../database/schema.js'
 import { bumpAccountRevisions, publishScopedStateChanges, type AccountRevisionChange } from '../friends/sync.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
@@ -59,6 +59,19 @@ export const nameConflict = (name: string) =>
 
 export async function lockFileTree(tx: DatabaseTransaction, userId: string): Promise<void> {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`pulpo-files:${userId}`}))`)
+}
+
+/**
+ * Takes the account's Files lock for a new upload (a file, or a document's asset), then refuses it
+ * once account deletion has started. The deletion check share-locks the user row, so it comes after
+ * the tree lock: every tree mutation bumps that row's revision while holding the tree lock, and
+ * taking the two the other way round deadlocks when files are uploaded several at a time.
+ */
+export async function lockFileTreeForUpload(tx: DatabaseTransaction, userId: string): Promise<void> {
+  await lockFileTree(tx, userId)
+  // Do not mint upload URLs after deletion starts; acceptance waits for this short lock.
+  const [owner] = await tx.select({ deleting: users.deletionRequestedAt }).from(users).where(eq(users.id, userId)).for('share')
+  if (!owner || owner.deleting) throw new AppError(403, 'account_deleting', 'Account deletion has started')
 }
 
 /**

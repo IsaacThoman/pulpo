@@ -18,7 +18,7 @@ import { getBlobStore } from '../storage/index.js'
 import { resolveFileAccess } from './access.js'
 import { createMediaStreamToken, MEDIA_STREAM_TTL_SECONDS, parseByteRange, verifyMediaStreamToken } from './media-stream.js'
 import { filesFeatureEnabled, parseFileInput, requireFilesUser } from './request.js'
-import { availableName, deleteFileNode, lockFileTree, mutateFileTree, toFileNode } from './tree-service.js'
+import { availableName, deleteFileNode, lockFileTreeForUpload, mutateFileTree, toFileNode } from './tree-service.js'
 import { topSortOrder } from './order.js'
 
 const idParams = z.object({ id: z.uuid() })
@@ -55,10 +55,7 @@ export async function registerFileUploadRoutes(app: FastifyInstance): Promise<vo
     const id = newId()
     const objectKey = `users/${user.id}/files/${id}`
     const reservation = await withReservedStorage(user.id, input.sizeBytes, async (tx) => {
-      // Do not mint upload URLs after deletion starts; acceptance waits for this short lock.
-      const [owner] = await tx.select({ deleting: users.deletionRequestedAt }).from(users).where(eq(users.id, user.id)).for('share')
-      if (!owner || owner.deleting) throw new AppError(403, 'account_deleting', 'Account deletion has started')
-      await lockFileTree(tx, user.id)
+      await lockFileTreeForUpload(tx, user.id)
       if (input.parentId) {
         const parent = await resolveFileAccess(tx, user.id, input.parentId)
         if (!parent || parent.node.trashedAt || parent.node.kind !== 'folder') throw notFound('Folder')

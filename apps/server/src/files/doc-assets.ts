@@ -9,7 +9,7 @@ import { withReservedStorage } from '../attachments/storage-quota.js'
 import { inspectAttachmentStream } from '../attachments/streams.js'
 import { getConfig } from '../config.js'
 import { db } from '../database/client.js'
-import { fileChanges, fileDocAssets, fileDocs, fileNodes, fileVersions, users } from '../database/schema.js'
+import { fileChanges, fileDocAssets, fileDocs, fileNodes, fileVersions } from '../database/schema.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { getBlobStore } from '../storage/index.js'
@@ -17,7 +17,7 @@ import { resolveFileAccess, type FileNodeRow } from './access.js'
 import { docKindOf, referencedAssetDigests, ydocFromState, type DocImportAsset } from './doc-kinds.js'
 import { mergedDocState } from './doc-state.js'
 import { loadYDoc } from './doc-store.js'
-import { lockFileTree } from './tree-service.js'
+import { lockFileTree, lockFileTreeForUpload } from './tree-service.js'
 
 type DatabaseTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 export type FileDocAssetRow = typeof fileDocAssets.$inferSelect
@@ -108,10 +108,7 @@ export async function reserveDocAsset(userId: string, docId: string, input: Rese
   const id = newId()
   const objectKey = docAssetKey(userId, id)
   const row = await withReservedStorage(userId, input.sizeBytes, async (tx) => {
-    // Do not mint upload URLs after deletion starts; acceptance waits for this short lock.
-    const [owner] = await tx.select({ deleting: users.deletionRequestedAt }).from(users).where(eq(users.id, userId)).for('share')
-    if (!owner || owner.deleting) throw new AppError(403, 'account_deleting', 'Account deletion has started')
-    await lockFileTree(tx, userId)
+    await lockFileTreeForUpload(tx, userId)
     await assetDocument(tx, userId, docId)
     const [inserted] = await tx.insert(fileDocAssets).values({
       id, nodeId: docId, userId, sha256: input.sha256, objectKey, mimeType, sizeBytes: input.sizeBytes,
