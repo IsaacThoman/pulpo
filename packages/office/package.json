@@ -77,12 +77,14 @@
     "docx": "^9.16.2",
     "fast-xml-parser": "^5.12.1",
     "fflate": "^0.8.4",
+    "lib0": "^0.2.118",
     "rxjs": "^7.8.2",
     "yjs": "^13.6.33"
   },
   "devDependencies": {
     "@types/node": "^24.13.2",
     "esbuild": "^0.28.1",
+    "jsdom": "^26.1.0",
     "typescript": "~6.0.2",
     "vitest": "^4.1.11"
   }

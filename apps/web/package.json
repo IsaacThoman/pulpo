@@ -23,6 +23,13 @@
     "capture:readme-media": "node scripts/capture-readme-media.mjs"
   },
   "dependencies": {
+    "@fontsource/arimo": "^5.3.1",
+    "@fontsource/caladea": "^5.3.1",
+    "@fontsource/carlito": "^5.3.1",
+    "@fontsource/cousine": "^5.3.1",
+    "@fontsource/gelasio": "^5.3.1",
+    "@fontsource/selawik": "^5.2.1",
+    "@fontsource/tinos": "^5.3.1",
     "@pulpo/client-core": "0.1.0",
     "@pulpo/contracts": "0.1.0",
     "@pulpo/office": "0.1.0",
