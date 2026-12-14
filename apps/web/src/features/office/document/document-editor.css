@@ -1,0 +1,382 @@
+/*
+ * The document editor: paper, pages, and the document's own formatting. The paper is white with
+ * the document's colours in light and dark mode alike (as in Docs and Word); only the chrome
+ * around it follows the app's theme.
+ */
+[data-document-fullscreen] {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--background);
+}
+
+.pulpo-doc-scroller {
+  background: color-mix(in oklab, var(--muted) 80%, var(--border));
+  scrollbar-gutter: stable;
+}
+.dark .pulpo-doc-scroller { background: var(--background); }
+
+.pulpo-doc-stage {
+  position: relative;
+  margin: 0 auto;
+  color: #000;
+  color-scheme: light;
+  /* Word's defaults until the document's styles load. */
+  font-family: Arial, 'Liberation Sans', Helvetica, sans-serif;
+  font-size: 11pt;
+}
+
+.pulpo-doc-page {
+  position: absolute;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(60 64 67 / 0.15), 0 0 0 1px rgb(60 64 67 / 0.06);
+}
+.dark .pulpo-doc-page { box-shadow: 0 1px 4px rgb(0 0 0 / 0.5); }
+.pulpo-doc-stage[data-pageless] .pulpo-doc-paper {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(60 64 67 / 0.15);
+}
+
+.pulpo-document-body {
+  position: relative;
+  z-index: 1;
+  outline: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  tab-size: 36pt;
+  font-variant-ligatures: none;
+  caret-color: #000;
+}
+.pulpo-document-body > :first-child,
+.pulpo-document-body > .pulpo-pages + * { margin-top: 0; }
+.pulpo-document-body p,
+.pulpo-document-body h1,
+.pulpo-document-body h2,
+.pulpo-document-body h3,
+.pulpo-document-body h4,
+.pulpo-document-body h5,
+.pulpo-document-body h6 { margin: 0; font-weight: inherit; font-size: inherit; }
+.pulpo-document-body a { color: #1155cc; text-decoration: underline; }
+.pulpo-document-body ::selection { background: rgb(26 115 232 / 0.25); }
+
+/* Pages: floats that text flows around (see editor/pagination.ts). */
+.pulpo-pages { height: 0; pointer-events: none; }
+.pulpo-page-body { float: left; clear: both; width: 0; height: 0; }
+.pulpo-page-gap { float: left; clear: both; width: 100%; }
+.pulpo-page-spacer { display: block; height: 0; pointer-events: none; user-select: none; }
+/* An empty line still moves past a page's end, like text does. */
+.pulpo-doc-stage:not([data-pageless]) .pulpo-document-body p:has(> br.ProseMirror-trailingBreak:only-child) { display: flow-root; }
+
+/* Breaks: pages show them; a faint label marks them in pageless view and with non-printing characters. */
+.pulpo-page-break,
+.pulpo-section-break {
+  position: relative;
+  height: 0;
+  margin: 0;
+  overflow: visible;
+  user-select: none;
+}
+.pulpo-doc-stage[data-pageless] .pulpo-page-break,
+.pulpo-doc-stage[data-pageless] .pulpo-section-break,
+.pulpo-doc-stage[data-nonprinting] .pulpo-page-break,
+.pulpo-doc-stage[data-nonprinting] .pulpo-section-break {
+  height: 1.5em;
+  border-top: 1px dashed #9aa0a6;
+  margin: 0.75em 0;
+}
+.pulpo-doc-stage[data-pageless] .pulpo-page-break::after,
+.pulpo-doc-stage[data-pageless] .pulpo-section-break::after,
+.pulpo-doc-stage[data-nonprinting] .pulpo-page-break::after,
+.pulpo-doc-stage[data-nonprinting] .pulpo-section-break::after {
+  content: attr(data-label);
+  position: absolute;
+  top: -0.7em;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #fff;
+  padding: 0 0.5em;
+  color: #5f6368;
+  font: 500 8pt/1.4 Arial, sans-serif;
+}
+.pulpo-page-break.is-selected,
+.pulpo-section-break.is-selected { outline: 2px solid #1a73e8; outline-offset: 2px; }
+
+/* Lists: markers drawn as widgets, numbers computed (editor/lists.ts). */
+.pulpo-list-marker {
+  display: inline-block;
+  text-indent: 0;
+  white-space: pre;
+  user-select: none;
+}
+.pulpo-checkbox {
+  display: inline-block;
+  width: 0.95em;
+  height: 0.95em;
+  margin-right: 0.45em;
+  vertical-align: -0.12em;
+  border: 1.5px solid #5f6368;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.pulpo-checkbox[data-checked='true'] {
+  border-color: #1a73e8;
+  background: #1a73e8 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='white' stroke-width='2.4' d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E") center / 100% no-repeat;
+}
+.pulpo-list-item[data-list-format='check']:has(.pulpo-checkbox[data-checked='true']) { color: #80868b; text-decoration: line-through; }
+
+/* Tables. */
+.pulpo-document-body table { border-collapse: collapse; margin: 0; table-layout: fixed; }
+.pulpo-document-body td,
+.pulpo-document-body th {
+  position: relative;
+  border: 1px solid #000;
+  padding: 5pt 5pt;
+  vertical-align: top;
+  text-align: left;
+  font-weight: inherit;
+  min-width: 1em;
+}
+.pulpo-document-body table[data-align='center'] { margin-inline: auto; }
+.pulpo-document-body table[data-align='right'] { margin-left: auto; }
+.pulpo-document-body .selectedCell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgb(26 115 232 / 0.15);
+  pointer-events: none;
+}
+.pulpo-document-body .column-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  bottom: 0;
+  width: 4px;
+  background: #1a73e8;
+  pointer-events: none;
+}
+.pulpo-document-body.resize-cursor { cursor: col-resize; }
+.pulpo-document-body .tableWrapper { overflow: visible; }
+/* In print layout rows are flex rows, so a table breaks between rows from page to page. */
+.pulpo-doc-stage:not([data-pageless]) .pulpo-document-body .tableWrapper:not(.pulpo-table-merged) > table { display: block; width: auto !important; }
+.pulpo-doc-stage:not([data-pageless]) .pulpo-document-body .tableWrapper:not(.pulpo-table-merged) > table > colgroup { display: none; }
+.pulpo-doc-stage:not([data-pageless]) .pulpo-document-body .tableWrapper:not(.pulpo-table-merged) > table > tbody { display: block; }
+.pulpo-doc-stage:not([data-pageless]) .pulpo-document-body .tableWrapper:not(.pulpo-table-merged) > table tr { display: flex; min-width: 100%; }
+.pulpo-doc-stage:not([data-pageless]) .pulpo-document-body .tableWrapper:not(.pulpo-table-merged) > table tr + tr > * { margin-top: -1px; }
+.pulpo-doc-stage:not([data-pageless]) .pulpo-document-body .tableWrapper:not(.pulpo-table-merged) > table td + td,
+.pulpo-doc-stage:not([data-pageless]) .pulpo-document-body .tableWrapper:not(.pulpo-table-merged) > table th + th,
+.pulpo-doc-stage:not([data-pageless]) .pulpo-document-body .tableWrapper:not(.pulpo-table-merged) > table td + th,
+.pulpo-doc-stage:not([data-pageless]) .pulpo-document-body .tableWrapper:not(.pulpo-table-merged) > table th + td { margin-left: -1px; }
+.pulpo-doc-stage:not([data-pageless]) .pulpo-document-body .tableWrapper:not(.pulpo-table-merged) > table :is(td, th) { display: block; min-width: 0; }
+.pulpo-doc-stage[data-pageless] .pulpo-document-body table { width: 100%; }
+
+.pulpo-doc-stage:not([data-pageless]) .pulpo-document-body .tableWrapper:not(.pulpo-table-merged) > table :is(td, th)[data-vertical-align] {
+  display: flex;
+  flex-direction: column;
+}
+.pulpo-document-body [data-vertical-align='middle'] { justify-content: center; }
+.pulpo-document-body [data-vertical-align='bottom'] { justify-content: flex-end; }
+
+/* Images. */
+.pulpo-image {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+  vertical-align: bottom;
+}
+.pulpo-document-body .pulpo-image { max-height: var(--doc-body-height, none); }
+.pulpo-image img { width: 100%; height: 100%; max-height: inherit; object-fit: contain; }
+.pulpo-image.is-selected { outline: 2px solid #1a73e8; }
+.pulpo-image.is-missing { min-width: 4em; min-height: 3em; background: #f1f3f4; outline: 1px dashed #9aa0a6; }
+.pulpo-image.is-missing img { visibility: hidden; }
+.pulpo-image-status {
+  position: absolute;
+  left: 0.5em;
+  right: 0.5em;
+  bottom: 0.5em;
+  display: none;
+  border-radius: 4px;
+  background: rgb(32 33 36 / 0.75);
+  color: #fff;
+  font: 500 9pt/1.6 Arial, sans-serif;
+  padding: 0 0.5em;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.pulpo-image-status::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: var(--progress, 0%);
+  height: 2px;
+  background: #8ab4f8;
+}
+.pulpo-image.is-uploading .pulpo-image-status,
+.pulpo-image.is-failed .pulpo-image-status,
+.pulpo-image.is-missing .pulpo-image-status:not(:empty) { display: block; }
+.pulpo-image.is-uploading img { opacity: 0.6; }
+.pulpo-image-handle {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  display: none;
+  width: 10px;
+  height: 10px;
+  border: 1px solid #fff;
+  background: #1a73e8;
+  cursor: nwse-resize;
+}
+.pulpo-image.is-selected .pulpo-image-handle { display: block; }
+.pulpo-document-body:not([contenteditable='true']) .pulpo-image-handle { display: none !important; }
+.pulpo-image[data-wrap='topAndBottom'] { display: block; margin: 0.5em auto; }
+/* Square wrapping floats in pageless view; pages flow around their own floats, so there it stays in line. */
+.pulpo-doc-stage[data-pageless] .pulpo-image:is([data-wrap='square'], [data-wrap='tight'], [data-wrap='through'])[data-float='left'] { float: left; margin: 0.25em 1em 0.5em 0; }
+.pulpo-doc-stage[data-pageless] .pulpo-image:is([data-wrap='square'], [data-wrap='tight'], [data-wrap='through'])[data-float='right'] { float: right; margin: 0.25em 0 0.5em 1em; }
+
+/* Other content. */
+.pulpo-document-body hr { border: none; border-top: 1px solid #9aa0a6; margin: 0.5em 0; }
+.pulpo-document-body hr.ProseMirror-selectednode { border-top-color: #1a73e8; }
+.pulpo-document-body pre {
+  margin: 0;
+  padding: 0.5em 0.75em;
+  background: #f8f9fa;
+  border: 1px solid #dadce0;
+  border-radius: 4px;
+  font-family: 'Courier New', 'Liberation Mono', monospace;
+  font-size: 10pt;
+  white-space: pre-wrap;
+}
+.pulpo-math { cursor: pointer; }
+.pulpo-math.is-empty { color: #80868b; font-style: italic; }
+.pulpo-math.is-selected { outline: 2px solid #1a73e8; border-radius: 2px; }
+.pulpo-math-block { display: block; margin: 0.5em 0; text-align: center; }
+.pulpo-math .katex-display { margin: 0; }
+.pulpo-field { background: rgb(0 0 0 / 0.06); border-radius: 2px; }
+.pulpo-note-ref { font-size: 0.7em; vertical-align: super; line-height: 0; color: #1155cc; cursor: pointer; }
+.pulpo-note-ref:empty::after,
+.pulpo-note-ref[data-label]::after { content: attr(data-label); }
+.pulpo-preserved {
+  display: inline-block;
+  max-width: 100%;
+  border: 1px dashed #9aa0a6;
+  border-radius: 4px;
+  background: #f8f9fa;
+  color: #5f6368;
+  font: 9pt/1.5 Arial, sans-serif;
+  padding: 0.25em 0.5em;
+}
+div.pulpo-preserved { display: block; margin: 0.25em 0; }
+.pulpo-preserved img { max-width: 100%; display: block; }
+.pulpo-preserved.is-selected { outline: 2px solid #1a73e8; }
+.pulpo-toc { margin: 0.5em 0; padding: 0.25em 0; border-top: 1px solid #dadce0; border-bottom: 1px solid #dadce0; user-select: none; }
+.pulpo-toc.is-selected { outline: 2px solid #1a73e8; }
+.pulpo-toc-list { list-style: none; margin: 0; padding: 0; }
+.pulpo-toc-entry { display: flex; gap: 0.5em; align-items: baseline; padding: 0.1em 0; }
+.pulpo-toc-entry::after { content: ''; order: 1; flex: 1; border-bottom: 1px dotted #9aa0a6; }
+.pulpo-toc-entry a { color: #1155cc; text-decoration: underline; cursor: pointer; }
+.pulpo-toc-page { order: 2; }
+.pulpo-toc-entry[data-level='2'] { padding-left: 1.5em; }
+.pulpo-toc-entry[data-level='3'] { padding-left: 3em; }
+.pulpo-toc-entry[data-level='4'] { padding-left: 4.5em; }
+.pulpo-toc-entry[data-level='5'],
+.pulpo-toc-entry[data-level='6'] { padding-left: 6em; }
+.pulpo-toc-empty { color: #80868b; font-style: italic; margin: 0; }
+
+/* Comments and suggestions. */
+.pulpo-document-body .pulpo-comment { background: rgb(251 188 4 / 0.28); border-bottom: 2px solid rgb(251 188 4 / 0.6); }
+.pulpo-document-body .pulpo-comment-draft { background: rgb(251 188 4 / 0.45); }
+.pulpo-suggestion-insert { color: #146c2e; text-decoration: underline; text-decoration-color: #146c2e; }
+.pulpo-suggestion-delete { color: #b3261e; text-decoration: line-through; text-decoration-color: #b3261e; }
+.pulpo-suggestion-format { border-bottom: 2px dotted #146c2e; }
+.pulpo-document-body [data-suggestion='insert'] { box-shadow: inset 3px 0 0 #146c2e; }
+.pulpo-document-body [data-suggestion='delete'] { box-shadow: inset 3px 0 0 #b3261e; opacity: 0.7; }
+.pulpo-suggestion-active { background-color: rgb(26 115 232 / 0.14); }
+
+/* Find. */
+.pulpo-find-match { background: rgb(251 188 4 / 0.5); border-radius: 1px; }
+.pulpo-find-current { background: rgb(255 152 0 / 0.85); }
+
+/* Other people's carets and selections. */
+.pulpo-document-body .collaboration-carets__caret {
+  position: relative;
+  margin-left: -1px;
+  margin-right: -1px;
+  border-left: 2px solid;
+  word-break: normal;
+  pointer-events: none;
+}
+.pulpo-document-body .collaboration-carets__label {
+  position: absolute;
+  top: -1.5em;
+  left: -2px;
+  border-radius: 3px 3px 3px 0;
+  padding: 0 0.35rem;
+  color: #fff;
+  font: 600 9px/1.6 Arial, sans-serif;
+  white-space: nowrap;
+  user-select: none;
+  text-decoration: none;
+  font-style: normal;
+}
+
+/* Non-printing characters. */
+.pulpo-document-body .tiptap-invisible-character { pointer-events: none; user-select: none; color: #4285f4; }
+.pulpo-document-body .tiptap-invisible-character--space::before { content: '·'; position: absolute; }
+.pulpo-document-body .tiptap-invisible-character--paragraph::before { content: '¶'; }
+.pulpo-document-body .tiptap-invisible-character--break::before { content: '↵'; position: absolute; }
+
+/* Headers, footers, and notes. */
+.pulpo-story {
+  position: absolute;
+  z-index: 2;
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+}
+.pulpo-story-area {
+  position: absolute;
+  z-index: 2;
+  cursor: text;
+}
+.pulpo-story-area:hover { background: rgb(26 115 232 / 0.04); }
+.pulpo-story[data-editing] { outline: 1px solid #1a73e8; outline-offset: 4px; }
+.pulpo-story .ProseMirror { outline: none; }
+.pulpo-story-label {
+  position: absolute;
+  left: 0;
+  border-radius: 3px;
+  background: #1a73e8;
+  color: #fff;
+  padding: 0 0.4em;
+  font: 500 9px/1.7 Arial, sans-serif;
+  white-space: nowrap;
+}
+.pulpo-doc-stage[data-story-editing] .pulpo-document-body { opacity: 0.45; }
+.pulpo-doc-stage[data-story-editing] .pulpo-story:not([data-editing]) { opacity: 0.6; }
+.pulpo-notes { position: absolute; z-index: 2; font-size: 10pt; }
+.pulpo-notes::before { content: ''; display: block; width: 33%; border-top: 1px solid #000; margin-bottom: 4pt; }
+.pulpo-note { display: flex; gap: 0.25em; cursor: text; }
+.pulpo-note-label { font-size: 0.75em; vertical-align: super; line-height: 1; flex: none; }
+.pulpo-note-body { flex: 1; min-width: 0; }
+.pulpo-note[data-editing] .pulpo-note-body { outline: 1px solid #1a73e8; outline-offset: 2px; }
+.pulpo-note-body p { margin: 0 !important; }
+
+/* The dedicated print frame keeps document colours and drops editor affordances. */
+@media print {
+  .pulpo-doc-stage[data-print] :is(.pulpo-comment, .pulpo-comment-draft, .pulpo-find-match, .pulpo-field, .ProseMirror-yjs-selection) {
+    background: none !important;
+    border: 0;
+  }
+  .pulpo-doc-stage[data-print] :is(.pulpo-image-handle, .pulpo-image-status),
+  .pulpo-doc-stage[data-print] .selectedCell::after { display: none; }
+  .pulpo-doc-stage[data-print] .is-selected { outline: none; }
+  .pulpo-doc-stage[data-print='flow'] .pulpo-page-break { break-after: page; height: 0; border: 0; margin: 0; }
+  .pulpo-doc-stage[data-print='flow'] .pulpo-page-break::after { display: none; }
+  .pulpo-doc-stage[data-print='flow'] tr { break-inside: avoid; }
+  .pulpo-doc-stage[data-print='flow'] [data-keep-with-next] { break-after: avoid; }
+  .pulpo-doc-stage[data-print='flow'] [data-keep-lines] { break-inside: avoid; }
+  .pulpo-doc-stage[data-print='flow'] [data-page-break-before] { break-before: page; }
+}
