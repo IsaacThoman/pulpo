@@ -170,6 +170,13 @@ describe('Office routes', () => {
     expect((await app.inject(`/api/files/${id}/assets/not-a-digest`)).statusCode).toBe(404)
   })
 
+  it('returns JSON null when a live document has no original upload', async () => {
+    mocks.getOriginalVersion.mockResolvedValue(null)
+    const result = await app.inject(`/api/files/${id}/original`)
+    expect(result.statusCode).toBe(200)
+    expect(result.json()).toBeNull()
+  })
+
   it('describes, downloads, and restores originals', async () => {
     const original = { name: 'Plan.docm', mimeType: 'application/x', sizeBytes: 12, createdAt: 'a', expiresAt: 'b' }
     mocks.getOriginalVersion.mockResolvedValue(original)

@@ -19,7 +19,9 @@ function deleteDatabase(name: string): Promise<void> {
 }
 
 export async function clearDocCache(accountKey: string, docId: string, kind: DocKind = 'markdown'): Promise<void> {
-  if (typeof indexedDB !== 'undefined') await deleteDatabase(docCacheName(accountKey, docId, kind))
+  if (typeof indexedDB === 'undefined') return
+  await deleteDatabase(docCacheName(accountKey, docId, kind))
+  if (kind === 'spreadsheet') await deleteDatabase(`${DOC_CACHE_PREFIX}${accountKey}:spreadsheet-assets:${docId}`)
 }
 
 /** Removes every cached document for an account, e.g. on sign-out. */

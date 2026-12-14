@@ -19,6 +19,8 @@ vi.mock('@/stores/auth', () => ({ useAuth: (selector: (state: unknown) => unknow
 vi.mock('@/features/side-panel/agent', () => ({ usePublishFilesView: () => undefined }))
 vi.mock('@/features/side-panel/AgentActions', () => ({ SplitViewButton: () => null }))
 vi.mock('@/features/side-panel/PanelControls', () => ({ PanelWindowButtons: () => null }))
+// Univer's grid needs a real browser (canvas); the spreadsheet browser suite covers it.
+vi.mock('./spreadsheet/univer/SheetSurface', () => ({ default: () => <div data-testid="sheet-surface" /> }))
 const session = vi.hoisted(() => ({
   layout: null as unknown,
   value: null as { doc: unknown; provider: unknown; hasCachedContent?: boolean } | null,
@@ -82,12 +84,13 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-const BASE_MENUS = ['File', 'View']
+const DOCUMENT_MENUS = ['File', 'Edit', 'View', 'Insert', 'Format', 'Tools', 'Help']
+const SPREADSHEET_MENUS = ['File', 'Edit', 'View', 'Insert', 'Format', 'Data', 'Tools', 'Help']
 const PRESENTATION_MENUS = ['File', 'Edit', 'View', 'Insert', 'Format', 'Slide', 'Arrange', 'Tools']
 
 describe.each([
-  ['document', 'Report', 'docx', 'Mode, Editing', ['File', 'Edit', 'View', 'Insert', 'Format', 'Tools', 'Help'], false],
-  ['spreadsheet', 'Budget', 'xlsx', 'Mode, Editing', BASE_MENUS, true],
+  ['document', 'Report', 'docx', 'Mode, Editing', DOCUMENT_MENUS, false],
+  ['spreadsheet', 'Budget', 'xlsx', 'Mode, Editing', SPREADSHEET_MENUS, false],
   ['presentation', 'Deck', 'pptx', 'Mode, Editing', PRESENTATION_MENUS, false],
 ] as const)('the %s editor', (kind, base, extension, mode, menus, placeholder) => {
   it('joins the session with its kind’s layout and shows the shared chrome', async () => {

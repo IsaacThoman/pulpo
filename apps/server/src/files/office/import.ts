@@ -105,12 +105,17 @@ async function runImport(plan: ImportPlan, options: { dryRun?: boolean; signal?:
     ...options.dryRun ? { dryRun: true } : {},
     ...options.signal ? { signal: options.signal } : {},
   })
+  if (options.dryRun) return { result, state: new Uint8Array(), text: '' }
   assertUpdateRoots(plan.kind, result.update)
   const doc = new Y.Doc()
-  Y.applyUpdate(doc, result.update)
-  const state = Y.encodeStateAsUpdate(doc)
-  if (state.byteLength > adapter.maxStateBytes) throw docTooLarge()
-  return { result, state, text: deriveDocText(plan.kind, doc) }
+  try {
+    Y.applyUpdate(doc, result.update)
+    const state = Y.encodeStateAsUpdate(doc)
+    if (state.byteLength > adapter.maxStateBytes) throw docTooLarge()
+    return { result, state, text: deriveDocText(plan.kind, doc) }
+  } finally {
+    doc.destroy()
+  }
 }
 
 /** `GET /api/files/:id/import-preview`: what Edit would do to an uploaded Office file, without changing it. */

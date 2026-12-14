@@ -2081,6 +2081,7 @@ const esUi: Record<string, string> = {
   "Document name": "Nombre del documento",
   "Reload": "Recargar",
   "Open trash": "Abrir la papelera",
+  "1 other session is editing": "Otra sesión está editando",
   "{{0}} other sessions are editing": "{{0}} sesiones más están editando",
   "Move {{0}} items": "Mover {{0}} elementos",
   "Moved \"{{0}}\" and kept both copies": "Se movió «{{0}}» y se conservaron ambas copias",

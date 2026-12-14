@@ -52,7 +52,7 @@ export interface DocImportContext {
   format: DocImportFormat
   /** Whether `bytes` came from the conversion service rather than the upload itself. */
   converted: boolean
-  /** True during `GET /import-preview`: skip expensive per-asset external conversions (e.g. metafile rasterisation). */
+  /** True during `GET /import-preview`: return warnings/unsupported/summary without building Yjs state or running external per-asset conversions. */
   dryRun?: boolean
   /** Aborted if the caller disconnects or cancels the import. */
   signal?: AbortSignal
@@ -112,6 +112,12 @@ export interface DocKindAdapter {
   initialState(): Uint8Array
   /** The text projection kept in `file_docs.markdown` (previews, old clients' download, agents). Throws on unreadable state. */
   deriveText(doc: Y.Doc): string
+  /**
+   * The same projection with work that cannot run synchronously (a spreadsheet's formula values).
+   * When present, reads that can wait (agents' `cat`, text exports, `GET /markdown`) use it
+   * instead of the stored projection.
+   */
+  deriveTextAsync?(doc: Y.Doc): Promise<string>
   /** Turns an uploaded file of this kind into the document's state. Pure: stores nothing. */
   importFile?(bytes: Uint8Array, context: DocImportContext): Promise<DocImportResult>
   /** Writes the document as a file. */
