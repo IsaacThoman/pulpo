@@ -186,6 +186,8 @@ describe('Android main activity manifest', () => {
     expect(open!.data!.flatMap((entry) => entry.$['android:mimeType'] ?? [])).toEqual(OPENABLE_MIME_TYPES)
     expect(OPENABLE_MIME_TYPES).toEqual(expect.arrayContaining(['application/pdf', 'image/*', 'text/plain']))
     expect(OPENABLE_MIME_TYPES).not.toContain('*/*')
+    // A plain open still goes straight to the one viewer installed, Pulpo's own attachments included.
+    expect((open as IntentFilter & { $?: Record<string, string> }).$).toEqual({ 'android:priority': '-1' })
   })
 
   it('publishes the launcher shortcuts on the launcher activity', () => {
@@ -197,6 +199,13 @@ describe('Android main activity manifest', () => {
   it('changes nothing when prebuild runs again', () => {
     const once = applyPulpoAndroidManifest(createManifest())
     expect(applyPulpoAndroidManifest(structuredClone(once))).toEqual(once)
+  })
+
+  it('updates the filters an earlier prebuild left in place', () => {
+    const earlier = applyPulpoAndroidManifest(createManifest())
+    const stale = mainActivity(earlier)['intent-filter'].find((filter) => filter.action[0]!.$['android:name'] === 'android.intent.action.VIEW') as IntentFilter & { $?: Record<string, string> }
+    delete stale.$
+    expect(applyPulpoAndroidManifest(earlier)).toEqual(applyPulpoAndroidManifest(createManifest()))
   })
 })
 

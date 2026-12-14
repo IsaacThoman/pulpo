@@ -157,8 +157,9 @@ const OPENABLE_MIME_TYPES = [
   'application/vnd.ms-powerpoint',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 ];
-function incomingIntentFilter(action, data) {
+function incomingIntentFilter(action, data, attributes) {
   return {
+    ...(attributes ? { $: attributes } : {}),
     action: [{ $: { 'android:name': action } }],
     category: [{ $: { 'android:name': 'android.intent.category.DEFAULT' } }],
     data: data.map((attributes) => ({ $: attributes })),
@@ -167,10 +168,14 @@ function incomingIntentFilter(action, data) {
 const INCOMING_INTENT_FILTERS = [
   incomingIntentFilter('android.intent.action.SEND', [{ 'android:mimeType': '*/*' }]),
   incomingIntentFilter('android.intent.action.SEND_MULTIPLE', [{ 'android:mimeType': '*/*' }]),
+  // Below the default priority, Pulpo is listed when the user picks an app to
+  // open a file with, but never stands between a plain open and the one viewer
+  // that would otherwise take it directly. That includes the attachments Pulpo
+  // opens itself, which it would otherwise offer to open in Pulpo.
   incomingIntentFilter('android.intent.action.VIEW', [
     { 'android:scheme': 'content' },
     ...OPENABLE_MIME_TYPES.map((mimeType) => ({ 'android:mimeType': mimeType })),
-  ]),
+  ], { 'android:priority': '-1' }),
 ];
 function intentFilterKey(filter) {
   const names = (entries) => (entries ?? []).map((entry) => entry?.$?.['android:name'] ?? '').sort();
@@ -292,10 +297,12 @@ function applyPulpoAndroidManifest(androidManifest) {
   const activity = AndroidConfig.Manifest.getMainActivityOrThrow(androidManifest);
   keepThroughConfigChanges(activity);
   if (!Array.isArray(activity['intent-filter'])) activity['intent-filter'] = [];
-  const existing = new Set(activity['intent-filter'].map(intentFilterKey));
-  for (const filter of INCOMING_INTENT_FILTERS) {
-    if (!existing.has(intentFilterKey(filter))) activity['intent-filter'].push(structuredClone(filter));
-  }
+  // Replaced rather than kept, so a rebuild over an earlier prebuild takes the current attributes.
+  const incoming = new Set(INCOMING_INTENT_FILTERS.map(intentFilterKey));
+  activity['intent-filter'] = [
+    ...activity['intent-filter'].filter((filter) => !incoming.has(intentFilterKey(filter))),
+    ...INCOMING_INTENT_FILTERS.map((filter) => structuredClone(filter)),
+  ];
   // Android reads static shortcuts from the launcher activity only.
   const shortcuts = { $: { 'android:name': 'android.app.shortcuts', 'android:resource': `@xml/${SHORTCUTS_RESOURCE}` } };
   activity['meta-data'] = [...(activity['meta-data'] ?? []).filter((item) => item?.$?.['android:name'] !== 'android.app.shortcuts'), shortcuts];
