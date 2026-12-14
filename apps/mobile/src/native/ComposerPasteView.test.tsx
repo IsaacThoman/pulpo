@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest'
 type NativeProps = {
   onPasteStart: (event: { nativeEvent: { id?: string } }) => void
   onPasteFiles: (event: { nativeEvent: { id?: string; files?: unknown[]; failed?: number } }) => void
+  onSubmitKey?: () => void
 }
 const native = vi.hoisted(() => ({ props: null as NativeProps | null }))
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }))
@@ -40,6 +41,20 @@ it('hands back each paste with the context read when it started', async () => {
     native.props!.onPasteFiles({ nativeEvent: { id: 'one', files: [file], failed: 0 } })
     native.props!.onPasteFiles({ nativeEvent: { files: [file], failed: 0 } })
     expect(onPasteFiles).toHaveBeenCalledTimes(2)
+  } finally {
+    await act(async () => root.unmount())
+  }
+})
+
+it('reports a hardware keyboard send key', async () => {
+  const onSubmitKey = vi.fn()
+  const root = createRoot(document.createElement('div'))
+  try {
+    await act(async () => root.render(
+      <ComposerPasteView onPasteFiles={vi.fn()} onSubmitKey={onSubmitKey} pasteContext={() => null}>{null}</ComposerPasteView>,
+    ))
+    native.props!.onSubmitKey!()
+    expect(onSubmitKey).toHaveBeenCalledOnce()
   } finally {
     await act(async () => root.unmount())
   }

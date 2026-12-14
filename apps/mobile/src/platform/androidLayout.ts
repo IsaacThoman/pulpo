@@ -11,3 +11,18 @@ export function clampMenuAnchor(anchor: { x: number; y: number }, window: { widt
   const clamp = (value: number, size: number) => Math.max(MENU_EDGE_MARGIN, Math.min(value, Math.max(MENU_EDGE_MARGIN, size - MENU_EDGE_MARGIN)));
   return { x: clamp(anchor.x, window.width), y: clamp(anchor.y, window.height) };
 }
+
+/**
+ * Side padding that keeps the chat pane's content clear of a landscape camera cutout or side system
+ * bar. The persistent sidebar, while it shows, already covers the start edge.
+ */
+export function chatPaneSideInsets(
+  insets: { left: number; right: number },
+  rtl: boolean,
+  sidebarAtStart: boolean,
+): { paddingLeft: number; paddingRight: number } {
+  return {
+    paddingLeft: sidebarAtStart && !rtl ? 0 : insets.left,
+    paddingRight: sidebarAtStart && rtl ? 0 : insets.right,
+  };
+}

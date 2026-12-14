@@ -8,7 +8,7 @@ class PulpoFileClipboardModule : Module() {
     Name("PulpoFileClipboard")
 
     View(ComposerPasteView::class) {
-      Events("onPasteStart", "onPasteFiles")
+      Events("onPasteStart", "onPasteFiles", "onSubmitKey")
 
       OnViewDestroys { view: ComposerPasteView -> view.release() }
     }

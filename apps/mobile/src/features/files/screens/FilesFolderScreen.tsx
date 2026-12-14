@@ -585,9 +585,10 @@ export function FilesFolderScreen({ navigation, route }: Props) {
 
   // Android's screen already keeps clear of the bottom inset.
   const bottomInset = Platform.OS === 'android' ? 0 : insets.bottom
-  // Automatic content adjustment covers only the top and bottom; iPhone Duo's vertical bar takes a side.
-  const leftInset = Platform.OS === 'android' ? 0 : insets.left
-  const rightInset = Platform.OS === 'android' ? 0 : insets.right
+  // Automatic content adjustment covers only the top and bottom; a landscape camera cutout or side
+  // system bar (Android) or iPhone Duo's vertical bar takes a side.
+  const leftInset = insets.left
+  const rightInset = insets.right
   const header = (
     <View>
       {listing.data?.offline ? (

@@ -16,7 +16,10 @@ import { useIncomingFileImport } from '../features/chat/useIncomingFileImport';
 import { incomingFileAttachment } from '../features/chat/incomingFileAttachment';
 import { pastedFileAttachments, type PastedFiles } from '../features/chat/pastedFileAttachments';
 import { ComposerPasteView } from '../native/ComposerPasteView';
+import { FocusGate } from '../native/FocusGate';
+import { InvertedWheelView } from '../native/InvertedWheelView';
 import { useShortcutInbox } from '../shortcuts/inbox';
+import { hardwareKeyboardAttached, listenForKeyboardCommands, setStopShortcutAvailable, useInputDevices, type KeyboardCommand } from '../shortcuts/keyboard';
 import { useAssistantLinkInbox } from '../features/assistant/links';
 import { shortcutsScope } from '../shortcuts/native';
 import { useDictation } from '../features/chat/useDictation';
@@ -32,7 +35,8 @@ import { collapseIntermediateReplies, collapsedWorkDurationMs, initialActivityTi
 import { mobileShelf, durableShelfAttachments, shelfComposerAttachments } from '../features/chat/shelf';
 import { useAppTheme } from './src/theme';
 import { MaterialSearchField, MaterialSuggestionButton, MaterialNavigationRow, MaterialButton, MaterialContextMenu, MaterialDialog, MaterialIconButton, MaterialLoading, MaterialMenu, type Action as MaterialAction } from '../platform/MaterialUI';
-import type { MenuAnchor } from '../platform/MaterialUI.types';
+import type { MenuAnchor, SearchFieldHandle } from '../platform/MaterialUI.types';
+import { chatPaneSideInsets } from '../platform/androidLayout';
 import { promptText, showActions, showAlert } from '../platform/materialActions';
 import { announce, useAccessibilityAnnouncement } from '../platform/accessibilityAnnouncement';
 import { NativeMenuPicker } from '../platform/NativeMenuPicker';
@@ -211,7 +215,7 @@ import Reanimated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets, type Edge } from 'react-native-safe-area-context';
 import type { RootStackParamList } from './src/navigation';
 import {
   EMPTY_PROTOTYPE_MESSAGES,
@@ -245,7 +249,7 @@ import { activateBranch as activateServerBranch, answerFilesPermission, cancelRe
 import { attachmentUploadErrorMessage } from '../features/chat/attachmentUploadError';
 import { subscribeToResponse, useRealtimeStore } from '../providers/realtimeStore';
 import { shouldShowConnectionBanner } from '../providers/realtimeConnection';
-import { startComposerFocusTransition } from '../providers/composerAutoFocus';
+import { existingChatFocusTarget, startComposerFocusTransition } from '../providers/composerAutoFocus';
 import { usePreferencesStore } from '../store/preferences';
 import { FAVORITES_SECTION, resolveModelMenu } from '../features/chat/modelMenu';
 import { ModelSearchSheet } from '../features/chat/ModelSearchSheet';
@@ -428,6 +432,11 @@ function chatScrollMetrics(event: NativeSyntheticEvent<NativeScrollEvent>, inver
     contentHeight: contentSize.height,
     viewportHeight: layoutMeasurement.height,
   };
+}
+
+/** Touching the chat hides the on-screen keyboard; typing on a hardware keyboard carries on in the composer. */
+function dismissOnScreenKeyboard(): void {
+  if (!hardwareKeyboardAttached()) Keyboard.dismiss();
 }
 
 function systemKeyboardIsVisible(): boolean {
@@ -2194,8 +2203,14 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   }, []);
 
   const finishExistingChatTransition = useCallback(() => {
-    dismissComposer();
     setComposerFocusSuppressed(false);
+    if (existingChatFocusTarget(hardwareKeyboardAttached()) === 'content') {
+      dismissComposer();
+      return;
+    }
+    // Asked again once the composer is editable, which it is not while a chat opens.
+    composerFocusRevision.current += 1;
+    setComposerFocusRequest({ revision: composerFocusRevision.current, target: 'composer' });
   }, [dismissComposer]);
 
   const interruptDrawerTransition = useCallback(() => {
@@ -2622,7 +2637,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           setSelectedModelId(selected.modelId);
           setAssistantStatus('idle');
           composerFocusRevision.current += 1;
-          setComposerFocusRequest({ revision: composerFocusRevision.current, target: 'content' });
+          setComposerFocusRequest({ revision: composerFocusRevision.current, target: existingChatFocusTarget(hardwareKeyboardAttached()) });
         });
       };
       animatePanel(false, 0, () => {
@@ -2773,7 +2788,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           setComposerFocusSuppressed(true);
           shortcutActions.current.dismissComposer();
           composerFocusRevision.current += 1;
-          setComposerFocusRequest({ revision: composerFocusRevision.current, target: 'content' });
+          setComposerFocusRequest({ revision: composerFocusRevision.current, target: existingChatFocusTarget(hardwareKeyboardAttached()) });
           shortcutActions.current.animatePanel(false, 0, shortcutActions.current.finishExistingChatTransition);
         } else {
           shortcutActions.current.navigation.popTo('Chat', { chatId: undefined });
@@ -2831,7 +2846,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         setComposerFocusSuppressed(true);
         shortcutActions.current.dismissComposer();
         composerFocusRevision.current += 1;
-        setComposerFocusRequest({ revision: composerFocusRevision.current, target: 'content' });
+        setComposerFocusRequest({ revision: composerFocusRevision.current, target: existingChatFocusTarget(hardwareKeyboardAttached()) });
         shortcutActions.current.animatePanel(false, 0, shortcutActions.current.finishExistingChatTransition);
       } catch (error) {
         if (generation === assistantLinkGeneration.current) Alert.alert('Couldn’t open this chat', error instanceof Error ? error.message : 'Could not open this chat.');
@@ -3480,6 +3495,41 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     setComposerFocusRequest({ revision: composerFocusRevision.current, target: 'composer' });
   }, [activeChatTemporary, newChat]);
 
+  // Hardware keyboard shortcuts (Android). New chat and search bring the chat screen back to the
+  // front; the sidebar and Stop act only while it is in front.
+  const [historySearchRequest, setHistorySearchRequest] = useState(0);
+  const runKeyboardCommand = useRef<(command: KeyboardCommand) => void>(() => undefined);
+  runKeyboardCommand.current = (command) => {
+    const chatInFront = navigation.isFocused();
+    switch (command) {
+      case 'new-chat':
+        if (!chatInFront) navigation.popTo('Chat', { chatId: undefined });
+        newChatFromHistory();
+        break;
+      case 'search':
+        if (!chatInFront) navigation.popTo('Chat', { chatId: undefined });
+        if (persistentSidebar) {
+          if (!wideSidebarVisible) animateWideSidebar(true);
+        } else if (!panelOpen) {
+          animatePanel(true);
+        }
+        setHistorySearchRequest((request) => request + 1);
+        break;
+      case 'toggle-sidebar':
+        if (!chatInFront) break;
+        if (persistentSidebar) animateWideSidebar(!wideSidebarVisible);
+        else animatePanel(!panelOpen);
+        break;
+      case 'settings':
+        openSettingsFromHistory();
+        break;
+      case 'stop':
+        if (chatInFront) stopGeneration();
+        break;
+    }
+  };
+  useEffect(() => listenForKeyboardCommands((command) => runKeyboardCommand.current(command)), []);
+
   // Android Back on the chat screen: clears the history search, then closes the drawer, then goes
   // from an open chat to a new one, and only then leaves the app. A temporary chat stays open (a
   // new chat would discard it). Screens above the chat and modes inside it register later, so
@@ -3525,6 +3575,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           ]}
         >
           <Reanimated.View style={[styles.historyPanelContent, persistentSidebar && { width: sidebarWidth, paddingRight: foldMargin }, sidebarContentAnimatedStyle]}>
+            <FocusGate closed={!historyVisible} style={styles.flex}>
             <HistoryPanel
               chats={historyChats}
               activeChatId={activeChatId}
@@ -3539,7 +3590,9 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
               onOpenNewDocument={openNewDocumentFromHistory}
               onPreviewRequest={loadHistoryPreview}
               backActionRef={historyBackAction}
+              searchRequest={historySearchRequest}
             />
+            </FocusGate>
           </Reanimated.View>
         </Reanimated.View>
 
@@ -3592,6 +3645,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             onAutoExpirationChange={changeAutoExpiration}
             onSaveTemporary={handleSaveTemporary}
             onNewChat={handleNewChatFromHeader}
+            stopShortcutEnabled={isFocused && (persistentSidebar || !panelOpen)}
           />
           </View>
           {materialDrawer && !persistentSidebar ? <Reanimated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.drawerScrim, scrimAnimatedStyle]} /> : null}
@@ -5949,6 +6003,7 @@ const ComposerTextField = memo(function ComposerTextField({
   onPasteFiles,
   pasteContext,
   onOverflowChange,
+  onSubmitKey,
 }: {
   inputStore: ComposerInputStore;
   composerInputRef: RefObject<TextInput | null>;
@@ -5963,6 +6018,8 @@ const ComposerTextField = memo(function ComposerTextField({
   pasteContext: () => string | null;
   /** Android: whether the draft is taller than the field shows. */
   onOverflowChange?: (overflowing: boolean) => void;
+  /** Android: Enter or Ctrl+Enter on a hardware keyboard (Shift+Enter starts a new line). */
+  onSubmitKey?: () => void;
 }) {
   const { styles } = useChatStyles();
   const { accent } = useAppTheme();
@@ -6003,7 +6060,7 @@ const ComposerTextField = memo(function ComposerTextField({
   useEffect(() => { onOverflowChange?.(overflowing); }, [onOverflowChange, overflowing]);
 
   return (
-    <ComposerPasteView onPasteFiles={onPasteFiles} pasteContext={pasteContext} style={styles.composerPasteTarget}>
+    <ComposerPasteView onPasteFiles={onPasteFiles} onSubmitKey={onSubmitKey} pasteContext={pasteContext} style={styles.composerPasteTarget}>
       <TextInput
         ref={composerInputRef}
         // iOS reads the placeholder after the label ("Message, Message…"); while it shows, it names the field.
@@ -6116,7 +6173,7 @@ const ComposerSubmitAction = memo(function ComposerSubmitAction({
 
 const ChatView = memo(function ChatView({
   acceptIncomingFiles, title, chatId, chatModelId, onTranscriptReady, openingChatId, draftNamespace, keyboardLayoutEnabled, transcriptTransitionActive, model, models, prototypeModel, presetSelections: defaultPresetSelections, composerInputRef, composerFocusSuppressed, composerFocusRequest, onSend, onRemoteChatStarted, localAssistantStatus, useRemoteAssistantStatus,
-  onEdit, onRegenerate, onActivateBranch, onOpenChat, onStop, onTogglePanel, onSelectModel, onSavePresetDefault, onNewChat, onSaveTemporary, persistentSidebar, sidebarVisible, sidebarWidth, foldMargin, temporary, autoExpire, expirationPeriod, showAutoExpirationControl, expired, savingTemporary, onTemporaryChange, onAutoExpirationChange,
+  onEdit, onRegenerate, onActivateBranch, onOpenChat, onStop, onTogglePanel, onSelectModel, onSavePresetDefault, onNewChat, onSaveTemporary, persistentSidebar, sidebarVisible, sidebarWidth, foldMargin, temporary, autoExpire, expirationPeriod, showAutoExpirationControl, expired, savingTemporary, onTemporaryChange, onAutoExpirationChange, stopShortcutEnabled,
 }: {
   acceptIncomingFiles: boolean;
   /** The open chat's title, announced as the screen's heading. */
@@ -6163,6 +6220,8 @@ const ChatView = memo(function ChatView({
   savingTemporary: boolean;
   onTemporaryChange: (value: boolean) => void;
   onAutoExpirationChange: (value: boolean) => void;
+  /** Whether a hardware keyboard's Escape may stop the reply being written (Android): the chat is in front and the drawer closed. */
+  stopShortcutEnabled: boolean;
 }) {
   const { styles, COLORS } = useChatStyles();
   const activePrototypeMessages = usePrototypeStore((state) => selectChatMessages(state, chatId));
@@ -6240,14 +6299,20 @@ const ChatView = memo(function ChatView({
   const colorScheme = useColorScheme();
   const { reduceMotion, reduceTransparency } = useAccessibilityPreferences();
   const { fontScale, height: windowHeight, width: windowWidth } = useWindowDimensions();
-  const horizontalPadding = responsiveHorizontalPadding(windowWidth);
+  const { pointer: pointerAttached } = useInputDevices();
+  // Android keeps the content clear of a landscape camera cutout or side system bar, while the
+  // chat's background still reaches the edge.
+  const sideInsets = Platform.OS === 'android' ? chatPaneSideInsets(insets, I18nManager.isRTL, persistentSidebar && sidebarVisible) : null;
   // iPhone Duo reserves a column on one side for its vertical status bar. The
   // header stays beside it, with its trailing actions stacked; the transcript
   // and composer run under the column, which is empty below the status bar.
   const verticalBar = useVerticalBar();
   const availableChatWidth = windowWidth
     - (persistentSidebar && sidebarVisible ? sidebarWidth : 0)
-    - foldMargin;
+    - foldMargin
+    - (sideInsets ? sideInsets.paddingLeft + sideInsets.paddingRight : 0);
+  // Android sizes the gutters to the chat pane, which the sidebar narrows; iOS to the window.
+  const horizontalPadding = responsiveHorizontalPadding(Platform.OS === 'android' ? availableChatWidth : windowWidth);
   const assistantSideRail = usesAssistantSideRail(Math.max(0, availableChatWidth - horizontalPadding * 2));
   const accessibilityLayout = fontScale >= 1.6;
   const scrollLanding = accessibilityLayout || (Platform.OS === 'android' && windowHeight < 650);
@@ -6276,6 +6341,7 @@ const ChatView = memo(function ChatView({
   const readerTouching = useRef(false);
   const viewportMetrics = useRef<ChatViewportMetrics | null>(null);
   const readerDragStartDistance = useRef(0);
+  const readerDragged = useRef(false);
   const [maintainReaderAnchor, setMaintainReaderAnchor] = useState(false);
   const [scrollToBottomVisible, setScrollToBottomVisibleState] = useState(false);
   const scrollToBottomShown = useRef(false);
@@ -7646,6 +7712,15 @@ const ChatView = memo(function ChatView({
   // Momentum continues the drag, so only a drag records where the gesture began.
   const beginReaderDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     readerDragStartDistance.current = chatBottomDistance(chatScrollMetrics(event, bottomAnchored));
+    readerDragged.current = true;
+    beginReaderInteraction();
+  }, [beginReaderInteraction, bottomAnchored]);
+
+  // Android reports a mouse wheel or touchpad scroll as momentum with no drag before it, so that
+  // scroll begins here.
+  const beginReaderMomentum = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (Platform.OS === 'android' && !readerDragged.current) readerDragStartDistance.current = chatBottomDistance(chatScrollMetrics(event, bottomAnchored));
+    readerDragged.current = false;
     beginReaderInteraction();
   }, [beginReaderInteraction, bottomAnchored]);
 
@@ -7683,7 +7758,7 @@ const ChatView = memo(function ChatView({
   // Scroll events begin only once a finger moves, so a resting finger would
   // otherwise watch the reply keep scrolling beneath it.
   const beginReaderTouch = useCallback(() => {
-    Keyboard.dismiss();
+    dismissOnScreenKeyboard();
     readerTouching.current = true;
     cancelPendingFollow();
     setMaintainReaderAnchor(true);
@@ -7841,6 +7916,17 @@ const ChatView = memo(function ChatView({
   const submitMessageRef = useRef(submitMessage);
   submitMessageRef.current = submitMessage;
   const stableSubmitMessage = useCallback(() => { void submitMessageRef.current(); }, []);
+  // A hardware keyboard's Enter sends only when the send button would; it never stops a reply.
+  const keyboardSubmitAllowed = useRef(false);
+  keyboardSubmitAllowed.current = canSendWithoutTextCheck && !shelfBusy;
+  const submitFromKeyboard = useCallback(() => {
+    if (keyboardSubmitAllowed.current && (inputStore.getHasText() || attachmentsRef.current.length > 0)) stableSubmitMessage();
+  }, [inputStore, stableSubmitMessage]);
+  const stopShortcutAvailable = stopShortcutEnabled && assistantStatus !== 'idle' && !messageEdit;
+  useEffect(() => {
+    setStopShortcutAvailable(stopShortcutAvailable);
+    return () => setStopShortcutAvailable(false);
+  }, [stopShortcutAvailable]);
   const transferShelfRef = useRef(transferShelf);
   transferShelfRef.current = transferShelf;
   const stableTransferShelf = useCallback(() => { void transferShelfRef.current(); }, []);
@@ -7941,7 +8027,7 @@ const ChatView = memo(function ChatView({
 
   return (
     <Reanimated.View style={[styles.chatRoot, temporarySurfaceAnimatedStyle]}>
-      <View style={[styles.flex, { marginLeft: foldMargin }]}>
+      <View style={[styles.flex, { marginLeft: foldMargin }, sideInsets]}>
       <View
         onLayout={(event) => {
           // Only iOS lays content out under the overlay; on Android the header is in the flow and
@@ -8061,7 +8147,7 @@ const ChatView = memo(function ChatView({
             contentContainerStyle={[styles.emptyConversationAccessible, { paddingHorizontal: horizontalPadding, paddingTop: Platform.OS === 'android' ? 16 : transcriptStart + 16 }]}
             keyboardDismissMode="interactive"
             keyboardShouldPersistTaps="handled"
-            onTouchStart={Keyboard.dismiss}
+            onTouchStart={dismissOnScreenKeyboard}
             showsVerticalScrollIndicator={false}
             style={[styles.flex, styles.chatContent]}
           >
@@ -8071,15 +8157,16 @@ const ChatView = memo(function ChatView({
         ) : (
           // Normal-size landing stays outside a scroll view so keyboard focus
           // cannot retain a stale offset and clip the identity.
-          <Reanimated.View onTouchStart={Keyboard.dismiss} style={[styles.emptyConversation, styles.chatContent, { paddingHorizontal: horizontalPadding, paddingTop: Platform.OS === 'android' ? 16 : headerOverlayHeight + 16 }, landingPaddingAnimatedStyle]}>
+          <Reanimated.View onTouchStart={dismissOnScreenKeyboard} style={[styles.emptyConversation, styles.chatContent, { paddingHorizontal: horizontalPadding, paddingTop: Platform.OS === 'android' ? 16 : headerOverlayHeight + 16 }, landingPaddingAnimatedStyle]}>
             {emptyLandingContent}
           </Reanimated.View>
         )
       ) : transcriptTransitionActive && openingChatId === chatId
         && measuredTranscriptId.current !== chatId && hasLargeInitialMessage(messages) ? null : (
-        /* Keep Android Compose hosts attached as follow-up rows are inserted and scrolled
-         * into view; clipping can leave the pending loader blank. List virtualization
-         * still bounds the rendered window. */
+        <InvertedWheelView inverted={bottomAnchored} style={styles.flex}>
+        {/* Keep Android Compose hosts attached as follow-up rows are inserted and scrolled
+          * into view; clipping can leave the pending loader blank. List virtualization
+          * still bounds the rendered window. */}
         <FlatList
           alwaysBounceVertical
           bounces
@@ -8112,7 +8199,7 @@ const ChatView = memo(function ChatView({
               measuredContentHeight.current,
             );
           }}
-          onMomentumScrollBegin={beginReaderInteraction}
+          onMomentumScrollBegin={beginReaderMomentum}
           onMomentumScrollEnd={endReaderInteraction}
           onScroll={updateBottomProximity}
           onScrollBeginDrag={beginReaderDrag}
@@ -8124,9 +8211,11 @@ const ChatView = memo(function ChatView({
           renderItem={renderMessage}
           renderScrollComponent={renderChatScrollComponent}
           scrollEventThrottle={16}
-          showsVerticalScrollIndicator={false}
+          // A mouse or touchpad scrolls without touching, so it shows where in the chat it is.
+          showsVerticalScrollIndicator={pointerAttached}
           style={styles.flex}
         />
+        </InvertedWheelView>
       )}
 
       </View>
@@ -8337,6 +8426,7 @@ const ChatView = memo(function ChatView({
                   onPasteFiles={pasteFiles}
                   pasteContext={pasteContext}
                   onOverflowChange={setComposerOverflowing}
+                  onSubmitKey={Platform.OS === 'android' ? submitFromKeyboard : undefined}
                 />
                 {composerOverflowing ? <View style={styles.composerExpand}><MaterialIconButton label="Expand message" icon="open_in_full" onPress={() => setComposerExpanded(true)} /></View> : null}
                 {showShelf && (
@@ -8763,7 +8853,11 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
   );
 });
 
-const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpen, listStatus, onSelectChat, onNewChat, onOpenSettings, onOpenFiles, onOpenFilesFolder, onOpenFileItem, onOpenNewDocument, onPreviewRequest, backActionRef }: {
+// Android draws under a landscape camera cutout or side system bar; the drawer and sidebar sit at
+// the start edge, so their content keeps clear of it there.
+const HISTORY_SAFE_AREA_EDGES: Edge[] = Platform.OS === 'android' ? ['top', I18nManager.isRTL ? 'right' : 'left'] : ['top'];
+
+const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpen, listStatus, onSelectChat, onNewChat, onOpenSettings, onOpenFiles, onOpenFilesFolder, onOpenFileItem, onOpenNewDocument, onPreviewRequest, backActionRef, searchRequest }: {
   chats: HistoryChatSummary[];
   activeChatId: string | null;
   drawerOpen: boolean;
@@ -8781,6 +8875,8 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
   onPreviewRequest: (chatId: string) => void;
   /** Set to what Android Back does in the drawer before it closes (true when it did something). */
   backActionRef: RefObject<(() => boolean) | null>;
+  /** Changes each time a hardware keyboard asks to search chats (Ctrl+K); the field takes focus once history shows. */
+  searchRequest: number;
 }) {
   const { styles, COLORS } = useChatStyles();
   const filesEnabled = useFilesEnabled();
@@ -8878,7 +8974,7 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
   const searchActive = searchFocused || search.length > 0;
   const searchActiveProgress = useSharedValue(searchActive ? 1 : 0);
   const nativeSearchRef = useRef<SwiftUITextFieldRef>(null);
-  const materialSearchRef = useRef<{ blur: () => Promise<void> }>(null);
+  const materialSearchRef = useRef<SearchFieldHandle>(null);
   const blurSearch = useCallback(() => {
     void nativeSearchRef.current?.blur();
     void materialSearchRef.current?.blur();
@@ -8891,6 +8987,14 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     // Closing history must not dismiss a keyboard now owned by the composer.
     if (!drawerOpen) blurSearch();
   }, [blurSearch, drawerOpen]);
+  const answeredSearchRequest = useRef(searchRequest);
+  useEffect(() => {
+    if (!drawerOpen || answeredSearchRequest.current === searchRequest) return undefined;
+    answeredSearchRequest.current = searchRequest;
+    // A frame later, once the drawer no longer keeps keyboard focus out.
+    const frame = requestAnimationFrame(() => { void materialSearchRef.current?.focus(); });
+    return () => cancelAnimationFrame(frame);
+  }, [drawerOpen, searchRequest]);
   // Back in an active search clears and leaves it before it closes the drawer.
   useEffect(() => {
     if (Platform.OS !== 'android' || !searchActive) return undefined;
@@ -9223,7 +9327,7 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
 
   return (
     <View style={styles.panelRoot}>
-      <SafeAreaView style={styles.flex} edges={['top']}>
+      <SafeAreaView style={styles.flex} edges={HISTORY_SAFE_AREA_EDGES}>
         <AppHeader style={verticalBar && [styles.appHeaderBelowCorner, styles.drawerHeaderBelowCorner]}>
           <View ref={drawerHeadingRef} accessible accessibilityLabel="Pulpo" accessibilityRole="header" style={styles.profileChip}>
             <PulpoMark size={38} />
