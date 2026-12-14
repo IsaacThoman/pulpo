@@ -26,7 +26,7 @@ import { hardwareKeyboardAttached, listenForKeyboardCommands, setStopShortcutAva
 import { useAssistantLinkInbox } from '../features/assistant/links';
 import { shortcutsScope } from '../shortcuts/native';
 import { useDictation } from '../features/chat/useDictation';
-import { DictationCancelButton, DictationStrip } from '../features/chat/DictationStrip';
+import { DictationCancelButton, LiveDictationStrip } from '../features/chat/DictationStrip';
 import { useDictationToolbarStyle } from '../features/chat/dictationMotion';
 import { createComposerInputStore, useComposerHasText, useComposerInputText, useComposerInputValue, useComposerReferences, type ComposerInputStore } from '../features/chat/composerInputStore';
 import { createUnavailableModelCache, formatToolStepDetails, useActiveElapsedMs } from '../features/chat/messageRenderHelpers';
@@ -6655,6 +6655,7 @@ const ChatView = memo(function ChatView({
     enabled: dictationEnabled && !expired && composerScreenFocused,
     canStart: !networkOffline && !sending && !queueBusy && !shelfBusy && !composerFocusSuppressed
       && hydratedComposerScope === `${draftNamespace ?? 'local'}\u0000${currentLocalDraftId}`,
+    offline: networkOffline,
     // Dictation edits the typed text; the draft's Files references stay after it.
     read: () => {
       const text = inputStore.getText();
@@ -6676,7 +6677,8 @@ const ChatView = memo(function ChatView({
     busy: () => sendingRef.current || handoffBusyRef.current || shelfBusyRef.current || isDictationBusy(),
     open: onRemoteChatStarted,
   });
-  const dictationDisabled = dictationBusy || !composerScreenFocused || networkOffline || sending || queueBusy || shelfBusy || expired || composerFocusSuppressed
+  // Android keeps Dictate enabled offline; pressing it says why it can't start.
+  const dictationDisabled = dictationBusy || !composerScreenFocused || (networkOffline && Platform.OS !== 'android') || sending || queueBusy || shelfBusy || expired || composerFocusSuppressed
       || hydratedComposerScope !== `${draftNamespace ?? 'local'}\u0000${currentLocalDraftId}`;
 
   // Draft hydration owns the selection only. Navigation intent owns focus so
@@ -8187,7 +8189,8 @@ const ChatView = memo(function ChatView({
   useAccessibilityAnnouncement(expired && 'This temporary chat expired and is now read-only.');
   useAccessibilityAnnouncement(attachmentUploadError);
   useAccessibilityAnnouncement(agentRestriction?.message);
-  useAccessibilityAnnouncement(dictation.error);
+  // Android shows dictation errors in a snackbar, which announces itself.
+  useAccessibilityAnnouncement(Platform.OS !== 'android' && dictation.error);
   useAccessibilityAnnouncement(modelCatalogFailed && 'Couldn’t load models');
   useAccessibilityAnnouncement(showShelf && shelfError);
 
@@ -8578,12 +8581,7 @@ const ChatView = memo(function ChatView({
                   ) : null}
                 </View>
               ) : null}
-              {dictation.error && (Platform.OS === 'android' && dictation.permissionBlocked ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <Text accessibilityRole="alert" style={[styles.attachmentErrorText, { flex: 1, paddingBottom: 0 }]}>{dictation.error}</Text>
-                  <MaterialButton label="Open settings" variant="plain" dense onPress={() => { void Linking.openSettings(); }} />
-                </View>
-              ) : <Text accessibilityRole="alert" style={styles.attachmentErrorText}>{dictation.error}</Text>)}
+              {dictation.error && Platform.OS !== 'android' ? <Text accessibilityRole="alert" style={styles.attachmentErrorText}>{dictation.error}</Text> : null}
               {sendUnavailableHint ? <Text style={[styles.attachmentErrorText, { color: COLORS.muted }]}>{sendUnavailableHint}</Text> : null}
               <ComposerDraftSync
                 inputStore={inputStore}
@@ -8715,9 +8713,9 @@ const ChatView = memo(function ChatView({
                 />
                 </Reanimated.View>
                 {dictationBusy && (
-                  <DictationStrip
+                  <LiveDictationStrip
                     phase={dictation.phase}
-                    seconds={dictation.seconds}
+                    clock={dictation.levels}
                     source={dictation.levels}
                     colors={{ text: COLORS.text, muted: COLORS.muted, warning: COLORS.warning }}
                     leading={Platform.OS === 'ios'
