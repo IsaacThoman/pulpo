@@ -132,4 +132,49 @@ describe('reply Files changes', () => {
     await waitFor(() => expect(api.fetchFileChanges).toHaveBeenCalled())
     expect(view.container.textContent).toBe('')
   })
+
+  it('shows structured diff summaries for live spreadsheet and presentation proposals with Accept and Reject', async () => {
+    const pending: FileChangesResponse = {
+      changes: [
+        change({
+          id: 'c-sheet',
+          nodeId: 'n-sheet',
+          name: 'Budget.xlsx',
+          nodeKind: 'doc',
+          docKind: 'spreadsheet',
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          mode: 'suggest',
+          status: 'pending',
+          proposalSummary: '4 cells in Summary',
+          proposalCount: 4,
+        }),
+        change({
+          id: 'c-slides',
+          nodeId: 'n-slides',
+          name: 'Deck.pptx',
+          nodeKind: 'doc',
+          docKind: 'presentation',
+          mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          mode: 'suggest',
+          status: 'pending',
+          proposalSummary: '2 slides edited',
+          proposalCount: 2,
+        }),
+      ],
+      canUndo: false,
+      canRedo: false,
+    }
+    api.fetchFileChanges.mockResolvedValue(pending)
+    answers(api.resolveFileChange, {
+      ...pending,
+      changes: [{ ...pending.changes[0]!, status: 'accepted' }, pending.changes[1]!],
+    })
+    renderBar()
+
+    expect(await screen.findByText('4 cells in Summary')).toBeTruthy()
+    expect(screen.getByText('2 slides edited')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Accept the change to Budget.xlsx' }))
+    await screen.findByText('accepted')
+    expect(api.resolveFileChange).toHaveBeenCalledWith('c-sheet', 'accept')
+  })
 })

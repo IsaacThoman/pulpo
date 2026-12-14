@@ -1,5 +1,5 @@
 import type { FileChangeConflict, FileChangeSummary } from '@pulpo/contracts'
-import { fileChangeConflictsOf, fileChangeLabelOf } from '@pulpo/client-core/files'
+import { fileChangeConflictsOf, fileChangeLabelOf, pendingSuggestion } from '@pulpo/client-core/files'
 import { ui, uit } from '@/i18n/ui'
 import { ApiError } from '@/lib/api'
 
@@ -12,6 +12,7 @@ export function fileChangeConflicts(error: unknown): FileChangeConflict[] | null
 
 /** A short word for what happened to the item, e.g. "edited" or "3 suggestions". */
 export function fileChangeLabel(change: FileChangeSummary): string {
+  if (pendingSuggestion(change) && change.proposalSummary) return change.proposalSummary
   const label = fileChangeLabelOf(change)
   switch (label.kind) {
     case 'suggestions': return label.count === 1 ? ui("1 suggestion") : uit`${label.count} suggestions`
@@ -37,7 +38,7 @@ export function fileChangeDescription(change: FileChangeSummary): string {
   })()
   const status = (() => {
     switch (change.status) {
-      case 'pending': return change.nodeKind === 'doc' && change.kind === 'update'
+      case 'pending': return change.nodeKind === 'doc' && change.kind === 'update' && !change.proposalSummary
         ? ui("Suggested; review it in the document")
         : ui("Suggested; waiting for you to accept or reject it")
       case 'accepted': return ui("Accepted")
@@ -47,7 +48,7 @@ export function fileChangeDescription(change: FileChangeSummary): string {
     }
   })()
   const available = change.available ? null : ui("No longer available")
-  return [what, status, available].filter(Boolean).join(' · ')
+  return [what, change.proposalSummary ?? null, status, available].filter(Boolean).join(' · ')
 }
 
 /** Why a conflicting item could not be undone or redone. */

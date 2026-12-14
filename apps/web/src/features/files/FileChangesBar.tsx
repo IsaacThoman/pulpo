@@ -71,7 +71,7 @@ function ChangeRow({ change, busy, onResolve }: { change: FileChangeSummary; bus
         className="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded px-1 text-foreground hover:bg-background/70 disabled:cursor-default disabled:text-muted-foreground disabled:hover:bg-transparent"
         onClick={() => openBeside(change.nodeKind === 'folder' ? { kind: 'folder', id: change.nodeId } : { kind: 'file', id: change.nodeId })}
       >
-        <FileNodeIcon node={{ kind: change.nodeKind, name: change.name, mimeType: change.mimeType }} className="size-3.5 shrink-0" />
+        <FileNodeIcon node={{ kind: change.nodeKind, docKind: change.docKind, name: change.name, mimeType: change.mimeType }} className="size-3.5 shrink-0" />
         <span className={cn('truncate', struck && 'text-muted-foreground line-through')}>{change.name}</span>
       </button>
       <span className={cn(
@@ -121,7 +121,7 @@ function ConflictDialog({ action, conflicts, changes, onClose }: {
             return (
               <li key={conflict.changeId} className="min-w-0">
                 <div className="flex min-w-0 items-center gap-2 text-sm">
-                  <FileNodeIcon node={{ kind, name: conflict.name, mimeType: change?.mimeType ?? null }} className="size-4 shrink-0" />
+                  <FileNodeIcon node={{ kind, docKind: change?.docKind, name: conflict.name, mimeType: change?.mimeType ?? null }} className="size-4 shrink-0" />
                   <button
                     type="button"
                     disabled={conflict.reason === 'deleted'}
