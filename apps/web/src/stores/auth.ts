@@ -9,7 +9,7 @@ import { clearLocalUserData, indexedDbPersister } from '@/lib/local-first/databa
 import { clearRuntimeComposerDrafts } from '@/lib/local-first/composer-drafts'
 import { queryClient } from '@/lib/query-client'
 import { authReturn } from '@/lib/auth-return'
-import { DEFAULT_MAX_INLINE_IMAGES, DEFAULT_MAX_ATTACHMENT_BYTES, DEFAULT_USAGE_VISIBILITY, type MobileConfig, type NativeAuthResponse, type PasskeyCeremony, type SignedInAccount, type UsageVisibility } from '@pulpo/contracts'
+import { DEFAULT_MAX_INLINE_IMAGES, DEFAULT_MAX_ATTACHMENT_BYTES, DEFAULT_USAGE_VISIBILITY, type MobileConfig, type NativeAuthResponse, type OfficeDocKindVersions, type PasskeyCeremony, type SignedInAccount, type UsageVisibility } from '@pulpo/contracts'
 import { normalizeInstanceUrl } from '@pulpo/client-core'
 import { authenticateDesktopPasskey, DesktopPasskeyCancelledError } from '@/lib/desktop-passkeys'
 import {
@@ -68,6 +68,10 @@ interface PublicAuthSettings {
   codexEnabled: boolean
   dictationEnabled: boolean
   urlImportEnabled: boolean
+  /** Office kinds the server hosts as live documents, with their schema versions; older servers omit it. */
+  officeDocKinds?: OfficeDocKindVersions | null
+  /** Whether legacy and OpenDocument uploads can be converted and previewed; older servers omit it. */
+  officeConversionEnabled?: boolean
   /** Pulpo Search origin, when this instance runs Search. */
   searchUrl: string | null
 }
@@ -92,6 +96,9 @@ interface AuthState {
   codexEnabled: boolean
   dictationEnabled: boolean
   urlImportEnabled: boolean
+  /** Null: documents are Markdown only. */
+  officeDocKinds: OfficeDocKindVersions | null
+  officeConversionEnabled: boolean
   searchUrl: string | null
   instanceUrl: string
   instanceName: string
@@ -182,6 +189,8 @@ function fallbackPublicSettings(state: AuthState): PublicAuthSettings {
     codexEnabled: false,
     dictationEnabled: state.dictationEnabled,
     urlImportEnabled: state.urlImportEnabled,
+    officeDocKinds: state.officeDocKinds,
+    officeConversionEnabled: state.officeConversionEnabled,
     searchUrl: state.searchUrl,
   }
 }
@@ -227,6 +236,8 @@ export const useAuth = create<AuthState>()((set, get) => ({
   codexEnabled: false,
   dictationEnabled: false,
   urlImportEnabled: false,
+  officeDocKinds: null,
+  officeConversionEnabled: false,
   searchUrl: null,
   instanceUrl: runtimeInstanceUrl(),
   instanceName: 'Pulpo',
@@ -300,6 +311,8 @@ export const useAuth = create<AuthState>()((set, get) => ({
           codexEnabled: false,
           dictationEnabled: false,
           urlImportEnabled: false,
+          officeDocKinds: config.capabilities.files?.docKinds ?? null,
+          officeConversionEnabled: config.capabilities.files?.officeConversion === true,
           searchUrl: null,
         }
         if (!stored) {
@@ -590,6 +603,8 @@ export const useAuth = create<AuthState>()((set, get) => ({
         codexEnabled: false,
         dictationEnabled: false,
         urlImportEnabled: false,
+        officeDocKinds: config.capabilities.files?.docKinds ?? null,
+        officeConversionEnabled: config.capabilities.files?.officeConversion === true,
         searchUrl: null,
       }
       set({ checkingSession: false, setupRequired: config.setupRequired, instanceUrl, instanceName: config.instance.name, instanceReady: true, instanceError: '', ...settings, codexEnabled: settings.codexEnabled === true })
