@@ -13,8 +13,12 @@ const native = vi.hoisted(() => ({
 vi.mock('react-native', async () => {
   const { createElement } = await import('react')
   type ViewProps = { children?: ReactNode; accessible?: boolean; accessibilityRole?: string; accessibilityLabel?: string; accessibilityState?: { checked?: boolean }; importantForAccessibility?: string; pointerEvents?: string; onAccessibilityAction?: () => void }
+  const Passthrough = ({ children }: { children?: ReactNode }) => createElement('div', null, children)
   return {
-    Keyboard: { dismiss: () => {} },
+    Keyboard: { dismiss: () => {}, addListener: () => ({ remove: () => {} }) },
+    Modal: ({ children }: { children?: ReactNode }) => createElement('div', { 'data-modal': true }, children),
+    KeyboardAvoidingView: Passthrough,
+    Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement('span', { role: accessibilityRole }, children),
     useWindowDimensions: () => ({ width: 412, height: 915, fontScale: 1 }),
     View: ({ children, accessible, accessibilityRole, accessibilityLabel, accessibilityState, importantForAccessibility, pointerEvents, onAccessibilityAction }: ViewProps) => createElement('div', {
       'data-accessible': accessible, role: accessibilityRole, 'aria-label': accessibilityLabel, 'aria-checked': accessibilityState?.checked,
@@ -22,7 +26,7 @@ vi.mock('react-native', async () => {
     }, children),
   }
 })
-vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: () => null }))
+vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: { children?: ReactNode }) => children }))
 vi.mock('react-native-gesture-handler', () => {
   const gesture = {
     minDuration: (ms: number) => { native.longPress.minDuration = ms; return gesture },
@@ -36,7 +40,7 @@ vi.mock('react-native-gesture-handler', () => {
 vi.mock('./materialIcons', () => ({ materialIcon: (name: string) => name }))
 vi.mock('./haptics', () => ({ Haptics: { AndroidHaptics: { Long_Press: 'long-press' }, performAndroidHapticsAsync: native.haptic } }))
 vi.mock('@expo/ui/jetpack-compose/modifiers', () => ({
-  ...Object.fromEntries(['defaultMinSize', 'fillMaxWidth', 'height', 'padding', 'selectableGroup', 'semantics', 'size', 'verticalScroll', 'weight', 'width', 'wrapContentWidth'].map((name) => [name, () => ({ name })])),
+  ...Object.fromEntries(['defaultMinSize', 'fillMaxSize', 'fillMaxWidth', 'height', 'padding', 'selectableGroup', 'semantics', 'size', 'verticalScroll', 'weight', 'width', 'wrapContentWidth'].map((name) => [name, () => ({ name })])),
   clickable: (handler: () => void) => ({ name: 'clickable', handler }),
   selectable: (selected: boolean, handler: () => void, role?: string) => ({ name: 'selectable', handler, selected, role }),
   toggleable: (_value: boolean, handler: () => void) => ({ name: 'toggleable', handler }),
@@ -45,7 +49,9 @@ vi.mock('@expo/ui/jetpack-compose', async () => {
   const { createElement } = await import('react')
   const Container = ({ children }: { children?: ReactNode }) => createElement('div', null, children)
   const slot = (name: string) => ({ children }: { children?: ReactNode }) => createElement('div', { 'data-slot': name }, children)
-  const TextButton = ({ children, onClick, colors }: { children: ReactNode; onClick: () => void; colors?: { contentColor?: string } }) => createElement('button', { onClick, 'data-color': colors?.contentColor }, children)
+  const TextButton = ({ children, onClick, colors, enabled = true }: { children: ReactNode; onClick: () => void; colors?: { contentColor?: string }; enabled?: boolean }) => createElement('button', { onClick, disabled: !enabled, 'data-color': colors?.contentColor }, children)
+  const TextField = ({ children, value, onValueChange }: { children?: ReactNode; value: { get: () => string }; onValueChange: (text: string) => void }) => createElement('label', null, children,
+    createElement('textarea', { defaultValue: value.get(), onChange: (event: { target: { value: string } }) => onValueChange(event.target.value) }))
   const ListItem = ({ children, modifiers }: { children: ReactNode; modifiers?: Modifier[] }) => {
     const action = modifiers?.find((modifier) => modifier.handler)
     return createElement('div', { 'data-row': action?.name ?? 'static', 'data-selected': action?.selected, 'data-role': action?.role, onClick: action?.handler }, children)
@@ -58,6 +64,11 @@ vi.mock('@expo/ui/jetpack-compose', async () => {
     RadioButton: ({ selected }: { selected: boolean }) => createElement('input', { type: 'radio', checked: selected, readOnly: true }),
     Switch: () => createElement('span', { 'data-switch': true }),
     TextButton,
+    IconButton: ({ children, onClick }: { children: ReactNode; onClick: () => void }) => createElement('button', { onClick }, children),
+    HorizontalDivider: () => createElement('hr'),
+    Spacer: () => null,
+    OutlinedTextField: Object.assign(TextField, { Label: Container }),
+    useNativeState: <T,>(initial: T) => ({ get: () => initial, set: () => {} }),
     AlertDialog: Object.assign(({ children, onDismissRequest, properties }: { children: ReactNode; onDismissRequest: () => void; properties?: { dismissOnBackPress?: boolean; dismissOnClickOutside?: boolean } }) => createElement('div', {
       role: 'dialog', 'data-back': properties?.dismissOnBackPress, 'data-outside': properties?.dismissOnClickOutside, onKeyDown: onDismissRequest,
     }, children), { Title: slot('title'), Text: slot('text'), ConfirmButton: slot('confirm'), DismissButton: slot('dismiss') }),
@@ -69,7 +80,7 @@ vi.mock('@expo/ui/jetpack-compose', async () => {
 })
 
 import { MaterialContextMenu, MaterialOverlays, MaterialRow, MaterialToggleRow } from './MaterialUI.android'
-import { closeAlert, getMaterialAlert, getMaterialOverlay, showActions, showAlert, update } from './materialActions.android'
+import { closeAlert, getMaterialAlert, getMaterialOverlay, promptText, showActions, showAlert, update } from './materialActions.android'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 let root: Root, container: HTMLDivElement
@@ -120,6 +131,26 @@ describe('Android context menu', () => {
     expect(native.haptic).not.toHaveBeenCalled()
     expect(getMaterialOverlay()).toBeNull()
   })
+  it('opens a submenu in place, goes back, and runs a submenu action', async () => {
+    const reply = vi.fn()
+    await act(async () => root.render(<MaterialOverlays />))
+    await act(async () => showActions('Message actions', [
+      { label: 'Copy', onPress: vi.fn() },
+      { label: 'More', onPress: vi.fn(), submenu: { title: 'More actions', actions: [{ label: 'Reply', onPress: reply }] } },
+    ], { x: 100, y: 100 }))
+    const items = () => [...container.querySelectorAll('[data-slot=menu] button')].map((item) => item.textContent)
+    expect(items()).toEqual(['Copy', 'More'])
+    await act(async () => container.querySelectorAll<HTMLElement>('[data-slot=menu] button')[1]!.click())
+    expect(items()).toEqual(['Back', 'Reply'])
+    expect(container.querySelector('[data-slot=menu]')!.textContent).toContain('More actions')
+    expect(getMaterialOverlay()).not.toBeNull()
+    await act(async () => container.querySelectorAll<HTMLElement>('[data-slot=menu] button')[0]!.click())
+    expect(items()).toEqual(['Copy', 'More'])
+    await act(async () => container.querySelectorAll<HTMLElement>('[data-slot=menu] button')[1]!.click())
+    await act(async () => container.querySelectorAll<HTMLElement>('[data-slot=menu] button')[1]!.click())
+    expect(reply).toHaveBeenCalledOnce()
+    expect(getMaterialOverlay()).toBeNull()
+  })
   it('keeps an anchored menu clear of the window edges', async () => {
     await act(async () => root.render(<MaterialOverlays />))
     await act(async () => showActions('Message actions', actions, { x: 411, y: 2 }))
@@ -164,6 +195,43 @@ describe('Android alerts', () => {
     await act(async () => container.querySelector<HTMLElement>('[data-row=clickable]')!.click())
     expect(getMaterialOverlay()).toBeNull()
     expect(container.querySelector('[role=dialog] [data-slot=title]')!.textContent).toBe('Delete chat?')
+  })
+})
+
+describe('Android prompts', () => {
+  const type = async (text: string) => {
+    const field = container.querySelector('textarea')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, text)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  const button = (label: string) => [...container.querySelectorAll('button')].find((item) => item.textContent === label)!
+  it('edits long text on a full-screen page with its confirming action in the top bar', async () => {
+    const onSubmit = vi.fn()
+    await act(async () => root.render(<MaterialOverlays />))
+    await act(async () => promptText({ title: 'Edit response', message: 'Saving creates a response branch.', value: 'Old', multiline: true, onSubmit }))
+    expect(container.querySelector('[data-modal]')).not.toBeNull()
+    expect(container.querySelector('[role=dialog]')).toBeNull()
+    expect(container.querySelector('[role=header]')!.textContent).toBe('Edit response')
+    expect(container.textContent).toContain('Saving creates a response branch.')
+    await type('  ')
+    expect(button('Save').disabled).toBe(true)
+    await type(' New text ')
+    expect(button('Save').disabled).toBe(false)
+    await act(async () => button('Save').click())
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith('New text')
+    expect(getMaterialOverlay()).toBeNull()
+  })
+  it('lets an optional full-screen prompt submit empty and keeps single-line prompts in a dialog', async () => {
+    const onSubmit = vi.fn()
+    await act(async () => root.render(<MaterialOverlays />))
+    await act(async () => promptText({ title: 'Report message', multiline: true, optional: true, confirmLabel: 'Share with admin', onSubmit }))
+    await act(async () => button('Share with admin').click())
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith('')
+    await act(async () => promptText({ title: 'Rename chat', value: 'Chat', onSubmit }))
+    expect(container.querySelector('[data-modal]')).toBeNull()
+    expect(container.querySelector('[role=dialog] [data-slot=title]')!.textContent).toBe('Rename chat')
   })
 })
 

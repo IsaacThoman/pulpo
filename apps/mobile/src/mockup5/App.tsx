@@ -25,14 +25,15 @@ import { useDictationToolbarStyle } from '../features/chat/dictationMotion';
 import { createComposerInputStore, useComposerHasText, useComposerInputText, useComposerInputValue, useComposerReferences, type ComposerInputStore } from '../features/chat/composerInputStore';
 import { createUnavailableModelCache, formatToolStepDetails, useActiveElapsedMs } from '../features/chat/messageRenderHelpers';
 import { responseMetaLabel } from '../features/chat/responseCost';
+import { markdownToPlainText } from '../features/chat/plainText';
 import { ToolImagePreview } from '../components/ToolImagePreview';
 import { localComposerDraftId, mergePendingAttachments } from '@pulpo/client-core';
 import { collapseIntermediateReplies, collapsedWorkDurationMs, initialActivityTiming } from '@pulpo/client-core';
 import { mobileShelf, durableShelfAttachments, shelfComposerAttachments } from '../features/chat/shelf';
 import { useAppTheme } from './src/theme';
-import { MaterialSearchField, MaterialSuggestionButton, MaterialNavigationRow, MaterialButton, MaterialContextMenu, MaterialIconButton, MaterialLoading, MaterialMenu, type Action as MaterialAction } from '../platform/MaterialUI';
+import { MaterialSearchField, MaterialSuggestionButton, MaterialNavigationRow, MaterialButton, MaterialContextMenu, MaterialDialog, MaterialIconButton, MaterialLoading, MaterialMenu, type Action as MaterialAction } from '../platform/MaterialUI';
 import type { MenuAnchor } from '../platform/MaterialUI.types';
-import { promptText, selectText, showActions } from '../platform/materialActions';
+import { promptText, showActions, showAlert } from '../platform/materialActions';
 import { announce, useAccessibilityAnnouncement } from '../platform/accessibilityAnnouncement';
 import { NativeMenuPicker } from '../platform/NativeMenuPicker';
 import { materialSelectionColors } from '../platform/selectionColors';
@@ -150,7 +151,7 @@ import {
 } from '@expo/ui/swift-ui/modifiers';
 import { glassButtonStyle, liquidGlassAvailable } from '../platform/glass';
 import { Haptics, setHapticsEnabled } from '../platform/haptics';
-import { useSnackbarBottomInset } from '../platform/snackbar';
+import { showSnackbar, useSnackbarBottomInset } from '../platform/snackbar';
 import { GlassView, isGlassEffectAPIAvailable } from 'expo-glass-effect';
 import * as Clipboard from 'expo-clipboard';
 import * as Crypto from 'expo-crypto';
@@ -1664,7 +1665,9 @@ function responseFailedAnnouncement(error: unknown) {
 async function copyText(text: string, announcement = 'Copied') {
   await Clipboard.setStringAsync(text);
   Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
-  AccessibilityInfo.announceForAccessibility(announcement);
+  // Android 13 and later confirm copies with their own clipboard overlay; earlier versions show nothing.
+  if (Platform.OS === 'android' && Number(Platform.Version) < 33) showSnackbar({ message: announcement });
+  else AccessibilityInfo.announceForAccessibility(announcement);
 }
 
 function IconAction({ disabled = false, icon, label, onPress }: { disabled?: boolean; icon: SymbolName; label: string; onPress: () => void }) {
@@ -3389,6 +3392,8 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
   const queryClient = useQueryClient();
   const instanceUrl = useSessionStore((state) => state.instanceUrl);
   const userId = useSessionStore((state) => state.user?.id);
+  // The open chat's composer, which Android's Reply quotes into; a chat that can't be continued has none.
+  const draftInComposer = useContext(QuizComposerContext);
   const refresh = useCallback(() => {
     if (!message.chatId || !userId) return;
     const namespace = cacheNamespace(instanceUrl, userId);
@@ -3405,7 +3410,7 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
       return;
     }
     if (action === 'share') {
-      void Share.share({ message: readable });
+      void Share.share({ message: Platform.OS === 'android' ? markdownToPlainText(readable) : readable });
       return;
     }
     if (action === 'share-options') {
@@ -3425,7 +3430,7 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
     }
     if (action === 'print') {
       // Just the message itself: no chat title, date, or other page furniture.
-      void printMarkdown(readable).catch((error) => Alert.alert('Couldn’t print', error instanceof Error ? error.message : undefined));
+      void printMarkdown(readable).catch((error) => showAlert('Couldn’t print', error instanceof Error ? error.message : undefined));
       return;
     }
     if (action === 'share-chat') {
@@ -3440,7 +3445,7 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
       const explanation = message.role === 'user'
         ? 'This removes the message and every response that follows from it. This cannot be undone.'
         : 'This removes this version of the response and every message that follows from it. This cannot be undone.';
-      Alert.alert(message.role === 'user' ? 'Delete message?' : 'Delete this version?', explanation, [
+      showAlert(message.role === 'user' ? 'Delete message?' : 'Delete this version?', explanation, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: () => {
           if (!message.chatId) return;
@@ -3454,7 +3459,7 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
               });
               refresh();
             })
-            .catch((error) => Alert.alert('Couldn’t delete message', error instanceof Error ? error.message : undefined));
+            .catch((error) => showAlert('Couldn’t delete message', error instanceof Error ? error.message : undefined));
         } },
       ]);
       return;
@@ -3474,6 +3479,11 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
       return;
     }
     if (action === 'reply') {
+      if (Platform.OS === 'android' && draftInComposer) {
+        const line = markdownToPlainText(readable).split('\n').find((text) => text.trim()) ?? '';
+        draftInComposer(`> ${line.trim()}\n\n`);
+        return;
+      }
       void copyText(`> ${readable.split('\n')[0]}\n\n`, 'Reply quote copied');
       return;
     }
@@ -3489,9 +3499,10 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
           void reportServerMessage(message.id, context.trim())
             .then(() => {
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-              Alert.alert('Report sent', 'An admin will review this chat.');
+              if (Platform.OS === 'android') showSnackbar({ message: 'Report sent. An admin will review this chat.' });
+              else showAlert('Report sent', 'An admin will review this chat.');
             })
-            .catch((error) => Alert.alert('Couldn’t send report', error instanceof Error ? error.message : undefined));
+            .catch((error) => showAlert('Couldn’t send report', error instanceof Error ? error.message : undefined));
         },
       });
       return;
@@ -3502,8 +3513,8 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
       edit: 'Edit message',
       regenerate: 'Regenerate response',
     } as const;
-    Alert.alert(labels[action], readable.slice(0, 120));
-  }, [instanceUrl, message, onEdit, onRegenerate, queryClient, refresh, userId]);
+    showAlert(labels[action], readable.slice(0, 120));
+  }, [draftInComposer, instanceUrl, message, onEdit, onRegenerate, queryClient, refresh, userId]);
 }
 
 /** The long-press message actions' state, shared by the context menu and its screen reader actions. */
@@ -3518,7 +3529,7 @@ function useMessageMenu({ message, onEdit, onRegenerate }: {
   const speaking = speechState.key === speechKey && speechState.phase !== 'ended';
   const readable = sentMessageReadableText(message.role, message.text);
   const canSpeak = Boolean(speechText(readable)) && (message.role === 'user' || !message.status || ['completed', 'complete', 'failed', 'stopped'].includes(message.status));
-  const speak = () => { void readAloud(speechKey, readable).then(() => { const error = speechPlayback.getSnapshot().error; if (error) Alert.alert('Read aloud', error); }).catch(error => Alert.alert('Read aloud', error.message)); };
+  const speak = () => { void readAloud(speechKey, readable).then(() => { const error = speechPlayback.getSnapshot().error; if (error) showAlert('Read aloud', error); }).catch(error => showAlert('Read aloud', error.message)); };
   const speechLabel = speaking ? (speechState.phase === 'loading' ? 'Stop preparing speech' : 'Stop reading') : 'Read aloud';
   const runAction = useMessageActionRunner({ message, onEdit, onRegenerate });
   const canReport = useCanReportMessage(message);
@@ -3552,6 +3563,91 @@ function useMessageAccessibilityActions(message: Message, onEdit: (message: Mess
   };
 }
 
+type MessageMenu = ReturnType<typeof useMessageMenu>;
+
+/** Android's message actions by name, arranged by the long-press menu and a reply's action row. */
+function androidMessageActions(message: Message, menu: MessageMenu, selectText: () => void) {
+  const { canDelete, canReport, canSpeak, deleteLabel, runAction, speak, speaking, speechLabel } = menu;
+  const assistant = message.role === 'assistant';
+  return {
+    copy: { label: 'Copy', icon: 'doc.on.doc', onPress: () => runAction('copy') },
+    regenerate: assistant ? { label: 'Regenerate response', icon: 'arrow.clockwise', onPress: () => runAction('regenerate') } : undefined,
+    speak: canSpeak ? { label: speechLabel, icon: speaking ? 'stop.fill' : 'speaker.wave.2', onPress: speak } : undefined,
+    share: { label: 'Share as text', icon: 'square.and.arrow.up', onPress: () => runAction('share') },
+    selectText: { label: 'Select text', icon: 'doc.text', onPress: selectText },
+    edit: { label: assistant ? 'Edit response' : 'Edit message', icon: 'pencil', onPress: () => runAction('edit') },
+    reply: { label: 'Reply', icon: 'arrowshape.turn.up.left', onPress: () => runAction('reply') },
+    shareChat: message.chatId ? { label: 'Share chat link', icon: 'link', onPress: () => runAction('share-chat') } : undefined,
+    print: { label: 'Print', icon: 'printer', onPress: () => runAction('print') },
+    report: canReport ? { label: 'Report message', icon: 'pulpo.frown', onPress: () => runAction('report') } : undefined,
+    delete: canDelete ? { label: deleteLabel, icon: 'trash', destructive: true, onPress: () => runAction('delete') } : undefined,
+  } satisfies Record<string, MaterialAction | undefined>;
+}
+
+function availableActions(actions: (MaterialAction | undefined)[]): MaterialAction[] {
+  return actions.filter((action): action is MaterialAction => action !== undefined);
+}
+
+/** Android's long-press menu: four common actions, then More with the rest. */
+function androidContextMenuActions(message: Message, actions: ReturnType<typeof androidMessageActions>): MaterialAction[] {
+  const assistant = message.role === 'assistant';
+  const primary = availableActions(assistant
+    ? [actions.copy, actions.regenerate, actions.edit, actions.share]
+    : [actions.copy, actions.selectText, actions.edit, actions.share]);
+  const more = availableActions(assistant
+    ? [actions.selectText, actions.reply, actions.speak, actions.shareChat, actions.print, actions.report, actions.delete]
+    : [actions.reply, actions.speak, actions.shareChat, actions.print, actions.delete]);
+  return [...primary, { label: 'More', icon: 'ellipsis', onPress: () => {}, submenu: { title: 'More actions', actions: more } }];
+}
+
+/**
+ * A reply's long-press menu around its text and work. Android leaves them unwrapped so a long press
+ * selects text, and offers the actions in the row under the reply instead.
+ */
+function AssistantTimelineMenu(props: ComponentProps<typeof MessageContextMenu>) {
+  return Platform.OS === 'android' ? props.children : <MessageContextMenu {...props} />;
+}
+
+/** Android's Select text page: the message as it is rendered, selectable. */
+function SelectMessageTextDialog({ text, onClose }: { text: string; onClose: () => void }) {
+  const { styles } = useChatStyles();
+  return (
+    <MaterialDialog visible fullScreen title="Select text" onClose={onClose}>
+      <ScrollView contentContainerStyle={styles.selectTextContent}><SafeMarkdown>{text}</SafeMarkdown></ScrollView>
+    </MaterialDialog>
+  );
+}
+
+/**
+ * Android: the actions under a finished reply, whose text is selectable in place. Copy, Regenerate,
+ * Read aloud and Share are buttons and the rest are under More; the reply's meta line follows.
+ */
+function MessageActionRow({ message, meta, onEdit, onRegenerate }: {
+  message: Message;
+  meta?: string;
+  onEdit: (message: Message, content: string) => void;
+  onRegenerate: (message: Message) => void;
+}) {
+  const { styles, COLORS } = useChatStyles();
+  const menu = useMessageMenu({ message, onEdit, onRegenerate });
+  const { readable, runAction, speechKey } = menu;
+  const [selecting, setSelecting] = useState(false);
+  useEffect(() => () => { if (speechPlayback.getSnapshot().key === speechKey) speechPlayback.stop(); }, [speechKey, message.text]);
+  const actions = androidMessageActions(message, menu, () => setSelecting(true));
+  const more = availableActions([actions.edit, actions.reply, actions.selectText, actions.shareChat, actions.print, actions.report, actions.delete]);
+  return (
+    <View style={styles.messageActionRow}>
+      <MaterialIconButton label="Copy" icon="doc.on.doc" color={COLORS.muted} onPress={() => runAction('copy')} />
+      <MaterialIconButton label="Regenerate" icon="arrow.clockwise" color={COLORS.muted} onPress={() => runAction('regenerate')} />
+      {actions.speak ? <MaterialIconButton label={actions.speak.label} icon={actions.speak.icon} color={COLORS.muted} onPress={actions.speak.onPress} /> : null}
+      <MaterialIconButton label="Share" icon="square.and.arrow.up" color={COLORS.muted} onPress={() => runAction('share')} />
+      <MaterialMenu label="More actions" icon="ellipsis" color={COLORS.muted} actions={more} />
+      {meta ? <Text style={styles.messageActionMeta}>{meta}</Text> : null}
+      {selecting ? <SelectMessageTextDialog text={readable} onClose={() => setSelecting(false)} /> : null}
+    </View>
+  );
+}
+
 function MessageContextMenu({
   message,
   model,
@@ -3566,7 +3662,9 @@ function MessageContextMenu({
   children: ReactNode;
 }) {
   const { styles } = useChatStyles();
-  const { canDelete, canReport, canSpeak, deleteLabel, readable, runAction, speak, speaking, speechKey, speechLabel } = useMessageMenu({ message, onEdit, onRegenerate });
+  const menu = useMessageMenu({ message, onEdit, onRegenerate });
+  const { canDelete, canReport, canSpeak, deleteLabel, readable, runAction, speak, speaking, speechKey, speechLabel } = menu;
+  const [selecting, setSelecting] = useState(false);
   useEffect(() => () => { if (speechPlayback.getSnapshot().key === speechKey) speechPlayback.stop(); }, [speechKey, message.text]);
   const previewText = readable.length > 1_000
     ? `${readable.slice(0, 999)}…`
@@ -3575,19 +3673,7 @@ function MessageContextMenu({
   return (
     <NativeObjectContextMenu
       fillWidth={message.role === 'assistant'}
-      androidActions={[
-        { label: 'Copy', icon: 'doc.on.doc', onPress: () => runAction('copy') },
-        { label: 'Select text', icon: 'doc.text', onPress: () => selectText(readable) },
-        { label: 'Share as text', icon: 'square.and.arrow.up', onPress: () => runAction('share') },
-        ...(message.chatId ? [{ label: 'Share chat link', icon: 'square.and.arrow.up', onPress: () => runAction('share-chat') }] : []),
-        { label: 'Print', icon: 'printer', onPress: () => runAction('print') },
-        { label: 'Reply', icon: 'arrowshape.turn.up.left', onPress: () => runAction('reply') },
-        { label: message.role === 'user' ? 'Edit message' : 'Edit response', icon: 'pencil', onPress: () => runAction('edit') },
-        ...(message.role === 'assistant' ? [{ label: 'Regenerate response', icon: 'arrow.clockwise', onPress: () => runAction('regenerate') }] : []),
-        ...(canSpeak ? [{ label: speechLabel, icon: speaking ? 'stop.fill' : 'speaker.wave.2', onPress: speak }] : []),
-        ...(canReport ? [{ label: 'Report message', icon: 'pulpo.frown', onPress: () => runAction('report') }] : []),
-        ...(canDelete ? [{ label: deleteLabel, icon: 'trash', destructive: true, onPress: () => runAction('delete') }] : []),
-      ]}
+      androidActions={Platform.OS === 'android' ? androidContextMenuActions(message, androidMessageActions(message, menu, () => setSelecting(true))) : undefined}
       style={message.role === 'user' ? styles.userMessageContextHost : styles.assistantMessageContextHost}
       preview={(
         <View style={[styles.messageContextPreview, message.role === 'user' && styles.messageContextPreviewUser]}>
@@ -3621,6 +3707,7 @@ function MessageContextMenu({
       )}
     >
       {children}
+      {selecting ? <SelectMessageTextDialog text={readable} onClose={() => setSelecting(false)} /> : null}
     </NativeObjectContextMenu>
   );
 }
@@ -4108,7 +4195,7 @@ function CompactionStepContent({ step }: { step: Extract<TimelineStep, { kind: '
       {item.summary ? (
         <View style={styles.compactionSection}>
           <Text style={styles.compactionSectionTitle}>Compacted summary</Text>
-          <SafeMarkdown selectable={Platform.OS !== 'android'} compact>{item.summary}</SafeMarkdown>
+          <SafeMarkdown compact>{item.summary}</SafeMarkdown>
         </View>
       ) : null}
       {retained.length ? (
@@ -4225,10 +4312,10 @@ function WorkBlock({ steps, active, durationMs, elapsedStartTs, initialWork, onO
         <View style={styles.reasoningBody}>
           {steps.map((step, index) => {
             if (step.kind === 'reasoning') {
-              return <SafeMarkdown selectable={Platform.OS !== 'android'} compact key={`reasoning:${index}`} streaming={step.active}>{step.text || (step.active ? 'Thinking…' : '')}</SafeMarkdown>;
+              return <SafeMarkdown compact key={`reasoning:${index}`} streaming={step.active}>{step.text || (step.active ? 'Thinking…' : '')}</SafeMarkdown>;
             }
             if (step.kind === 'message') {
-              return <SafeMarkdown selectable={Platform.OS !== 'android'} compact key={`message:${index}`}>{step.text}</SafeMarkdown>;
+              return <SafeMarkdown compact key={`message:${index}`}>{step.text}</SafeMarkdown>;
             }
             if (step.kind === 'workspace') {
               const computer = computerWorkspaceLabel(step.workspace);
@@ -4519,13 +4606,15 @@ const MessageRow = memo(function MessageRow({
     ? message.text.length > 0
     : Boolean(message.text || message.error || message.outputItems?.length || message.status === 'stopped'));
   // Token counts only accompany answer text, but a settled cost shows even when a reply stopped or failed
-  // before writing any, as on web.
-  const metaLabel = message.role === 'assistant' ? responseMetaLabel(message.text ? message.meta : undefined, message.costMicros, showResponseCost) : undefined;
+  // before writing any, as on web. Android shows token counts only with costs, under the action row.
+  const metaLabel = message.role === 'assistant' ? responseMetaLabel(message.text ? message.meta : undefined, message.costMicros, showResponseCost, Platform.OS !== 'android' || showResponseCost) : undefined;
   const branches = message.branches ?? [];
   const branchIndex = message.activeBranch ?? 0;
   const [capacityPending, setCapacityPending] = useState(false);
   const [streamingFallbackDurationMs, setStreamingFallbackDurationMs] = useState<number>();
   const streaming = message.status === 'streaming' || message.status === 'queued';
+  // Android selects a reply's text in place, so its actions sit in a row under it once it finished.
+  const showActionRow = Platform.OS === 'android' && message.role === 'assistant' && !streaming && sentMessageReadableText(message.role, message.text).trim().length > 0;
   const responseStartedAt = useMemo(() => message.requestReceivedAt ? Date.parse(message.requestReceivedAt) : message.createdAt ?? Date.now(), [message.createdAt, message.requestReceivedAt]);
   const formattedExtraOutput = useMemo(() => {
     if (!showReasoning || !message.outputItems?.length) return EMPTY_FORMATTED_OUTPUT;
@@ -4676,7 +4765,7 @@ const MessageRow = memo(function MessageRow({
       ) : (
         <AssistantFrame model={model} sideRail={sideRail} time={timeAgo(message.createdAt ?? Date.now())} spokenTime={spokenTimeAgo(message.createdAt ?? Date.now())} headerActions={headerActions}>
             {timeline.length ? (
-              <MessageContextMenu message={message} model={model} onEdit={onEdit} onRegenerate={onRegenerate}>
+              <AssistantTimelineMenu message={message} model={model} onEdit={onEdit} onRegenerate={onRegenerate}>
                 <View style={styles.assistantContent}>
                   {timeline.map((segment, index) => {
                     if (segment.kind === 'activity') {
@@ -4703,7 +4792,7 @@ const MessageRow = memo(function MessageRow({
                         {screenChatId && index === screenActivityIndex ? <OpenScreenButton chatId={screenChatId} /> : null}
                       </Fragment>;
                     }
-                    return <AssistantMarkdown onLinkPress={sources.size ? previewCitation : undefined} selectable={Platform.OS !== 'android'}
+                    return <AssistantMarkdown onLinkPress={sources.size ? previewCitation : undefined}
                       containerStyle={styles.assistantMarkdown}
                       key={`text:${index}`}
                       streaming={streaming && !timeline.slice(index + 1).some((item) => item.kind === 'text')}
@@ -4711,7 +4800,7 @@ const MessageRow = memo(function MessageRow({
                     >{segment.text}</AssistantMarkdown>;
                   })}
                 </View>
-              </MessageContextMenu>
+              </AssistantTimelineMenu>
             ) : message.error ? (
               <MessageContextMenu message={message} model={model} onEdit={onEdit} onRegenerate={onRegenerate}>
                 <ResponseErrorNotice message={message} onRetry={onRegenerate} />
@@ -4789,7 +4878,9 @@ const MessageRow = memo(function MessageRow({
                 <Text style={styles.continueButtonText}>{capacityPending ? 'Continuing…' : 'Continue without agent tools'}</Text>
               </Pressable>
             )}
-            {metaLabel && <Text style={styles.messageMeta}>{metaLabel}</Text>}
+            {showActionRow
+              ? <MessageActionRow message={message} meta={metaLabel} onEdit={onEdit} onRegenerate={onRegenerate} />
+              : metaLabel && <Text style={styles.messageMeta}>{metaLabel}</Text>}
         </AssistantFrame>
       )}
       {branches.length > 1 && message.chatId ? (
@@ -8831,6 +8922,10 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   reasoningContextPreviewTitle: { color: COLORS.muted, fontSize: 10.5, fontWeight: '600', letterSpacing: 0.8, marginBottom: 12 },
   reasoningContextPreviewText: { color: COLORS.textSoft, fontSize: 14.5, lineHeight: 21 },
   messageMeta: { color: COLORS.muted, fontSize: 11, marginTop: 12, fontFamily: COLORS.mono, letterSpacing: -0.2 },
+  // Icon buttons pad their glyphs by 12dp; the row starts that much early so the first lines up with the text.
+  messageActionRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 4, marginStart: -12 },
+  messageActionMeta: { flexShrink: 1, color: COLORS.muted, fontSize: 11, fontFamily: COLORS.mono, letterSpacing: -0.2, marginStart: 4 },
+  selectTextContent: { paddingBottom: 24 },
   responseError: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,92,92,0.35)', backgroundColor: 'rgba(255,92,92,0.10)', borderRadius: 12, padding: 11, marginTop: 10 },
   responseErrorBody: { flex: 1, gap: 6 },
   responseErrorText: { color: COLORS.critical, flex: 1, fontSize: 12.5, lineHeight: 18 },
