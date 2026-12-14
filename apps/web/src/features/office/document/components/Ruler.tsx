@@ -1,18 +1,13 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { effectiveParagraphProps } from '@pulpo/office/document'
 import { ui, uit } from '@/i18n/ui'
+import { lengthUnit } from '../dialogs/units'
 import { sectionAt, updateSections } from '../editor/commands'
 import { paragraphAtCursor, setParagraphAttributes } from '../editor/formatting'
 import { PX_PER_PT, type LaidOutPage } from '../editor/pagination'
 import type { DocumentController } from '../use-document-controller'
 
 type Handle = 'marginLeft' | 'marginRight' | 'indentLeft' | 'indentFirstLine' | 'indentRight'
-
-/** Inches where the locale measures in inches, centimetres elsewhere. */
-function usesInches(): boolean {
-  const region = new Intl.Locale(navigator.language).maximize().region
-  return region === 'US' || region === 'LR' || region === 'MM'
-}
 
 /**
  * The horizontal ruler: the page's margins and the current paragraph's indents, which can be
@@ -22,7 +17,10 @@ export function Ruler({ controller, page, zoom }: { controller: DocumentControll
   const { editor, model, runtime } = controller
   const [drag, setDrag] = useState<{ handle: Handle; value: number } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
-  const inches = usesInches()
+  const dragCleanup = useRef<(() => void) | null>(null)
+  useEffect(() => () => { dragCleanup.current?.() }, [])
+  const unitInfo = lengthUnit()
+  const inches = unitInfo.points === 72
   if (!editor || !model || !runtime) return null
   const paragraph = paragraphAtCursor(editor.state)
   const props = paragraph ? effectiveParagraphProps(model.styles, paragraph.attrs) : {}
@@ -68,6 +66,7 @@ export function Ruler({ controller, page, zoom }: { controller: DocumentControll
   const start = (handle: Handle) => (event: ReactPointerEvent) => {
     if (!controller.canEdit) return
     event.preventDefault()
+    dragCleanup.current?.()
     const origin = ref.current!.getBoundingClientRect().left
     const initial = values[handle]
     const snap = (points: number) => Math.round(points / (inches ? 4.5 : unit / 4)) * (inches ? 4.5 : unit / 4)
@@ -86,15 +85,26 @@ export function Ruler({ controller, page, zoom }: { controller: DocumentControll
       latest = valueAt(moveEvent.clientX)
       setDrag({ handle, value: latest })
     }
-    const up = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', cancel)
+      if (dragCleanup.current === cleanup) dragCleanup.current = null
+    }
+    const cancel = () => {
+      cleanup()
+      setDrag(null)
+    }
+    const up = () => {
+      cleanup()
       setDrag(null)
       if (Math.abs(latest - initial) < 0.1) return
       apply(handle, latest)
     }
+    dragCleanup.current = cleanup
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', cancel)
   }
 
   const handleTitle: Record<Handle, string> = {
@@ -110,7 +120,7 @@ export function Ruler({ controller, page, zoom }: { controller: DocumentControll
       role="slider"
       aria-label={handleTitle[handle]}
       aria-valuenow={Math.round(values[handle] * 10) / 10}
-      aria-valuetext={uit`${(values[handle] / unit).toFixed(2)} ${inches ? 'in' : 'cm'}`}
+      aria-valuetext={uit`${(values[handle] / unit).toFixed(2)} ${unitInfo.label}`}
       title={handleTitle[handle]}
       aria-valuemin={limits[handle][0]}
       aria-valuemax={limits[handle][1]}

@@ -13,6 +13,7 @@ import {
   headerFooterFragment,
   setThreadResolved,
   updateSection,
+  type ResolvedSection,
   type SectionPatch,
   type SectionStart,
 } from '@pulpo/office/document'
@@ -259,11 +260,25 @@ export function selectRange(editor: Editor, from: number, to: number = from): vo
   editor.view.focus()
 }
 
+export type HeaderFooterSlot = 'headerDefault' | 'headerFirst' | 'headerEven' | 'footerDefault' | 'footerFirst' | 'footerEven'
+
+/** Which slot of its section a page's header or footer comes from (respecting first-page and even/odd). */
+export function slotFor(
+  section: Pick<ResolvedSection, 'titlePage'> | null | undefined,
+  kind: 'header' | 'footer',
+  page: { pageInSection: number; number: number } | null | undefined,
+  evenAndOdd: boolean,
+): HeaderFooterSlot {
+  if (section?.titlePage && (page?.pageInSection ?? 1) === 1) return `${kind}First`
+  if (evenAndOdd && (page?.number ?? 1) % 2 === 0) return `${kind}Even`
+  return `${kind}Default`
+}
+
 /**
  * Makes sure the page's header or footer exists for editing: an existing one, or a new body set
- * on the section (as its first-page or default slot). Returns its `docHeaders` id.
+ * on the section (as its first-page, even, or default slot). Returns its `docHeaders` id.
  */
-export function ensureHeaderFooter(ydoc: Y.Doc, sectionId: string, slot: 'headerDefault' | 'headerFirst' | 'headerEven' | 'footerDefault' | 'footerFirst' | 'footerEven', existing: string | null): string {
+export function ensureHeaderFooter(ydoc: Y.Doc, sectionId: string, slot: HeaderFooterSlot, existing: string | null): string {
   if (existing && headerFooterFragment(ydoc, existing)) return existing
   const id = newId()
   transactLocal(ydoc, () => {
@@ -290,4 +305,24 @@ export function addPageNumber(ydoc: Y.Doc, storyId: string, align: 'left' | 'cen
     field.setAttribute('kind', 'page')
     paragraph.push([field])
   })
+}
+
+/** Ensures a header/footer slot exists and appends a page number field in one undoable local transaction. */
+export function insertPageNumber(
+  ydoc: Y.Doc,
+  sectionId: string,
+  slot: HeaderFooterSlot,
+  existing: string | null,
+  align: 'left' | 'center' | 'right',
+): string {
+  let id = existing && headerFooterFragment(ydoc, existing) ? existing : null
+  transactLocal(ydoc, () => {
+    if (!id) {
+      id = newId()
+      createHeaderFooter(ydoc, id, slot.startsWith('header') ? 'header' : 'footer')
+      updateSection(ydoc, sectionId, { [slot]: id })
+    }
+    addPageNumber(ydoc, id, align)
+  })
+  return id!
 }

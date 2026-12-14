@@ -30,7 +30,9 @@ export interface NodeViewContext {
   /** Section start kinds by section id (for break labels). */
   sectionStart: (sectionId: string | null) => string
   /** In a header or footer: the page it is shown on (fields show its number). */
-  page?: { number: number; total: number }
+  page?: { number: number; total: number } | (() => { number: number; total: number } | undefined)
+  /** Optional listener registration for dynamic `page` updates (avoids recreating StoryEditor). */
+  subscribePage?: (listener: () => void) => () => void
 }
 
 type GetPos = () => number | undefined
@@ -80,6 +82,7 @@ export class ImageView implements NodeView {
   private loaded: string | null = null
   private retries = 0
   private retryTimer = 0
+  private cleanupResize: (() => void) | null = null
   private readonly unsubscribe: () => void
 
   private readonly editor: Editor
@@ -164,9 +167,10 @@ export class ImageView implements NodeView {
   }
 
   private readonly startResize = (event: PointerEvent) => {
-    if (!this.editor.isEditable) return
+    if (this.editor.isDestroyed || !this.editor.isEditable) return
     event.preventDefault()
     event.stopPropagation()
+    this.cleanupResize?.()
     const start = event.clientX
     const rect = this.dom.getBoundingClientRect()
     const scale = this.dom.offsetWidth ? rect.width / this.dom.offsetWidth : 1
@@ -181,17 +185,29 @@ export class ImageView implements NodeView {
       this.dom.style.width = `${width}px`
       this.dom.style.aspectRatio = `${width} / ${width * ratio}`
     }
-    const up = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', cancel)
+      if (this.cleanupResize === cleanup) this.cleanupResize = null
+    }
+    const cancel = () => {
+      cleanup()
+      applyImageSize(this.dom, this.node)
+    }
+    const up = () => {
+      cleanup()
+      if (this.editor.isDestroyed || !this.editor.isEditable) return
       const pos = this.getPos()
       if (pos === undefined || Math.abs(width - startWidth) < 1) return
       const tr = this.editor.state.tr.setNodeMarkup(pos, undefined, { ...this.node.attrs, width: Math.round(width), height: Math.round(width * ratio) })
       tr.setSelection(NodeSelection.create(tr.doc, pos))
       this.editor.view.dispatch(tr)
     }
+    this.cleanupResize = cleanup
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', cancel)
   }
 
   update(node: ProseMirrorNode): boolean {
@@ -207,6 +223,8 @@ export class ImageView implements NodeView {
   ignoreMutation(): boolean { return true }
 
   destroy(): void {
+    this.cleanupResize?.()
+    this.handle.removeEventListener('pointerdown', this.startResize)
     window.clearTimeout(this.retryTimer)
     this.loaded = null
     this.unsubscribe()
@@ -274,13 +292,18 @@ export class FieldView implements NodeView {
     this.node = node
     this.dom = document.createElement('span')
     this.dom.className = 'pulpo-field'
-    this.unsubscribe = context.layout.subscribe(() => this.render())
+    const unsubscribeLayout = context.layout.subscribe(() => this.render())
+    const unsubscribePage = context.subscribePage?.(() => this.render())
+    this.unsubscribe = () => {
+      unsubscribeLayout()
+      unsubscribePage?.()
+    }
     this.render()
   }
 
   private render(): void {
     this.dom.dataset.field = (this.node.attrs.kind as string | null) ?? 'other'
-    const { page } = this.context
+    const page = typeof this.context.page === 'function' ? this.context.page() : this.context.page
     this.dom.textContent = page ? fieldText(this.node, this.context.layout, undefined, page) : fieldText(this.node, this.context.layout, this.getPos())
   }
 

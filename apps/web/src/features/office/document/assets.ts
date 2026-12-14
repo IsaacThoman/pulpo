@@ -45,9 +45,80 @@ export interface UploadOptions {
 }
 
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'image/bmp'] as const
+/** Server serves these inline safely; SVG and BMP are rasterized to PNG on upload. */
+const RASTERIZE_TO_PNG_TYPES = new Set<string>(['image/svg+xml', 'image/bmp'])
+const MAX_RASTER_DIM = 4096
 
 export function isSupportedImage(file: Blob): boolean {
   return (IMAGE_TYPES as readonly string[]).includes(file.type)
+}
+
+const DISALLOWED_SVG_TAGS = new Set(['script', 'foreignobject', 'iframe', 'object', 'embed', 'audio', 'video', 'link'])
+
+/** Strips executable elements, event handlers, and external/script URLs from an SVG document. */
+export function sanitizeSvg(source: string): string {
+  const doc = new DOMParser().parseFromString(source, 'image/svg+xml')
+  const root = doc.documentElement
+  if (!root || root.localName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) {
+    throw new Error(uit`This kind of image can't be added to a document.`)
+  }
+  const stack: Element[] = [root]
+  while (stack.length) {
+    const element = stack.pop()!
+    for (const attr of [...element.attributes]) {
+      const name = attr.name.toLowerCase()
+      const value = attr.value.trim()
+      if (name.startsWith('on')) {
+        element.removeAttribute(attr.name)
+        continue
+      }
+      if (name === 'href' || name === 'xlink:href' || name === 'src') {
+        if (!value.startsWith('#')) element.removeAttribute(attr.name)
+      } else if (/url\s*\(\s*['"]?(?!#)/i.test(value) || /javascript:/i.test(value)) {
+        element.removeAttribute(attr.name)
+      }
+    }
+    for (const child of [...element.children]) {
+      if (DISALLOWED_SVG_TAGS.has(child.localName.toLowerCase())) {
+        child.remove()
+      } else {
+        stack.push(child)
+      }
+    }
+  }
+  return new XMLSerializer().serializeToString(root)
+}
+
+/** Rasterizes a sanitized SVG or BMP blob into a PNG blob so the server serves it safely inline. */
+export async function rasterizeImageToPng(file: Blob): Promise<Blob> {
+  const source = file.type === 'image/svg+xml'
+    ? new Blob([sanitizeSvg(await file.text())], { type: 'image/svg+xml' })
+    : file
+  const objectUrl = URL.createObjectURL(source)
+  try {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image()
+      img.onload = () => resolve(img)
+      img.onerror = () => reject(new Error(uit`This kind of image can't be added to a document.`))
+      img.src = objectUrl
+    })
+    const rawW = image.naturalWidth || 300
+    const rawH = image.naturalHeight || 150
+    const scale = Math.min(1, MAX_RASTER_DIM / Math.max(rawW, rawH))
+    const width = Math.max(1, Math.round(rawW * scale))
+    const height = Math.max(1, Math.round(rawH * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error(uit`This kind of image can't be added to a document.`)
+    ctx.drawImage(image, 0, 0, width, height)
+    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+    if (!png) throw new Error(uit`This kind of image can't be added to a document.`)
+    return png
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
 }
 
 export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
@@ -70,11 +141,19 @@ abstract class AssetCache implements DocumentAssets {
   protected readonly urls = new Map<string, Promise<string>>()
   private readonly uploads = new Map<string, UploadProgress>()
   private readonly listeners = new Set<() => void>()
+  private disposed = false
 
   url(sha256: string): Promise<string> {
+    if (this.disposed) return Promise.reject(new Error('Asset cache disposed'))
     let url = this.urls.get(sha256)
     if (!url) {
-      url = this.load(sha256)
+      url = this.load(sha256).then((objectUrl) => {
+        if (this.disposed) {
+          URL.revokeObjectURL(objectUrl)
+          throw new Error('Asset cache disposed')
+        }
+        return objectUrl
+      })
       this.urls.set(sha256, url)
       // A failed load is tried again next time (the asset may still be uploading elsewhere).
       url.catch(() => { if (this.urls.get(sha256) === url) this.urls.delete(sha256) })
@@ -86,13 +165,21 @@ abstract class AssetCache implements DocumentAssets {
   protected abstract store(bytes: ArrayBuffer, image: UploadedImage, onProgress: (fraction: number) => void): Promise<void>
 
   async upload(file: Blob, options: UploadOptions = {}): Promise<UploadedImage> {
+    if (this.disposed) throw new Error('Asset cache disposed')
     if (!isSupportedImage(file)) throw new Error(uit`This kind of image can't be added to a document.`)
     if (file.size > FILE_DOC_ASSET_MAX_BYTES) throw new Error(uit`Images can be up to ${Math.round(FILE_DOC_ASSET_MAX_BYTES / 1024 / 1024)} MB.`)
-    const bytes = await file.arrayBuffer()
+    const prepared = RASTERIZE_TO_PNG_TYPES.has(file.type) ? await rasterizeImageToPng(file) : file
+    if (this.disposed) throw new Error('Asset cache disposed')
+    if (prepared.size > FILE_DOC_ASSET_MAX_BYTES) throw new Error(uit`Images can be up to ${Math.round(FILE_DOC_ASSET_MAX_BYTES / 1024 / 1024)} MB.`)
+    const bytes = await prepared.arrayBuffer()
     const sha256 = await sha256Hex(bytes)
-    const local = URL.createObjectURL(file)
+    const local = URL.createObjectURL(prepared)
     const { width, height } = await imageSize(local)
-    const image: UploadedImage = { sha256, mimeType: file.type, width: width || 300, height: height || 150 }
+    if (this.disposed) {
+      URL.revokeObjectURL(local)
+      throw new Error('Asset cache disposed')
+    }
+    const image: UploadedImage = { sha256, mimeType: prepared.type || 'image/png', width: width || 300, height: height || 150 }
     // Shown from the local copy right away; others see it once the upload is confirmed.
     if (!this.urls.has(sha256)) this.urls.set(sha256, Promise.resolve(local))
     else URL.revokeObjectURL(local)
@@ -111,10 +198,12 @@ abstract class AssetCache implements DocumentAssets {
     }
   }
 
-  /** Frees the session's object URLs. */
+  /** Frees the session's object URLs and prevents late-resolving loads from leaking URLs. */
   dispose(): void {
+    this.disposed = true
     for (const url of this.urls.values()) void url.then((value) => URL.revokeObjectURL(value)).catch(() => undefined)
     this.urls.clear()
+    this.listeners.clear()
   }
 
   progress(sha256: string): UploadProgress | null {

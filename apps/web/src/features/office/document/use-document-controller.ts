@@ -5,7 +5,7 @@ import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 import { ui, uit } from '@/i18n/ui'
 import type { OfficeEditMode } from '@/features/office/chrome/modes'
-import { isSupportedImage, type DocumentAssets } from './assets'
+import { IMAGE_TYPES, isSupportedImage, type DocumentAssets } from './assets'
 import { insertImageNode } from './editor/commands'
 import { setCommentDraft as setDraftHighlight } from './editor/extensions'
 import { formattingState, type CopiedFormat, type FormattingState } from './editor/formatting'
@@ -197,7 +197,7 @@ export function useDocumentController(options: DocumentControllerOptions): Docum
   const pickImage = useCallback(() => {
     const input = document.createElement('input')
     input.type = 'file'
-    input.accept = 'image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/bmp'
+    input.accept = IMAGE_TYPES.join(',')
     input.multiple = true
     input.onchange = () => {
       const editor = runtimeRef.current?.editor

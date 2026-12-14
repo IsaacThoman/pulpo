@@ -186,6 +186,7 @@ function suggestTransactions(all: readonly Transaction[], relevant: readonly Tra
     })
   }
 
+  const formatId = formats.length ? newId() : ''
   for (const format of formats) {
     if (format.to <= format.from) continue
     let existing: string | null = null
@@ -194,7 +195,7 @@ function suggestTransactions(all: readonly Transaction[], relevant: readonly Tra
       if (mark && existing === null) existing = String(mark.attrs.previous ?? '[]')
       return !node.isInline
     })
-    tr.addMark(format.from, format.to, formatType.create({ id: newId(), changeId: author.changeId, author: author.name || null, date, previous: existing ?? format.previous }))
+    tr.addMark(format.from, format.to, formatType.create({ id: formatId, changeId: author.changeId, author: author.name || null, date, previous: existing ?? format.previous }))
   }
 
   if (deletionOnly) {

@@ -40,7 +40,7 @@ import { paragraphStylesForMenu, resolveSections } from '@pulpo/office/document'
 import type { OfficeMenu, OfficeMenuEntry } from '@/features/office/chrome/menu-model'
 import { ui } from '@/i18n/ui'
 import { documentActions } from './actions'
-import { addPageNumber, ensureHeaderFooter, sectionAt } from './editor/commands'
+import { ensureHeaderFooter, insertPageNumber, sectionAt, slotFor } from './editor/commands'
 import { LINE_SPACINGS } from './editor/formatting'
 import { LIST_PRESETS } from './editor/lists'
 import { bodyBlocks } from './editor/pagination'
@@ -66,8 +66,7 @@ export function documentMenus(controller: DocumentController, options: { fullscr
     const page = layout?.pages[pageIndex]
     const sectionId = page?.sectionId ?? sectionAt(editor.state.doc, editor.state.selection.from)
     const section = resolveSections(model.sections, bodyBlocks(editor.state.doc)).find((candidate) => candidate.id === sectionId)
-    const first = Boolean(section?.titlePage && page?.pageInSection === 1)
-    const slot = kind === 'header' ? first ? 'headerFirst' : 'headerDefault' : first ? 'footerFirst' : 'footerDefault'
+    const slot = slotFor(section, kind, page, model.settings.evenAndOddHeaders)
     const existing = kind === 'header' ? page?.headerId ?? null : page?.footerId ?? null
     const id = ensureHeaderFooter(runtime.doc, sectionId, slot, existing)
     if (controller.pageless) controller.setView({ printLayout: true })
@@ -79,8 +78,7 @@ export function documentMenus(controller: DocumentController, options: { fullscr
     const sectionId = sectionAt(editor.state.doc, editor.state.selection.from)
     const section = model && resolveSections(model.sections, bodyBlocks(editor.state.doc)).find((entry) => entry.id === sectionId)
     const existing = (where === 'header' ? section?.headerDefault : section?.footerDefault) ?? null
-    const id = ensureHeaderFooter(runtime.doc, sectionId, where === 'header' ? 'headerDefault' : 'footerDefault', existing)
-    addPageNumber(runtime.doc, id, align)
+    insertPageNumber(runtime.doc, sectionId, where === 'header' ? 'headerDefault' : 'footerDefault', existing, align)
     if (controller.pageless) controller.setView({ printLayout: true })
   }
 

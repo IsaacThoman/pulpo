@@ -38,8 +38,17 @@ function compile(query: string, options: FindOptions): RegExp | null {
   return new RegExp(bounded, `gu${options.matchCase ? '' : 'i'}`)
 }
 
+/** Default per-scan time budget (ms) for regular expression searches. */
+export const FIND_REGEX_BUDGET_MS = 50
+
 /** Every match of `query` in the document's text blocks (matches never cross blocks). */
-export function findMatches(doc: ProseMirrorNode, query: string, options: FindOptions, limit = 10_000): { matches: FindMatch[]; error: boolean } {
+export function findMatches(
+  doc: ProseMirrorNode,
+  query: string,
+  options: FindOptions,
+  limit = 10_000,
+  budgetMs = FIND_REGEX_BUDGET_MS,
+): { matches: FindMatch[]; error: boolean } {
   let pattern: RegExp | null
   try {
     pattern = compile(query, options)
@@ -48,13 +57,23 @@ export function findMatches(doc: ProseMirrorNode, query: string, options: FindOp
   }
   const matches: FindMatch[] = []
   if (!pattern) return { matches, error: false }
+  const deadline = options.regex && budgetMs > 0 ? performance.now() + budgetMs : Infinity
+  let timedOut = false
   doc.descendants((node, pos) => {
-    if (matches.length >= limit) return false
+    if (timedOut || matches.length >= limit) return false
     if (!node.isTextblock) return true
+    if (deadline !== Infinity && performance.now() > deadline) {
+      timedOut = true
+      return false
+    }
     // Text and inline atoms use the same UTF-16 offsets as ProseMirror. matchAll
     // advances by code point even for empty regex matches next to surrogate pairs.
     const text = node.textBetween(0, node.content.size, '', ATOM)
     for (const match of text.matchAll(pattern)) {
+      if (deadline !== Infinity && performance.now() > deadline) {
+        timedOut = true
+        break
+      }
       if (!match[0] || match[0].includes(ATOM)) continue
       const from = pos + 1 + match.index
       matches.push({ from, to: from + match[0].length })

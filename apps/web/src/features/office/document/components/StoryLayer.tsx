@@ -1,26 +1,63 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import type { EditorEvents } from '@tiptap/core'
+import type { Fragment, Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform'
 import {
   headerFooterFragment,
   noteFragment,
   NoteNumbering,
   type NoteNumberingOptions,
   resolveSections,
-  type ResolvedSection,
 } from '@pulpo/office/document'
 import { ui, uit } from '@/i18n/ui'
-import { ensureHeaderFooter } from '../editor/commands'
+import { ensureHeaderFooter, slotFor } from '../editor/commands'
 import { bodyBlocks, type LaidOutPage, type PageLayout } from '../editor/pagination'
 import type { DocumentController } from '../use-document-controller'
 import { StaticStory, StoryEditor } from './stories'
 
-type Slot = 'headerDefault' | 'headerFirst' | 'headerEven' | 'footerDefault' | 'footerFirst' | 'footerEven'
+const STORY_NODES = new Set(['noteRef', 'sectionBreak'])
+const NOTE_NODES = new Set(['noteRef'])
 
-/** Which slot of its section a page's header or footer comes from (for creating one). */
-function slotFor(section: ResolvedSection, kind: 'header' | 'footer', page: LaidOutPage, evenAndOdd: boolean): Slot {
-  if (section.titlePage && page.pageInSection === 1) return `${kind}First`
-  if (evenAndOdd && page.number % 2 === 0) return `${kind}Even`
-  return `${kind}Default`
+function fragmentContains(fragment: Fragment, names: ReadonlySet<string>): boolean {
+  let found = false
+  fragment.descendants((node) => {
+    if (names.has(node.type.name)) {
+      found = true
+      return false
+    }
+    return !found
+  })
+  return found
+}
+
+/** Whether a ProseMirror transaction added, removed, or modified any node in `names`. */
+function transactionTouchesNodes(tr: EditorEvents['update']['transaction'], names: ReadonlySet<string>): boolean {
+  if (!tr.docChanged) return false
+  for (let index = 0; index < tr.steps.length; index++) {
+    const step = tr.steps[index]!
+    const before = tr.docs[index]
+    if (step instanceof ReplaceStep || step instanceof ReplaceAroundStep) {
+      if (fragmentContains(step.slice.content, names)) return true
+      if (before && step.to > step.from) {
+        let removed = false
+        before.nodesBetween(step.from, step.to, (node) => {
+          if (names.has(node.type.name)) {
+            removed = true
+            return false
+          }
+          return !removed
+        })
+        if (removed) return true
+      }
+    } else {
+      // Attribute or structure step: inspect only its affected range if available, else trigger.
+      const from = (step as { pos?: number; from?: number }).pos ?? (step as { from?: number }).from
+      if (from === undefined || !before) return true
+      const node = before.nodeAt(from)
+      if (!node || names.has(node.type.name)) return true
+    }
+  }
+  return false
 }
 
 interface NoteEntry {
@@ -51,17 +88,24 @@ export function StoryLayer({ controller, layout }: { controller: DocumentControl
   const [, setTick] = useState(0)
   useEffect(() => {
     if (!runtime) return
-    const bump = () => setTick((value) => value + 1)
-    runtime.editor.on('update', bump)
-    return () => { runtime.editor.off('update', bump) }
+    let frame = 0
+    const onUpdate = ({ transaction }: EditorEvents['update']) => {
+      if (!transactionTouchesNodes(transaction, STORY_NODES)) return
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; setTick((value) => value + 1) })
+    }
+    runtime.editor.on('update', onUpdate)
+    return () => {
+      runtime.editor.off('update', onUpdate)
+      if (frame) cancelAnimationFrame(frame)
+    }
   }, [runtime])
   const doc = runtime?.editor.state.doc
   const sections = useMemo(() => model && doc ? resolveSections(model.sections, bodyBlocks(doc)) : [], [model, doc])
+  const notes = useMemo(() => model && doc ? noteEntries(doc, { footnoteFormat: model.settings.footnoteFormat, endnoteFormat: model.settings.endnoteFormat }) : [], [model, doc])
   if (!runtime || !model || !doc) return null
   const { assets } = runtime
   const ydoc = runtime.doc
   const total = layout.pages.length
-  const notes = noteEntries(doc, { footnoteFormat: model.settings.footnoteFormat, endnoteFormat: model.settings.endnoteFormat })
   const notesByPage = new Map<number, NoteEntry[]>()
   for (const note of notes) {
     const page = note.kind === 'endnote' ? total - 1 : runtime.layout.pageAt(note.pos)
@@ -226,12 +270,19 @@ export function FlowNotes({ controller }: { controller: DocumentController }) {
   const [, setTick] = useState(0)
   useEffect(() => {
     if (!runtime) return
-    const bump = () => setTick((value) => value + 1)
-    runtime.editor.on('update', bump)
-    return () => { runtime.editor.off('update', bump) }
+    let frame = 0
+    const onUpdate = ({ transaction }: EditorEvents['update']) => {
+      if (!transactionTouchesNodes(transaction, NOTE_NODES)) return
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; setTick((value) => value + 1) })
+    }
+    runtime.editor.on('update', onUpdate)
+    return () => {
+      runtime.editor.off('update', onUpdate)
+      if (frame) cancelAnimationFrame(frame)
+    }
   }, [runtime])
-  if (!runtime || !model) return null
-  const notes = noteEntries(runtime.editor.state.doc, { footnoteFormat: model.settings.footnoteFormat, endnoteFormat: model.settings.endnoteFormat })
-  if (!notes.length) return null
+  const doc = runtime?.editor.state.doc
+  const notes = useMemo(() => model && doc ? noteEntries(doc, { footnoteFormat: model.settings.footnoteFormat, endnoteFormat: model.settings.endnoteFormat }) : [], [model, doc])
+  if (!runtime || !model || !notes.length) return null
   return <NotesArea controller={controller} notes={notes} flow />
 }

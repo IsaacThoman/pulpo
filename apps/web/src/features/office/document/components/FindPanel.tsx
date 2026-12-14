@@ -40,8 +40,16 @@ export function FindPanel({ controller }: { controller: DocumentController }) {
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
     if (!find.open) return
-    setFind(editor, query, options)
-    editor.view.dom.querySelector('.pulpo-find-current')?.scrollIntoView({ block: 'center' })
+    const run = () => {
+      if (editor.isDestroyed) return
+      setFind(editor, query, options)
+      editor.view.dom.querySelector('.pulpo-find-current')?.scrollIntoView({ block: 'center' })
+    }
+    if (options.regex && query) {
+      const timer = window.setTimeout(run, 150)
+      return () => window.clearTimeout(timer)
+    }
+    run()
   }, [editor, find.open, query, options])
 
   useEffect(() => () => { if (editor && !editor.isDestroyed) clearFind(editor) }, [editor])

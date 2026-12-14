@@ -65,11 +65,14 @@ function flowingCopy(source: HTMLElement, sections: readonly ResolvedSection[]):
   return stage
 }
 
+let activePrintCleanup: (() => void) | null = null
+
 /** Print just this editor, including the browser's Save as PDF fallback. */
 export function printDocument(body: HTMLElement, sections: readonly ResolvedSection[], layout: PageLayout | null, title: string): void {
   const source = body.closest<HTMLElement>('.pulpo-doc-stage')
   const first = sections[0]
   if (!source || !first) return
+  activePrintCleanup?.()
   const usePages = layout && !layout.pageless && sections.every((section) =>
     section.columns === 1 && section.pageWidth === first.pageWidth && section.pageHeight === first.pageHeight)
   const stage = usePages ? paginatedCopy(source, layout) : flowingCopy(source, sections)
@@ -101,9 +104,22 @@ export function printDocument(body: HTMLElement, sections: readonly ResolvedSect
   target.head.append(style)
   target.body.append(stage)
   for (const image of target.images) if (image.src) pending.push(image.decode().catch(() => undefined))
+  let cleaned = false
+  const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
+    win.removeEventListener('afterprint', cleanup)
+    window.removeEventListener('afterprint', cleanup)
+    window.removeEventListener('pagehide', cleanup)
+    if (activePrintCleanup === cleanup) activePrintCleanup = null
+    frame.remove()
+  }
+  activePrintCleanup = cleanup
+  window.addEventListener('pagehide', cleanup, { once: true })
   void Promise.all(pending).then(() => target.fonts.ready).then(() => {
-    win.addEventListener('afterprint', () => frame.remove(), { once: true })
-    window.setTimeout(() => frame.remove(), 60_000)
+    if (cleaned || !frame.isConnected) return
+    win.addEventListener('afterprint', cleanup, { once: true })
+    window.addEventListener('afterprint', cleanup, { once: true })
     win.focus()
     win.print()
   })

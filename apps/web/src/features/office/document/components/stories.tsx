@@ -57,9 +57,15 @@ export function StaticStory({ fragment, assets, page, onHeight, className }: {
     if (!element) return
     element.replaceChildren()
     if (!fragment) return
-    const node = fragmentToNode(fragment, documentSchema())
-    element.append(DOMSerializer.fromSchema(documentSchema()).serializeFragment(node.content))
-    hydrate(element, assets, page)
+    try {
+      const schema = documentSchema()
+      const node = fragmentToNode(fragment, schema)
+      element.append(DOMSerializer.fromSchema(schema).serializeFragment(node.content))
+      hydrate(element, assets, page)
+    } catch {
+      // Malformed collaborative fragment: leave empty rather than crashing the editor tree.
+      element.replaceChildren()
+    }
   }, [fragment, assets, page?.number, page?.total, version]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const heightRef = useRef(onHeight)
@@ -93,8 +99,16 @@ export function StoryEditor({ fragment, assets, layout, page, label, onExit, onH
   const [editor, setEditor] = useState<Editor | null>(null)
   const exit = useRef(onExit)
   exit.current = onExit
+  const pageRef = useRef<StoryPage | null>(page)
+  const pageListeners = useRef(new Set<() => void>())
 
   useEffect(() => {
+    pageRef.current = page
+    for (const listener of pageListeners.current) listener()
+  }, [page?.number, page?.total]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const listeners = pageListeners.current
     const context: NodeViewContext = {
       assets,
       layout,
@@ -113,7 +127,11 @@ export function StoryEditor({ fragment, assets, layout, page, label, onExit, onH
       },
       editEquation: () => undefined,
       sectionStart: () => 'nextPage',
-      page: page ?? undefined,
+      page: () => pageRef.current ?? undefined,
+      subscribePage: (listener) => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
     }
     const instance = new Editor({
       extensions: [
@@ -133,7 +151,11 @@ export function StoryEditor({ fragment, assets, layout, page, label, onExit, onH
       setEditor(null)
       instance.destroy()
     }
-  }, [fragment, assets, layout, page?.number, page?.total]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [fragment, assets, layout]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (editor && !editor.isDestroyed) editor.view.dom.setAttribute('aria-label', label)
+  }, [editor, label])
 
   useEffect(() => {
     if (editor && editor.isEditable !== editable) editor.setEditable(editable)

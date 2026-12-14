@@ -23,39 +23,52 @@ async function importForPreview(bytes: Uint8Array): Promise<ImportedDocument> {
   return { doc, assets }
 }
 
+/** Largest `.docx` parsed in the browser tab for client-side preview (larger files fall back). */
+export const MAX_DOCUMENT_PREVIEW_BYTES = 25 * 1024 * 1024
+
 /**
  * Read-only client-side preview of an uploaded `.docx`: the file goes through the codec's
  * import and is shown on real pages (headers, footers, notes, comments) by the editor itself in
  * viewing mode. Anything it cannot read falls back to the next preview.
  */
-export default function DocumentPreview({ loadFile, onUnsupported }: OfficePreviewBodyProps) {
+export default function DocumentPreview({ node, loadFile, onUnsupported }: OfficePreviewBodyProps) {
   const [imported, setImported] = useState<ImportedDocument | null>(null)
 
   useEffect(() => {
     setImported(null)
+    if (node.sizeBytes > MAX_DOCUMENT_PREVIEW_BYTES) {
+      onUnsupported('too_large')
+      return
+    }
+    const controller = new AbortController()
     let cancelled = false
     let result: ImportedDocument | null = null
     void (async () => {
       try {
-        const bytes = await loadFile()
-        if (cancelled) return
+        const bytes = await loadFile(controller.signal)
+        if (cancelled || controller.signal.aborted) return
+        if (bytes.byteLength > MAX_DOCUMENT_PREVIEW_BYTES) {
+          onUnsupported('too_large')
+          return
+        }
         result = await importForPreview(bytes)
-        if (cancelled) {
+        if (cancelled || controller.signal.aborted) {
           result.doc.destroy()
           result.assets.dispose()
           return
         }
         setImported(result)
       } catch {
-        if (!cancelled) onUnsupported('unavailable')
+        if (!cancelled && !controller.signal.aborted) onUnsupported('unavailable')
       }
     })()
     return () => {
       cancelled = true
+      controller.abort()
       result?.doc.destroy()
       result?.assets.dispose()
     }
-  }, [loadFile, onUnsupported])
+  }, [node.sizeBytes, loadFile, onUnsupported])
 
   if (!imported) return <div className="h-full min-h-64" aria-busy><OfficeBodySkeleton kind="document" /></div>
   return <PreviewBody key={imported.doc.guid} imported={imported} />

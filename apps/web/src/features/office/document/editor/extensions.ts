@@ -20,7 +20,7 @@ import {
   readSectionRecords,
 } from '@pulpo/office/document'
 import { DictationKeys } from '@/features/files/editor/doc-dictation'
-import type { DocumentAssets } from '../assets'
+import { IMAGE_TYPES, type DocumentAssets } from '../assets'
 import { DocumentFind } from './find'
 import { changeIndent, setParagraphStyle, setTextAlign } from './formatting'
 import { DocumentLists, removeFromList, toggleList, paragraphListKind } from './lists'
@@ -45,6 +45,7 @@ import { DocumentSuggesting, type SuggestionAuthor } from './suggesting'
 export function createUndoManager(doc: Y.Doc): Y.UndoManager {
   return new Y.UndoManager([
     doc.getXmlFragment(DOCUMENT_ROOTS.body),
+    doc.getMap(DOCUMENT_ROOTS.headers),
     doc.getMap(DOCUMENT_ROOTS.lists),
     doc.getMap(DOCUMENT_ROOTS.sections),
     doc.getMap(DOCUMENT_ROOTS.styles),
@@ -123,6 +124,8 @@ const BLOCK_ID_SET = new Set(BLOCK_ID_TYPES)
 /**
  * Gives blocks without an id (new, or the second half of a split) a fresh one, and pasted copies
  * of blocks (and section breaks) their own, so agent diffs and links can rely on them.
+ * Non-paste transactions scan only the modified block ranges; paste/drop runs a full-document
+ * deduplication pass.
  */
 function blockIdPlugin(doc: Y.Doc): Plugin {
   return new Plugin({
@@ -136,8 +139,7 @@ function blockIdPlugin(doc: Y.Doc): Plugin {
       const sections = new Set<string>()
       let changed = false
       const sectionCopies: Array<[string, string]> = []
-      // A full pass is cheap next to rendering, and finds both missing and duplicated ids.
-      state.doc.descendants((node, pos) => {
+      const visitNode = (node: ProseMirrorNode, pos: number): boolean => {
         if (!BLOCK_ID_SET.has(node.type.name)) return node.type.name !== 'paragraph' && !node.isTextblock
         let attrs: Record<string, unknown> | null = null
         const id = node.attrs.blockId as string | null
@@ -156,7 +158,50 @@ function blockIdPlugin(doc: Y.Doc): Plugin {
           changed = true
         }
         return node.type.name !== 'paragraph'
-      })
+      }
+
+      if (pasted) {
+        state.doc.descendants(visitNode)
+      } else {
+        const ranges: Array<[number, number]> = []
+        const docSize = state.doc.content.size
+        for (let txIndex = 0; txIndex < transactions.length; txIndex++) {
+          const current = transactions[txIndex]!
+          if (!current.docChanged || isChangeOrigin(current)) continue
+          current.mapping.maps.forEach((stepMap, mapIndex) => {
+            stepMap.forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+              let from = newStart
+              let to = newEnd
+              for (let nextMap = mapIndex + 1; nextMap < current.mapping.maps.length; nextMap++) {
+                from = current.mapping.maps[nextMap]!.map(from, -1)
+                to = current.mapping.maps[nextMap]!.map(to, 1)
+              }
+              for (let nextTx = txIndex + 1; nextTx < transactions.length; nextTx++) {
+                from = transactions[nextTx]!.mapping.map(from, -1)
+                to = transactions[nextTx]!.mapping.map(to, 1)
+              }
+              from = Math.max(0, Math.min(docSize, from))
+              to = Math.max(from, Math.min(docSize, to))
+              // Expand to enclosing top-level block boundaries so split paragraphs are both visited.
+              const $from = state.doc.resolve(from)
+              const $to = state.doc.resolve(to)
+              const start = $from.depth > 0 ? $from.before(1) : 0
+              const end = $to.depth > 0 ? $to.after(1) : docSize
+              ranges.push([start, end])
+            })
+          })
+        }
+        ranges.sort((a, b) => a[0] - b[0])
+        const merged: Array<[number, number]> = []
+        for (const [start, end] of ranges) {
+          const prev = merged.at(-1)
+          if (prev && start <= prev[1]) prev[1] = Math.max(prev[1], end)
+          else merged.push([start, end])
+        }
+        for (const [start, end] of merged) {
+          state.doc.nodesBetween(start, end, visitNode)
+        }
+      }
       if (sectionCopies.length) {
         const records = readSectionRecords(doc)
         transactLocal(doc, () => { for (const [from, to] of sectionCopies) createSection(doc, to, records[from] ?? {}) })
@@ -430,7 +475,7 @@ export function createDocumentEditorExtensions(config: DocumentEditorConfig): An
     Dropcursor.configure({ color: 'var(--pulpo-doc-accent, #1a73e8)', width: 2 }),
     Gapcursor,
     FileHandler.configure({
-      allowedMimeTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'image/bmp'],
+      allowedMimeTypes: [...IMAGE_TYPES],
       onPaste: (editor, files) => config.hooks.insertImages(editor, files, null),
       onDrop: (editor, files, pos) => config.hooks.insertImages(editor, files, pos),
     }),
