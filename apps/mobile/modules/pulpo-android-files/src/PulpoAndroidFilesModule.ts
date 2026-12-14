@@ -11,6 +11,8 @@ declare class PulpoAndroidFilesModule extends NativeModule {
   openWith(uri: string, name: string, mimeType: string): Promise<void>
   /** The share sheet for a content URI, without Pulpo in it. */
   share(uri: string, name: string, mimeType: string): Promise<void>
+  /** The share sheet for several content URIs at once, without Pulpo in it. Missing from builds before it was added. */
+  shareMany?(uris: string[], names: string[], mimeTypes: string[], title: string): Promise<void>
   /** Puts a content URI on the clipboard. */
   copyToClipboard(uri: string, name: string): Promise<void>
   /**

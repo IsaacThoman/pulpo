@@ -29,6 +29,16 @@ export function textPreviewKind(name: string, mimeType: string | undefined, size
   return previewKindForFile(name, mime) === 'html' ? 'html' : 'text'
 }
 
+/** Prose (plain text and logs) whose lines are meant to wrap; code, CSV and JSON keep their lines. */
+const PROSE_EXTENSIONS = new Set(['', 'txt', 'text', 'log'])
+
+/** Whether the viewer wraps long lines at first: for prose, but not for code, CSV or JSON. */
+export function wrapsLinesByDefault(name: string, mimeType: string | undefined): boolean {
+  const mime = (mimeType ?? '').toLowerCase()
+  const extension = fileExtension(name)
+  return PROSE_EXTENSIONS.has(extension) && (!mime || mime === 'text/plain' || mime === 'application/octet-stream')
+}
+
 /** Text with a NUL character is a binary file under a text name. */
 export function looksBinary(text: string): boolean {
   return text.includes('\u0000')

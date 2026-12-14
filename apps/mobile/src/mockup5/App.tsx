@@ -15,15 +15,18 @@ import { useCreditsAvailable } from '../features/credits/useCredits';
 import { prepareChatSelection } from '../data/prepareChat';
 import { createDrawerTransition } from '../features/chat/drawerTransition';
 import { protectTranscript } from '../data/transcriptResidency';
-import { incomingFiles, releaseImportedFile } from '../native/incomingFiles';
+import { importPickedFile, incomingFiles, releaseImportedFile } from '../native/incomingFiles';
 import { useIncomingFileImport } from '../features/chat/useIncomingFileImport';
 import { incomingFileAttachment } from '../features/chat/incomingFileAttachment';
 import { pastedFileAttachments, type PastedFiles } from '../features/chat/pastedFileAttachments';
+import { importedFileAttachment, importPickedFiles, pickedFileImports, type PreparingAttachment } from '../features/chat/pickedFileImport';
+import { cameraPhotoAttachment, libraryPhotoAttachments } from '../features/chat/pickedPhotoAttachments';
+import { trackAttachmentDownload, useAttachmentDownloads, withDelayedNotice } from '../features/chat/attachmentDownloads';
+import { registerPickerRecovery, withPickerRecovery } from '../native/pickerRecovery';
 import { ComposerPasteView } from '../native/ComposerPasteView';
 import { FocusGate } from '../native/FocusGate';
 import { InvertedWheelView } from '../native/InvertedWheelView';
 import { UprightScrollRelay } from '../native/UprightScrollRelay';
-import { pickedPhotoName } from '../native/pickedPhotoName';
 import { useShortcutInbox } from '../shortcuts/inbox';
 import { hardwareKeyboardAttached, listenForKeyboardCommands, setEscapeShortcutAvailable, setStopShortcutAvailable, useInputDevices, type KeyboardCommand } from '../shortcuts/keyboard';
 import { useAssistantLinkInbox } from '../features/assistant/links';
@@ -287,7 +290,7 @@ import { ModelWarningBanner } from './src/components/ModelWarningBanner';
 import { LoadStateNotice } from './src/components/LoadStateNotice';
 import { markLaunchContentReady } from '../providers/launchSplash';
 import type { ServerLoadStatus } from './src/production/loadStatus';
-import { AttachmentImageViewer, type AttachmentImagePreviewItem, type AttachmentImageTransitionOrigin } from '../components/AttachmentImageViewer';
+import { AttachmentImageViewer, type AttachmentImagePreviewItem, type AttachmentImageThumbnailSource, type AttachmentImageTransitionOrigin } from '../components/AttachmentImageViewer';
 import { filesCapability, useFilesCapabilityRefresh, useFilesEnabled } from '../features/files/availability';
 import { filesLinkWebFallback, openFilesLinkInApp, parseFilesLink, useFilesLinkInbox } from '../features/files/links';
 import { openInCustomTab } from '../native/customTab';
@@ -303,6 +306,7 @@ import { addComposerReferences, composerMessageText, mediaMimeType, removeCompos
 import { appendComposerText, composerTextEnd, draftPreviewText, draftReferenceNames, quoteComposerText, withComposerText } from '../features/files/composerDraft';
 import { fileReferenceHref, type FileReference } from '@pulpo/contracts';
 import { openLocalFile, useOpenFileItem } from '../features/files/open';
+import { FileImagePreviewHost } from '../features/files/components/FileImagePreviewHost';
 import { fileOpenTarget } from '../features/files/itemActions';
 import { FilesToastHost } from '../features/files/components/FilesToastHost';
 import { FolderPickerSheet } from '../features/files/components/FolderPickerSheet';
@@ -311,7 +315,7 @@ import { FileAppearanceSheet } from '../features/files/components/FileAppearance
 import { useItemAppearance } from '../features/files/itemAppearance';
 import { filesErrorMessage } from '../features/files/display';
 import { useFileOperations } from '../features/files/operations';
-import { enqueueUploads, pickUploads } from '../features/files/uploads';
+import { enqueueUploadsWithNotice, pickUploads } from '../features/files/uploads';
 import { useFilesToasts } from '../features/files/toasts';
 import { promptUrlImport, useUrlImportEnabled } from '../features/files/urlImport';
 import { sidebarItemActions, sidebarItemTapOpens, type SidebarItemActionId } from '../features/sidebar/actions';
@@ -997,9 +1001,18 @@ function openFileReference(reference: FileReference) {
 }
 
 const NO_FILE_REFERENCES: readonly FileReference[] = [];
+/** The image viewer's quick previews of sent images: the thumbnails the chat shows. */
+const PREVIEW_THUMBNAILS: AttachmentImageThumbnailSource = {
+  cached: (item) => cachedAttachmentThumbnailUri(item.id),
+  load: (item) => downloadAttachmentThumbnail(item.id).then((file) => file.uri, () => undefined),
+};
+const NO_PREPARING_ATTACHMENTS: readonly PreparingAttachment[] = [];
 
-function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNamespace, onPreviewFile, onPreviewImage, onRemove, onRetry, onRemoveReference }: {
+function AttachmentStrip({ attachments, preparing = NO_PREPARING_ATTACHMENTS, references = NO_FILE_REFERENCES, filesNamespace, onPreviewFile, onPreviewImage, onRemove, onRemovePreparing, onRetry, onRemoveReference }: {
   attachments: ComposerAttachment[];
+  /** Android: picked files still being copied, shown after the attachments until they are ready. */
+  preparing?: readonly PreparingAttachment[];
+  onRemovePreparing?: (id: string) => void;
   /** Files items the draft mentions; shown after the attachments as cards of the same shape. */
   references?: readonly FileReference[];
   filesNamespace?: string;
@@ -1059,7 +1072,7 @@ function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNa
       });
     });
   }, [onPreviewImage]);
-  if (attachments.length === 0 && references.length === 0) return null;
+  if (attachments.length === 0 && preparing.length === 0 && references.length === 0) return null;
   return (
     <FlatList
       accessibilityLabel={[
@@ -1075,7 +1088,37 @@ function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNa
       style={styles.attachmentStrip}
       data={attachments}
       ListFooterComponentStyle={styles.fileReferenceStripFooter}
-      ListFooterComponent={references.length ? <>
+      ListFooterComponent={references.length || preparing.length ? <>
+        {preparing.map((file) => (
+          <View key={file.id} style={styles.attachmentFrame}>
+            <View
+              accessible
+              accessibilityLabel={`${file.name}, preparing`}
+              accessibilityState={{ busy: true }}
+              style={styles.fileAttachment}
+            >
+              <View style={styles.fileAttachmentIcon}>
+                <Icon name={attachmentSymbol(attachmentVisualKind(file.name, file.mimeType))} size={22} color={attachmentTint(attachmentVisualKind(file.name, file.mimeType))} />
+              </View>
+              <View style={styles.fileAttachmentCopy}>
+                <Text numberOfLines={1} style={styles.fileAttachmentName}>{file.name}</Text>
+                <Text numberOfLines={1} style={styles.fileAttachmentMeta}>Preparing…</Text>
+              </View>
+              <View style={styles.attachmentLoadingOverlay}><ActivityIndicator color="#ffffff" size="small" /></View>
+            </View>
+            <AppPressable
+              accessibilityLabel={`Remove ${file.name}`}
+              accessibilityRole="button"
+              onPress={() => onRemovePreparing?.(file.id)}
+              android_ripple={REMOVE_ATTACHMENT_RIPPLE}
+              style={styles.removeAttachmentHitTarget}
+            >
+              <View style={styles.removeAttachmentButton}>
+                <Icon name="xmark" size={9} color="#ffffff" weight="bold" />
+              </View>
+            </AppPressable>
+          </View>
+        ))}
         {references.map((reference) => (
           <View key={reference.id} style={styles.attachmentFrame}>
             <FileReferenceCard namespace={filesNamespace} reference={reference} appearance={referenceAppearance} onOpen={openFileReference} />
@@ -1228,6 +1271,8 @@ function SentAttachmentPreview({ attachment, group, onPreviewFile, onPreviewImag
   const imageSourceRef = useRef<{ height: number; uri: string; width: number } | undefined>(undefined);
   const uploading = attachment.state === 'local' || attachment.state === 'uploading';
   const failed = attachment.state === 'failed';
+  // Android shows a file being fetched to open or share it; iOS keeps its card as it was.
+  const downloading = useAttachmentDownloads((state) => Platform.OS === 'android' && Boolean(state.active[attachment.id]));
   const previewImage = useCallback(() => {
     const source = imageSourceRef.current;
     if (supportsNativeImageGallery) {
@@ -1271,6 +1316,7 @@ function SentAttachmentPreview({ attachment, group, onPreviewFile, onPreviewImag
         onPress={previewImage}
         ref={imageRef}
         style={({ pressed }) => [styles.sentImageTarget, pressed && styles.attachmentPressed]}
+        unstable_pressDelay={SCROLL_PRESS_DELAY}
       >
         <View>
           <ResolvedAttachmentImage
@@ -1298,11 +1344,13 @@ function SentAttachmentPreview({ attachment, group, onPreviewFile, onPreviewImag
   const visualKind = attachmentVisualKind(attachment.name, attachment.mimeType);
   return (
     <AppPressable
-      accessibilityLabel={`Preview ${attachment.name}${uploading ? ', uploading' : failed ? ', upload failed' : ''}`}
+      accessibilityLabel={`Preview ${attachment.name}${uploading ? ', uploading' : failed ? ', upload failed' : downloading ? ', downloading' : ''}`}
       accessibilityRole="button"
+      accessibilityState={downloading ? { busy: true } : undefined}
       {...menuAccessibilityActions}
       onPress={() => onPreviewFile(attachment)}
       style={({ pressed }) => [styles.sentFileAttachment, failed && styles.failedAttachment, pressed && styles.attachmentPressed]}
+      unstable_pressDelay={SCROLL_PRESS_DELAY}
     >
       <View style={styles.sentFileIcon}>
         <Icon name={attachmentSymbol(visualKind)} size={20} color={attachmentTint(visualKind)} />
@@ -1310,10 +1358,10 @@ function SentAttachmentPreview({ attachment, group, onPreviewFile, onPreviewImag
       <View style={styles.sentFileCopy}>
         <Text numberOfLines={1} style={styles.sentFileName}>{attachment.name}</Text>
         <Text numberOfLines={1} style={styles.sentFileMeta}>
-          {uploading ? 'Uploading' : failed ? attachment.error ?? 'Upload failed' : attachmentMetadata(attachment.name, attachment.mimeType, attachment.size)}
+          {uploading ? 'Uploading' : failed ? attachment.error ?? 'Upload failed' : downloading ? 'Downloading…' : attachmentMetadata(attachment.name, attachment.mimeType, attachment.size)}
         </Text>
       </View>
-      {uploading
+      {uploading || downloading
         ? <ActivityIndicator color={COLORS.muted} size="small" />
         : failed
           ? <Icon name="exclamationmark.circle.fill" size={15} color={COLORS.critical} />
@@ -4234,19 +4282,32 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
   const isVideo = Platform.OS === 'android' && Boolean(mediaMimeType(attachment.name, attachment.mimeType)?.startsWith('video/'));
   const canSaveToPhotos = hasFile && supportsSaveToPhotos && (attachment.kind === 'image' || isVideo);
   const canDownload = hasFile && supportsSaveToDevice;
-  const localFile = async () => {
+  /** The file on the device, downloading it first; null while `action` already waits for that download. */
+  const localFile = async (action: string): Promise<string | null> => {
     if (attachment.uri) return attachment.uri;
     if (!serverId) throw new Error('The attachment is still uploading.');
-    return (await downloadAttachment(serverId, attachment.name)).uri;
+    const download = trackAttachmentDownload(serverId, () => downloadAttachment(serverId, attachment.name), action);
+    if (!download) return null;
+    const file = Platform.OS === 'android'
+      ? await withDelayedNotice(download, () => showSnackbar({ message: `Downloading “${attachment.name}”…`, durationMs: 120_000 }))
+      : await download;
+    return file.uri;
   };
   const reportFailure = (title: string) => (error: unknown) => showAlert(title, error instanceof Error ? error.message : undefined);
   const share = () => {
     if (attachment.uri) void (Platform.OS === 'android' ? shareLocalFile(attachment.uri, attachment.name, attachment.mimeType) : Share.share({ message: attachment.name, url: attachment.uri })).catch(reportFailure('Couldn’t share attachment'));
-    else if (serverId) void shareServerAttachment(serverId, attachment.name, attachment.mimeType).catch(reportFailure('Couldn’t share attachment'));
+    else if (serverId) {
+      void (async () => {
+        const uri = await localFile('share');
+        if (uri) await shareLocalFile(uri, attachment.name, attachment.mimeType);
+      })().catch(reportFailure('Couldn’t share attachment'));
+    }
   };
   const copy = () => {
     void (async () => {
-      await copyFile(await localFile(), attachment.name);
+      const uri = await localFile('copy');
+      if (!uri) return;
+      await copyFile(uri, attachment.name);
       // Android 13 and later confirm every copy themselves.
       if (Platform.OS === 'android' && Number(Platform.Version) < 33) showSnackbar({ message: 'Image copied' });
       else AccessibilityInfo.announceForAccessibility(Platform.OS === 'android' ? 'Image copied' : 'File copied');
@@ -4254,7 +4315,9 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
   };
   const saveToPhotos = () => {
     void (async () => {
-      await saveImageToPhotos(await localFile(), attachment.name, attachment.mimeType);
+      const uri = await localFile('save-to-photos');
+      if (!uri) return;
+      await saveImageToPhotos(uri, attachment.name, attachment.mimeType);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
       if (Platform.OS === 'android') showSnackbar({ message: 'Saved to gallery' });
       else AccessibilityInfo.announceForAccessibility('Saved to Photos');
@@ -4262,7 +4325,9 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
   };
   const download = () => {
     void (async () => {
-      const saved = await saveFileToDevice(await localFile(), attachment.name, attachment.mimeType);
+      const uri = await localFile('save-to-device');
+      if (!uri) return;
+      const saved = await saveFileToDevice(uri, attachment.name, attachment.mimeType);
       if (!saved) return;
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
       if (Platform.OS !== 'android') AccessibilityInfo.announceForAccessibility('File saved');
@@ -4685,6 +4750,7 @@ const ToolStepRow = memo(function ToolStepRow({ step }: { step: Extract<Timeline
         disabled={!hasBody}
         onPress={() => setOpen((value) => !value)}
         style={styles.workToolTrigger}
+        unstable_pressDelay={SCROLL_PRESS_DELAY}
       >
         {running
           ? <SpinningLoader color={COLORS.muted} reduceMotion={reduceMotion} size={13} />
@@ -4819,6 +4885,7 @@ function WorkBlock({ steps, active, durationMs, elapsedStartTs, initialWork, onO
         hitSlop={CONTROL_HIT_SLOP}
         onPress={() => setOpen((value) => !value)}
         style={styles.reasoningTrigger}
+        unstable_pressDelay={SCROLL_PRESS_DELAY}
       >
         <WorkTriggerIcon active={active} steps={steps} />
         <ElapsedWorkLabel
@@ -6729,6 +6796,15 @@ const ChatView = memo(function ChatView({
   const latestAttachmentsRef = useRef(new Map<string, ComposerAttachment>());
   const activeUploadsRef = useRef(new Map<string, { attempt: number; promise: Promise<PreparedAttachment | null> }>());
   const activeDraftRef = useRef<ComposerDraftIdentity | null>(null);
+  // Android: files picked from the document picker while they are copied in the background.
+  const preparingFilesRef = useRef<PreparingAttachment[]>([]);
+  const [preparingFiles, setPreparingFilesState] = useState<PreparingAttachment[]>([]);
+  const updatePreparingFiles = useCallback((change: (current: PreparingAttachment[]) => PreparingAttachment[]) => {
+    preparingFilesRef.current = change(preparingFilesRef.current);
+    setPreparingFilesState(preparingFilesRef.current);
+  }, []);
+  // Copies that finish after the chat screen is gone are released, not attached.
+  useEffect(() => () => { preparingFilesRef.current = []; }, []);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const handoffBusyRef = useRef(false);
   const handoffIdentityRef = useRef('');
@@ -7425,9 +7501,11 @@ const ChatView = memo(function ChatView({
   }, [resolvePreviewImageUri]);
 
   const shareImagePreview = useCallback((item: AttachmentImagePreviewItem) => {
+    // Android shares an image as one even when its name has no extension.
+    const mimeType = Platform.OS === 'android' ? item.mimeType || 'image/*' : undefined;
     const share = item.uri
-      ? Platform.OS === 'android' ? shareLocalFile(item.uri, item.name) : Share.share({ message: item.name, url: item.uri })
-      : shareServerAttachment(item.id, item.name)
+      ? Platform.OS === 'android' ? shareLocalFile(item.uri, item.name, mimeType) : Share.share({ message: item.name, url: item.uri })
+      : shareServerAttachment(item.id, item.name, mimeType)
     void share
       .catch((error) => showAlert('Couldn’t share image', error instanceof Error ? error.message : undefined));
   }, []);
@@ -7436,10 +7514,11 @@ const ChatView = memo(function ChatView({
   const saveImagePreview = useCallback(async (item: AttachmentImagePreviewItem): Promise<boolean> => {
     try {
       const uri = await resolvePreviewImageUri(item);
-      if (supportsSaveToPhotos) await saveImageToPhotos(uri, item.name);
-      else if (!(await saveFileToDevice(uri, item.name))) return false;
+      if (supportsSaveToPhotos) await saveImageToPhotos(uri, item.name, item.mimeType);
+      else if (!(await saveFileToDevice(uri, item.name, item.mimeType))) return false;
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
-      AccessibilityInfo.announceForAccessibility(supportsSaveToPhotos ? 'Saved to gallery' : 'Image saved');
+      // The same confirmation as saving from the attachment's menu.
+      showSnackbar({ message: supportsSaveToPhotos ? 'Saved to gallery' : 'Image saved' });
       return true;
     } catch (error) {
       showAlert('Couldn’t save image', error instanceof Error ? error.message : undefined);
@@ -7458,8 +7537,11 @@ const ChatView = memo(function ChatView({
   }, []);
 
   const openFilePreview = useCallback((attachment: Attachment) => {
+    // A tap while the file is still downloading for an earlier one does nothing more.
+    const download = attachment.uri ? null : trackAttachmentDownload(attachment.id, () => downloadAttachment(attachment.id, attachment.name));
+    if (!attachment.uri && !download) return;
     void (async () => {
-      const uri = attachment.uri || (await downloadAttachment(attachment.id, attachment.name)).uri;
+      const uri = attachment.uri || (await download!).uri;
       // Quizzes open in the app, where they can be taken.
       if (isQuizFileName(attachment.name)) navigation.push('FileQuiz', { uri, name: attachment.name });
       else await openLocalFile(navigation, uri, attachment.name, attachment.mimeType);
@@ -7526,28 +7608,19 @@ const ChatView = memo(function ChatView({
         showAlert('Attachment limit reached', `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items.`);
         return;
       }
-      const result = await ImagePicker.launchImageLibraryAsync({
-        allowsMultipleSelection: true,
-        mediaTypes: ['images'],
-        // Keep HEIC inputs compatible without applying an extra lossy JPEG encode.
-        quality: 1,
-        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
-        selectionLimit: remaining,
-      });
+      const result = await withPickerRecovery(
+        { kind: 'composer', scope: activeDraftRef.current?.scope ?? '', source: 'photos' },
+        () => ImagePicker.launchImageLibraryAsync({
+          allowsMultipleSelection: true,
+          mediaTypes: ['images'],
+          // Keep HEIC inputs compatible without applying an extra lossy JPEG encode.
+          quality: 1,
+          preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+          selectionLimit: remaining,
+        }),
+      );
       if (result.canceled) return;
-      addAttachments(result.assets.map((asset, index) => {
-        const localId = `photo:${Crypto.randomUUID()}`;
-        return {
-        id: localId,
-        localId,
-        kind: 'image' as const,
-        mimeType: asset.mimeType ?? 'image/jpeg',
-        // Numbered after the draft's attachments, so photos from separate picks keep distinct names.
-        name: pickedPhotoName(asset.fileName, `Photo ${attachments.length + index + 1}`) ?? `Photo ${index + 1}`,
-        size: asset.fileSize,
-        uri: asset.uri,
-        state: 'local' as const,
-      }}));
+      addAttachments(libraryPhotoAttachments(result.assets, attachments.length, () => `photo:${Crypto.randomUUID()}`));
     } catch {
       showAlert('Couldn’t open Photos', 'Please try again or choose the image from Files.');
     }
@@ -7573,37 +7646,101 @@ const ChatView = memo(function ChatView({
         );
         return;
       }
-      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1 });
+      const result = await withPickerRecovery(
+        { kind: 'composer', scope: activeDraftRef.current?.scope ?? '', source: 'camera' },
+        () => ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1 }),
+      );
       const asset = result.canceled ? null : result.assets[0];
       if (!asset) return;
-      const id = `camera:${Crypto.randomUUID()}`;
-      addAttachments([{
-        id,
-        localId: id,
-        kind: 'image',
-        mimeType: asset.mimeType ?? 'image/jpeg',
-        name: asset.fileName ?? `Photo ${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`,
-        size: asset.fileSize,
-        uri: asset.uri,
-        state: 'local',
-      }]);
+      addAttachments([cameraPhotoAttachment(asset, `camera:${Crypto.randomUUID()}`)]);
     } catch {
       showAlert('Camera unavailable', 'Pulpo could not open the camera on this device.');
     }
   }, [addAttachments, attachments.length]);
 
+  // Android: a photo taken or picked while Android ended Pulpo joins the draft it was meant for.
+  const pickerRecoveryReady = composerSyncReady
+    && hydratedComposerScope === `${draftNamespace ?? 'local'}\u0000${currentLocalDraftId}`;
+  useEffect(() => {
+    if (!pickerRecoveryReady) return;
+    return registerPickerRecovery({
+      accepts: (target) => target.kind === 'composer' && target.scope === activeDraftRef.current?.scope,
+      deliver: (target, assets) => {
+        if (target.kind !== 'composer') return;
+        addAttachments(target.source === 'camera'
+          ? assets.map((asset) => cameraPhotoAttachment(asset, `camera:${Crypto.randomUUID()}`))
+          : libraryPhotoAttachments(assets, attachmentsRef.current.length, () => `photo:${Crypto.randomUUID()}`));
+      },
+    });
+  }, [addAttachments, pickerRecoveryReady]);
+
+  const preparePickedFiles = useCallback((assets: DocumentPicker.DocumentPickerAsset[], importFile: NonNullable<typeof importPickedFile>) => {
+    const scope = activeDraftRef.current?.scope ?? null;
+    // Files past the limit are not copied at all, and are reported once, as addAttachments does.
+    const queued = preparingFilesRef.current.filter((placeholder) => placeholder.scope === scope).length;
+    const room = Math.max(0, MAX_COMPOSER_ATTACHMENTS - attachmentsRef.current.length - queued);
+    if (assets.length > room) {
+      const overflow = assets.length - room;
+      showAlert(
+        'Attachment limit reached',
+        `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items. ${overflow} ${overflow === 1 ? 'item was' : 'items were'} not added.`,
+      );
+    }
+    const imports = pickedFileImports(assets.slice(0, room), scope, () => `import:${Crypto.randomUUID()}`);
+    if (!imports.length) return;
+    updatePreparingFiles((current) => [...current, ...imports.map(({ source: _source, ...placeholder }) => placeholder)]);
+    let draftChanged = false;
+    const wanted = (item: PreparingAttachment) => preparingFilesRef.current.some((placeholder) => placeholder.id === item.id);
+    void importPickedFiles(imports, importFile, wanted, (item, file) => {
+      const stillWanted = wanted(item);
+      updatePreparingFiles((current) => current.filter((placeholder) => placeholder.id !== item.id));
+      if (!file) return;
+      // Removed while it was copied, or the chat screen closed.
+      if (!stillWanted) {
+        releaseImportedFile(file.uri);
+        return;
+      }
+      if (item.scope !== (activeDraftRef.current?.scope ?? null)) {
+        releaseImportedFile(file.uri);
+        draftChanged = true;
+        return;
+      }
+      if (!addAttachments([importedFileAttachment(item.id, file)]).length) releaseImportedFile(file.uri);
+    }).then((problems) => {
+      if (draftChanged) problems.push('The draft changed before the files were ready. Choose them again.');
+      if (problems.length) showAlert('Couldn’t attach files', problems.join('\n'));
+    });
+  }, [addAttachments, updatePreparingFiles]);
+
+  const removePreparingFile = useCallback((id: string) => {
+    updatePreparingFiles((current) => current.filter((placeholder) => placeholder.id !== id));
+    Haptics.selectionAsync();
+  }, [updatePreparingFiles]);
+  const preparingScope = activeDraftRef.current?.scope ?? null;
+  const visiblePreparingFiles = useMemo(
+    () => preparingFiles.length ? preparingFiles.filter((placeholder) => placeholder.scope === preparingScope) : NO_PREPARING_ATTACHMENTS,
+    [preparingFiles, preparingScope],
+  );
+
   const pickFiles = useCallback(async () => {
     try {
-      if (attachments.length >= MAX_COMPOSER_ATTACHMENTS) {
+      if (attachments.length + preparingFilesRef.current.length >= MAX_COMPOSER_ATTACHMENTS) {
         showAlert('Attachment limit reached', `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items.`);
         return;
       }
+      // Android copies picked files on the main thread when asked to, which freezes the app for
+      // large or cloud files; the app copies them in the background instead.
+      const importFile = importPickedFile;
       const result = await DocumentPicker.getDocumentAsync({
-        copyToCacheDirectory: true,
+        copyToCacheDirectory: !importFile,
         multiple: true,
         type: '*/*',
       });
       if (result.canceled) return;
+      if (importFile) {
+        preparePickedFiles(result.assets, importFile);
+        return;
+      }
       addAttachments(result.assets.map((asset) => {
         const localId = `file:${Crypto.randomUUID()}`;
         return {
@@ -7617,9 +7754,9 @@ const ChatView = memo(function ChatView({
         state: 'local' as const,
       }}));
     } catch {
-      showAlert('Couldn’t open Files', 'Please try choosing the file again.');
+      showAlert(Platform.OS === 'android' ? 'Couldn’t open the file picker' : 'Couldn’t open Files', 'Please try choosing the file again.');
     }
-  }, [addAttachments, attachments.length]);
+  }, [addAttachments, attachments.length, preparePickedFiles]);
 
   const pasteContext = useCallback(() => activeDraftRef.current?.scope ?? null, []);
   const pasteFiles = useCallback((pasted: PastedFiles, startedInScope: string | null) => {
@@ -7882,6 +8019,10 @@ const ChatView = memo(function ChatView({
       showAlert('Agent mode required', agentRestriction.message);
       return;
     }
+    if (visiblePreparingFiles.length) {
+      showAlert('Files still being added', 'Wait for the files to finish, then send again.');
+      return;
+    }
     const sendPolicy = attachmentSendPolicy(attachments, { editing: Boolean(messageEdit) });
     if (!sendPolicy.allowed) {
       showAlert(
@@ -8021,8 +8162,9 @@ const ChatView = memo(function ChatView({
   const androidAttachmentActions = useMemo((): MaterialAction[] => [
     { label: 'Take photo', icon: 'camera', onPress: takePhoto },
     { label: 'Photos', icon: 'photo.on.rectangle', onPress: pickPhotos },
-    { label: 'Choose files', icon: 'doc', onPress: pickFiles },
-    ...(filesAccess.available ? [{ label: 'Add from Files', icon: 'folder', onPress: showFileReferencePicker }] : []),
+    // "Files" is also Android's own file manager: name the device and Pulpo's My files apart.
+    { label: 'Upload from device', icon: 'arrow.up.doc', onPress: pickFiles },
+    ...(filesAccess.available ? [{ label: 'From My files', icon: 'folder', onPress: showFileReferencePicker }] : []),
   ], [filesAccess.available, pickFiles, pickPhotos, showFileReferencePicker, takePhoto]);
   const androidPresetSections = useMemo(() => (prototypeModel?.presets ?? []).filter((preset) => preset.choices.length > 0).map((preset) => ({
     id: preset.id, title: preset.name,
@@ -8780,6 +8922,8 @@ const ChatView = memo(function ChatView({
               ) : null}
               <AttachmentStrip
                 attachments={attachments}
+                preparing={visiblePreparingFiles}
+                onRemovePreparing={removePreparingFile}
                 references={filesAccess.available ? composerFileReferences : undefined}
                 filesNamespace={filesNamespace}
                 onRemoveReference={removeDraftReference}
@@ -9009,8 +9153,10 @@ const ChatView = memo(function ChatView({
         reduceTransparency={reduceTransparency}
         resolveUri={resolvePreviewImageUri}
         saveLabel={supportsSaveToPhotos ? 'Save to gallery' : saveFileToDeviceLabel}
+        thumbnail={Platform.OS === 'android' ? PREVIEW_THUMBNAILS : undefined}
         visible={Boolean(imageViewer)}
       />
+      {Platform.OS === 'android' ? <FileImagePreviewHost reduceMotion={reduceMotion} reduceTransparency={reduceTransparency} /> : null}
       <LazyWorkspaceScreenHost />
     </Reanimated.View>
   );
@@ -9573,9 +9719,9 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     if (!sidebar || !filesNamespace) return;
     dismissSearch();
     try {
-      const picked = await pickUploads(source);
+      const picked = await pickUploads(source, { namespace: filesNamespace, folderId: sidebar.chatsFolderId });
       if (!picked.length) return;
-      await enqueueUploads(filesNamespace, sidebar.chatsFolderId, picked, queryClient);
+      await enqueueUploadsWithNotice(filesNamespace, sidebar.chatsFolderId, picked, queryClient);
       useFilesToasts.getState().show({ message: picked.length === 1 ? `Uploading “${picked[0]!.name}”…` : `Uploading ${picked.length} files…` });
     } catch (error) {
       showAlert('Couldn’t add files', filesErrorMessage(error));

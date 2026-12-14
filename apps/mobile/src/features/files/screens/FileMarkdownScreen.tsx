@@ -155,7 +155,7 @@ export function FileMarkdownScreen({ navigation, route }: Props) {
   })
 
   return (
-    <View style={[styles.flex, { backgroundColor: theme.isDark ? theme.background : theme.elevated, paddingTop: Platform.OS === 'android' ? insets.top : 0 }]}>
+    <View style={[styles.flex, { backgroundColor: theme.isDark ? theme.background : theme.elevated, paddingTop: Platform.OS === 'android' ? insets.top : 0, paddingLeft: Platform.OS === 'android' ? insets.left : 0, paddingRight: Platform.OS === 'android' ? insets.right : 0 }]}>
       {Platform.OS === 'android' ? (
         <PageHeader title={node?.name ?? 'Markdown'} onBack={() => navigation.goBack()} right={node && filesEnabled ? <MaterialButton label="Edit" onPress={() => { void edit() }} /> : null} />
       ) : null}

@@ -2,7 +2,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import * as Clipboard from 'expo-clipboard'
 import { File } from 'expo-file-system'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AccessibilityInfo, ActivityIndicator, FlatList, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { AccessibilityInfo, ActivityIndicator, FlatList, Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { SafeMarkdown } from '../../../components/SafeMarkdown'
 import { PageHeader } from '../../../mockup5/src/components/PrototypeUI'
@@ -15,7 +15,7 @@ import { MaterialIconButton, MaterialMenu } from '../../../platform/MaterialUI'
 import { showSnackbar } from '../../../platform/snackbar'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
-import { displayText, looksBinary, MAX_COPY_CHARACTERS, textChunks, textPreviewKind, type TextPreviewKind } from '../textPreview'
+import { displayText, looksBinary, MAX_COPY_CHARACTERS, textChunks, textPreviewKind, wrapsLinesByDefault, type TextPreviewKind } from '../textPreview'
 
 type Props = NativeStackScreenProps<RootStackParamList, 'TextPreview'>
 
@@ -52,6 +52,9 @@ export function TextPreviewScreen({ navigation, route }: Props) {
   const theme = useAppTheme()
   const insets = useSafeAreaInsets()
   const [content, setContent] = useState<Content>({ status: 'loading' })
+  // Code, CSV and JSON keep their lines and scroll sideways; the menu can wrap them instead.
+  const [wrap, setWrap] = useState(() => wrapsLinesByDefault(name, mimeType))
+  const window = useWindowDimensions()
 
   useEffect(() => {
     let cancelled = false
@@ -98,7 +101,7 @@ export function TextPreviewScreen({ navigation, route }: Props) {
   const html = content.status === 'ready' && content.kind === 'html'
 
   return (
-    <View style={[styles.flex, { backgroundColor: theme.background, paddingTop: insets.top }]}>
+    <View style={[styles.flex, { backgroundColor: theme.background, paddingTop: insets.top, paddingLeft: Platform.OS === 'android' ? insets.left : 0, paddingRight: Platform.OS === 'android' ? insets.right : 0 }]}>
       <PageHeader
         title={name}
         onBack={() => navigation.goBack()}
@@ -107,6 +110,7 @@ export function TextPreviewScreen({ navigation, route }: Props) {
             {text !== null ? <MaterialIconButton icon="doc.on.doc" label="Copy text" onPress={copy} /> : null}
             <MaterialIconButton icon="square.and.arrow.up" label="Share" onPress={share} />
             <MaterialMenu label="More options" icon="ellipsis" actions={[
+              ...(content.status === 'ready' && content.kind !== 'markdown' ? [{ label: 'Wrap lines', icon: 'doc.plaintext.fill', selected: wrap, onPress: () => setWrap((value) => !value) }] : []),
               { label: html ? 'Open in browser' : 'Open with…', icon: html ? 'globe' : 'arrow.up.forward.app', onPress: openElsewhere },
             ]} />
           </View>
@@ -123,7 +127,7 @@ export function TextPreviewScreen({ navigation, route }: Props) {
         <ScrollView contentContainerStyle={[styles.markdown, { paddingBottom: insets.bottom + 24 }]}>
           <SafeMarkdown>{content.text}</SafeMarkdown>
         </ScrollView>
-      ) : (
+      ) : wrap ? (
         <FlatList
           contentContainerStyle={[styles.source, { paddingBottom: insets.bottom + 24 }]}
           data={chunks}
@@ -133,6 +137,18 @@ export function TextPreviewScreen({ navigation, route }: Props) {
           renderItem={({ item }) => <Text selectable style={[styles.code, { color: theme.text }]}>{item}</Text>}
           windowSize={5}
         />
+      ) : (
+        <ScrollView horizontal contentContainerStyle={{ minWidth: window.width - insets.left - insets.right }}>
+          <FlatList
+            contentContainerStyle={[styles.source, { paddingBottom: insets.bottom + 24 }]}
+            data={chunks}
+            initialNumToRender={2}
+            keyExtractor={(_, index) => String(index)}
+            maxToRenderPerBatch={2}
+            renderItem={({ item }) => <Text selectable style={[styles.code, { color: theme.text }]}>{item}</Text>}
+            windowSize={5}
+          />
+        </ScrollView>
       )}
     </View>
   )

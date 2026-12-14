@@ -376,7 +376,7 @@ export function FileDocumentScreen({ navigation, route }: Props) {
 
   if (!filesEnabled) {
     return (
-      <View style={[styles.flex, { backgroundColor: theme.background, paddingTop: Platform.OS === 'android' ? insets.top : 0 }]}>
+      <View style={[styles.flex, { backgroundColor: theme.background, paddingTop: Platform.OS === 'android' ? insets.top : 0, paddingLeft: Platform.OS === 'android' ? insets.left : 0, paddingRight: Platform.OS === 'android' ? insets.right : 0 }]}>
         {Platform.OS === 'android' ? <PageHeader title={title.replace(/\.(md|markdown)$/i, '')} onBack={() => navigation.goBack()} /> : null}
         <FilesTurnedOff />
       </View>
@@ -384,7 +384,7 @@ export function FileDocumentScreen({ navigation, route }: Props) {
   }
 
   return (
-    <View style={[styles.flex, { backgroundColor: theme.isDark ? theme.background : theme.elevated, paddingTop: Platform.OS === 'android' ? insets.top : 0 }]}>
+    <View style={[styles.flex, { backgroundColor: theme.isDark ? theme.background : theme.elevated, paddingTop: Platform.OS === 'android' ? insets.top : 0, paddingLeft: Platform.OS === 'android' ? insets.left : 0, paddingRight: Platform.OS === 'android' ? insets.right : 0 }]}>
       {Platform.OS === 'android' ? (
         <PageHeader
           title={title.replace(/\.(md|markdown)$/i, '')}

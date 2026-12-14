@@ -1,5 +1,5 @@
 import { MaterialCard, MaterialButton, MaterialField, MaterialIconButton, MaterialLoading, MaterialRow, MaterialSegmented, MaterialSwitch } from '../../../platform/MaterialUI';
-import { AppPressable } from '../../../platform/AppPressable';
+import { AppPressable, SCROLL_PRESS_DELAY } from '../../../platform/AppPressable';
 import { promptText } from '../../../platform/materialActions';
 import { Children, createContext, isValidElement, useContext, useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Animated, KeyboardAvoidingView, Platform, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent, type TextInputProps, type ViewStyle } from 'react-native';
@@ -178,7 +178,8 @@ export function ListRow({ icon, iconColor, leading, title, detail, value, onPres
     const identityStyle = [styles.materialRowIdentity, detail ? styles.materialRowTwoLine : null, disabled ? styles.disabled : null];
     return <View style={styles.materialRow}>
       {onPress && !disabled
-        ? <AppPressable accessibilityRole="button" onPress={onPress} style={identityStyle}>{identity}</AppPressable>
+        // Settings scroll: the ripple waits until a touch is not the start of a fling.
+        ? <AppPressable accessibilityRole="button" onPress={onPress} style={identityStyle} unstable_pressDelay={SCROLL_PRESS_DELAY}>{identity}</AppPressable>
         : <View accessible={disabled || undefined} accessibilityState={disabled ? { disabled: true } : undefined} style={identityStyle}>{identity}</View>}
       {children ? <View style={styles.materialRowTrailing}>{children}</View> : null}
     </View>;

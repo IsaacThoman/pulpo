@@ -19,6 +19,8 @@ internal class NoAppException : CodedException("ERR_NO_APP", "No app on this dev
  * files, and it is never offered its own attachments back.
  */
 internal object FileHandoff {
+  private const val OPEN_WITH_TITLE = "Open with"
+
   /**
    * Opens [uri] in another app: the user's default for the type, or the only app that can, directly;
    * otherwise a chooser. Throws [NoAppException] when no other app views the type.
@@ -34,7 +36,8 @@ internal object FileHandoff {
       activity.startActivity(Intent(intent).setComponent(component(chosen)))
       return
     }
-    activity.startActivity(chooser(intent, name, own))
+    // The system's "Open with" dialog would list Pulpo, which opens its own files' types.
+    activity.startActivity(chooser(intent, OPEN_WITH_TITLE, own))
   }
 
   /** The share sheet for one file, without Pulpo in it. */
@@ -47,6 +50,30 @@ internal object FileHandoff {
     intent.clipData = ClipData.newRawUri(name, uri)
     val own = handlers(activity, intent).filter { it.activityInfo.packageName == activity.packageName }
     activity.startActivity(chooser(intent, name, own))
+  }
+
+  /** The share sheet for several files at once, without Pulpo in it. */
+  fun shareMany(activity: Activity, uris: List<Uri>, names: List<String>, mimeTypes: List<String>, title: String) {
+    if (uris.isEmpty()) return
+    val types = uris.indices.map { FileTypes.resolve(names.getOrElse(it) { "" }, mimeTypes.getOrElse(it) { "" }) }
+    val intent = Intent(Intent.ACTION_SEND_MULTIPLE)
+      .setType(commonType(types))
+      .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+      .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    // As for one file: the clip carries every file's read access to the app chosen.
+    val clip = ClipData.newRawUri(names.firstOrNull().orEmpty(), uris.first())
+    uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+    intent.clipData = clip
+    val own = handlers(activity, intent).filter { it.activityInfo.packageName == activity.packageName }
+    activity.startActivity(chooser(intent, title, own))
+  }
+
+  /** The one type, or family ("image/*"), that all the files share; any type otherwise. */
+  private fun commonType(types: List<String>): String {
+    val distinct = types.distinct()
+    if (distinct.size == 1) return distinct.single()
+    val families = distinct.map { it.substringBefore('/') }.distinct()
+    return if (families.size == 1) "${families.single()}/*" else "*/*"
   }
 
   /** Puts the file on the clipboard; apps it is pasted into get to read it. */
