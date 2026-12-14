@@ -23,7 +23,7 @@ function panelTitle(kind: PanelKind): string {
     case 'format': return ui("Format options")
     case 'theme': return ui("Themes")
     case 'transition': return ui("Transition")
-    case 'background': return ui("Background")
+    case 'background': return ui("Slide background")
   }
 }
 
@@ -260,13 +260,23 @@ function BackgroundOptions({ editable }: { editable: boolean }) {
 
 /* ------------------------------------------------------------------ themes */
 
+function themeLabel(choice: ThemeChoice): string {
+  switch (choice.name) {
+    case 'Pulpo Dark': return ui("Pulpo Dark")
+    case 'Forest': return ui("Forest")
+    case 'Ocean': return ui("Ocean")
+    case 'Paper': return ui("Paper")
+    default: return choice.name
+  }
+}
+
 function ThemeSwatch({ choice }: { choice: ThemeChoice }) {
   const resolve = (name: string) => `#${choice.colors[choice.clrMap[name] ?? name] ?? '888888'}`
   const background = resolve('bg1')
   const text = resolve('tx1')
   return (
     <div className="relative flex aspect-video w-full flex-col justify-center overflow-hidden rounded-[3px] px-3 ring-1 ring-border" style={{ background }} aria-hidden="true">
-      <span className="truncate text-base leading-tight" style={{ color: text, fontFamily: `"${choice.major}", sans-serif` }}>{choice.name}</span>
+      <span className="truncate text-base leading-tight" style={{ color: text, fontFamily: `"${choice.major}", sans-serif` }}>{themeLabel(choice)}</span>
       <span className="truncate text-[10px]" style={{ color: text, opacity: 0.75, fontFamily: `"${choice.minor}", sans-serif` }}>{`${choice.major} / ${choice.minor}`}</span>
       <span className="absolute right-0 bottom-0 left-0 flex h-1.5">
         {['accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6'].map((name) => <span key={name} className="flex-1" style={{ background: resolve(name) }} />)}
@@ -309,7 +319,7 @@ function ThemeOptions({ editable }: { editable: boolean }) {
               className={cn('flex flex-col gap-1 rounded-md p-1 text-left text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-60', selected && 'bg-accent ring-2 ring-sky-500')}
             >
               <ThemeSwatch choice={choice} />
-              <span className="truncate px-0.5">{choice.name}</span>
+              <span className="truncate px-0.5">{themeLabel(choice)}</span>
             </button>
           )
         })}

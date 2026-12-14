@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronLeft, ChevronRight, MonitorPlay, Pointer, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Maximize, MonitorPlay, Pointer, X } from 'lucide-react'
 import type { Slide } from '@pulpo/office/presentation'
 import { ui, uit } from '@/i18n/ui'
 import { cn } from '@/lib/utils'
@@ -29,6 +29,7 @@ export function SlideShow() {
   const [laser, setLaser] = useState(false)
   const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null)
   const [typed, setTyped] = useState('')
+  const [fullscreen, setFullscreen] = useState(false)
   const [idle, setIdle] = useState(false)
   const previousIndex = useRef(index)
   const touch = useRef<{ x: number; y: number } | null>(null)
@@ -40,16 +41,25 @@ export function SlideShow() {
   // Full screen while the show runs (browsers may refuse without a gesture: the show still runs in the page).
   useEffect(() => {
     const element = root.current
+    let disposed = false
+    // A popup consumes the gesture first. In that case leave a fullscreen
+    // control available on the audience screen for a second gesture.
+    queueMicrotask(() => {
+      if (disposed || !element || document.fullscreenElement || navigator.userActivation?.isActive === false) return
+      void element.requestFullscreen?.().catch(() => undefined)
+    })
     let entered = false
-    if (element && element.requestFullscreen && !document.fullscreenElement) {
-      element.requestFullscreen().then(() => { entered = true }).catch(() => undefined)
+    const onChange = () => {
+      if (entered && !document.fullscreenElement) exit()
+      entered = document.fullscreenElement === element
+      setFullscreen(entered)
     }
-    const onChange = () => { if (entered && !document.fullscreenElement) exit() }
     document.addEventListener('fullscreenchange', onChange)
     element?.focus()
     return () => {
+      disposed = true
       document.removeEventListener('fullscreenchange', onChange)
-      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
+      if (element && document.fullscreenElement === element) void document.exitFullscreen().catch(() => undefined)
     }
   }, [exit])
 
@@ -99,7 +109,9 @@ export function SlideShow() {
     if (event.metaKey || event.ctrlKey || event.altKey) return
     const key = event.key
     let handled = true
-    if (blank && key !== 'Escape') {
+    if (key === 'b' || key === 'B' || key === '.') setBlank((value) => value === 'black' ? null : 'black')
+    else if (key === 'w' || key === 'W' || key === ',') setBlank((value) => value === 'white' ? null : 'white')
+    else if (blank && key !== 'Escape') {
       setBlank(null)
     } else if (/^[0-9]$/.test(key)) {
       setTyped((value) => (value + key).slice(-4))
@@ -115,8 +127,6 @@ export function SlideShow() {
       go(index - 1)
     } else if (key === 'Home') go(0)
     else if (key === 'End') go(shown.length - 1)
-    else if (key === 'b' || key === 'B' || key === '.') setBlank((value) => (value ? null : 'black'))
-    else if (key === 'w' || key === 'W' || key === ',') setBlank((value) => (value ? null : 'white'))
     else if (key === 'l' || key === 'L') setLaser((value) => !value)
     else if (key === 'Escape') {
       if (typed) setTyped('')
@@ -207,6 +217,7 @@ export function SlideShow() {
         <ShowButton label={ui("Next")} onClick={() => (index >= shown.length ? exit() : go(index + 1))}><ChevronRight /></ShowButton>
         <ShowButton label={ui("Laser pointer")} active={laser} onClick={() => setLaser(!laser)}><Pointer /></ShowButton>
         <ShowButton label={ui("Presenter view")} active={presenting.presenterView} onClick={() => controller.state.setState({ presenting: { ...presenting, presenterView: !presenting.presenterView } })}><MonitorPlay /></ShowButton>
+        {!fullscreen && document.fullscreenEnabled && <ShowButton label={ui("Enter full screen")} onClick={() => void root.current?.requestFullscreen().catch(() => undefined)}><Maximize /></ShowButton>}
         <ShowButton label={ui("Exit slideshow")} onClick={exit}><X /></ShowButton>
       </div>
       {presenting.presenterView && <PresenterView onClosed={() => controller.state.setState({ presenting: { ...presenting, presenterView: false } })} onKey={onKey} />}

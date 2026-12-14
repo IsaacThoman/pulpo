@@ -27,7 +27,7 @@ interface Preview {
 }
 
 type Drag =
-  | { kind: 'pending'; start: Point; client: Point; id: string; wasSelected: boolean; detail: number }
+  | { kind: 'pending'; start: Point; client: Point; id: string; wasSelected: boolean; toggle: boolean }
   | { kind: 'move'; start: Point; ids: string[]; boxes: Map<string, Box>; bounds: Box; targets: SnapTargets }
   | { kind: 'resize'; handle: Handle; ids: string[]; boxes: Map<string, Box>; bounds: Box; targets: SnapTargets; aspect: boolean }
   | { kind: 'rotate'; id: string; box: Box }
@@ -116,9 +116,18 @@ export function Stage({ editable }: { editable: boolean }) {
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
+    // Rescaling the stage also resizes its scroll area. Wait until the current
+    // resize delivery is over before changing layout during a panel drag.
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(measure)
+    })
     observer.observe(element)
-    return () => observer.disconnect()
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
   }, [controller, slideW, slideH])
 
   const drawn = useMemo(() => (slide ? previewSlide(slide, preview) : undefined), [slide, preview])
@@ -264,14 +273,13 @@ export function Stage({ editable }: { editable: boolean }) {
         }
       }
       const wasSelected = state.selection.includes(hit.id)
-      if (event.shiftKey || event.metaKey || event.ctrlKey) {
-        controller.select([hit.id], 'toggle')
-        return
-      }
-      if (!wasSelected || state.editing) controller.select([hit.id])
+      const toggle = event.shiftKey || event.metaKey || event.ctrlKey
+      // Wait for pointer-up to distinguish a Shift-click from a constrained drag.
+      if (toggle && !editable) controller.select([hit.id], 'toggle')
+      if (!toggle && (!wasSelected || state.editing)) controller.select([hit.id])
       if (editable) {
         viewport.current?.setPointerCapture(event.pointerId)
-        drag.current = { kind: 'pending', start: point, client: { x: event.clientX, y: event.clientY }, id: hit.id, wasSelected: wasSelected && !state.editing, detail: event.detail }
+        drag.current = { kind: 'pending', start: point, client: { x: event.clientX, y: event.clientY }, id: hit.id, wasSelected: wasSelected && !state.editing, toggle }
       }
       return
     }
@@ -292,6 +300,7 @@ export function Stage({ editable }: { editable: boolean }) {
     switch (current.kind) {
       case 'pending': {
         if (Math.hypot(event.clientX - current.client.x, event.clientY - current.client.y) < DRAG_THRESHOLD) return
+        if (current.toggle && !current.wasSelected) controller.select([current.id])
         const ids = controller.state.getState().selection
         const items = slide.elements.filter((item) => ids.includes(item.id))
         const boxes = new Map(items.map((item) => [item.id, boxOf(item)] as const).filter((entry): entry is [string, Box] => entry[1] !== null))
@@ -377,11 +386,20 @@ export function Stage({ editable }: { editable: boolean }) {
     const point = toSlide(event)
     switch (current.kind) {
       case 'pending': {
+        if (current.toggle) {
+          controller.select([current.id], 'toggle')
+          break
+        }
+        if (controller.state.getState().selection.length > 1) {
+          controller.select([current.id])
+          break
+        }
         // A click on a selected text shape starts typing there.
         const element = slide.elements.find((item) => item.id === current.id)
-        if (current.wasSelected && current.detail === 1 && controller.state.getState().selection.length === 1 && canEditText(element)) {
-          const cell = element?.type === 'table' ? cellAt(event) : undefined
-          if (element?.type !== 'table' || cell) startEditing(element!, { at: { x: event.clientX, y: event.clientY } }, cell)
+        const prompt = element?.type === 'shape' && element.placeholder && !element.text?.paragraphs.some((paragraph) => paragraph.runs.length)
+        if (element && (current.wasSelected || prompt) && canEditText(element)) {
+          const cell = element.type === 'table' ? cellAt(event) : undefined
+          if (element.type !== 'table' || cell) startEditing(element, { at: { x: event.clientX, y: event.clientY } }, cell)
         }
         break
       }

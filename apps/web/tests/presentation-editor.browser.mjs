@@ -16,7 +16,7 @@ try {
   server = await createServer({
     root,
     logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0 },
+    server: { host: '127.0.0.1', port: Number(process.env.PULPO_PRESENTATION_TEST_PORT ?? 0), strictPort: true },
     optimizeDeps: { entries: ['tests/presentation-editor/fixture.tsx'] },
   })
   await server.listen()
@@ -73,9 +73,15 @@ try {
   const title = first.elements.find((item) => item.placeholder?.type === 'ctrTitle' || item.placeholder?.type === 'title')
   assert.ok(title, 'the first slide has a title placeholder')
   assert.ok(await a.page.getByText('Click to add title').isVisible(), 'empty placeholders prompt')
-  await a.page.mouse.dblclick(...Object.values(center(await box(a.page, title.id))))
+  await a.page.mouse.click(...Object.values(center(await box(a.page, title.id))))
   await a.page.waitForSelector('[data-text-layer] .ProseMirror:focus')
   await a.page.keyboard.type('Quarterly plan')
+  await a.page.keyboard.press(`${mod}+a`)
+  const bold = a.page.getByRole('button', { name: 'Bold', exact: true })
+  await bold.click()
+  assert.equal(await bold.getAttribute('aria-pressed'), 'true', 'Select All reads formatting from the first selected character')
+  await bold.click()
+  assert.equal(await bold.getAttribute('aria-pressed'), 'false', 'bold toggles back off')
   await a.page.keyboard.press('Escape')
   assert.equal(await text(a.page, first.id, title.id), 'Quarterly plan')
   assert.equal(await a.page.locator('[data-text-layer] .ProseMirror').count(), 0, 'Escape stops editing')
@@ -101,6 +107,18 @@ try {
   assert.ok(Math.abs(moved.x - before.x - (90 / scale) * 9525) <= tolerance, `moved right (${moved.x - before.x})`)
   assert.ok(Math.abs(moved.y - before.y + (60 / scale) * 9525) <= tolerance, `moved up (${moved.y - before.y})`)
   assert.equal(moved.w, before.w, 'moving keeps the size')
+
+  // Holding Shift before pressing the mouse constrains a drag, but still toggles a click.
+  const shifted = center(await box(a.page, textBox))
+  await a.page.keyboard.down('Shift')
+  await drag(a.page, shifted, { x: shifted.x + 45, y: shifted.y + 12 })
+  await a.page.keyboard.up('Shift')
+  const constrained = (await element(a.page, first.id, textBox)).xfrm
+  assert.equal(constrained.y, moved.y)
+  assert.ok(constrained.x > moved.x)
+  await a.page.mouse.click(...Object.values(center(await box(a.page, textBox))))
+  await a.page.waitForSelector('[data-text-layer] .ProseMirror:focus')
+  await a.page.keyboard.press('Escape')
 
   // Resizing from a corner handle, then undoing it.
   const handle = await a.page.locator('[data-handle="se"]').boundingBox()
@@ -132,6 +150,13 @@ try {
   assert.equal(second.layoutId, titleOnly.id)
   assert.equal(await a.page.locator('[data-slide-list="strip"] [role="option"][aria-current="true"]').getAttribute('data-slide-id'), second.id, 'the new slide is current')
 
+  const slides = a.page.locator('[data-slide-list] [role=option]')
+  const selectedSlides = a.page.locator('[data-slide-list] [aria-selected=true]')
+  await slides.first().click({ modifiers: ['Shift'] })
+  assert.equal(await selectedSlides.count(), 2)
+  await slides.last().click()
+  assert.equal(await selectedSlides.count(), 1, 'a click without dragging collapses the slide selection')
+
   // Speaker notes for it.
   await a.page.locator('[data-notes-pane]').click()
   await a.page.waitForSelector('[data-notes-pane] .ProseMirror:focus')
@@ -155,8 +180,10 @@ try {
   await until(a.page, () => document.querySelector('[data-slideshow]')?.getAttribute('data-show-index') === '1', null, 'the right arrow advances')
   await a.page.keyboard.press('b')
   await a.page.waitForSelector('[data-show-blank="black"]')
-  await a.page.keyboard.press('b')
-  await until(a.page, () => !document.querySelector('[data-show-blank]'), null, 'B again shows the slide')
+  await a.page.keyboard.press('w')
+  await a.page.waitForSelector('[data-show-blank="white"]')
+  await a.page.keyboard.press('w')
+  await until(a.page, () => !document.querySelector('[data-show-blank]'), null, 'W again shows the slide')
   await a.page.keyboard.press('1')
   await a.page.keyboard.press('Enter')
   await until(a.page, () => document.querySelector('[data-slideshow]')?.getAttribute('data-show-index') === '0', null, 'a number then Enter jumps to that slide')
@@ -165,6 +192,22 @@ try {
   await a.page.waitForSelector('[data-laser]')
   await a.page.keyboard.press('Escape')
   await until(a.page, () => !document.querySelector('[data-slideshow]'), null, 'Escape ends the show')
+
+  // Presenter controls live in a React portal. Their clicks must not advance the audience slide.
+  await slides.first().click()
+  await a.page.getByRole('button', { name: 'Slideshow options' }).click()
+  const popup = a.page.waitForEvent('popup')
+  await a.page.getByRole('menuitem', { name: 'Presenter view' }).click()
+  const presenter = await popup
+  await presenter.getByRole('button', { name: 'Pause timer' }).click()
+  await presenter.getByRole('button', { name: 'Reset timer' }).click()
+  assert.equal(await a.page.locator('[data-slideshow]').getAttribute('data-show-index'), '0')
+  await presenter.getByRole('button', { name: 'Next', exact: true }).click()
+  await presenter.locator('[data-presenter-notes]').filter({ hasText: 'Remember the demo' }).waitFor()
+  await presenter.close()
+  await until(a.page, () => document.querySelector('[data-slideshow]')?.getAttribute('data-show-index') === '1', null, 'closing the popup keeps the slide')
+  await a.page.keyboard.press('Escape')
+  await until(a.page, () => !document.querySelector('[data-slideshow]'), null, 'leaves the presenter show')
 
   // A second page on the same deck: it sees everything, and both edit together.
   const b = await open(`room=${room}&peer=b`)
@@ -200,6 +243,31 @@ try {
   assert.equal(await viewer.page.locator('[data-handle]').count(), 0, 'viewers get no handles')
   await viewer.page.mouse.dblclick(...Object.values(center(await box(viewer.page, title.id))))
   assert.equal(await viewer.page.locator('[data-text-layer] .ProseMirror').count(), 0, 'viewers cannot type')
+
+  // Narrow editors fold all commands into Menus without clipping the last menu or search.
+  await a.page.setViewportSize({ width: 600, height: 720 })
+  await a.page.getByRole('button', { name: 'Menus', exact: true }).waitFor()
+  await a.page.setViewportSize({ width: 320, height: 667 })
+  await a.page.waitForSelector('[data-slide-list="row"]')
+  await until(a.page, () => {
+    const slide = document.querySelector('[data-stage] [data-slide-host]').getBoundingClientRect()
+    return slide.width > 200 && slide.left >= 0 && slide.right <= 320
+  }, null, 'fit follows the side panel width')
+
+  // The preview itself is the query container. Its children switch from a strip to a row.
+  const preview = await context.newPage()
+  await preview.goto(`${origin}tests/presentation-editor/index.html?preview`)
+  const figure = preview.locator('[data-preview-current]')
+  await figure.waitFor()
+  for (const [width, height] of [[1360, 860], [375, 667], [320, 640]]) {
+    await preview.setViewportSize({ width, height })
+    await until(preview, ([w, h]) => {
+      const slide = document.querySelector('[data-preview-current]').getBoundingClientRect()
+      const list = document.querySelector('[data-presentation-preview] [role=listbox]').getBoundingClientRect()
+      return slide.width > 200 && slide.right <= w && slide.bottom <= h && (w > 640 ? slide.left >= list.right : slide.top >= list.bottom)
+    }, [width, height], `slide is fully visible at ${width}px`)
+  }
+  await preview.close()
 
   for (const { errors } of [a, b, viewer]) assert.deepEqual(errors, [], 'no page errors')
   console.log('presentation editor: all checks passed')

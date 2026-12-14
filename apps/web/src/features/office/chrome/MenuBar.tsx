@@ -117,6 +117,7 @@ function MenuSearch({ menus, open, onOpenChange }: { menus: readonly OfficeMenu[
     }
   }
   const shortcut = officeShortcutLabel(SEARCH_SHORTCUT)
+  const hideSearchText = menus.length >= 8 ? '@max-[52rem]/menubar:hidden' : '@max-[44rem]/menubar:hidden'
 
   return (
     <Popover open={open} onOpenChange={(next) => { onOpenChange(next); setQuery(''); setActive(0) }}>
@@ -132,8 +133,8 @@ function MenuSearch({ menus, open, onOpenChange }: { menus: readonly OfficeMenu[
           className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-expanded:bg-accent"
         >
           <Search className="size-3.5" />
-          <span className="@max-[44rem]/menubar:hidden">{ui("Search the menus")}</span>
-          <kbd className="font-sans text-xs tracking-widest text-muted-foreground/80 @max-[44rem]/menubar:hidden">{shortcut}</kbd>
+          <span className={hideSearchText}>{ui("Search the menus")}</span>
+          <kbd className={cn('font-sans text-xs tracking-widest text-muted-foreground/80', hideSearchText)}>{shortcut}</kbd>
         </button>
       </PopoverAnchor>
       <PopoverContent
@@ -202,6 +203,8 @@ function MenuSearch({ menus, open, onOpenChange }: { menus: readonly OfficeMenu[
  * icon.
  */
 export function MenuBar({ menus, className }: { menus: readonly OfficeMenu[]; className?: string }) {
+  // Leave room for all eight menu titles in Spanish, including Herramientas.
+  const fullBar = menus.length >= 8
   const [openId, setOpenId] = useState<string | null>(null)
   const [focused, setFocused] = useState(0)
   const [searching, setSearching] = useState(false)
@@ -249,7 +252,7 @@ export function MenuBar({ menus, className }: { menus: readonly OfficeMenu[]; cl
 
   return (
     <div ref={root} className={cn('@container/menubar flex min-w-0 flex-1 items-center gap-0.5', className)}>
-      <div role="menubar" aria-label={ui("Menu bar")} className="flex min-w-0 items-center gap-0.5 @max-[30rem]/menubar:hidden">
+      <div role="menubar" aria-label={ui("Menu bar")} className={cn('flex min-w-0 items-center gap-0.5', fullBar ? '@max-[41rem]/menubar:hidden' : '@max-[30rem]/menubar:hidden')}>
         {menus.map((menu, index) => (
           <DropdownMenu
             key={menu.id}
@@ -300,7 +303,7 @@ export function MenuBar({ menus, className }: { menus: readonly OfficeMenu[]; cl
           <button
             type="button"
             aria-label={ui("Menus")}
-            className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-[state=open]:bg-accent @[30rem]/menubar:hidden"
+            className={cn('flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-[state=open]:bg-accent', fullBar ? '@[41rem]/menubar:hidden' : '@[30rem]/menubar:hidden')}
           >
             <MenuIcon className="size-4" />
             {ui("Menus")}

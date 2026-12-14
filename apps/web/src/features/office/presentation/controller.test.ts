@@ -22,6 +22,19 @@ afterEach(() => {
 })
 
 describe('PresentationController', () => {
+  it('keeps the anchor while extending and shrinking a slide range', () => {
+    const { controller } = make()
+    controller.newSlide()
+    controller.newSlide()
+    controller.goToIndex(0)
+    controller.stepSlide(1, true)
+    controller.stepSlide(1, true)
+    const ids = controller.deck.slides.map((slide) => slide.id)
+    expect(controller.state.getState().slideSelection).toEqual(ids)
+    controller.stepSlide(-1, true)
+    expect(controller.state.getState().slideSelection).toEqual(ids.slice(0, 2))
+  })
+
   it('adds slides after the current one and moves to them', () => {
     const { controller } = make()
     controller.newSlide()

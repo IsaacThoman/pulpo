@@ -74,7 +74,7 @@ export function OfficeTitle({ node, kind, inputRef }: {
           />
         </div>
         <span
-          className="shrink-0 rounded border px-1 py-px font-mono text-[10px] leading-4 font-medium text-muted-foreground uppercase"
+          className="shrink-0 rounded border px-1 @max-[20rem]/header:sr-only py-px font-mono text-[10px] leading-4 font-medium text-muted-foreground uppercase"
           title={ui("Documents keep their file type")}
         >
           {extension.slice(1)}

@@ -70,8 +70,8 @@ export function SlideList({ variant, editable }: { variant: 'strip' | 'row' | 'g
     controller.state.setState({ focus: 'slides' })
     if (event.shiftKey) controller.goToSlide(slide.id, { extend: 'range' })
     else if (event.metaKey || event.ctrlKey) controller.goToSlide(slide.id, { extend: 'toggle' })
-    else if (!slideSelection.includes(slide.id) || slideId !== slide.id) {
-      if (slideSelection.includes(slide.id) && slideSelection.length > 1) controller.state.setState({ slideId: slide.id, selection: [], editing: null })
+    else if (!editable || !slideSelection.includes(slide.id) || slideId !== slide.id) {
+      if (editable && slideSelection.includes(slide.id) && slideSelection.length > 1) controller.state.setState({ slideId: slide.id, selection: [], editing: null })
       else controller.goToSlide(slide.id)
     }
     if (!editable || event.shiftKey || event.metaKey || event.ctrlKey) return
@@ -101,12 +101,18 @@ export function SlideList({ variant, editable }: { variant: 'strip' | 'row' | 'g
     }
   }
 
-  const onPointerUp = () => {
+  const finishDrag = (cancelled: boolean) => {
     const current = drag.current
     drag.current = null
     setDragging([])
     setDropIndex(null)
-    if (!current?.active || current.index === null) return
+    if (!current || cancelled) return
+    if (!current.active) {
+      // Keep the whole selection for dragging, collapse it only on a plain click.
+      if (current.ids.length > 1 && slideId) controller.goToSlide(slideId)
+      return
+    }
+    if (current.index === null) return
     const others = deck.slides.filter((slide) => !current.ids.includes(slide.id))
     const before = deck.slides.findIndex((slide) => current.ids.includes(slide.id))
     const unchanged = current.index === before && current.ids.every((id, offset) => deck.slides[before + offset]?.id === id)
@@ -167,8 +173,8 @@ export function SlideList({ variant, editable }: { variant: 'strip' | 'row' | 'g
               data-slide-id={slide.id}
               onPointerDown={onPointerDown(slide)}
               onPointerMove={onPointerMove}
-              onPointerUp={onPointerUp}
-              onPointerCancel={onPointerUp}
+              onPointerUp={() => finishDrag(false)}
+              onPointerCancel={() => finishDrag(true)}
               onDoubleClick={() => { if (variant === 'grid') controller.setView('editor') }}
               onContextMenu={onContextMenu(slide)}
               onFocus={() => controller.state.setState({ focus: 'slides' })}

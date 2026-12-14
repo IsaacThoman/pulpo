@@ -213,7 +213,10 @@ export function selectionRunProps(state: EditorState, context: TextStyleContext 
   const paragraphNode = $from.parent.type.name === SLIDE_TEXT_NODES.paragraph ? $from.parent : state.doc.firstChild
   const paragraph = paragraphNode ? pmParagraph(paragraphNode) : { props: {}, runs: [] }
   const level = Math.min(8, Math.max(0, paragraph.props.level ?? 0))
-  const marks = state.storedMarks ?? $from.marks()
+  // Select All starts at the document boundary. At a run boundary, marks() also
+  // describes the preceding text, not the first character of the selection.
+  const first = state.selection.empty ? null : TextSelection.between($from, state.selection.$to).$from.nodeAfter
+  const marks = first?.marks ?? state.storedMarks ?? $from.marks()
   const own = marksToRunProps(Object.fromEntries(marks.map((mark) => [mark.type.name, mark.attrs as Record<string, unknown>])))
   const levelStyle = context?.levels[level]
   const base = mergeRun(levelStyle?.defRun, paragraph.props.defRun, context?.defaults.face ? { latin: context.defaults.face } : undefined, context?.defaults.color ? { fill: { kind: 'solid', color: context.defaults.color } } : undefined, context?.forced)

@@ -2,9 +2,9 @@ import { useId, useLayoutEffect, useRef, useState } from 'react'
 import type { Deck } from '@pulpo/office/presentation'
 import { presetGeometry, renderLayout, toDom } from '@pulpo/office/presentation/render'
 import { DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
-import { ui, uit } from '@/i18n/ui'
+import { uit } from '@/i18n/ui'
 import { cn } from '@/lib/utils'
-import { LINE_KINDS, lineLabel, SHAPE_GROUPS, shapeLabel, type LineKind } from '../catalog'
+import { layoutLabel, LINE_KINDS, lineLabel, SHAPE_GROUPS, shapeLabel, type LineKind } from '../catalog'
 import { EMU_PER_PX } from '../model/geometry'
 import { sortedLayouts } from '../model/ops'
 import { placeholderPrompt } from '../stage/draw'
@@ -60,7 +60,7 @@ export function LayoutMenuItems({ deck, current, onPick }: { deck: Deck; current
           className={cn('flex-col items-stretch gap-1 p-1.5', current === layout.id && 'bg-accent/60')}
         >
           <LayoutCanvas deck={deck} layoutId={layout.id} />
-          <span className="truncate text-center text-xs">{layout.name || ui("Layout")}</span>
+          <span className="truncate text-center text-xs">{layoutLabel(layout)}</span>
         </DropdownMenuItem>
       ))}
     </div>

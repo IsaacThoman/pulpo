@@ -258,6 +258,7 @@ export class PresentationController {
   }
 
   private lastIndex = 0
+  private rangeAnchor: string | null = null
 
   /* ------------------------------------------------------------------ presence */
 
@@ -274,12 +275,14 @@ export class PresentationController {
     if (!deck.slides.some((slide) => slide.id === id)) return
     const state = this.state.getState()
     if (state.editing) this.endEditing()
+    if (options.extend !== 'range') this.rangeAnchor = null
     let slideSelection = [id]
     if (options.extend === 'toggle') {
       slideSelection = state.slideSelection.includes(id) ? state.slideSelection.filter((item) => item !== id) : [...state.slideSelection, id]
       if (!slideSelection.length) slideSelection = [id]
     } else if (options.extend === 'range' && state.slideId) {
-      const from = deck.slides.findIndex((slide) => slide.id === state.slideId)
+      if (!this.rangeAnchor || !state.slideSelection.includes(this.rangeAnchor)) this.rangeAnchor = state.slideId
+      const from = deck.slides.findIndex((slide) => slide.id === this.rangeAnchor)
       const to = deck.slides.findIndex((slide) => slide.id === id)
       slideSelection = deck.slides.slice(Math.min(from, to), Math.max(from, to) + 1).map((slide) => slide.id)
     }

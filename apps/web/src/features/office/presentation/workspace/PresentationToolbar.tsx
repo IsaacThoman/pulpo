@@ -100,7 +100,7 @@ export function PresentationToolbar({ editable }: { editable: boolean }) {
       {!selected.length && !editing && (
         <>
           <ToolbarSeparator />
-          <TextButton label={ui("Background")} disabled={ro} onClick={() => controller.setPanel('background')} />
+          <TextButton label={ui("Slide background")} disabled={ro} onClick={() => controller.setPanel('background')} />
           <ToolbarMenuButton label={ui("Layout")} disabled={ro || !slide} menu={<LayoutMenuItems deck={deck} current={slide?.layoutId} onPick={(layoutId) => controller.applyLayout(layoutId)} />}>
             <span className="text-sm text-foreground">{ui("Layout")}</span>
           </ToolbarMenuButton>

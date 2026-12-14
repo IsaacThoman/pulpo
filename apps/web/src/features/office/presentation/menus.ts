@@ -15,7 +15,7 @@ import type { SlideElement } from '@pulpo/office/presentation'
 import { ui } from '@/i18n/ui'
 import type { OfficeMenu, OfficeMenuAction, OfficeMenuEntry } from '@/features/office/chrome/menu-model'
 import { officeShortcutLabel, type OfficeShortcut } from '@/features/office/chrome/use-office-shortcuts'
-import { CHART_KINDS, chartLabel, LINE_KINDS, lineLabel, SHAPE_GROUPS, shapeLabel, SLIDE_SIZES, slideSizeLabel } from './catalog'
+import { CHART_KINDS, chartLabel, layoutLabel, LINE_KINDS, lineLabel, SHAPE_GROUPS, shapeLabel, SLIDE_SIZES, slideSizeLabel } from './catalog'
 import type { PresentationController } from './controller'
 import { useController, useDeckOf, useWorkspaceActions, useWorkspaceOf, type WorkspaceActions } from './hooks'
 import { isLine, sortedLayouts } from './model/ops'
@@ -154,7 +154,7 @@ function layoutMenu(c: CommandState): OfficeMenuEntry {
   const { controller, ro, layouts, slide } = c
   return {
     type: 'submenu', id: 'layout', label: ui("Apply layout"), icon: LayoutTemplate, disabled: ro || !layouts.length,
-    items: layouts.map((layout) => item(`layout-${layout.id}`, layout.name || ui("Layout"), () => controller.applyLayout(layout.id), { checked: slide?.layoutId === layout.id, unsearchable: true })),
+    items: layouts.map((layout) => item(`layout-${layout.id}`, layoutLabel(layout), () => controller.applyLayout(layout.id), { checked: slide?.layoutId === layout.id, unsearchable: true })),
   }
 }
 

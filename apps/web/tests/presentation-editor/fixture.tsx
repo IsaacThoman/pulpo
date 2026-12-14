@@ -1,3 +1,6 @@
+import type { FileNode } from '@pulpo/contracts'
+import previewUrl from '../../../../packages/office/fixtures/pptx/01-layouts-4x3.pptx?url'
+import PresentationPreview from '../../src/features/office/presentation/PresentationPreview'
 import { StrictMode, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as Y from 'yjs'
@@ -120,4 +123,13 @@ export function Fixture() {
   return ready ? <Editor /> : <p>Waiting for the deck…</p>
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><Fixture /></StrictMode>)
+const preview = (
+  <div className="h-screen">
+    <PresentationPreview
+      node={{ id: 'preview', name: 'Preview.pptx', kind: 'blob' } as FileNode}
+      loadFile={async () => new Uint8Array(await (await fetch(previewUrl)).arrayBuffer())}
+      onUnsupported={(reason) => { throw new Error(reason) }}
+    />
+  </div>
+)
+createRoot(document.getElementById('root')!).render(<StrictMode>{params.has('preview') ? preview : <Fixture />}</StrictMode>)

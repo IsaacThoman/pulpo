@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react'
 import { paragraphText } from '@pulpo/office/presentation'
@@ -38,23 +38,34 @@ export function PresenterView({ onClosed, onKey }: { onClosed: () => void; onKey
   const [popup, setPopup] = useState<Window | null>(null)
   const [blocked, setBlocked] = useState(false)
 
+  const close = useRef(onClosed)
+  close.current = onClosed
   useEffect(() => {
-    const opened = window.open('', 'pulpo-presenter-view', 'popup=yes,width=1100,height=720')
-    if (!opened) {
-      setBlocked(true)
-      const timer = window.setTimeout(onClosed, 4000)
-      return () => window.clearTimeout(timer)
-    }
-    adoptStyles(opened.document)
-    opened.document.body.replaceChildren()
-    const closed = () => onClosed()
-    opened.addEventListener('pagehide', closed)
-    setPopup(opened)
+    let disposed = false
+    let opened: Window | null = null
+    let timer: number | undefined
+    const closed = () => close.current()
+    // Strict Mode replays mount effects. Only the surviving mount should consume
+    // the gesture and open a window.
+    queueMicrotask(() => {
+      if (disposed) return
+      opened = window.open('', 'pulpo-presenter-view', 'popup=yes,width=1100,height=720')
+      if (!opened) {
+        setBlocked(true)
+        timer = window.setTimeout(closed, 4000)
+        return
+      }
+      adoptStyles(opened.document)
+      opened.document.body.replaceChildren()
+      opened.addEventListener('pagehide', closed)
+      setPopup(opened)
+    })
     return () => {
-      opened.removeEventListener('pagehide', closed)
-      opened.close()
+      disposed = true
+      window.clearTimeout(timer)
+      opened?.removeEventListener('pagehide', closed)
+      opened?.close()
     }
-    // oxlint-disable-next-line react/exhaustive-deps -- the popup lives as long as presenter view is on
   }, [])
 
   useEffect(() => {
@@ -84,7 +95,7 @@ function PresenterBody() {
     const timer = window.setInterval(() => setNow(Date.now()), 500)
     return () => window.clearInterval(timer)
   }, [])
-  const elapsed = (paused ?? now) - started
+  const elapsed = Math.max(0, (paused ?? now) - started)
   const current = shown[index]
   const next = shown[index + 1]
   const start = deck.firstSlideNumber ?? 1
@@ -97,7 +108,7 @@ function PresenterBody() {
     }
   }
   return (
-    <div className="flex h-screen flex-col gap-3 p-4" data-presenter-view="">
+    <div className="flex h-screen flex-col gap-3 p-4" data-presenter-view="" data-show-controls="">
       <header className="flex items-center gap-3">
         <div className="flex items-center gap-1">
           <button type="button" aria-label={ui("Previous")} title={ui("Previous")} onClick={() => go(index - 1)} className="grid size-8 place-items-center rounded-md hover:bg-accent [&_svg]:size-4"><ChevronLeft /></button>
