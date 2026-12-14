@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, assert, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import { db, queryClient } from '../../database/client.js'
 import { fileDocAssets, fileDocs, fileNodes, fileRenditions, fileVersions, users } from '../../database/schema.js'
@@ -230,6 +230,7 @@ describe.skipIf(!enabled)('Office import, export, renditions, and originals', ()
       await importOfficeFile(userId, id, {})
       const original = await getOriginalVersion(userId, id)
       expect(original).toMatchObject({ name: 'Plan.docm', mimeType: 'application/octet-stream', sizeBytes: 5 })
+      assert.isNotNull(original)
       expect(Date.parse(original.expiresAt) - Date.parse(original.createdAt)).toBe(30 * 86_400_000)
       expect(await originalContent(userId, id)).toMatchObject({ objectKey })
       await expect(getOriginalVersion(randomUUID(), id)).rejects.toMatchObject({ statusCode: 404 })
@@ -246,7 +247,9 @@ describe.skipIf(!enabled)('Office import, export, renditions, and originals', ()
       await deleteUnusedVersions()
       expect(await db.select().from(fileVersions).where(eq(fileVersions.nodeId, id))).toEqual([])
       expect(objects.has(objectKey)).toBe(false)
-      await expect(getOriginalVersion(userId, id)).rejects.toMatchObject({ statusCode: 404 })
+      expect(await getOriginalVersion(userId, id)).toBeNull()
+      await expect(originalContent(userId, id)).rejects.toMatchObject({ statusCode: 404 })
+      await expect(restoreOriginalVersion(userId, id)).rejects.toMatchObject({ statusCode: 404 })
     })
   })
 

@@ -117,12 +117,13 @@ export function downloadDoc(node: Pick<FileNode, 'id' | 'name'> & { docKind?: Do
   return kind === 'markdown' ? downloadDocMarkdown(node) : downloadDocExport(node, kind, 'native')
 }
 
-export const fileOriginalQueryKey = (userId: string | undefined, id: string) => [...fileNodeQueryKey(userId, id), 'original'] as const
+// An original is immutable. Editing a slide invalidates Files, but cannot change its upload.
+export const fileOriginalQueryKey = (userId: string | undefined, id: string) => ['file-original', userId, id] as const
 
 /** The upload a live Office document was imported from, while the server keeps it; null when there is none. */
 export async function fetchOriginalVersion(id: string): Promise<FileOriginalVersion | null> {
   try {
-    return await apiRequest<FileOriginalVersion>(`/api/files/${id}/original`)
+    return await apiRequest<FileOriginalVersion | null>(`/api/files/${id}/original`)
   } catch (cause) {
     if (cause instanceof ApiError && cause.status === 404) return null
     throw cause
