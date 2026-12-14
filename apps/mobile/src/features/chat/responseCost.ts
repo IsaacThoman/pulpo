@@ -19,9 +19,12 @@ export function formatResponseCost(micros: number): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 }).format(micros / 1_000_000)
 }
 
-/** The muted line under an assistant reply: token counts, then the cost when the user opted in. */
-export function responseMetaLabel(tokens: string | undefined, costMicros: number | undefined, showCost: boolean): string | undefined {
-  const parts = [tokens, showCost && costMicros !== undefined ? formatResponseCost(costMicros) : undefined]
+/**
+ * The muted line under an assistant reply: token counts unless `showTokens` is off, then the cost
+ * when the user opted in.
+ */
+export function responseMetaLabel(tokens: string | undefined, costMicros: number | undefined, showCost: boolean, showTokens = true): string | undefined {
+  const parts = [showTokens ? tokens : undefined, showCost && costMicros !== undefined ? formatResponseCost(costMicros) : undefined]
     .filter((part): part is string => Boolean(part))
   return parts.length ? parts.join(' · ') : undefined
 }

@@ -8,7 +8,5 @@ export function promptText(options: PromptOptions) {
   Alert.prompt(options.title, options.message, buttons, 'plain-text', options.value, options.keyboardType === 'url' ? 'url' : undefined);
 }
 
-export function selectText(text: string) { Alert.alert('Select text', text); }
-
 /** `Alert.alert`; Android presents it as a Material 3 dialog instead. */
 export function showAlert(title: string, message?: string, buttons?: AlertButton[], options?: AlertOptions) { Alert.alert(title, message, buttons, options); }

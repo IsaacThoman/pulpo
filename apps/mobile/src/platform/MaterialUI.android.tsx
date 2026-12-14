@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Keyboard, Modal, ScrollView, StyleSheet, Text as RNText, View, useWindowDimensions, type AlertButton } from 'react-native';
+import { Keyboard, Modal, StyleSheet, Text as RNText, View, useWindowDimensions, type AlertButton } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { KeyboardAvoidingView as FrameSyncedKeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,13 +10,12 @@ import {
   SegmentedButton, Shape, SingleChoiceSegmentedButtonRow, Switch, Text, TextButton, TextField, type TextFieldRef,
   useMaterialColors, useNativeState,
 } from '@expo/ui/jetpack-compose';
-import { clickable, defaultMinSize, fillMaxWidth, padding, selectable, selectableGroup, semantics, size, toggleable, verticalScroll, weight, width, wrapContentWidth } from '@expo/ui/jetpack-compose/modifiers';
+import { clickable, defaultMinSize, fillMaxSize, fillMaxWidth, padding, selectable, selectableGroup, semantics, size, toggleable, verticalScroll, weight, width, wrapContentWidth } from '@expo/ui/jetpack-compose/modifiers';
 import { closeAlert, getMaterialAlert, getMaterialOverlay, showActions, subscribe, update, type MaterialAlert } from './materialActions.android';
 import { androidDialogBodyHeight, clampMenuAnchor } from './androidLayout';
 import { Haptics } from './haptics';
 import { materialTint } from './materialTint';
 import { materialIcon } from './materialIcons';
-import { materialSelectionColors } from './selectionColors';
 import type { Action, ButtonProps, CardProps, SearchFieldProps, SuggestionButtonProps, NavigationRowProps, ContextMenuProps, FieldProps, IconButtonProps, PromptOptions, RowProps, DialogProps, MenuProps, MenuSection } from './MaterialUI.types';
 export type { Action } from './MaterialUI.types';
 
@@ -183,7 +182,7 @@ export function MaterialMenu({ label, icon, actions = EMPTY_ACTIONS, sections = 
 
 // Short forms stay centered; searchable catalogs can use a full-screen page
 // when the window or text size leaves too little room for a dialog.
-export function MaterialDialog({ visible, title, onClose, children, contentHeight = 320, fullScreen }: DialogProps) {
+export function MaterialDialog({ visible, title, onClose, children, contentHeight = 320, fullScreen, action }: DialogProps) {
   const { height: screenHeight, width: screenWidth, fontScale } = useWindowDimensions();
   const colors = useMaterialColors();
   const [keyboardTop, setKeyboardTop] = useState<number | null>(null);
@@ -199,6 +198,7 @@ export function MaterialDialog({ visible, title, onClose, children, contentHeigh
       <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: 64, paddingHorizontal: 8, gap: 8 }}>
         <MaterialIconButton label={`Close ${title.toLowerCase()}`} icon="arrow.left" onPress={onClose} />
         <RNText accessibilityRole="header" style={{ flex: 1, color: colors.onSurface, fontSize: 24, paddingVertical: 12 }}>{title}</RNText>
+        {action ? <MaterialButton variant="plain" dense label={action.label} disabled={action.disabled} onPress={action.onPress} /> : null}
       </View>
       <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 16, paddingBottom: 8 }}>{children}</View>
     </FrameSyncedKeyboardAvoidingView></SafeAreaView>
@@ -260,13 +260,33 @@ export function MaterialContextMenu({ title, actions, children, style }: Context
     </View>
   </GestureDetector>;
 }
-function MenuItems({ actions, onDismiss, onSelect }: { actions: Action[]; onDismiss?: () => void; onSelect?: (action: Action) => void }) {
+function MenuItems({ actions, onSelect }: { actions: Action[]; onSelect: (action: Action) => void }) {
   const colors = useMaterialColors();
-  return <>{actions.map((action) => <DropdownMenuItem key={action.id ?? action.label} modifiers={[defaultMinSize({ minWidth: 200 })]} enabled={!action.disabled} onClick={() => { if (onSelect) onSelect(action); else { onDismiss?.(); action.onPress(); } }}>
+  return <>{actions.map((action) => <DropdownMenuItem key={action.id ?? action.label} modifiers={[defaultMinSize({ minWidth: 200 })]} enabled={!action.disabled} onClick={() => onSelect(action)}>
     <DropdownMenuItem.Text><Column><Text style={{ typography: 'bodyLarge' }} color={action.destructive ? colors.error : undefined}>{action.label}</Text>{action.detail ? <Text color={colors.onSurfaceVariant} style={{ typography: 'bodySmall' }}>{action.detail}</Text> : null}</Column></DropdownMenuItem.Text>
     {action.image || action.icon ? <DropdownMenuItem.LeadingIcon><Icon source={action.image ?? materialIcon(action.icon!)} tint={action.image ? null : undefined} size={24} /></DropdownMenuItem.LeadingIcon> : null}
     {action.selected || action.submenu ? <DropdownMenuItem.TrailingIcon><Icon source={materialIcon(action.submenu ? 'chevron.right' : 'checkmark')} size={20} contentDescription={action.submenu ? undefined : 'Selected'} /></DropdownMenuItem.TrailingIcon> : null}
   </DropdownMenuItem>)}</>;
+}
+
+// Long text gets a page of its own: the field fills the space above the keyboard, and the
+// confirming action stays in the top bar where the keyboard can't cover it.
+function FullScreenPrompt({ options }: { options: PromptOptions }) {
+  const colors = useMaterialColors();
+  const initial = options.value ?? '';
+  const [text, setText] = useState(initial);
+  const value = useNativeState(initial);
+  const selection = useNativeState({ start: initial.length, end: initial.length });
+  const canSubmit = Boolean(text.trim()) || Boolean(options.optional);
+  const submit = () => { if (canSubmit) { update(null); options.onSubmit(text.trim()); } };
+  return <MaterialDialog visible fullScreen title={options.title} onClose={() => update(null)} action={{ label: options.confirmLabel ?? 'Save', disabled: !canSubmit, onPress: submit }}>
+    {options.message ? <RNText style={{ color: colors.onSurfaceVariant, fontSize: 14, lineHeight: 20, paddingBottom: 12 }}>{options.message}</RNText> : null}
+    <Host style={{ flex: 1, minHeight: 120 }} ignoreSafeAreaKeyboardInsets>
+      <OutlinedTextField value={value} selection={selection} onValueChange={setText} autoFocus modifiers={[fillMaxSize()]}>
+        <OutlinedTextField.Label><Text>{options.fieldLabel ?? 'Message'}</Text></OutlinedTextField.Label>
+      </OutlinedTextField>
+    </Host>
+  </MaterialDialog>;
 }
 
 function Prompt({ options }: {options: PromptOptions}) {
@@ -293,22 +313,40 @@ function AlertOverlay({ alert }: { alert: MaterialAlert }) {
     </AlertDialog>
   </Host>;
 }
+// A long-press menu keeps its secondary actions under a submenu entry, as MaterialMenu does.
+function AnchoredActions({ actions, anchor, onDismiss }: { actions: Action[]; anchor: { x: number; y: number }; onDismiss: () => void }) {
+  const [open, setOpen] = useState<{ actions: Action[]; submenu: NonNullable<Action['submenu']> }>();
+  const submenu = open?.actions === actions ? open.submenu : undefined;
+  const select = (action: Action) => {
+    if (action.disabled) return;
+    if (action.submenu) { setOpen({ actions, submenu: action.submenu }); return; }
+    if (action.keepOpen) setOpen(undefined);
+    else onDismiss();
+    action.onPress();
+  };
+  const groups: MenuSection[] = submenu
+    ? [{ id: 'back', actions: [{ label: 'Back', icon: 'arrow.left', onPress: () => setOpen(undefined), keepOpen: true }] }, { id: 'submenu', title: submenu.title, actions: submenu.actions }]
+    : [{ id: 'actions', actions }];
+  const colors = useMaterialColors();
+  return <Host style={{ position: 'absolute', left: anchor.x, top: anchor.y, width: 1, height: 1 }} ignoreSafeAreaKeyboardInsets>
+    <DropdownMenu expanded onDismissRequest={onDismiss}>
+      <DropdownMenu.Trigger><Column modifiers={[size(1, 1)]} /></DropdownMenu.Trigger>
+      <DropdownMenu.Items>{groups.map((group, index) => <Fragment key={group.id}>
+        {index > 0 ? <HorizontalDivider modifiers={[padding(0, 8, 0, 8)]} /> : null}
+        {group.title ? <Text color={colors.onSurfaceVariant} style={{ typography: 'labelLarge' }} modifiers={[padding(16, 8, 16, 8)]}>{group.title}</Text> : null}
+        <MenuItems actions={group.actions} onSelect={select} />
+      </Fragment>)}</DropdownMenu.Items>
+    </DropdownMenu>
+  </Host>;
+}
 function ActionsOverlay() {
   const state = useSyncExternalStore(subscribe, getMaterialOverlay);
   const colors = useMaterialColors();
   const window = useWindowDimensions();
   if (!state) return null;
   const dismiss = () => update(null);
-  if (state.kind === 'selection') return <MaterialDialog visible fullScreen title="Select text" onClose={dismiss}><ScrollView><RNText selectable selectionColor={materialSelectionColors(colors.primary)?.highlight} style={{ color: colors.onSurface, fontSize: 16, lineHeight: 24, paddingBottom: 24 }}>{state.text}</RNText></ScrollView></MaterialDialog>;
-  if (state.kind === 'actions' && state.anchor) {
-    const anchor = clampMenuAnchor(state.anchor, window);
-    return <Host key="anchored-actions" style={{ position: 'absolute', left: anchor.x, top: anchor.y, width: 1, height: 1 }} ignoreSafeAreaKeyboardInsets>
-      <DropdownMenu expanded onDismissRequest={dismiss}>
-        <DropdownMenu.Trigger><Column modifiers={[size(1, 1)]} /></DropdownMenu.Trigger>
-        <DropdownMenu.Items><MenuItems actions={state.actions} onDismiss={dismiss} /></DropdownMenu.Items>
-      </DropdownMenu>
-    </Host>;
-  }
+  if (state.kind === 'actions' && state.anchor) return <AnchoredActions key="anchored-actions" actions={state.actions} anchor={clampMenuAnchor(state.anchor, window)} onDismiss={dismiss} />;
+  if (state.kind === 'prompt' && state.options.multiline) return <FullScreenPrompt key="full-screen-prompt" options={state.options} />;
   // A list made only of plain choices is a single-choice dialog, with radio buttons.
   const choices = state.kind === 'actions' && state.actions.every((action) => action.selected !== undefined && !action.icon && !action.image);
   // Separate host identities prevent Compose props from being reset to null when

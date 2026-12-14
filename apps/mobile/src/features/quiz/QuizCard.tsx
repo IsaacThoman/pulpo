@@ -2,11 +2,13 @@ import { correctOptions, isCorrectAnswer, isSelectAllQuestion, quizFlashcards, q
 import { useQueryClient } from '@tanstack/react-query'
 import { Haptics } from '../../platform/haptics'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { AccessibilityInfo, ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native'
+import { AccessibilityInfo, ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native'
 import Reanimated, { Easing, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated'
 import { SafeMarkdown } from '../../components/SafeMarkdown'
 import { PrimaryButton, Segmented } from '../../mockup5/src/components/PrototypeUI'
 import { SymbolView } from '../../platform/SymbolView'
+import { showAlert } from '../../platform/materialActions'
+import { showSnackbar } from '../../platform/snackbar'
 import { useAppTheme } from '../../theme'
 import { useFilesEnabled } from '../files/availability'
 import { filesErrorMessage } from '../files/display'
@@ -93,7 +95,7 @@ function QuizQuestionView({ quiz, progress, progressKey }: { quiz: Quiz; progres
   return (
     <View style={styles.body}>
       <Text style={[styles.counter, { color: theme.secondary }]}>{`Question ${index + 1} of ${quiz.questions.length}${multiple ? ' · Select all that apply' : ''}`}</Text>
-      <SafeMarkdown large selectable={Platform.OS !== 'android'}>{question.prompt}</SafeMarkdown>
+      <SafeMarkdown large>{question.prompt}</SafeMarkdown>
       <View accessibilityRole={multiple ? undefined : 'radiogroup'} style={styles.options}>
         {question.options.map((option, optionIndex) => (
           <OptionRow
@@ -170,7 +172,7 @@ function Feedback({ question, chosen }: { question: QuizQuestion; chosen: QuizAn
   return (
     <View style={[styles.feedback, { backgroundColor: theme.fill }]}>
       <Text style={[styles.feedbackLabel, { color: correct ? theme.green : theme.red }]}>{correct ? 'Correct' : 'Not quite'}</Text>
-      {question.explanation ? <SafeMarkdown compact selectable={Platform.OS !== 'android'}>{question.explanation}</SafeMarkdown> : null}
+      {question.explanation ? <SafeMarkdown compact>{question.explanation}</SafeMarkdown> : null}
     </View>
   )
 }
@@ -184,7 +186,7 @@ function Hint({ text }: { text: string }) {
         <SymbolView name="lightbulb.fill" size={14} tintColor={theme.orange} />
         <Text style={[styles.hintLabel, { color: theme.secondary }]}>{open ? 'Hide hint' : 'Show hint'}</Text>
       </Pressable>
-      {open ? <SafeMarkdown compact selectable={Platform.OS !== 'android'}>{text}</SafeMarkdown> : null}
+      {open ? <SafeMarkdown compact>{text}</SafeMarkdown> : null}
     </View>
   )
 }
@@ -321,7 +323,8 @@ function RoundButton({ icon, label, onPress, disabled = false, color }: { icon: 
       accessibilityRole="button"
       accessibilityState={{ disabled }}
       disabled={disabled}
-      hitSlop={6}
+      // 48dp touch targets on Android.
+      hitSlop={Platform.OS === 'android' ? 8 : 6}
       onPress={onPress}
       style={({ pressed }) => [styles.roundButton, { backgroundColor: theme.fillStrong }, disabled && styles.disabled, pressed && styles.pressed]}
     >
@@ -339,7 +342,7 @@ function QuizExportActions({ quiz }: { quiz: Quiz }) {
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const share = () => {
-    void shareQuiz(quiz).catch((error) => Alert.alert('Couldn’t share', filesErrorMessage(error)))
+    void shareQuiz(quiz).catch((error) => showAlert('Couldn’t share', filesErrorMessage(error)))
   }
   const save = () => {
     setSaving(true)
@@ -347,9 +350,10 @@ function QuizExportActions({ quiz }: { quiz: Quiz }) {
       .then(() => {
         setSaved(true)
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
-        AccessibilityInfo.announceForAccessibility('Saving to My files')
+        if (Platform.OS === 'android') showSnackbar({ message: 'Saving to My files' })
+        else AccessibilityInfo.announceForAccessibility('Saving to My files')
       })
-      .catch((error) => Alert.alert('Couldn’t save to Files', filesErrorMessage(error)))
+      .catch((error) => showAlert('Couldn’t save to Files', filesErrorMessage(error)))
       .finally(() => setSaving(false))
   }
   return (
