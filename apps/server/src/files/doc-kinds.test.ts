@@ -205,8 +205,15 @@ describe('referenced assets', () => {
     doc.getXmlFragment('body').insert(0, [image])
     doc.getMap('docMeta').set('thumbnail', digest('b'))
     doc.getMap('stray').set('ignored', digest('c'))
-    expect(referencedAssetDigests('document', doc, [digest('a'), digest('b'), digest('c'), digest('d')]))
-      .toEqual(new Set([digest('a'), digest('b')]))
+    // The fallback, for kinds without their own listing (documents have one).
+    const own = DOC_KIND_ADAPTERS.document.referencedAssets
+    delete DOC_KIND_ADAPTERS.document.referencedAssets
+    try {
+      expect(referencedAssetDigests('document', doc, [digest('a'), digest('b'), digest('c'), digest('d')]))
+        .toEqual(new Set([digest('a'), digest('b')]))
+    } finally {
+      DOC_KIND_ADAPTERS.document.referencedAssets = own
+    }
   })
 
   it('uses a kind’s own listing when it has one', () => {

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import { docView, listSuggestions, resolveSuggestions } from '@pulpo/client-core/doc-schema'
 import { Transform } from '@tiptap/pm/transform'
@@ -10,7 +11,19 @@ import {
   ydocToDocumentNode,
 } from '@pulpo/office/document'
 import { updateRootNames } from '@pulpo/office/kinds'
-import { DOC_KIND_ADAPTERS, deriveDocText, stateDocKinds, ydocFromState } from '../../doc-kinds.js'
+import { readZip, writeZip } from '@pulpo/office/ooxml'
+import { AppError } from '../../../lib/errors.js'
+import { DOC_KIND_ADAPTERS, deriveDocText, referencedAssetDigests, stateDocKinds, ydocFromState } from '../../doc-kinds.js'
+
+const converter = vi.hoisted(() => ({ available: false, convert: vi.fn() }))
+vi.mock('../converter.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../converter.js')>(),
+  officeConversionAvailable: () => converter.available,
+  convertOfficeFile: converter.convert,
+}))
+
+const fixture = (name: string) => new Uint8Array(readFileSync(new URL(`../../../../../../packages/office/test-fixtures/docx/${name}`, import.meta.url)))
+const CONTEXT = { name: 'Report.docx', format: { extension: '.docx', kind: 'document', needsConverter: false, macroEnabled: false, template: false }, converted: false } as never
 
 const schema = documentSchema()
 const suggestion = (type: 'suggestionInsert' | 'suggestionDelete', id: string) => schema.marks[type]!.create({ id, changeId: 'change-1', author: 'Pulpo Agent', date: '2026-12-14T10:00:00Z' })
@@ -68,5 +81,72 @@ describe('document codec', () => {
     expect(accepted.child(1).textContent).toBe('Ship Monday.')
     expect(accepted.child(0).attrs.styleId).toBe('Heading1')
     accepted.check()
+  })
+
+  it('imports .docx files with their pictures and a fidelity report', async () => {
+    const result = await adapter.importFile!(fixture('04-images.docx'), CONTEXT)
+    const doc = ydocFromState(result.update)
+    expect(stateDocKinds(result.update)).toEqual(['document'])
+    expect(result.summary).toMatch(/image/)
+    expect(result.assets.length).toBeGreaterThan(0)
+    for (const asset of result.assets) expect(asset).toMatchObject({ sha256: expect.stringMatching(/^[0-9a-f]{64}$/), mimeType: expect.stringMatching(/^image\//) })
+    // Every stored picture is one the document refers to, so asset cleanup keeps them.
+    const referenced = adapter.referencedAssets!(doc)
+    for (const asset of result.assets) expect(referenced.has(asset.sha256)).toBe(true)
+    expect(referencedAssetDigests('document', doc, result.assets.map((asset) => asset.sha256))).toEqual(new Set(result.assets.map((asset) => asset.sha256)))
+    expect(adapter.deriveText(doc)).toContain('Images')
+
+    const report = await adapter.importFile!(fixture('poi-shapes-with-text.docx'), CONTEXT)
+    expect(report.unsupported).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'shown_as_image' })]))
+  })
+
+  it('turns unreadable files into the office error codes clients know', async () => {
+    await expect(adapter.importFile!(new TextEncoder().encode('not a document'), CONTEXT)).rejects.toSatisfy((error: unknown) =>
+      error instanceof AppError && error.statusCode === 415 && error.code === 'office_file_unreadable')
+  })
+
+  it('converts pictures browsers cannot show with the conversion service when there is one', async () => {
+    // The images fixture with its pictures swapped for EMF (record 1, " EMF" at byte 40).
+    const emf = new Uint8Array(108)
+    emf.set([0x01, 0, 0, 0, 108, 0, 0, 0])
+    emf.set([0x20, 0x45, 0x4d, 0x46], 40)
+    const zip = readZip(fixture('04-images.docx'))
+    const bytes = writeZip(zip.entries.map((entry) => ({ path: entry.path, data: entry.path.startsWith('word/media/') ? emf : zip.read(entry.path)! })))
+    const png = zip.read('word/media/image1.png')!
+
+    converter.available = false
+    const kept = await adapter.importFile!(bytes, CONTEXT)
+    expect(kept.warnings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'images_not_shown' })]))
+    expect(converter.convert).not.toHaveBeenCalled()
+
+    converter.available = true
+    converter.convert.mockResolvedValue(png)
+    const converted = await adapter.importFile!(bytes, CONTEXT)
+    expect(converter.convert).toHaveBeenCalledWith({ bytes: emf, from: 'emf', to: 'png' })
+    expect(converted.warnings.map((warning) => warning.code)).not.toContain('images_not_shown')
+    expect(converted.assets.map((asset) => asset.mimeType)).toEqual(['image/png'])
+
+    converter.convert.mockReset().mockRejectedValue(new AppError(503, 'office_converter_busy', 'busy'))
+    expect((await adapter.importFile!(bytes, CONTEXT)).warnings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'images_not_shown' })]))
+    converter.available = false
+  })
+
+  it('exports .docx, HTML, Markdown, and plain text', async () => {
+    const imported = await adapter.importFile!(fixture('06-footnotes-comments-tracked.docx'), CONTEXT)
+    const doc = ydocFromState(imported.update)
+    const context = { nodeId: 'n', name: 'Report.docx', readAsset: async () => null }
+    const docx = await adapter.exportFile!(doc, { ...context, format: 'docx' })
+    expect(docx).toMatchObject({ mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', extension: '.docx' })
+    const again = await adapter.importFile!(docx.bytes, CONTEXT)
+    expect(adapter.deriveText(ydocFromState(again.update))).toBe(adapter.deriveText(doc))
+    const html = await adapter.exportFile!(doc, { ...context, format: 'html' })
+    expect(html).toMatchObject({ mimeType: 'text/html; charset=utf-8', extension: '.html' })
+    expect(new TextDecoder().decode(html.bytes)).toContain('<title>Report</title>')
+    const markdown = await adapter.exportFile!(doc, { ...context, format: 'md' })
+    expect(new TextDecoder().decode(markdown.bytes)).toMatch(/^# Footnotes, comments, tracked changes/)
+    const text = await adapter.exportFile!(doc, { ...context, format: 'txt' })
+    expect(text.mimeType).toBe('text/plain; charset=utf-8')
+    expect(new TextDecoder().decode(text.bytes)).toMatch(/^Footnotes, comments, tracked changes/)
+    await expect(adapter.exportFile!(doc, { ...context, format: 'xlsx' })).rejects.toMatchObject({ code: 'file_export_format' })
   })
 })

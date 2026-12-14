@@ -227,6 +227,16 @@ const PARAGRAPH_NODE_ATTRS = (): Record<string, Attribute> => ({
       return Object.keys(props).length ? props : null
     },
   }),
+  /** Bookmarks that start in this paragraph (Word `w:bookmarkStart`): targets of `#name` links. */
+  bookmarks: attr('bookmarks', {
+    json: true,
+    keepOnSplit: false,
+    normalize: (value) => {
+      if (!Array.isArray(value)) return null
+      const names = [...new Set(value.filter((name): name is string => typeof name === 'string' && /^[\p{L}_][\p{L}\p{N}_-]{0,99}$/u.test(name)))].slice(0, 20)
+      return names.length ? names : null
+    },
+  }),
 })
 
 /** Paragraph tags by built-in style; everything else is a `<p>`. */

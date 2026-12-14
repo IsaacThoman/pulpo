@@ -29,7 +29,7 @@ function textFile(name: string, mimeType: string, text: string): ExportedFile {
 }
 
 /** A live document written in its kind's own format (or another its codec writes). */
-async function codecExport(node: FileNodeRow, format: Exclude<FileExportFormat, 'native' | 'pdf' | 'md' | 'txt'>, sheet?: string): Promise<{ bytes: Uint8Array; mimeType: string; extension: string }> {
+async function codecExport(node: FileNodeRow, format: Exclude<FileExportFormat, 'native' | 'pdf'>, sheet?: string): Promise<{ bytes: Uint8Array; mimeType: string; extension: string }> {
   const adapter = adapterOf(node)
   if (!adapter.exportFile) throw officeCodecUnavailable(adapter.kind, 'export')
   return adapter.exportFile(await loadYDoc(node.id), {
@@ -45,8 +45,15 @@ async function exportLiveDoc(node: FileNodeRow, query: { format: FileExportForma
   }
   const format = query.format === 'native' ? nativeExportFormat(adapter.kind) : query.format
   const name = exportFileName(node.name, adapter.kind, format)
-  // The text projections: Markdown documents' own text, and Office documents' derived text.
-  if (format === 'md' || format === 'txt') return textFile(name, EXPORT_FORMAT_FILES[format].mimeType, await readDocText(node))
+  // The text projections: a codec's own Markdown and plain text when it writes them (Docs), else
+  // Markdown documents' own text and other Office documents' derived text.
+  if (format === 'md' || format === 'txt') {
+    if (adapter.kind === 'document' && adapter.exportFile) {
+      const exported = await codecExport(node, format)
+      return { name, mimeType: exported.mimeType, body: { bytes: exported.bytes } }
+    }
+    return textFile(name, EXPORT_FORMAT_FILES[format].mimeType, await readDocText(node))
+  }
   if (format === 'pdf') {
     if (adapter.kind === 'markdown') throw new AppError(400, 'file_export_format', 'Markdown documents cannot be downloaded as PDF here', 'invalid_request_error', 'format')
     // Checked first, so a missing service does not wait for a large export.

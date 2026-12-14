@@ -27,6 +27,8 @@ export interface DocumentTextOptions {
   comments?: boolean
   /** Prepend headers and append footers (default false). */
   headersFooters?: boolean
+  /** Plain text: no Markdown emphasis, link syntax, or heading and quote markers (default false). */
+  plain?: boolean
 }
 
 export interface DocumentTextContext {
@@ -40,6 +42,7 @@ export interface DocumentTextContext {
 interface Walk {
   context: DocumentTextContext
   view: DocumentTextView
+  plain: boolean
   lists: ListNumbering
   notes: NoteNumbering
   /** Note references in order, for the definitions. */
@@ -115,6 +118,10 @@ function inlineText(nodes: readonly DocumentJSON[] | undefined, walk: Walk): str
     }
   }
   let out = ''
+  if (walk.plain) {
+    for (const segment of segments) out += segment.href && !segment.href.startsWith('#') && segment.text.trim() !== segment.href ? `${segment.text} (${segment.href})` : segment.text
+    return out
+  }
   for (let index = 0; index < segments.length;) {
     const href = segments[index]!.href
     let end = index
@@ -152,6 +159,7 @@ function paragraphBlock(node: DocumentJSON, walk: Walk): Block {
     return { text: indent + prefix + continueLines(text, `${indent}  `), list: true }
   }
   if (!text.trim()) return { text: '', list: false }
+  if (walk.plain) return { text, list: false }
   const styleId = typeof attrs.styleId === 'string' ? attrs.styleId : null
   if (styleId === 'Title') return { text: `# ${continueLines(text, '')}`, list: false }
   const outline = paragraphOutlineLevel(walk.context.styles, attrs)
@@ -229,10 +237,11 @@ function blocksText(nodes: readonly DocumentJSON[] | undefined, walk: Walk): str
   return out
 }
 
-function newWalk(context: DocumentTextContext, view: DocumentTextView): Walk {
+function newWalk(context: DocumentTextContext, view: DocumentTextView, plain = false): Walk {
   return {
     context,
     view,
+    plain,
     lists: new ListNumbering(context.lists, styleListLookup(context.styles)),
     notes: new NoteNumbering(context.settings),
     references: [],
@@ -240,14 +249,14 @@ function newWalk(context: DocumentTextContext, view: DocumentTextView): Walk {
 }
 
 /** A story's text on its own (a header, footer, or note body), with its own list numbering. */
-function storyText(json: DocumentJSON, context: DocumentTextContext, view: DocumentTextView): string {
-  return blocksText(json.content, newWalk(context, view))
+function storyText(json: DocumentJSON, context: DocumentTextContext, view: DocumentTextView, plain = false): string {
+  return blocksText(json.content, newWalk(context, view, plain))
 }
 
 /** The body's text, with note definitions when `options.notes` is not false. */
 export function documentJSONToText(body: DocumentJSON, context: DocumentTextContext, options: DocumentTextOptions = {}): string {
   const view = options.view ?? 'base'
-  const walk = newWalk(context, view)
+  const walk = newWalk(context, view, options.plain === true)
   let text = blocksText(body.content, walk)
   if (options.notes !== false && context.note && walk.references.length) {
     const definitions: string[] = []
@@ -256,7 +265,7 @@ export function documentJSONToText(body: DocumentJSON, context: DocumentTextCont
       if (seen.has(`${noteId}\u0000${label}`)) continue
       seen.add(`${noteId}\u0000${label}`)
       const note = context.note(noteId)
-      const noteText = note ? storyText(note, context, view) : ''
+      const noteText = note ? storyText(note, context, view, options.plain === true) : ''
       definitions.push(`[^${label}]:${noteText ? ` ${continueLines(noteText, '    ')}` : ''}`)
     }
     text += `${text ? '\n\n' : ''}${definitions.join('\n')}`
