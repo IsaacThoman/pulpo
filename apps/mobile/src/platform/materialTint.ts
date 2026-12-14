@@ -14,3 +14,12 @@ export function materialTint(value: ColorValue | undefined, colors: MaterialColo
   const key = names.map((name) => resources[name]).find(Boolean);
   return key ? colors[key] : colors.onSurface;
 }
+
+/**
+ * A processed (ARGB) color as an opaque fill and the opacity to draw the whole icon with. Compose
+ * tints an icon after drawing its paths, so a translucent tint doesn't darken where paths overlap.
+ */
+export function splitTintAlpha(argb: number): { color: string; opacity: number } {
+  const unsigned = argb >>> 0;
+  return { color: `#${(unsigned & 0xffffff).toString(16).padStart(6, '0')}`, opacity: (unsigned >>> 24) / 255 };
+}

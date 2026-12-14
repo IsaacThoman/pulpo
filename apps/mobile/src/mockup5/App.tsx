@@ -1,8 +1,10 @@
 import { imageBatchNeedsWorkspace, DEFAULT_FILE_ACCESS_MODE, DEFAULT_MAX_INLINE_IMAGES } from '@pulpo/contracts';
 import { speechPlayback, readAloud } from '../features/speech/playback';
+import { canReadMessageAloud } from '../features/speech/availability';
 import { saveSpeechToFiles, shareSpeechAudio } from '../features/speech/save';
-import { SPEECH_SEEK_SECONDS, nextSpeechRate, speechRateLabel, speechText, speechTimeLabel, type SpeechProgress } from '@pulpo/client-core';
+import { SPEECH_SEEK_SECONDS, nextSpeechRate, speechRateLabel, speechTimeLabel, type SpeechProgress } from '@pulpo/client-core';
 import { INITIAL_TRANSCRIPT_ROWS, hasLargeInitialMessage, transcriptListMessages, usesBottomAnchoredTranscript } from '../features/chat/transcriptWindow';
+import { createReaderAnchor, type ReaderAnchor } from '../features/chat/readerAnchor';
 import { hasChatSelectionObserver, recordChatSelection, hasTranscriptPositionObserver, recordTranscriptPosition } from '../features/chat/selectionTiming';
 import { isOutOfUsageMessage, isUsageLimitMessage, isUsageLimitRejection, responseErrorMessage, usageLimitNoticeText } from '../features/usage-limits/errors';
 import { SignupPromoChatAction } from '../features/credits/SignupPromoChatAction';
@@ -67,6 +69,7 @@ import {
   useState,
   useSyncExternalStore,
   type ComponentProps,
+  type ReactElement,
   type RefObject,
   type ReactNode,
   type SetStateAction,
@@ -84,6 +87,7 @@ import {
   DynamicColorIOS,
   findNodeHandle,
   FlatList,
+  type FlatListProps,
   I18nManager,
   Image,
   Keyboard,
@@ -104,6 +108,7 @@ import {
   TextInput,
   type TextProps,
   type ImageSourcePropType,
+  type LayoutChangeEvent,
   useColorScheme,
   useWindowDimensions,
   View,
@@ -241,7 +246,7 @@ import { useShareLinkInbox } from '../features/chat/shareLinks';
 import { drawerPanDecision } from '../features/chat/drawerGesture';
 import { LAST_LOCATION_RESTORE_DEADLINE_MS, forgetLastLocation, lastLocationScreen, rememberLastLocation, takeLastLocation, type LastLocation } from '../features/chat/lastLocation';
 import { useSubpageBack } from '../platform/useSubpageBack';
-import { activateBranch as activateServerBranch, answerFilesPermission, cancelResponse, continuePastCostLimit, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, uploadAttachment } from '../features/chat/api';
+import { activateBranch as activateServerBranch, answerFilesPermission, cancelResponse, continuePastCostLimit, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, cachedAttachmentThumbnailUri, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, uploadAttachment } from '../features/chat/api';
 import { attachmentUploadErrorMessage } from '../features/chat/attachmentUploadError';
 import { subscribeToResponse, useRealtimeStore } from '../providers/realtimeStore';
 import { shouldShowConnectionBanner } from '../providers/realtimeConnection';
@@ -1343,7 +1348,7 @@ function ComposerSurface({ surfaceStyle, ...props }: GlassProps & { surfaceStyle
   return <Glass {...props} />;
 }
 
-function RoundButton({ icon, onPress, accessibilityLabel, selected = false, selectedColor = 'purple', size = 44, tinted = false }: { icon: SymbolName | 'ghost'; onPress: () => void; accessibilityLabel: string; selected?: boolean; selectedColor?: 'purple' | 'teal'; size?: number; tinted?: boolean }) {
+const RoundButton = memo(function RoundButton({ icon, onPress, accessibilityLabel, selected = false, selectedColor = 'purple', size = 44, tinted = false }: { icon: SymbolName | 'ghost'; onPress: () => void; accessibilityLabel: string; selected?: boolean; selectedColor?: 'purple' | 'teal'; size?: number; tinted?: boolean }) {
   const { styles, COLORS } = useChatStyles();
   const colorScheme = useColorScheme();
   if (Platform.OS === 'android') return <MaterialIconButton label={accessibilityLabel} icon={typeof icon === 'string' ? icon : 'menu'} onPress={onPress} selected={selected} size={size} />;
@@ -1394,7 +1399,7 @@ function RoundButton({ icon, onPress, accessibilityLabel, selected = false, sele
       )}
     </Pressable>
   );
-}
+});
 
 function DrawerNewChatButton({ isDark, onPress }: { isDark: boolean; onPress: () => void }) {
   const { styles } = useChatStyles();
@@ -3766,14 +3771,18 @@ function useMessageMenu({ message, onEdit, onRegenerate }: {
   onEdit: (message: Message, content: string) => void;
   onRegenerate: (message: Message) => void;
 }) {
-  const speechState = useSyncExternalStore(speechPlayback.subscribe, speechPlayback.getSnapshot);
   const speechKey = `${message.chatId ?? ''}:${message.id}`;
+  // Only this message's playback: reading another message aloud doesn't re-render this one.
+  const speechPhase = useSyncExternalStore(speechPlayback.subscribe, useCallback(() => {
+    const state = speechPlayback.getSnapshot();
+    return state.key === speechKey ? state.phase : null;
+  }, [speechKey]));
   // An ended message keeps its player open; the menu reads it again from the start.
-  const speaking = speechState.key === speechKey && speechState.phase !== 'ended';
-  const readable = sentMessageReadableText(message.role, message.text);
-  const canSpeak = Boolean(speechText(readable)) && (message.role === 'user' || !message.status || ['completed', 'complete', 'failed', 'stopped'].includes(message.status));
+  const speaking = speechPhase !== null && speechPhase !== 'ended';
+  const readable = useMemo(() => sentMessageReadableText(message.role, message.text), [message.role, message.text]);
+  const canSpeak = canReadMessageAloud(message, readable);
   const speak = () => { void readAloud(speechKey, readable).then(() => { const error = speechPlayback.getSnapshot().error; if (error) showAlert('Read aloud', error); }).catch(error => showAlert('Read aloud', error.message)); };
-  const speechLabel = speaking ? (speechState.phase === 'loading' ? 'Stop preparing speech' : 'Stop reading') : 'Read aloud';
+  const speechLabel = speaking ? (speechPhase === 'loading' ? 'Stop preparing speech' : 'Stop reading') : 'Read aloud';
   const runAction = useMessageActionRunner({ message, onEdit, onRegenerate });
   const canReport = useCanReportMessage(message);
   // A response can only be deleted as one of several versions; the user message owns the last one.
@@ -3786,8 +3795,8 @@ function useMessageMenu({ message, onEdit, onRegenerate }: {
  * The context menu's actions as VoiceOver/TalkBack custom actions, for the message's header element:
  * a long press on the message itself is hard to find with a screen reader.
  */
-function useMessageAccessibilityActions(message: Message, onEdit: (message: Message, content: string) => void, onRegenerate: (message: Message) => void, enabled = true) {
-  const { canDelete, canReport, canSpeak, deleteLabel, runAction, speak, speechLabel } = useMessageMenu({ message, onEdit, onRegenerate });
+function messageAccessibilityActions(message: Message, menu: MessageMenu, enabled: boolean) {
+  const { canDelete, canReport, canSpeak, deleteLabel, runAction, speak, speechLabel } = menu;
   if (!enabled) return {};
   const actions: { name: string; label: string; run: () => void }[] = [
     { name: 'copy', label: 'Copy', run: () => runAction('copy') },
@@ -3865,14 +3874,12 @@ function SelectMessageTextDialog({ text, onClose }: { text: string; onClose: () 
  * Android: the actions under a finished reply, whose text is selectable in place. Copy, Regenerate,
  * Read aloud and Share are buttons and the rest are under More; the reply's meta line follows.
  */
-function MessageActionRow({ message, meta, onEdit, onRegenerate }: {
+function MessageActionRow({ message, meta, menu }: {
   message: Message;
   meta?: string;
-  onEdit: (message: Message, content: string) => void;
-  onRegenerate: (message: Message) => void;
+  menu: MessageMenu;
 }) {
   const { styles, COLORS } = useChatStyles();
-  const menu = useMessageMenu({ message, onEdit, onRegenerate });
   const { readable, runAction, speechKey } = menu;
   const [selecting, setSelecting] = useState(false);
   useEffect(() => () => { if (speechPlayback.getSnapshot().key === speechKey) speechPlayback.stop(); }, [speechKey, message.text]);
@@ -3898,18 +3905,16 @@ function MessageActionRow({ message, meta, onEdit, onRegenerate }: {
 function MessageContextMenu({
   message,
   model,
-  onEdit,
-  onRegenerate,
+  menu,
   children,
 }: {
   message: Message;
   model: Model;
-  onEdit: (message: Message, content: string) => void;
-  onRegenerate: (message: Message) => void;
+  /** The row's message actions, shared with its screen reader actions and action row. */
+  menu: MessageMenu;
   children: ReactNode;
 }) {
   const { styles } = useChatStyles();
-  const menu = useMessageMenu({ message, onEdit, onRegenerate });
   const { canDelete, canReport, canSpeak, deleteLabel, readable, runAction, speak, speaking, speechKey, speechLabel } = menu;
   const [selecting, setSelecting] = useState(false);
   useEffect(() => () => { if (speechPlayback.getSnapshot().key === speechKey) speechPlayback.stop(); }, [speechKey, message.text]);
@@ -4195,7 +4200,9 @@ function ResolvedAttachmentImage({ attachment, onResolved, sourceNativeId, varia
   const { styles, COLORS } = useChatStyles();
   const inlineUri = variant === 'preview' || (attachment.state && attachment.state !== 'ready') ? attachment.uri : undefined;
   const thumbnailId = 'serverId' in attachment && typeof attachment.serverId === 'string' ? attachment.serverId : attachment.id;
-  const [uri, setUri] = useState(inlineUri);
+  const thumbnailVariant = variant === 'message' || variant === 'composer';
+  // A row scrolled back into view shows a thumbnail this session already resolved without a placeholder.
+  const [uri, setUri] = useState(() => inlineUri ?? (thumbnailVariant ? cachedAttachmentThumbnailUri(thumbnailId) : undefined));
   const [failed, setFailed] = useState(false);
   const [previewSize, setPreviewSize] = useState(() => fitAttachmentPreviewSize(0, 0));
   const style = variant === 'preview'
@@ -4203,12 +4210,13 @@ function ResolvedAttachmentImage({ attachment, onResolved, sourceNativeId, varia
     : variant === 'composer' ? styles.attachmentImage : styles.sentAttachmentImage;
 
   useEffect(() => {
-    setUri(inlineUri);
+    const known = inlineUri ?? (thumbnailVariant ? cachedAttachmentThumbnailUri(thumbnailId) : undefined);
+    setUri(known);
     setFailed(false);
     if (variant === 'preview') setPreviewSize(fitAttachmentPreviewSize(0, 0));
-    if (inlineUri) return;
+    if (known) return;
     let cancelled = false;
-    const resolve = variant === 'message' || variant === 'composer'
+    const resolve = thumbnailVariant
       ? downloadAttachmentThumbnail(thumbnailId)
       : downloadAttachment(attachment.id, attachment.name);
     void resolve.then((file) => {
@@ -4217,7 +4225,7 @@ function ResolvedAttachmentImage({ attachment, onResolved, sourceNativeId, varia
       if (!cancelled) setFailed(true);
     });
     return () => { cancelled = true; };
-  }, [attachment.id, attachment.name, inlineUri, thumbnailId, variant]);
+  }, [attachment.id, attachment.name, inlineUri, thumbnailId, thumbnailVariant, variant]);
 
   useEffect(() => {
     if (variant !== 'preview' || !uri) return;
@@ -4983,7 +4991,8 @@ const MessageRow = memo(function MessageRow({
   const showResponseCost = usePrototypeStore((state) => state.preferences.showResponseCost);
   // A user message's last paragraph of links to Files items shows as cards beside its attachments.
   const sent = useMemo(() => sentMessageParts(message.role, message.text), [message.role, message.text]);
-  const headerActions = useMessageAccessibilityActions(message, onEdit, onRegenerate, message.role === 'user'
+  const menu = useMessageMenu({ message, onEdit, onRegenerate });
+  const headerActions = messageAccessibilityActions(message, menu, message.role === 'user'
     ? message.text.length > 0
     : Boolean(message.text || message.error || message.outputItems?.length || message.status === 'stopped'));
   // Token counts only accompany answer text, but a settled cost shows even when a reply stopped or failed
@@ -5134,7 +5143,7 @@ const MessageRow = memo(function MessageRow({
           ) : sent.references.length > 0 ? (
             // With no attachments or text, the cards carry the message's long-press actions.
             sent.text ? <View style={styles.sentAttachments}><SentFileReferences references={sent.references} /></View> : (
-              <MessageContextMenu message={message} model={model} onEdit={onEdit} onRegenerate={onRegenerate}>
+              <MessageContextMenu message={message} model={model} menu={menu}>
                 <View style={[styles.userMessageContextContent, styles.sentAttachments]}><SentFileReferences references={sent.references} /></View>
               </MessageContextMenu>
             )
@@ -5142,7 +5151,7 @@ const MessageRow = memo(function MessageRow({
           {/* Starts each sent message for screen readers, which also find its actions here. */}
           <View accessible accessibilityLabel="You" accessibilityRole="header" {...headerActions} style={styles.userMessageHeader} />
           {sent.text.length > 0 && (
-            <MessageContextMenu message={message} model={model} onEdit={onEdit} onRegenerate={onRegenerate}>
+            <MessageContextMenu message={message} model={model} menu={menu}>
               <View style={styles.userMessageContextContent}>
                 <View style={styles.userBubble}>
                   <SafeMarkdown selectable={Platform.OS !== 'android'} containerStyle={styles.userMessageMarkdown}>{sent.text}</SafeMarkdown>
@@ -5154,7 +5163,7 @@ const MessageRow = memo(function MessageRow({
       ) : (
         <AssistantFrame model={model} sideRail={sideRail} time={timeAgo(message.createdAt ?? Date.now())} spokenTime={spokenTimeAgo(message.createdAt ?? Date.now())} headerActions={headerActions}>
             {timeline.length ? (
-              <AssistantTimelineMenu message={message} model={model} onEdit={onEdit} onRegenerate={onRegenerate}>
+              <AssistantTimelineMenu message={message} model={model} menu={menu}>
                 <View style={styles.assistantContent}>
                   {timeline.map((segment, index) => {
                     if (segment.kind === 'activity') {
@@ -5191,7 +5200,7 @@ const MessageRow = memo(function MessageRow({
                 </View>
               </AssistantTimelineMenu>
             ) : message.error ? (
-              <MessageContextMenu message={message} model={model} onEdit={onEdit} onRegenerate={onRegenerate}>
+              <MessageContextMenu message={message} model={model} menu={menu}>
                 <ResponseErrorNotice message={message} onRetry={onRegenerate} />
               </MessageContextMenu>
             ) : streaming ? <ResponsePendingIndicator /> : null}
@@ -5251,7 +5260,7 @@ const MessageRow = memo(function MessageRow({
             {filesPermission && (Platform.OS === 'android' || !filesPermissionExpired) ? <FilesPermissionPrompt key={filesPermission.id} responseId={message.id} item={filesPermission} expired={filesPermissionExpired} /> : null}
             {phoneConfirmation && (Platform.OS === 'android' || !phoneConfirmationExpired) ? <PhoneConfirmationPrompt key={phoneConfirmation.id} responseId={message.id} item={phoneConfirmation} expired={phoneConfirmationExpired} /> : null}
             {message.error && timeline.length > 0 && <ResponseErrorNotice message={message} onRetry={onRegenerate} />}
-            {!message.error && message.status === 'stopped' && <MessageContextMenu message={message} model={model} onEdit={onEdit} onRegenerate={onRegenerate}><View style={styles.responseError}><Icon name="stop.circle" size={15} color={COLORS.muted} /><Text style={styles.responseErrorText}>Response stopped before completion.</Text><Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} onPress={() => onRegenerate(message)}><Text style={styles.tryAgainText}>Try again</Text></Pressable></View></MessageContextMenu>}
+            {!message.error && message.status === 'stopped' && <MessageContextMenu message={message} model={model} menu={menu}><View style={styles.responseError}><Icon name="stop.circle" size={15} color={COLORS.muted} /><Text style={styles.responseErrorText}>Response stopped before completion.</Text><Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} onPress={() => onRegenerate(message)}><Text style={styles.tryAgainText}>Try again</Text></Pressable></View></MessageContextMenu>}
             {message.agentMode && streaming && capacityWorkspace?.state === 'waiting' && canContinueWithoutAgent && (
               <Pressable
                 accessibilityRole="button"
@@ -5268,7 +5277,7 @@ const MessageRow = memo(function MessageRow({
               </Pressable>
             )}
             {showActionRow
-              ? <MessageActionRow message={message} meta={metaLabel} onEdit={onEdit} onRegenerate={onRegenerate} />
+              ? <MessageActionRow message={message} meta={metaLabel} menu={menu} />
               : metaLabel && <Text style={styles.messageMeta}>{metaLabel}</Text>}
         </AssistantFrame>
       )}
@@ -5288,7 +5297,7 @@ function useModelMenu(models: Model[]) {
   return { ...menu, setSection };
 }
 
-function AndroidModelMenu({ model, models, onSelectModel }: { model: Model; models: Model[]; onSelectModel: (model: Model) => void }) {
+const AndroidModelMenu = memo(function AndroidModelMenu({ model, models, onSelectModel }: { model: Model; models: Model[]; onSelectModel: (model: Model) => void }) {
   const { sections, section, sectionLabel, visibleModels, setSection } = useModelMenu(models);
   const [searching, setSearching] = useState(false);
   const favoriteIds = usePreferencesStore((state) => state.favoriteModelIds);
@@ -5296,6 +5305,20 @@ function AndroidModelMenu({ model, models, onSelectModel }: { model: Model; mode
   const toggleFavoriteModel = usePrototypeStore((state) => state.toggleFavoriteModel);
   const catalogStatus = usePrototypeStore((state) => state.modelCatalogStatus);
   const queryClient = useQueryClient();
+  // One action per model: rebuilt only when the catalog, section or selection changes.
+  const menuSections = useMemo(() => [{
+    id: 'search', actions: [{ id: 'search', label: 'Search models', icon: 'magnifyingglass', onPress: () => setSearching(true) }],
+  }, {
+    id: 'models', title: sectionLabel,
+    actions: visibleModels.length ? visibleModels.map((option) => ({ id: option.id, label: option.name, image: option.menuIcon ?? option.icon, selected: option.id === model.id, onPress: () => onSelectModel(option) }))
+      : [{ id: 'empty', label: 'No favorite models', detail: 'Star models in Search models to add them here.', disabled: true, onPress: () => {} }],
+  }], [model.id, onSelectModel, sectionLabel, visibleModels]);
+  const labActions = useMemo(() => [{
+    label: 'Labs', icon: 'science', onPress: () => {}, submenu: { title: 'Labs', actions: sections.map((candidate) => {
+      const labModel = candidate.id === FAVORITES_SECTION ? undefined : models.find((option) => option.providerGroupId === candidate.id);
+      return { id: candidate.id, label: candidate.label, image: labModel ? labModel.labIcon ?? labModel.icon : undefined, icon: labModel ? undefined : 'star', selected: candidate.id === section, keepOpen: true, onPress: () => { setSection(candidate.id); Haptics.selectionAsync(); } };
+    }) },
+  }], [models, section, sections, setSection]);
   if (!models.length) {
     const status: MaterialAction = catalogStatus === 'error'
       ? { id: 'retry', label: 'Retry', detail: 'Couldn’t load models', icon: 'arrow.clockwise', onPress: () => { void refetchModelCatalog(queryClient); } }
@@ -5305,18 +5328,7 @@ function AndroidModelMenu({ model, models, onSelectModel }: { model: Model; mode
     return <MaterialMenu centered label={`Model, ${model.name}`} text={model.name} image={model.icon} icon="chevron.down" actions={[status]} />;
   }
   return <>
-    <MaterialMenu centered label={`Model, ${model.name}`} text={model.name} image={model.icon} icon="chevron.down" sections={[{
-      id: 'search', actions: [{ id: 'search', label: 'Search models', icon: 'magnifyingglass', onPress: () => setSearching(true) }],
-    }, {
-      id: 'models', title: sectionLabel,
-      actions: visibleModels.length ? visibleModels.map((option) => ({ id: option.id, label: option.name, image: option.menuIcon ?? option.icon, selected: option.id === model.id, onPress: () => onSelectModel(option) }))
-        : [{ id: 'empty', label: 'No favorite models', detail: 'Star models in Search models to add them here.', disabled: true, onPress: () => {} }],
-    }]} actions={[{
-      label: 'Labs', icon: 'science', onPress: () => {}, submenu: { title: 'Labs', actions: sections.map((candidate) => {
-        const labModel = candidate.id === FAVORITES_SECTION ? undefined : models.find((option) => option.providerGroupId === candidate.id);
-        return { id: candidate.id, label: candidate.label, image: labModel ? labModel.labIcon ?? labModel.icon : undefined, icon: labModel ? undefined : 'star', selected: candidate.id === section, keepOpen: true, onPress: () => { setSection(candidate.id); Haptics.selectionAsync(); } };
-      }) },
-    }]} />
+    <MaterialMenu centered label={`Model, ${model.name}`} text={model.name} image={model.icon} icon="chevron.down" sections={menuSections} actions={labActions} />
     {searching ? <ModelSearchSheet
       models={models}
       selectedId={model.id}
@@ -5330,7 +5342,7 @@ function AndroidModelMenu({ model, models, onSelectModel }: { model: Model; mode
       onClose={() => setSearching(false)}
     /> : null}
   </>;
-}
+});
 
 const NativeModelMenu = memo(function NativeModelMenu({ model, models, onSelectModel, tinted = false }: { model: Model; models: Model[]; onSelectModel: (model: Model) => void; tinted?: boolean }) {
   const { styles } = useChatStyles();
@@ -6114,6 +6126,79 @@ const ComposerSubmitAction = memo(function ComposerSubmitAction({
   );
 });
 
+// Android cells are costly to create (native Markdown, Compose controls); larger batches keep a fling
+// from outrunning the rows it reveals.
+const TRANSCRIPT_BATCH_ROWS = Platform.OS === 'android' ? 10 : 4;
+
+type ChatTranscriptProps = Pick<FlatListProps<Message>,
+  | 'contentContainerStyle' | 'onContentSizeChange' | 'onLayout' | 'onMomentumScrollBegin' | 'onMomentumScrollEnd' | 'onScroll'
+  | 'onScrollBeginDrag' | 'onScrollEndDrag' | 'onTouchCancel' | 'onTouchEnd' | 'onTouchStart' | 'renderItem' | 'renderScrollComponent'
+> & {
+  chatId: string | null;
+  chatModelId: string;
+  /** The drawer is still revealing this chat, whose transcript has not been measured yet. */
+  openingTransition: boolean;
+  measuredTranscriptId: RefObject<string | null>;
+  readerAnchor: ReaderAnchor;
+  listRef: RefObject<FlatList<Message> | null>;
+  /** Shown after the latest message while a reply is pending and has no row of its own. */
+  pendingContent: ReactElement | null;
+};
+
+/**
+ * The open chat's message list: the only part of the chat screen that subscribes to the messages,
+ * so a streamed update re-renders the list and its growing row, not the header or composer.
+ */
+const ChatTranscript = memo(function ChatTranscript({
+  chatId, chatModelId, openingTransition, measuredTranscriptId, readerAnchor, listRef, pendingContent, ...listProps
+}: ChatTranscriptProps) {
+  const { styles } = useChatStyles();
+  const prototypeMessages = usePrototypeStore((state) => selectChatMessages(state, chatId));
+  const messages = useMemo(
+    () => chatId ? prototypeMessages.map((message) => prototypeMessageToLegacy(message, chatId, chatModelId)) : EMPTY_MESSAGES,
+    [chatId, chatModelId, prototypeMessages],
+  );
+  // Latest-first list coordinates keep the tail at offset zero. Virtualizing
+  // older rows then changes only the far end, never the visible row's origin.
+  // Short conversations retain their top-aligned layout and keyboard behavior.
+  const inverted = usesBottomAnchoredTranscript(messages.length);
+  const data = useMemo(() => transcriptListMessages(messages), [messages]);
+  const maintainReaderAnchor = useSyncExternalStore(readerAnchor.subscribe, readerAnchor.get);
+  if (openingTransition && measuredTranscriptId.current !== chatId && hasLargeInitialMessage(messages)) return null;
+  return (
+    /* Keep Android Compose hosts attached as follow-up rows are inserted and scrolled
+     * into view; clipping can leave the pending loader blank. List virtualization
+     * still bounds the rendered window. */
+    <FlatList
+      {...listProps}
+      alwaysBounceVertical
+      bounces
+      contentInsetAdjustmentBehavior="never"
+      data={data}
+      inverted={inverted}
+      // Skip the newest row: it grows in place while streaming, so anchoring
+      // to it never compensates and the reader keeps being carried along.
+      maintainVisibleContentPosition={inverted && maintainReaderAnchor ? { minIndexForVisible: 1 } : undefined}
+      maxToRenderPerBatch={TRANSCRIPT_BATCH_ROWS}
+      updateCellsBatchingPeriod={16}
+      windowSize={7}
+      removeClippedSubviews={Platform.OS === 'android' ? false : undefined}
+      initialNumToRender={INITIAL_TRANSCRIPT_ROWS}
+      // Android has no interactive dismissal: a drag closes the keyboard, a finger resting on a message doesn't.
+      keyboardDismissMode={Platform.OS === 'android' ? 'on-drag' : 'interactive'}
+      keyboardShouldPersistTaps="handled"
+      testID={`chat-transcript-${chatId ?? 'unsaved-chat'}`}
+      keyExtractor={messageKeyExtractor}
+      ListHeaderComponent={inverted ? pendingContent : null}
+      ListFooterComponent={inverted ? null : pendingContent}
+      ref={listRef}
+      scrollEventThrottle={16}
+      showsVerticalScrollIndicator={false}
+      style={styles.flex}
+    />
+  );
+});
+
 const ChatView = memo(function ChatView({
   acceptIncomingFiles, title, chatId, chatModelId, onTranscriptReady, openingChatId, draftNamespace, keyboardLayoutEnabled, transcriptTransitionActive, model, models, prototypeModel, presetSelections: defaultPresetSelections, composerInputRef, composerFocusSuppressed, composerFocusRequest, onSend, onRemoteChatStarted, localAssistantStatus, useRemoteAssistantStatus,
   onEdit, onRegenerate, onActivateBranch, onOpenChat, onStop, onTogglePanel, onSelectModel, onSavePresetDefault, onNewChat, onSaveTemporary, persistentSidebar, sidebarVisible, sidebarWidth, foldMargin, temporary, autoExpire, expirationPeriod, showAutoExpirationControl, expired, savingTemporary, onTemporaryChange, onAutoExpirationChange,
@@ -6165,7 +6250,11 @@ const ChatView = memo(function ChatView({
   onAutoExpirationChange: (value: boolean) => void;
 }) {
   const { styles, COLORS } = useChatStyles();
-  const activePrototypeMessages = usePrototypeStore((state) => selectChatMessages(state, chatId));
+  // The transcript subscribes to the messages themselves; the screen only to what it shows of them,
+  // so a streaming reply re-renders its own row rather than the header and composer.
+  const messageCount = usePrototypeStore((state) => selectChatMessages(state, chatId).length);
+  const latestMessageId = usePrototypeStore((state) => selectChatMessages(state, chatId).at(-1)?.id);
+  const remoteAssistantStatus = usePrototypeStore((state) => selectedAssistantStatus(selectChatMessages(state, chatId)));
   const queuedMessages = usePrototypeStore((state) => selectChatQueuedMessages(state, chatId) ?? EMPTY_MOBILE_QUEUE);
   const chatLoaded = usePrototypeStore((state) => selectChatDetailLoaded(state, chatId));
   const chatLoadIssue = usePrototypeStore((state) => Platform.OS === 'android' && chatId && state.chatLoadIssue?.chatId === chatId
@@ -6178,11 +6267,6 @@ const ChatView = memo(function ChatView({
     : modelCatalogStatus === 'error' ? 'Messages can’t be sent until models load.'
       : modelCatalogStatus === 'ready' ? 'No model is available to send to. Ask an administrator to enable one.'
         : null;
-  const messages = useMemo(
-    () => chatId ? activePrototypeMessages.map((message) => prototypeMessageToLegacy(message, chatId, chatModelId)) : EMPTY_MESSAGES,
-    [activePrototypeMessages, chatId, chatModelId],
-  );
-  const remoteAssistantStatus = selectedAssistantStatus(activePrototypeMessages);
   const assistantStatus = useRemoteAssistantStatus
     ? remoteAssistantStatus
     : localAssistantStatus === 'idle' ? remoteAssistantStatus : localAssistantStatus;
@@ -6192,9 +6276,10 @@ const ChatView = memo(function ChatView({
   // Choices belong to the open draft. Each draft starts from its chat's latest
   // turns, then account defaults; a shared draft or an explicit choice wins.
   const [draftPresets, setDraftPresets] = useState<Record<string, GenerationSelections>>({});
-  const presetSelections = resolveGenerationSelections(prototypeModel, draftPresets[model.id] ?? defaultPresetSelections);
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
+  const presetSelections = useMemo(
+    () => resolveGenerationSelections(prototypeModel, draftPresets[model.id] ?? defaultPresetSelections),
+    [defaultPresetSelections, draftPresets, model.id, prototypeModel],
+  );
   const draftPresetsRef = useRef(draftPresets);
   draftPresetsRef.current = draftPresets;
   /** The draft scope whose presets are settled, so late-loading history no longer reseeds them. */
@@ -6222,7 +6307,7 @@ const ChatView = memo(function ChatView({
   const settleStart = (token: number | null) => {
     if (token !== null) pendingStartRef.current = settlePendingStart(pendingStartRef.current, token);
   };
-  const onSelectPreset = (presetId: string, choiceId: string) => {
+  const onSelectPreset = useCallback((presetId: string, choiceId: string) => {
     const scope = activeDraftRef.current?.scope ?? null;
     const selections = { ...presetSelections, [presetId]: choiceId };
     // A queue edit's choices belong to the queued message; restoreComposer puts the draft's back.
@@ -6235,7 +6320,7 @@ const ChatView = memo(function ChatView({
     // Match web: regular new-chat choices become model defaults; existing and temporary chats stay scoped.
     if (!chatId && !temporary && !handoffBusyRef.current) onSavePresetDefault(model.id, presetId, choiceId);
     Haptics.selectionAsync();
-  };
+  }, [chatId, model.id, onSavePresetDefault, presetSelections, temporary]);
   const insets = useSafeAreaInsets();
   const colorScheme = useColorScheme();
   const { reduceMotion, reduceTransparency } = useAccessibilityPreferences();
@@ -6253,7 +6338,6 @@ const ChatView = memo(function ChatView({
   const scrollLanding = accessibilityLayout || (Platform.OS === 'android' && windowHeight < 650);
   const listRef = useRef<FlatList<Message>>(null);
   const latestRowRef = useRef<View>(null);
-  const latestMessageId = messages.at(-1)?.id;
   useEffect(() => {
     if (!chatId || !chatLoaded || !hasTranscriptPositionObserver()) return;
     const end = Date.now() + 5000;
@@ -6276,7 +6360,8 @@ const ChatView = memo(function ChatView({
   const readerTouching = useRef(false);
   const viewportMetrics = useRef<ChatViewportMetrics | null>(null);
   const readerDragStartDistance = useRef(0);
-  const [maintainReaderAnchor, setMaintainReaderAnchor] = useState(false);
+  const [readerAnchor] = useState(createReaderAnchor);
+  const setMaintainReaderAnchor = readerAnchor.set;
   const [scrollToBottomVisible, setScrollToBottomVisibleState] = useState(false);
   const scrollToBottomShown = useRef(false);
   // Hides the jump button for the length of its own animated scroll, whose
@@ -6299,11 +6384,7 @@ const ChatView = memo(function ChatView({
   const tailSettleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const submittedTurnFollowRevision = useRef(0);
   const measuredContentHeight = useRef(0);
-  // Latest-first list coordinates keep the tail at offset zero. Virtualizing
-  // older rows then changes only the far end, never the visible row's origin.
-  // Short conversations retain their top-aligned layout and keyboard behavior.
-  const bottomAnchored = usesBottomAnchoredTranscript(messages);
-  const visibleMessages = useMemo(() => transcriptListMessages(messages), [messages]);
+  const bottomAnchored = usesBottomAnchoredTranscript(messageCount);
 
   const keyboardBlankSpace = useSharedValue(0);
   const composerPadding = useSharedValue(0);
@@ -6366,7 +6447,7 @@ const ChatView = memo(function ChatView({
   const shelfBusyRef = useRef(false);
   const [shelfCollapsed, setShelfCollapsed] = useState(false);
   const [shelfError, setShelfError] = useState<string | null>(null);
-  const showShelf = !chatId && messages.length === 0 && !temporary && Boolean(shelf) && !messageEdit;
+  const showShelf = !chatId && messageCount === 0 && !temporary && Boolean(shelf) && !messageEdit;
   const activeShelf = useRef(shelf);
   activeShelf.current = showShelf ? shelf : null;
   const shelfMounted = useRef(true);
@@ -6481,7 +6562,7 @@ const ChatView = memo(function ChatView({
     requestAnimationFrame(() => composerInputRef.current?.focus());
   }, [composerInputRef, inputStore, placeComposerCursorAtEnd, setComposerInput]);
   const showPromptSuggestions = usePrototypeStore((state) => state.preferences.showPromptSuggestions);
-  const isEmptyConversation = messages.length === 0;
+  const isEmptyConversation = messageCount === 0;
   const suggestions = useMemo(
     () => promptConfig.enabled ? pickSuggestedPrompts(promptConfig.prompts, promptConfig.count) : [],
     // Re-roll when opening a new empty chat.
@@ -6691,7 +6772,7 @@ const ChatView = memo(function ChatView({
 
     activeDraftRef.current = { scope, namespace: draftNamespace, draftId };
     // Reset before hydration opens composer sync, which seeds unsaved drafts from current state.
-    const entered = enterDraftPresets(pendingStartRef.current, { scope, draftId }, messagesRef.current);
+    const entered = enterDraftPresets(pendingStartRef.current, { scope, draftId }, selectChatMessages(usePrototypeStore.getState(), chatId));
     pendingStartRef.current = entered.pending;
     setDraftPresets({ ...entered.presets.presets, ...chosenPresetsRef.current.get(scope) });
     settledPresetScopeRef.current = entered.presets.settled ? scope : null;
@@ -6741,13 +6822,21 @@ const ChatView = memo(function ChatView({
 
   // An uncached chat's history can arrive after its draft opens; adopt its presets until something settles them.
   useEffect(() => {
-    const scope = activeDraftRef.current?.scope;
-    if (!scope || settledPresetScopeRef.current === scope || messageEdit) return;
-    const seeded = chatGenerationSelections(messages);
-    if (!Object.keys(seeded).length) return;
-    settledPresetScopeRef.current = scope;
-    setDraftPresets({ ...seeded, ...chosenPresetsRef.current.get(scope) });
-  }, [messageEdit, messages]);
+    if (messageEdit) return;
+    const adopt = (history: readonly PrototypeMessage[]) => {
+      const scope = activeDraftRef.current?.scope;
+      if (!scope || settledPresetScopeRef.current === scope) return;
+      const seeded = chatGenerationSelections(history);
+      if (!Object.keys(seeded).length) return;
+      settledPresetScopeRef.current = scope;
+      setDraftPresets({ ...seeded, ...chosenPresetsRef.current.get(scope) });
+    };
+    adopt(selectChatMessages(usePrototypeStore.getState(), chatId));
+    return usePrototypeStore.subscribe((state, previous) => {
+      const history = selectChatMessages(state, chatId);
+      if (history !== selectChatMessages(previous, chatId)) adopt(history);
+    });
+  }, [chatId, messageEdit]);
 
   const draftSyncHandleRef = useRef<ComposerDraftSyncHandle>({
     sync: null,
@@ -7216,7 +7305,7 @@ const ChatView = memo(function ChatView({
     shouldAutoFollow.current = true;
     chatTailPending.current = true;
     return snapshot;
-  }, []);
+  }, [setMaintainReaderAnchor]);
 
   const restoreSubmittedTurnFollow = useCallback((snapshot: ChatFollowSnapshot) => {
     // Direct reader interaction or navigation supersedes the send-time intent.
@@ -7234,7 +7323,7 @@ const ChatView = memo(function ChatView({
     setMaintainReaderAnchor(!snapshot.autoFollow);
     readerInteracting.current = snapshot.readerInteracting;
     chatTailPending.current = snapshot.tailPending;
-  }, []);
+  }, [setMaintainReaderAnchor]);
 
   const runShelfAction = async (action: () => Promise<void>) => {
     if (!showShelf || shelfBusyRef.current || sending || isDictationBusy() || hydratedDraftScopeRef.current !== activeDraftRef.current?.scope) return;
@@ -7275,7 +7364,7 @@ const ChatView = memo(function ChatView({
   });
 
   const toggleTemporary = async () => {
-    if (chatId || messages.length || handoffBusyRef.current) return;
+    if (chatId || messageCount || handoffBusyRef.current) return;
     if (sendingRef.current || messageEdit || shelfBusyRef.current || isDictationBusy()
       || hydratedDraftScopeRef.current !== activeDraftRef.current?.scope) return;
     const previous = activeDraftRef.current!;
@@ -7572,6 +7661,36 @@ const ChatView = memo(function ChatView({
 
   const nativeAgentTint = colorScheme === 'dark' ? '#BF5AF2' : '#AF52DE';
   const agentLabel = activeAgentEnabled ? 'Pulpo Agent' : 'Disabled';
+  // The composer's Android menus keep their actions between renders, so their Compose hosts aren't sent new ones.
+  const androidAttachmentActions = useMemo((): MaterialAction[] => [
+    { label: 'Take photo', icon: 'camera', onPress: takePhoto },
+    { label: 'Photos', icon: 'photo.on.rectangle', onPress: pickPhotos },
+    { label: 'Choose files', icon: 'doc', onPress: pickFiles },
+    ...(filesAccess.available ? [{ label: 'Add from Files', icon: 'folder', onPress: showFileReferencePicker }] : []),
+  ], [filesAccess.available, pickFiles, pickPhotos, showFileReferencePicker, takePhoto]);
+  const androidPresetSections = useMemo(() => (prototypeModel?.presets ?? []).filter((preset) => preset.choices.length > 0).map((preset) => ({
+    id: preset.id, title: preset.name,
+    actions: preset.choices.map((choice) => ({
+      id: choice.id, label: choice.label,
+      selected: choice.id === presetSelections[preset.id],
+      onPress: () => onSelectPreset(preset.id, choice.id),
+    })),
+  })), [onSelectPreset, presetSelections, prototypeModel]);
+  const { available: filesAvailable, changeMode: filesChangeMode, setChangeMode: setFilesChangeMode, saved: filesAccessSaved } = filesAccess;
+  const androidAgentSections = useMemo(() => canUseAgent ? [
+    { id: 'agent', actions: [
+      { label: 'Pulpo Agent', icon: 'bot', selected: activeAgentEnabled, onPress: () => selectAgent(true) },
+      { label: 'Disabled', icon: 'bot-off', selected: !activeAgentEnabled, onPress: () => selectAgent(false) },
+    ] },
+    ...(filesAvailable ? [{
+      id: 'file-changes', title: 'Changes to Files',
+      actions: FILE_ACCESS_MODES.map((mode) => ({ id: mode, label: FILE_CHANGE_MODE_LABELS[mode].title, detail: FILE_CHANGE_MODE_LABELS[mode].detail, selected: filesChangeMode === mode, onPress: () => setFilesChangeMode(mode) })),
+    }] : []),
+    ...(filesAvailable && filesAccessSaved ? [{ id: 'files-access', actions: [{ label: 'Files access', icon: 'folder', onPress: () => setFilesAccessOpen(true) }] }] : []),
+    ...(chatId && workspaceScreen && activeAgentEnabled ? [{ id: 'workspace-screen', actions: [{ label: 'Open screen', icon: 'desktopcomputer', onPress: () => openWorkspaceScreen(chatId) }] }] : []),
+  ] : [
+    { id: 'agent', actions: [{ label: 'Pulpo Agent', icon: 'bot-off', detail: agentAvailable ? 'Unavailable for this model.' : 'Unavailable on this Pulpo instance.', disabled: true, onPress: () => {} }] },
+  ], [activeAgentEnabled, agentAvailable, canUseAgent, chatId, filesAccessSaved, filesAvailable, filesChangeMode, openWorkspaceScreen, selectAgent, setFilesChangeMode, workspaceScreen]);
 
   const updateBottomProximity = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const metrics = chatScrollMetrics(event, bottomAnchored);
@@ -7641,7 +7760,7 @@ const ChatView = memo(function ChatView({
     shouldAutoFollow.current = false;
     cancelPendingFollow();
     cancelTailSettle();
-  }, [cancelPendingFollow, cancelTailSettle, chatId]);
+  }, [cancelPendingFollow, cancelTailSettle, chatId, setMaintainReaderAnchor]);
 
   // Momentum continues the drag, so only a drag records where the gesture began.
   const beginReaderDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -7657,7 +7776,7 @@ const ChatView = memo(function ChatView({
     updateBottomProximity(event);
     shouldAutoFollow.current = shouldResumeChatFollow(readerDragStartDistance.current, readerTailDistance());
     setMaintainReaderAnchor(!shouldAutoFollow.current);
-  }, [chatId, readerTailDistance, updateBottomProximity]);
+  }, [chatId, readerTailDistance, setMaintainReaderAnchor, updateBottomProximity]);
 
   const followContentIfNeeded = useCallback(() => {
     const establishingChatTail = chatTailPending.current;
@@ -7681,13 +7800,14 @@ const ChatView = memo(function ChatView({
   }, [assistantStatus, bottomAnchored, scrollToMeasuredTail]);
 
   // Scroll events begin only once a finger moves, so a resting finger would
-  // otherwise watch the reply keep scrolling beneath it.
+  // otherwise watch the reply keep scrolling beneath it. Android keeps the keyboard
+  // until a drag or a tap away from the message, as its chat apps do.
   const beginReaderTouch = useCallback(() => {
-    Keyboard.dismiss();
+    if (Platform.OS !== 'android') Keyboard.dismiss();
     readerTouching.current = true;
     cancelPendingFollow();
     setMaintainReaderAnchor(true);
-  }, [cancelPendingFollow]);
+  }, [cancelPendingFollow, setMaintainReaderAnchor]);
 
   const endReaderTouch = useCallback(() => {
     if (!readerTouching.current) return;
@@ -7699,7 +7819,7 @@ const ChatView = memo(function ChatView({
       setMaintainReaderAnchor(!shouldAutoFollow.current);
       if (shouldAutoFollow.current) followContentIfNeeded();
     });
-  }, [followContentIfNeeded, readerTailDistance]);
+  }, [followContentIfNeeded, readerTailDistance, setMaintainReaderAnchor]);
 
   const jumpToBottom = useCallback(() => {
     void Haptics.selectionAsync();
@@ -7713,7 +7833,7 @@ const ChatView = memo(function ChatView({
     setMaintainReaderAnchor(false);
     setScrollToBottomVisible(false);
     scrollToMeasuredTail(true);
-  }, [cancelPendingFollow, cancelTailSettle, scrollToMeasuredTail, setScrollToBottomVisible]);
+  }, [cancelPendingFollow, cancelTailSettle, scrollToMeasuredTail, setMaintainReaderAnchor, setScrollToBottomVisible]);
 
   const handleContentSizeChange = useCallback((_width: number, height: number) => {
     measuredContentHeight.current = height;
@@ -7740,7 +7860,7 @@ const ChatView = memo(function ChatView({
     cancelPendingFollow();
     cancelTailSettle();
     if (!bottomAnchored) scheduleTailSettle();
-  }, [bottomAnchored, cancelPendingFollow, cancelTailSettle, chatId, draftNamespace, keyboardBlankSpace, scheduleTailSettle, setScrollToBottomVisible]);
+  }, [bottomAnchored, cancelPendingFollow, cancelTailSettle, chatId, draftNamespace, keyboardBlankSpace, scheduleTailSettle, setMaintainReaderAnchor, setScrollToBottomVisible]);
 
   useEffect(() => () => {
     cancelPendingFollow();
@@ -7774,7 +7894,7 @@ const ChatView = memo(function ChatView({
   ), [sendCalculation, appendToComposer, assistantSideRail, expired, handleMessageEditAction, latestMessageId, messageEdit, dictationBusy, model, models, onActivateBranch, onOpenChat, onRegenerate, onStop, openFilePreview, openImageViewer, styles.transcriptColumn]);
 
   const empty = isEmptyConversation && assistantStatus === 'idle';
-  const headerAction = resolveChatHeaderAction(chatId, messages.length, temporary);
+  const headerAction = resolveChatHeaderAction(chatId, messageCount, temporary);
   const headerControl = resolveChatHeaderControl(headerAction, showAutoExpirationControl);
   const headerExpansionProgress = useSharedValue(headerControl.expanded ? 1 : 0);
   const stackedHeaderControl = verticalBar !== null;
@@ -7796,17 +7916,19 @@ const ChatView = memo(function ChatView({
   const loadingExistingChat = Boolean(chatId && isEmptyConversation && !chatLoaded);
   useEffect(() => {
     // Empty chats have no transcript list to emit a native layout event.
-    if (chatId && chatLoaded && messages.length === 0) onTranscriptReady(chatId);
+    if (chatId && chatLoaded && messageCount === 0) onTranscriptReady(chatId);
     else if (chatId && chatLoaded && measuredTranscriptId.current === chatId && measuredContentHeight.current > 0) onTranscriptReady(chatId);
-  }, [chatId, chatLoaded, messages.length, onTranscriptReady]);
-  const hasPendingAssistant = messages.some((message) => message.role === 'assistant' && (message.status === 'queued' || message.status === 'streaming'));
-  const pendingAssistantContent = assistantStatus === 'thinking' && !hasPendingAssistant ? (
+  }, [chatId, chatLoaded, messageCount, onTranscriptReady]);
+  // A response row in the transcript already shows its own pending state.
+  const hasPendingAssistant = remoteAssistantStatus !== 'idle';
+  const showPendingAssistant = assistantStatus === 'thinking' && !hasPendingAssistant;
+  const pendingAssistantContent = useMemo(() => showPendingAssistant ? (
     <View style={[styles.assistantRow, styles.transcriptColumn]}>
       <AssistantFrame model={model} sideRail={assistantSideRail} time="now">
         <ResponsePendingIndicator />
       </AssistantFrame>
     </View>
-  ) : null;
+  ) : null, [assistantSideRail, model, showPendingAssistant, styles.assistantRow, styles.transcriptColumn]);
   const attachmentPolicy = attachmentSendPolicy(attachments, { editing: Boolean(messageEdit) });
   const canSendWithoutTextCheck = Boolean(model.id)
     && (!chatId || chatLoaded)
@@ -7821,6 +7943,50 @@ const ChatView = memo(function ChatView({
     paddingTop: bottomAnchored ? CHAT_COMPOSER_BOTTOM_PADDING : Platform.OS === 'android' ? 16 : transcriptStart + 16,
     paddingBottom: bottomAnchored ? Platform.OS === 'android' ? 16 : transcriptStart + 16 : CHAT_COMPOSER_BOTTOM_PADDING,
   }]), [bottomAnchored, horizontalPadding, styles.conversation, transcriptStart]);
+  const shelfQueueRows = useMemo(() => shelfRows.map((row) => ({ id: row.id, kind: 'shelf' as const, content: draftPreviewText(row.content).slice(0, 200),
+    detail: [[...row.attachments.map((a) => a.name), ...draftReferenceNames(row.content)].join(', '), row.error || (row.status === 'uploading' ? 'Uploading…' : row.showPendingStatus ? 'Waiting to sync' : '')].filter(Boolean).join(' · '),
+    status: row.status ?? '', isEditing: false, canEdit: !shelfBusy && !sending && !dictationBusy, canDelete: !shelfBusy && !sending && !dictationBusy, canReorder: !shelfBusy && !sending && !dictationBusy,
+    canRetry: row.status === 'failed' && !shelfBusy && !sending && !dictationBusy,
+  })), [dictationBusy, sending, shelfBusy, shelfRows]);
+  // The queue edit's id is set and cleared together with messageEdit, which recomputes these rows.
+  const queuedMessageRows = useMemo(() => queuedMessages.map((item) => {
+    const isEditing = queueEditRef.current?.id === item.id;
+    const locked = dictationBusy || queueBusy || sending || item.status === 'dispatching' || Boolean(item.pendingSubmissionId && !item.localFailure) || expired;
+    return {
+      id: item.id,
+      content: isEditing ? 'Editing queued message…' : draftPreviewText(item.content),
+      isEditing,
+      detail: [item.pendingSubmissionId && !item.localFailure ? 'Waiting to sync' : item.status === 'dispatching' ? 'Sending…' : item.status === 'editing' && !isEditing ? 'Editing on another device' : item.status === 'failed' && !item.error ? 'Couldn’t send. Edit to retry.' : '', [...item.attachments.map((attachment) => attachment.name), ...draftReferenceNames(item.content)].join(', '), item.error].filter(Boolean).join(' · '),
+      status: item.pendingSubmissionId && !item.localFailure ? 'Waiting to sync' : item.status,
+      canEdit: !locked && (!messageEdit || isEditing) && !queuedMessages.some((candidate) => candidate.status === 'editing' && candidate.id !== item.id),
+      canDelete: !locked && !messageEdit,
+      canReorder: !locked && !messageEdit && !queuedMessages.some((candidate) => Boolean(candidate.pendingSubmissionId) || candidate.status === 'editing'),
+    };
+  }), [dictationBusy, expired, messageEdit, queueBusy, queuedMessages, sending]);
+  const selectWarnedModel = useCallback((id: string) => {
+    const target = models.find((candidate) => candidate.id === id);
+    if (target) onSelectModel(target);
+  }, [models, onSelectModel]);
+  const removeDraftReference = useCallback((id: string) => {
+    updateComposerDraft(removeComposerReference(inputStore.get(), id));
+  }, [inputStore, updateComposerDraft]);
+  const addDraftReferences = useCallback((added: Parameters<typeof addComposerReferences>[1]) => {
+    updateComposerDraft(addComposerReferences(inputStore.get(), added));
+  }, [inputStore, updateComposerDraft]);
+  const previewComposerImage = useCallback((index: number, origin?: AttachmentImageTransitionOrigin) => {
+    const selected = attachments[index];
+    if (selected) openImageViewer(attachments, selected, origin);
+  }, [attachments, openImageViewer]);
+  const turnOnAgent = useCallback(() => setAgentEnabled(true), [setAgentEnabled]);
+  const handleTranscriptLayout = useCallback((event: LayoutChangeEvent) => {
+    chatViewportHeight.current = event.nativeEvent.layout.height;
+    measuredTranscriptId.current = chatId;
+    if (chatId && chatLoaded && measuredContentHeight.current > 0) onTranscriptReady(chatId);
+    keyboardBlankSpace.value = chatKeyboardBlankSpace(
+      chatViewportHeight.current,
+      measuredContentHeight.current,
+    );
+  }, [chatId, chatLoaded, keyboardBlankSpace, onTranscriptReady]);
   const handleComposerFocus = useCallback(() => {
     setQueueCollapsed(true);
     setShelfCollapsed(true);
@@ -8059,9 +8225,9 @@ const ChatView = memo(function ChatView({
           <ScrollView
             alwaysBounceVertical
             contentContainerStyle={[styles.emptyConversationAccessible, { paddingHorizontal: horizontalPadding, paddingTop: Platform.OS === 'android' ? 16 : transcriptStart + 16 }]}
-            keyboardDismissMode="interactive"
+            keyboardDismissMode={Platform.OS === 'android' ? 'on-drag' : 'interactive'}
             keyboardShouldPersistTaps="handled"
-            onTouchStart={Keyboard.dismiss}
+            onTouchStart={Platform.OS === 'android' ? undefined : Keyboard.dismiss}
             showsVerticalScrollIndicator={false}
             style={[styles.flex, styles.chatContent]}
           >
@@ -8071,47 +8237,24 @@ const ChatView = memo(function ChatView({
         ) : (
           // Normal-size landing stays outside a scroll view so keyboard focus
           // cannot retain a stale offset and clip the identity.
-          <Reanimated.View onTouchStart={Keyboard.dismiss} style={[styles.emptyConversation, styles.chatContent, { paddingHorizontal: horizontalPadding, paddingTop: Platform.OS === 'android' ? 16 : headerOverlayHeight + 16 }, landingPaddingAnimatedStyle]}>
+          // Android closes the keyboard once a tap ends, so a suggestion doesn't move under the finger.
+          <Reanimated.View onTouchStart={Platform.OS === 'android' ? undefined : Keyboard.dismiss} onTouchEnd={Platform.OS === 'android' ? Keyboard.dismiss : undefined} style={[styles.emptyConversation, styles.chatContent, { paddingHorizontal: horizontalPadding, paddingTop: Platform.OS === 'android' ? 16 : headerOverlayHeight + 16 }, landingPaddingAnimatedStyle]}>
             {emptyLandingContent}
           </Reanimated.View>
         )
-      ) : transcriptTransitionActive && openingChatId === chatId
-        && measuredTranscriptId.current !== chatId && hasLargeInitialMessage(messages) ? null : (
-        /* Keep Android Compose hosts attached as follow-up rows are inserted and scrolled
-         * into view; clipping can leave the pending loader blank. List virtualization
-         * still bounds the rendered window. */
-        <FlatList
-          alwaysBounceVertical
-          bounces
-          contentContainerStyle={flatListContentContainerStyle}
-          contentInsetAdjustmentBehavior="never"
-          data={visibleMessages}
-          inverted={bottomAnchored}
-          // Skip the newest row: it grows in place while streaming, so anchoring
-          // to it never compensates and the reader keeps being carried along.
-          maintainVisibleContentPosition={bottomAnchored && maintainReaderAnchor ? { minIndexForVisible: 1 } : undefined}
-          maxToRenderPerBatch={4}
-          updateCellsBatchingPeriod={16}
-          windowSize={7}
-          removeClippedSubviews={Platform.OS === 'android' ? false : undefined}
-          initialNumToRender={INITIAL_TRANSCRIPT_ROWS}
-          keyboardDismissMode="interactive"
-          keyboardShouldPersistTaps="handled"
+      ) : (
+        <ChatTranscript
           key={`${draftNamespace}:${chatId ?? 'unsaved-chat'}:${bottomAnchored}`}
-          testID={`chat-transcript-${chatId ?? 'unsaved-chat'}`}
-          keyExtractor={messageKeyExtractor}
-          ListHeaderComponent={bottomAnchored ? pendingAssistantContent : null}
-          ListFooterComponent={bottomAnchored ? null : pendingAssistantContent}
+          chatId={chatId}
+          chatModelId={chatModelId}
+          openingTransition={transcriptTransitionActive && openingChatId === chatId}
+          measuredTranscriptId={measuredTranscriptId}
+          readerAnchor={readerAnchor}
+          listRef={listRef}
+          contentContainerStyle={flatListContentContainerStyle}
+          pendingContent={pendingAssistantContent}
           onContentSizeChange={handleContentSizeChange}
-          onLayout={(event) => {
-            chatViewportHeight.current = event.nativeEvent.layout.height;
-            measuredTranscriptId.current = chatId;
-            if (chatId && chatLoaded && measuredContentHeight.current > 0) onTranscriptReady(chatId);
-            keyboardBlankSpace.value = chatKeyboardBlankSpace(
-              chatViewportHeight.current,
-              measuredContentHeight.current,
-            );
-          }}
+          onLayout={handleTranscriptLayout}
           onMomentumScrollBegin={beginReaderInteraction}
           onMomentumScrollEnd={endReaderInteraction}
           onScroll={updateBottomProximity}
@@ -8120,12 +8263,8 @@ const ChatView = memo(function ChatView({
           onTouchCancel={endReaderTouch}
           onTouchEnd={endReaderTouch}
           onTouchStart={beginReaderTouch}
-          ref={listRef}
           renderItem={renderMessage}
           renderScrollComponent={renderChatScrollComponent}
-          scrollEventThrottle={16}
-          showsVerticalScrollIndicator={false}
-          style={styles.flex}
         />
       )}
 
@@ -8180,11 +8319,7 @@ const ChatView = memo(function ChatView({
                 onToggle={() => setShelfCollapsed((value) => !value)}
               >
                 <QueuedMessagesView maxHeight={Math.min(200, windowHeight * 0.25)} style={styles.composerQueueRows}
-                  rows={shelfRows.map((row) => ({ id: row.id, kind: 'shelf', content: draftPreviewText(row.content).slice(0, 200),
-                    detail: [[...row.attachments.map((a) => a.name), ...draftReferenceNames(row.content)].join(', '), row.error || (row.status === 'uploading' ? 'Uploading…' : row.showPendingStatus ? 'Waiting to sync' : '')].filter(Boolean).join(' · '),
-                    status: row.status ?? '', isEditing: false, canEdit: !shelfBusy && !sending && !dictationBusy, canDelete: !shelfBusy && !sending && !dictationBusy, canReorder: !shelfBusy && !sending && !dictationBusy,
-                    canRetry: row.status === 'failed' && !shelfBusy && !sending && !dictationBusy,
-                  }))}
+                  rows={shelfQueueRows}
                   onAction={({ nativeEvent: action }) => {
                     if (action.action === 'edit') void transferShelf(action.id);
                     else if (action.action === 'delete') void runShelfAction(() => shelf!.delete(action.id));
@@ -8202,20 +8337,7 @@ const ChatView = memo(function ChatView({
                     <QueuedMessagesView
                       maxHeight={Math.min(200, windowHeight * 0.25)}
                       style={styles.composerQueueRows}
-                      rows={queuedMessages.map((item) => {
-                        const isEditing = queueEditRef.current?.id === item.id;
-                        const locked = dictationBusy || queueBusy || sending || item.status === 'dispatching' || Boolean(item.pendingSubmissionId && !item.localFailure) || expired;
-                        return {
-                          id: item.id,
-                          content: isEditing ? 'Editing queued message…' : draftPreviewText(item.content),
-                          isEditing,
-                          detail: [item.pendingSubmissionId && !item.localFailure ? 'Waiting to sync' : item.status === 'dispatching' ? 'Sending…' : item.status === 'editing' && !isEditing ? 'Editing on another device' : item.status === 'failed' && !item.error ? 'Couldn’t send. Edit to retry.' : '', [...item.attachments.map((attachment) => attachment.name), ...draftReferenceNames(item.content)].join(', '), item.error].filter(Boolean).join(' · '),
-                          status: item.pendingSubmissionId && !item.localFailure ? 'Waiting to sync' : item.status,
-                          canEdit: !locked && (!messageEdit || isEditing) && !queuedMessages.some((candidate) => candidate.status === 'editing' && candidate.id !== item.id),
-                          canDelete: !locked && !messageEdit,
-                          canReorder: !locked && !messageEdit && !queuedMessages.some((candidate) => Boolean(candidate.pendingSubmissionId) || candidate.status === 'editing'),
-                        };
-                      })}
+                      rows={queuedMessageRows}
                       onAction={({ nativeEvent: action }) => {
                         const item = queuedMessages.find((candidate) => candidate.id === action.id);
                         if (!item || isDictationBusy() || queueBusy || sending || expired || item.status === 'dispatching' || (item.pendingSubmissionId && !item.localFailure)) return;
@@ -8239,13 +8361,7 @@ const ChatView = memo(function ChatView({
                 </ComposerQueueSection>
               {/* New chats only; it renders nothing where the app doesn't show credits. */}
               {empty && !temporary ? <SignupPromoBanner /> : null}
-              <ModelWarningBanner
-                model={prototypeModel}
-                onSelectModel={(id) => {
-                  const target = models.find((candidate) => candidate.id === id);
-                  if (target) onSelectModel(target);
-                }}
-              />
+              <ModelWarningBanner model={prototypeModel} onSelectModel={selectWarnedModel} />
               {messageEdit ? (
                 <View style={styles.messageEditBanner}>
                   <Icon name="pencil" size={12} color={COLORS.muted} />
@@ -8259,12 +8375,9 @@ const ChatView = memo(function ChatView({
                 attachments={attachments}
                 references={filesAccess.available ? composerFileReferences : undefined}
                 filesNamespace={filesNamespace}
-                onRemoveReference={(id) => updateComposerDraft(removeComposerReference(inputStore.get(), id))}
+                onRemoveReference={removeDraftReference}
                 onPreviewFile={openFilePreview}
-                onPreviewImage={(index, origin) => {
-                  const selected = attachments[index];
-                  if (selected) openImageViewer(attachments, selected, origin);
-                }}
+                onPreviewImage={previewComposerImage}
                 onRetry={retryAttachment}
                 onRemove={removeComposerAttachment}
               />
@@ -8274,8 +8387,8 @@ const ChatView = memo(function ChatView({
                 available={filesAccess.available}
                 agentActive={activeAgentEnabled}
                 canUseAgent={canUseAgent}
-                onTurnOnAgent={() => setAgentEnabled(true)}
-                onAdd={(added) => updateComposerDraft(addComposerReferences(inputStore.get(), added))}
+                onTurnOnAgent={turnOnAgent}
+                onAdd={addDraftReferences}
               />
               {attachmentUploadError ? (
                 <Text accessibilityRole="alert" style={styles.attachmentErrorText}>
@@ -8360,12 +8473,7 @@ const ChatView = memo(function ChatView({
                 {Platform.OS === 'ios' ? (
                   <NativeAttachmentMenu onTakePhoto={takePhoto} onPickFiles={pickFiles} onPickPhotos={pickPhotos} onAddFromFiles={filesAccess.available ? showFileReferencePicker : undefined} />
                 ) : (
-                  <MaterialMenu label="Add attachment" icon="plus" actions={[
-                    { label: 'Take photo', icon: 'camera', onPress: takePhoto },
-                    { label: 'Photos', icon: 'photo.on.rectangle', onPress: pickPhotos },
-                    { label: 'Choose files', icon: 'doc', onPress: pickFiles },
-                    ...(filesAccess.available ? [{ label: 'Add from Files', icon: 'folder', onPress: showFileReferencePicker }] : []),
-                  ]} />
+                  <MaterialMenu label="Add attachment" icon="plus" actions={androidAttachmentActions} />
                 )}
                 {hasGenerationPresets && (Platform.OS === 'ios' ? (
                   <SwiftUIHost ignoreSafeArea="all" matchContents style={styles.effortMenuHost}>
@@ -8394,14 +8502,7 @@ const ChatView = memo(function ChatView({
                     </SwiftUIMenu>
                   </SwiftUIHost>
                 ) : (
-                  <MaterialMenu label={`Generation options, ${presetLabel}`} text={presetLabel} compact icon="chevron.down" sections={(prototypeModel?.presets ?? []).filter((preset) => preset.choices.length > 0).map((preset) => ({
-                    id: preset.id, title: preset.name,
-                    actions: preset.choices.map((choice) => ({
-                      id: choice.id, label: choice.label,
-                      selected: choice.id === presetSelections[preset.id],
-                      onPress: () => onSelectPreset(preset.id, choice.id),
-                    })),
-                  }))} />
+                  <MaterialMenu label={`Generation options, ${presetLabel}`} text={presetLabel} compact icon="chevron.down" sections={androidPresetSections} />
                 ))}
                 {Platform.OS === 'ios' ? (
                   <AgentModeMenuView
@@ -8420,20 +8521,7 @@ const ChatView = memo(function ChatView({
                   />
                 ) : (
                   // An unavailable agent keeps the menu open to a disabled entry that says why.
-                  <MaterialMenu label={canUseAgent ? `Agent options, ${agentLabel}` : 'Agent options, unavailable'} icon={activeAgentEnabled ? 'bot' : 'bot-off'} color={activeAgentEnabled ? nativeAgentTint : undefined} sections={canUseAgent ? [
-                    { id: 'agent', actions: [
-                      { label: 'Pulpo Agent', icon: 'bot', selected: activeAgentEnabled, onPress: () => selectAgent(true) },
-                      { label: 'Disabled', icon: 'bot-off', selected: !activeAgentEnabled, onPress: () => selectAgent(false) },
-                    ] },
-                    ...(filesAccess.available ? [{
-                      id: 'file-changes', title: 'Changes to Files',
-                      actions: FILE_ACCESS_MODES.map((mode) => ({ id: mode, label: FILE_CHANGE_MODE_LABELS[mode].title, detail: FILE_CHANGE_MODE_LABELS[mode].detail, selected: filesAccess.changeMode === mode, onPress: () => filesAccess.setChangeMode(mode) })),
-                    }] : []),
-                    ...(filesAccess.available && filesAccess.saved ? [{ id: 'files-access', actions: [{ label: 'Files access', icon: 'folder', onPress: () => setFilesAccessOpen(true) }] }] : []),
-                    ...(chatId && workspaceScreen && activeAgentEnabled ? [{ id: 'workspace-screen', actions: [{ label: 'Open screen', icon: 'desktopcomputer', onPress: () => openWorkspaceScreen(chatId) }] }] : []),
-                  ] : [
-                    { id: 'agent', actions: [{ label: 'Pulpo Agent', icon: 'bot-off', detail: agentAvailable ? 'Unavailable for this model.' : 'Unavailable on this Pulpo instance.', disabled: true, onPress: () => {} }] },
-                  ]} />
+                  <MaterialMenu label={canUseAgent ? `Agent options, ${agentLabel}` : 'Agent options, unavailable'} icon={activeAgentEnabled ? 'bot' : 'bot-off'} color={activeAgentEnabled ? nativeAgentTint : undefined} sections={androidAgentSections} />
                 )}
                 <View style={styles.flex} />
                 {dictationEnabled && (Platform.OS === 'ios'

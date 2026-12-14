@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, memo, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Keyboard, Modal, StyleSheet, Text as RNText, View, useWindowDimensions, type AlertButton } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { KeyboardAvoidingView as FrameSyncedKeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -43,7 +43,8 @@ export function MaterialButton({ label, icon, onPress, disabled, loading, varian
   </View>;
 }
 
-export function MaterialIconButton({ label, icon, onPress, disabled, selected, prominent, size: requestedSize = 48, color, containerColor }: IconButtonProps) {
+// Icon buttons and menus are Compose hosts: unchanged props must not reach Compose again.
+export const MaterialIconButton = memo(function MaterialIconButton({ label, icon, onPress, disabled, selected, prominent, size: requestedSize = 48, color, containerColor }: IconButtonProps) {
   const colors = useMaterialColors();
   const dimension = Math.max(48, requestedSize);
   const Component = prominent ? FilledIconButton : selected ? FilledTonalIconButton : IconButton;
@@ -52,7 +53,7 @@ export function MaterialIconButton({ label, icon, onPress, disabled, selected, p
       <Icon source={materialIcon(icon)} size={24} contentDescription={label} tint={materialTint(color, colors)} />
     </Component>
   </Host>;
-}
+});
 
 export function MaterialField({ label, error, supportingText, icon, trailingAction, fieldRef, ...props }: FieldProps) {
   const nativeRef = useRef<TextFieldRef>(null);
@@ -137,7 +138,7 @@ export function MaterialRow({ title, detail, detailLines, value, image, icon, de
 
 const EMPTY_ACTIONS: Action[] = [];
 const EMPTY_SECTIONS: MenuSection[] = [];
-export function MaterialMenu({ label, icon, actions = EMPTY_ACTIONS, sections = EMPTY_SECTIONS, text, compact, image, centered, disabled, color }: MenuProps) {
+export const MaterialMenu = memo(function MaterialMenu({ label, icon, actions = EMPTY_ACTIONS, sections = EMPTY_SECTIONS, text, compact, image, centered, disabled, color }: MenuProps) {
   const [expanded, setExpanded] = useState(false);
   const [submenu, setSubmenu] = useState<Action['submenu']>();
   const colors = useMaterialColors();
@@ -178,7 +179,7 @@ export function MaterialMenu({ label, icon, actions = EMPTY_ACTIONS, sections = 
       <MenuItems actions={group.actions} onSelect={select} />
     </Fragment>)}</DropdownMenu.Items>
   </DropdownMenu></Host>;
-}
+});
 
 // Short forms stay centered; searchable catalogs can use a full-screen page
 // when the window or text size leaves too little room for a dialog.

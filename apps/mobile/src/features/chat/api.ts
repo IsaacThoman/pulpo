@@ -491,11 +491,27 @@ async function downloadAttachmentOnce(id: string, name: string): Promise<File> {
 }
 
 const enqueueThumbnail = createUploadQueue(2)
+/** Thumbnail files already on disk this session, so a remounted row shows its image at once. */
+const resolvedAttachmentThumbnails = new Map<string, string>()
 
-export function downloadAttachmentThumbnail(id: string): Promise<File> {
+function thumbnailKey(id: string): { namespace: string | null; key: string } {
   const { instanceUrl, user } = useSessionStore.getState()
   const namespace = user ? cacheNamespace(instanceUrl, user.id) : null
-  const key = `${namespace}:${id}`
+  return { namespace, key: `${namespace}:${id}` }
+}
+
+/** The thumbnail's file if this session already resolved it and it is still cached. */
+export function cachedAttachmentThumbnailUri(id: string): string | undefined {
+  const { key } = thumbnailKey(id)
+  const uri = resolvedAttachmentThumbnails.get(key)
+  if (!uri) return undefined
+  if (new File(uri).exists) return uri
+  resolvedAttachmentThumbnails.delete(key)
+  return undefined
+}
+
+export function downloadAttachmentThumbnail(id: string): Promise<File> {
+  const { namespace, key } = thumbnailKey(id)
   const existing = activeAttachmentThumbnails.get(key)
   if (existing) return existing
   const pending = enqueueThumbnail(async () => {
@@ -519,7 +535,10 @@ export function downloadAttachmentThumbnail(id: string): Promise<File> {
   })
   activeAttachmentThumbnails.set(key, pending)
   void pending.then(
-    () => activeAttachmentThumbnails.delete(key),
+    (file) => {
+      activeAttachmentThumbnails.delete(key)
+      resolvedAttachmentThumbnails.set(key, file.uri)
+    },
     () => activeAttachmentThumbnails.delete(key),
   )
   return pending

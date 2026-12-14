@@ -1,5 +1,6 @@
 import type { ImageSourcePropType } from 'react-native';
 import { materialSymbolNames } from './symbolNames';
+import { MATERIAL_ICON_PATHS } from './materialIconPaths.generated';
 const icons: Record<string, ImageSourcePropType> = {
   'bot': require('../../assets/material/bot.xml'),
   'bot-off': require('../../assets/material/bot-off.xml'),
@@ -180,3 +181,8 @@ const icons: Record<string, ImageSourcePropType> = {
   'swap_vert': require('../../assets/material/swap_vert.xml'),
 };
 export function materialIcon(name: string): ImageSourcePropType { return icons[materialSymbolNames[name] ?? name] ?? icons.info; }
+/** The same drawable as `materialIcon`, as SVG geometry for static icons. */
+export function materialIconPaths(name: string): (typeof MATERIAL_ICON_PATHS)[string] {
+  const resolved = materialSymbolNames[name] ?? name;
+  return (icons[resolved] ? MATERIAL_ICON_PATHS[resolved] : undefined) ?? MATERIAL_ICON_PATHS.info!;
+}

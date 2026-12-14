@@ -5,8 +5,8 @@ type Row = { id: string }
 const reversedTranscripts = new WeakMap<readonly Row[], Row[]>()
 
 /** Short conversations keep their existing top alignment and keyboard spacing. */
-export function usesBottomAnchoredTranscript(messages: readonly Row[]): boolean {
-  return messages.length > SHORT_TRANSCRIPT_ROWS
+export function usesBottomAnchoredTranscript(rowCount: number): boolean {
+  return rowCount > SHORT_TRANSCRIPT_ROWS
 }
 
 /**
@@ -15,7 +15,7 @@ export function usesBottomAnchoredTranscript(messages: readonly Row[]): boolean 
  * Reverse only the list adapter, preserving document order and message identity.
  */
 export function transcriptListMessages<T extends Row>(messages: T[]): T[] {
-  if (!usesBottomAnchoredTranscript(messages)) return messages
+  if (!usesBottomAnchoredTranscript(messages.length)) return messages
   let reversed = reversedTranscripts.get(messages)
   if (!reversed) {
     reversed = messages.slice().reverse()

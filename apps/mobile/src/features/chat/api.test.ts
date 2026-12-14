@@ -93,7 +93,7 @@ vi.mock('../../store/session', () => ({
 }))
 
 import { UPLOAD_STALL_TIMEOUT_MS } from './nativeUpload'
-import { downloadAttachmentThumbnail, cacheUploadedAttachment, deleteUnreferencedAttachment, editMessage, persistChat, regenerateResponse, safeAttachmentFilename, sendMessage, startChat, uploadAttachment } from './api'
+import { cachedAttachmentThumbnailUri, downloadAttachmentThumbnail, cacheUploadedAttachment, deleteUnreferencedAttachment, editMessage, persistChat, regenerateResponse, safeAttachmentFilename, sendMessage, startChat, uploadAttachment } from './api'
 
 beforeEach(() => {
   mocks.apiRequest.mockReset().mockRejectedValue(new TypeError('offline'))
@@ -472,5 +472,17 @@ describe('thumbnail downloads', () => {
     mocks.thumbnailExists = true
     await downloadAttachmentThumbnail('thumbnail-0')
     expect(mocks.thumbnailFetch).toHaveBeenCalledTimes(500)
+  })
+
+  it('remembers resolved thumbnails for synchronous reuse while their files stay cached', async () => {
+    mocks.thumbnailExists = true
+    expect(cachedAttachmentThumbnailUri('remembered')).toBeUndefined()
+    const file = await downloadAttachmentThumbnail('remembered')
+    await Promise.resolve()
+    expect(cachedAttachmentThumbnailUri('remembered')).toBe(file.uri)
+    mocks.thumbnailExists = false
+    expect(cachedAttachmentThumbnailUri('remembered')).toBeUndefined()
+    mocks.thumbnailExists = true
+    expect(cachedAttachmentThumbnailUri('remembered')).toBeUndefined()
   })
 })
