@@ -79,9 +79,20 @@ function Bootstrap({ children }: { children: React.ReactNode }) {
   // the in-app theme can differ from; React Native only sets the bar once, at activity creation.
   useEffect(() => {
     if (Platform.OS !== 'android') return
-    void SystemUI.setBackgroundColorAsync(theme.background).catch(() => undefined)
     void setNavigationBarTheme(theme.isDark).catch(() => undefined)
-  }, [theme.background, theme.isDark])
+  }, [theme.isDark])
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return
+    const paintWindow = () => { void SystemUI.setBackgroundColorAsync(theme.background).catch(() => undefined) }
+    paintWindow()
+    // A font size, display size or language change recreates the activity, and its new window
+    // starts from the system background again while this effect has nothing new to react to.
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') paintWindow()
+    })
+    return () => subscription.remove()
+  }, [theme.background])
 
   useEffect(() => {
     if (sessionStatus !== 'hydrating' && preferencesHydrated) void SplashScreen.hideAsync()
