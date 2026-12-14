@@ -236,6 +236,7 @@ describe('ControlSession', () => {
     expect(posts).toEqual([true, true, false, true, true])
     expect(control.isHeld).toBe(true)
   })
+
   it('renews at once on coming back well before the server would let control lapse', async () => {
     const { control, changes, posts } = session(async () => true)
     await control.take()
@@ -272,6 +273,24 @@ describe('ControlSession', () => {
     control.pause()
     await vi.advanceTimersByTimeAsync(20_000 - CONTROL_RESUME_MARGIN_MS - 9_000)
     expect(control.resume()).toBe(true)
+  })
+
+  it('stops retrying a renewal that fails on coming back once the server would have let control lapse', async () => {
+    let failing = false
+    const { control, changes } = session(async () => {
+      if (failing) throw new Error('offline')
+      return true
+    })
+    await control.take()
+    control.pause()
+    await vi.advanceTimersByTimeAsync(10_000)
+    failing = true
+    expect(control.resume()).toBe(false)
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(control.isHeld).toBe(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(control.isHeld).toBe(false)
+    expect(changes).toEqual([[true, undefined], [false, 'lost']])
   })
 
   it('only renews on resuming when it was not paused', async () => {

@@ -164,4 +164,3 @@ export function wheelNotches(carry: number, steps: number): { notches: number; c
   const notches = clampValue(Math.trunc(total), -MAX_WHEEL_NOTCHES, MAX_WHEEL_NOTCHES)
   return { notches, carry: notches === Math.trunc(total) ? total - notches : 0 }
 }
-

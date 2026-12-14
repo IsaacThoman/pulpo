@@ -37,7 +37,7 @@ export class ControlSession {
   /** The generation whose renewal is out, so one left over from an earlier hold does not block this one's. */
   private renewing: number | null = null
   private paused = false
-  /** When renewals started failing, while they still are. */
+  /** When renewals started failing, while they still are; after `resume`, the last confirmed one. */
   private failingSince: number | null = null
   /**
    * When the last take or renewal the server confirmed was sent. The server counts the lapse from
@@ -110,14 +110,21 @@ export class ControlSession {
    * Picks up after `pause`, when the app is back in front. Control the server may already have let
    * lapse is not asked for again: the agent may have acted on the screen meanwhile, or another
    * viewer taken it, so it counts as lost (true) and the user takes it again if they still want it.
-   * Otherwise it is renewed at once (false).
+   * Otherwise it is renewed at once (false). A renewal that does not get through then is tried again
+   * only until the server lets control lapse, counted from the last renewal it confirmed.
    */
   resume(): boolean {
-    if (this.held && this.paused && this.mayHaveLapsed()) {
+    if (!this.held || !this.paused) {
+      this.renewNow()
+      return false
+    }
+    if (this.mayHaveLapsed()) {
       this.lose()
       return true
     }
+    const confirmedAt = this.confirmedAt
     this.renewNow()
+    this.failingSince = confirmedAt
     return false
   }
 

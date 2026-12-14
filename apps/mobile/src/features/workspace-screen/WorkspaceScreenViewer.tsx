@@ -622,14 +622,15 @@ function LiveScreen({ chatId, screen, controlledAtOpen, onGone, onClose, backHan
     if (point) moveTo(point)
   }, [moveTo, pointAt])
   // A held finger ticks once when the hold is felt; lifting it without moving then right-clicks.
+  // A mouse has its own right button, so a slow press of its main one stays a click.
   const holdStarted = useCallback(() => {
     void Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Long_Press)
   }, [])
-  const heldClickAt = useCallback((x: number, y: number) => {
+  const heldClickAt = useCallback((x: number, y: number, button: 'left' | 'right') => {
     const point = pointAt(x, y)
     if (!point) return
     lastPoint.current = point
-    send({ type: 'click', x: point.x, y: point.y, button: 'right', count: 1 })
+    send({ type: 'click', x: point.x, y: point.y, button, count: 1 })
   }, [pointAt, send])
   useEffect(() => {
     if (held) return
@@ -898,7 +899,7 @@ function LiveScreen({ chatId, screen, controlledAtOpen, onGone, onClose, backHan
         holdX.value = event.x
         holdY.value = event.y
         showTouch(event.x, event.y)
-        runOnJS(holdStarted)()
+        if (event.pointerType !== PointerType.MOUSE) runOnJS(holdStarted)()
       })
       .onUpdate((event) => {
         if (!holdMoved.value) {
@@ -908,8 +909,8 @@ function LiveScreen({ chatId, screen, controlledAtOpen, onGone, onClose, backHan
         }
         runOnJS(dragTo)(event.x, event.y)
       })
-      .onEnd((_event, success) => {
-        if (success && !holdMoved.value) runOnJS(heldClickAt)(holdX.value, holdY.value)
+      .onEnd((event, success) => {
+        if (success && !holdMoved.value) runOnJS(heldClickAt)(holdX.value, holdY.value, event.pointerType === PointerType.MOUSE ? 'left' : 'right')
       })
       .onFinalize((event) => {
         if (!holdActive.value) return

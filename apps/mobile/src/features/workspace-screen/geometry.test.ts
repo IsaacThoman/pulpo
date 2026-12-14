@@ -206,4 +206,3 @@ describe('wheelNotches', () => {
     expect(wheelNotches(0, 35)).toEqual({ notches: 20, carry: 0 })
   })
 })
-
