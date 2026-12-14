@@ -259,7 +259,7 @@ import { useSubpageBack } from '../platform/useSubpageBack';
 import { activateBranch as activateServerBranch, answerFilesPermission, continuePastCostLimit, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, cachedAttachmentThumbnailUri, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, stopResponse, uploadAttachment } from '../features/chat/api';
 import { attachmentUploadErrorMessage } from '../features/chat/attachmentUploadError';
 import { subscribeToResponse, useRealtimeStore } from '../providers/realtimeStore';
-import { shouldShowConnectionBanner, visibleSyncError } from '../providers/realtimeConnection';
+import { shouldShowConnectionBanner } from '../providers/realtimeConnection';
 import { ConnectionStatus } from '../features/chat/ConnectionStatus';
 import { existingChatFocusTarget, startComposerFocusTransition } from '../providers/composerAutoFocus';
 import { usePreferencesStore } from '../store/preferences';
@@ -6627,9 +6627,8 @@ const ChatView = memo(function ChatView({
   const landingBadge = resolveChatLandingBadge(temporary, autoExpire, expirationPeriod);
   const expirationBadgeProgress = useSharedValue(landingBadge?.kind === 'expiration' ? 1 : 0);
   const realtimeConnectionPhase = useRealtimeStore((state) => state.connectionPhase);
-  const storedSyncError = useRealtimeStore((state) => state.syncError);
+  const syncError = useRealtimeStore((state) => state.syncError);
   const networkOffline = useNetworkOffline();
-  const syncError = visibleSyncError(storedSyncError, networkOffline);
   const connectionState = networkOffline
     ? 'offline'
     : realtimeConnectionPhase === 'connected' ? 'online' : realtimeConnectionPhase;

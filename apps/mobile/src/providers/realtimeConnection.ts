@@ -21,14 +21,6 @@ export function shouldShowConnectionBanner(input: {
   return input.offline || input.phase === 'reconnecting' || Boolean(input.syncError)
 }
 
-/**
- * The sync error the connection banner shows. While the device is offline, the offline notice
- * explains a socket that can't connect better than the unavailable notice does.
- */
-export function visibleSyncError(syncError: string | null, offline: boolean): string | null {
-  return offline && syncError === REALTIME_UNAVAILABLE_MESSAGE ? null : syncError
-}
-
 export type ConnectionNotice = { kind: 'offline' | 'unreachable' | 'reconnecting'; message: string }
 
 /** Android's connection banner, which is about the connection alone: one-off sync failures are snackbars there. */

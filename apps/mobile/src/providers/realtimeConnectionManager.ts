@@ -511,6 +511,7 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
     if (revisionTimer) clearTimeout(revisionTimer)
     flushEventBatches()
     void flushCursors().catch(() => undefined)
+    socket.io.off('ping', noteInbound)
     socket.disconnect()
     unbindShelf()
     unbindComposer()

@@ -7,8 +7,8 @@ import { Directory, File, Paths } from 'expo-file-system'
 import * as Crypto from 'expo-crypto'
 import { attachmentValidationError, createUploadQueue, retryBusyUpload } from '@pulpo/client-core'
 import { MESSAGE_REPORT_CONTEXT_MAX_LENGTH, type FileAccessMode, type FilesPermissionDecision, type PhoneSelection, type ResponseSnapshot, type ShareSelection } from '@pulpo/contracts'
-import { apiOrigin, apiRequest, apiUrl, isNetworkError, nativeAuthorizationHeaders } from '../../api/client'
-import { cacheNamespace, cachedAttachmentUri, recordCachedAttachment, removeCachedAttachment } from '../../data/database'
+import { ApiError, apiOrigin, apiRequest, apiUrl, isNetworkError, nativeAuthorizationHeaders } from '../../api/client'
+import { cacheNamespace, cachedAttachmentUri, pendingOutbox, recordCachedAttachment, removeCachedAttachment } from '../../data/database'
 import { queueOfflineMutation } from '../../data/mutations'
 import { shareLocalFile } from '../../native/shareFile'
 import type { AttachmentDraft, BranchActivationResult, ServerAttachment, ServerChat, ServerFolder } from '../../types'
@@ -282,6 +282,7 @@ function beginResponseStart(responseId: string): (startedOrQueued: boolean) => v
  * Stops a response the user asked to stop. Its start may still be on its way or waiting in the offline queue,
  * so the cancel waits for that request and, when Pulpo can't be reached, is queued behind it: the outbox replays
  * in order, so a turn started offline is cancelled as soon as it is created instead of running (and being billed).
+ * Pulpo not knowing the response yet, while its start still waits in the queue, is answered the same way.
  */
 export async function stopResponse(id: string): Promise<void> {
   if (await responseStarts.get(id) === false) return
@@ -289,9 +290,13 @@ export async function stopResponse(id: string): Promise<void> {
     await cancelResponse(id)
   } catch (error) {
     const { instanceUrl, user } = useSessionStore.getState()
-    if (!user || !isNetworkError(error)) throw error
+    if (!user) throw error
+    const namespace = cacheNamespace(instanceUrl, user.id)
+    const startQueued = error instanceof ApiError && error.status === 404
+      && (await pendingOutbox(namespace)).some((row) => row.entityKey === `response:${id}`)
+    if (!startQueued && !isNetworkError(error)) throw error
     await queueOfflineMutation({
-      namespace: cacheNamespace(instanceUrl, user.id), entityKey: `response-cancel:${id}`,
+      namespace, entityKey: `response-cancel:${id}`,
       method: 'POST', path: `/api/responses/${id}/cancel`,
     })
   }

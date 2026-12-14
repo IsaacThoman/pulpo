@@ -179,7 +179,7 @@ export const DocEditorView = forwardRef<DocEditorHandle, Props>(function DocEdit
         'url',
       )
     } else {
-      promptText({ title: current ? 'Edit link' : 'Add link', message: current ? 'Leave empty to remove the link.' : undefined, value: current ?? 'https://', confirmLabel: 'Save', onSubmit: (value) => value.trim() ? save(value) : current ? bridge.format('link', '') : undefined })
+      promptText({ title: current ? 'Edit link' : 'Add link', message: current ? 'Leave empty to remove the link.' : undefined, value: current ?? 'https://', confirmLabel: 'Save', keyboardType: 'url', onSubmit: (value) => value.trim() ? save(value) : current ? bridge.format('link', '') : undefined })
     }
   }
   const runToolbarRef = useRef(runToolbar)

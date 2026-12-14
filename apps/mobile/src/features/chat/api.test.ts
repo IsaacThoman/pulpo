@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   fileWrite: vi.fn(),
   thumbnailExists: false,
   queueOfflineMutation: vi.fn(),
+  pendingOutbox: vi.fn(async () => [] as { entityKey: string }[]),
   removeSnapshot: vi.fn(),
   receiveSnapshot: vi.fn(),
   directoryCreate: vi.fn(),
@@ -74,6 +75,7 @@ vi.mock('../../api/client', () => ({
 vi.mock('../../data/database', () => ({
   cacheNamespace: () => 'namespace',
   cachedAttachmentUri: vi.fn(),
+  pendingOutbox: mocks.pendingOutbox,
   recordCachedAttachment: mocks.recordCachedAttachment,
   removeCachedAttachment: mocks.removeCachedAttachment,
 }))
@@ -517,6 +519,21 @@ describe('stopping a response', () => {
     await sending
     await stopping
     expect(mocks.queueOfflineMutation.mock.calls.map(([mutation]) => mutation.entityKey)).toEqual(['response:response-1', 'response-cancel:response-1'])
+  })
+
+  it('queues the cancel when Pulpo does not know a turn whose start still waits in the queue', async () => {
+    const { ApiError } = await import('../../api/client')
+    mocks.apiRequest.mockRejectedValueOnce(new ApiError(404, 'not_found', 'Response not found'))
+    mocks.pendingOutbox.mockResolvedValueOnce([{ entityKey: 'response:response-1' }])
+    await stopResponse('response-1')
+    expect(mocks.queueOfflineMutation.mock.calls.map(([mutation]) => mutation.entityKey)).toEqual(['response-cancel:response-1'])
+  })
+
+  it('reports a cancel Pulpo refuses for a turn that is not queued', async () => {
+    const { ApiError } = await import('../../api/client')
+    mocks.apiRequest.mockRejectedValueOnce(new ApiError(404, 'not_found', 'Response not found'))
+    await expect(stopResponse('response-1')).rejects.toThrow('Response not found')
+    expect(mocks.queueOfflineMutation).not.toHaveBeenCalled()
   })
 
   it('does nothing more when the start failed and was never queued', async () => {

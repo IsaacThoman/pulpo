@@ -53,7 +53,7 @@ function fakeSocket() {
     connected: false,
     on: vi.fn((event: string, listener: (...args: any[]) => void) => { handlers.set(event, listener) }),
     onAny: vi.fn((listener: (...args: any[]) => void) => { anyListeners.push(listener) }),
-    io: { on: vi.fn((event: string, listener: () => void) => { managerHandlers.set(event, listener) }) },
+    io: { on: vi.fn((event: string, listener: () => void) => { managerHandlers.set(event, listener) }), off: vi.fn() },
     emit: vi.fn(), connect: vi.fn(), disconnect: vi.fn(),
     timeout: vi.fn((_ms: number): unknown => socket),
     fire(event: string, ...args: any[]) {
