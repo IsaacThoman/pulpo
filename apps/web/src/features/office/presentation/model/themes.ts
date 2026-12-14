@@ -9,7 +9,7 @@
  * Tinos, Segoe UI with Selawik), so a deck lays out the same when opened in PowerPoint.
  */
 import * as Y from 'yjs'
-import type { Background, Color, Deck, Fill, Theme } from '@pulpo/office/presentation'
+import type { Background, Color, Deck, Theme } from '@pulpo/office/presentation'
 import { deckRoots } from '@pulpo/office/presentation'
 import { transact } from './ops'
 
@@ -138,9 +138,4 @@ export function applyTheme(doc: Y.Doc, deck: Deck, choice: ThemeChoice): void {
       if (choice.background) map.set('background', JSON.parse(JSON.stringify(choice.background)) as Background)
     }
   })
-}
-
-/** A background fill to show in a theme swatch (scheme colours resolved through its map). */
-export function swatchFill(choice: ThemeChoice): Fill | undefined {
-  return choice.background?.fill
 }

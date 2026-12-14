@@ -37,10 +37,16 @@ let echartsModule: Promise<{ init: (element: HTMLElement, theme?: string | null,
 
 /** ECharts, with only the charts and parts slides use, loaded the first time a chart is drawn. */
 function loadECharts() {
-  echartsModule ??= Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]).then(([core, charts, components, renderers]) => {
-    core.use([charts.BarChart, charts.LineChart, charts.PieChart, charts.ScatterChart, components.GridComponent, components.LegendComponent, components.TitleComponent, components.TooltipComponent, renderers.SVGRenderer])
-    return core as unknown as { init: (element: HTMLElement, theme?: string | null, options?: Record<string, unknown>) => EChartsInstance }
-  })
+  echartsModule ??= Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]).then(
+    ([core, charts, components, renderers]) => {
+      core.use([charts.BarChart, charts.LineChart, charts.PieChart, charts.ScatterChart, components.GridComponent, components.LegendComponent, components.TitleComponent, components.TooltipComponent, renderers.SVGRenderer])
+      return core as unknown as { init: (element: HTMLElement, theme?: string | null, options?: Record<string, unknown>) => EChartsInstance }
+    },
+    (error) => {
+      echartsModule = null
+      throw error
+    },
+  )
   return echartsModule
 }
 

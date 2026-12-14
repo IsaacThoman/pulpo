@@ -54,12 +54,88 @@ export function clipText(clip: Clip): string {
   return texts.filter((text) => text.trim()).join('\n\n')
 }
 
+const VALID_ELEMENT_TYPES = new Set(['shape', 'picture', 'table', 'chart', 'group', 'graphic'])
+const SHA256_RE = /^[0-9a-f]{64}$/
+const MAX_CLIP_ELEMENTS = 500
+const MAX_CLIP_SLIDES = 200
+const MAX_CLIP_DEPTH = 32
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isValidXfrm(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!isRecord(value)) return false
+  const { x, y, w, h, rot } = value
+  if (typeof x !== 'number' || !Number.isFinite(x)) return false
+  if (typeof y !== 'number' || !Number.isFinite(y)) return false
+  if (typeof w !== 'number' || !Number.isFinite(w) || w < 0) return false
+  if (typeof h !== 'number' || !Number.isFinite(h) || h < 0) return false
+  if (rot !== undefined && (typeof rot !== 'number' || !Number.isFinite(rot))) return false
+  return true
+}
+
+function hasValidAssets(value: unknown, depth = 0): boolean {
+  if (depth > MAX_CLIP_DEPTH || value === null || typeof value !== 'object') return true
+  if (Array.isArray(value)) return value.every((item) => hasValidAssets(item, depth + 1))
+  const record = value as Record<string, unknown>
+  if ('sha256' in record) {
+    if (typeof record.sha256 !== 'string' || !SHA256_RE.test(record.sha256)) return false
+  }
+  for (const item of Object.values(record)) {
+    if (!hasValidAssets(item, depth + 1)) return false
+  }
+  return true
+}
+
+function isValidElement(value: unknown, depth = 0): value is SlideElement {
+  if (depth > MAX_CLIP_DEPTH || !isRecord(value)) return false
+  if (typeof value.id !== 'string' || typeof value.type !== 'string' || !VALID_ELEMENT_TYPES.has(value.type)) return false
+  if (!isValidXfrm(value.xfrm)) return false
+  if (!hasValidAssets(value, 0)) return false
+  switch (value.type) {
+    case 'picture':
+      return isRecord(value.fill) && value.fill.kind === 'image'
+    case 'table':
+      return Array.isArray(value.columns) && Array.isArray(value.rows)
+    case 'chart':
+      return isRecord(value.chart) && Array.isArray(value.chart.plots)
+    case 'graphic':
+      return isRecord(value.raw) && typeof value.raw.xml === 'string'
+    case 'group':
+      return isValidXfrm(value.child) && Array.isArray(value.children) && value.children.length <= MAX_CLIP_ELEMENTS
+        && value.children.every((child) => isValidElement(child, depth + 1))
+    case 'shape':
+      return true
+    default:
+      return false
+  }
+}
+
+function isValidSlide(value: unknown): value is Slide {
+  if (!isRecord(value)) return false
+  if (typeof value.id !== 'string' || typeof value.layoutId !== 'string') return false
+  if (!Array.isArray(value.elements) || value.elements.length > MAX_CLIP_ELEMENTS) return false
+  if (!hasValidAssets(value.background, 0)) return false
+  return value.elements.every((element) => isValidElement(element, 0))
+}
+
 export function parseClip(text: string | undefined | null): Clip | null {
   if (!text) return null
   try {
-    const value = JSON.parse(text) as Partial<Clip>
-    if (value.kind === 'elements' && Array.isArray(value.elements) && typeof value.docId === 'string') return value as ElementsClip
-    if (value.kind === 'slides' && Array.isArray(value.slides) && typeof value.docId === 'string') return value as SlidesClip
+    const value = JSON.parse(text) as unknown
+    if (!isRecord(value) || typeof value.docId !== 'string') return null
+    if (value.kind === 'elements' && typeof value.slideId === 'string' && Array.isArray(value.elements)
+      && value.elements.length > 0 && value.elements.length <= MAX_CLIP_ELEMENTS
+      && value.elements.every((element) => isValidElement(element, 0))) {
+      return value as unknown as ElementsClip
+    }
+    if (value.kind === 'slides' && Array.isArray(value.slides)
+      && value.slides.length > 0 && value.slides.length <= MAX_CLIP_SLIDES
+      && value.slides.every((slide) => isValidSlide(slide))) {
+      return value as unknown as SlidesClip
+    }
   } catch {
     // Not ours.
   }

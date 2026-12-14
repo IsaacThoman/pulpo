@@ -93,11 +93,6 @@ export function cellTextContext(deck: Deck, slide: Slide, table: TableElement, r
   }
 }
 
-/** Plain-looking notes: no inherited slide styles, the app's own font and colour. */
-export function notesTextContext(deck: Deck, slide: Slide): TextStyleContext {
-  return { levels: [], defaults: {}, ctx: textContext(deck, slide, () => undefined), scale: NO_SCALE }
-}
-
 /** Paragraphs drawn with the context, as the renderer would (for measuring and styling). */
 export function styledParagraphs(paragraphs: readonly Paragraph[], context: TextStyleContext, scale: TextScale = context.scale): VElement[] {
   const runs = context.forced

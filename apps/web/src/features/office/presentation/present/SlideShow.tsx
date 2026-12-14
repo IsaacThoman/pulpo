@@ -5,6 +5,7 @@ import type { Slide } from '@pulpo/office/presentation'
 import { ui, uit } from '@/i18n/ui'
 import { cn } from '@/lib/utils'
 import { useAssetsVersion } from '../hooks'
+import { activateSlideLink } from '../links'
 import { SlideCanvas } from '../stage/SlideCanvas'
 import { useShowNavigation } from './navigation'
 import { PresenterView } from './PresenterView'
@@ -145,11 +146,13 @@ export function SlideShow() {
   }, [onKey])
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if ((event.target as HTMLElement).closest('[data-show-controls]')) return
+    const target = event.target as HTMLElement
+    if (target.closest('[data-show-controls], [data-link-url], [data-link-slide]')) return
     if (event.pointerType === 'touch') touch.current = { x: event.clientX, y: event.clientY }
   }
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if ((event.target as HTMLElement).closest('[data-show-controls]') || event.button !== 0) return
+    const target = event.target as HTMLElement
+    if (target.closest('[data-show-controls], [data-link-url], [data-link-slide]') || event.button !== 0) return
     if (blank) {
       setBlank(null)
       return
@@ -181,6 +184,13 @@ export function SlideShow() {
       className={cn('fixed inset-0 z-[100] flex items-center justify-center overflow-hidden bg-black outline-none select-none', laser && 'cursor-none', idle && !laser && 'cursor-none')}
       onPointerDown={onPointerDown}
       onPointerUp={onPointerUp}
+      onClick={(event) => {
+        if (blank || (event.target as HTMLElement).closest('[data-show-controls]')) return
+        activateSlideLink(event.target, (slideId) => {
+          const destination = shown.findIndex((slide) => slide.id === slideId)
+          if (destination >= 0) go(destination)
+        })
+      }}
       onContextMenu={(event) => { event.preventDefault(); go(index - 1) }}
       onPointerMove={(event) => { setIdle(false); setPointer({ x: event.clientX, y: event.clientY }) }}
     >
@@ -192,7 +202,7 @@ export function SlideShow() {
         )}
         {current ? (
           <div ref={incoming} key={current.id} className="absolute inset-0" data-show-slide={current.id}>
-            <SlideCanvas deck={deck} slide={current} assetUrl={controller.assets.url} version={version} number={numberOf(current)} liveCharts label={ui('Slide {{number}}', { number: numberOf(current) })} />
+            <SlideCanvas deck={deck} slide={current} assetUrl={controller.assets.url} version={version} number={numberOf(current)} liveCharts interactive label={ui('Slide {{number}}', { number: numberOf(current) })} />
           </div>
         ) : (
           <div className="absolute inset-0 grid place-items-center text-sm text-white/70" data-show-end="">{ui("End of slideshow. Click to exit.")}</div>

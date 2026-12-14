@@ -9,7 +9,7 @@ import { ChartHost, drawSlide } from './draw'
  * presenter view, the file preview). With `lazy` it is drawn the first time it comes near the
  * view; with `liveCharts` charts are live ECharts drawings instead of the renderer's static ones.
  */
-export function SlideCanvas({ deck, slide, assetUrl, version = 0, number, lazy = false, liveCharts = false, className, label }: {
+export function SlideCanvas({ deck, slide, assetUrl, version = 0, number, lazy = false, liveCharts = false, interactive = false, className, label }: {
   deck: Deck
   slide: Slide
   assetUrl: (asset: AssetRef) => string | undefined
@@ -18,6 +18,8 @@ export function SlideCanvas({ deck, slide, assetUrl, version = 0, number, lazy =
   number?: number
   lazy?: boolean
   liveCharts?: boolean
+  /** Allow clicks on `[data-link-url]` / `[data-link-slide]` elements inside the slide. */
+  interactive?: boolean
   className?: string
   label?: string
 }) {
@@ -84,7 +86,10 @@ export function SlideCanvas({ deck, slide, assetUrl, version = 0, number, lazy =
       <div
         ref={target}
         aria-hidden={label ? true : undefined}
-        className="pointer-events-none absolute top-0 left-0"
+        className={cn(
+          'pointer-events-none absolute top-0 left-0',
+          interactive && '[&_[data-link-slide]]:pointer-events-auto [&_[data-link-slide]]:cursor-pointer [&_[data-link-url]]:pointer-events-auto [&_[data-link-url]]:cursor-pointer',
+        )}
         style={{ width: slideW, height: slideH, transform: `scale(${scale})`, transformOrigin: '0 0', visibility: scale ? 'visible' : 'hidden' }}
       />
     </div>

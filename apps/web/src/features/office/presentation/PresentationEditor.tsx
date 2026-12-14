@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from 'react'
 import type * as Y from 'yjs'
 import type { OfficeEditMode } from '@/features/office/chrome/modes'
 import { mergeOfficeMenus } from '@/features/office/chrome/menu-model'
@@ -8,7 +8,9 @@ import { useOfficeEditorChrome, type OfficeEditorChrome } from '@/features/offic
 import { useOfficeDocument, type OfficeDocumentState } from '@/features/office/editor/use-office-document'
 import { OfficeBodySkeleton } from '@/features/office/OfficeEditorLoading'
 import { sessionColor, sessionLabel } from '@/features/files/editor/presence'
+import { localAccountKey } from '@/lib/local-first/database'
 import { ServerAssetStore } from './assets'
+import { printPresentation } from './print'
 import { usePresentationWorkspace } from './use-presentation-workspace'
 
 /** Presentations have no suggestion mode; a proposal from an agent is reviewed on its own. */
@@ -20,7 +22,11 @@ const PRESENTATION_MODES: readonly OfficeEditMode[] = ['editing', 'viewing']
  */
 export function PresentationEditor({ userId, docId, view }: OfficeEditorProps) {
   const document = useOfficeDocument(userId, docId, 'presentation')
-  const chrome = useOfficeEditorChrome(document, view, { modes: PRESENTATION_MODES })
+  const printRef = useRef<(() => void) | null>(null)
+  const pdfFallback = useCallback(() => {
+    printRef.current?.()
+  }, [])
+  const chrome = useOfficeEditorChrome(document, view, { modes: PRESENTATION_MODES, pdfFallback })
   if (!document.session || !document.ready) {
     return (
       <OfficeEditorFrame document={document} view={view} chrome={chrome}>
@@ -28,17 +34,20 @@ export function PresentationEditor({ userId, docId, view }: OfficeEditorProps) {
       </OfficeEditorFrame>
     )
   }
-  return <LivePresentation key={docId} document={document} chrome={chrome} doc={document.session.doc} docId={docId} view={view} />
+  return <LivePresentation key={docId} userId={userId} document={document} chrome={chrome} doc={document.session.doc} docId={docId} view={view} printRef={printRef} />
 }
 
-function LivePresentation({ document, chrome, doc, docId, view }: {
+function LivePresentation({ userId, document, chrome, doc, docId, view, printRef }: {
+  userId: string
   document: OfficeDocumentState
   chrome: OfficeEditorChrome
   doc: Y.Doc
   docId: string
   view: OfficeEditorProps['view']
+  printRef: MutableRefObject<(() => void) | null>
 }) {
-  const assets = useMemo(() => new ServerAssetStore(docId), [docId])
+  const accountKey = localAccountKey(userId)
+  const assets = useMemo(() => new ServerAssetStore(docId, { accountKey }), [docId, accountKey])
   useEffect(() => () => assets.destroy(), [assets])
   const editable = document.editable && chrome.mode === 'editing'
   const session = document.session
@@ -57,6 +66,12 @@ function LivePresentation({ document, chrome, doc, docId, view }: {
   useEffect(() => {
     if (document.editable && synced) controller.initializeIfEmpty()
   }, [controller, document.editable, synced])
+  useEffect(() => {
+    printRef.current = () => printPresentation(controller.deck, assets.url, document.node?.name)
+    return () => {
+      printRef.current = null
+    }
+  }, [printRef, controller, assets, document.node?.name])
   return (
     <OfficeEditorFrame
       document={document}

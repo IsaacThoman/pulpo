@@ -40,4 +40,21 @@ describe('clipboard', () => {
     const elsewhere = placePasted(deck, { ...slide, elements: [] }, clip.elements.filter((element) => element.id === id), 50)
     expect(elsewhere[0]!.xfrm).toMatchObject({ x: 100, y: 100 })
   })
+
+  it('rejects hostile or malformed clipboard JSON payloads', () => {
+    // Unknown element type
+    expect(parseClip(JSON.stringify({ kind: 'elements', docId: 'd', slideId: 's', elements: [{ id: '1', type: 'script' }] }))).toBeNull()
+    // Non-finite or negative xfrm
+    expect(parseClip(JSON.stringify({ kind: 'elements', docId: 'd', slideId: 's', elements: [{ id: '1', type: 'shape', xfrm: { x: 0, y: 0, w: -10, h: 10 } }] }))).toBeNull()
+    expect(parseClip(JSON.stringify({ kind: 'elements', docId: 'd', slideId: 's', elements: [{ id: '1', type: 'shape', xfrm: { x: null, y: 0, w: 10, h: 10 } }] }))).toBeNull()
+    // Traversal / invalid sha256
+    expect(parseClip(JSON.stringify({
+      kind: 'elements', docId: 'd', slideId: 's',
+      elements: [{ id: '1', type: 'picture', fill: { kind: 'image', image: { sha256: '../etc/passwd', mime: 'image/png' } } }],
+    }))).toBeNull()
+    // Empty elements array
+    expect(parseClip(JSON.stringify({ kind: 'elements', docId: 'd', slideId: 's', elements: [] }))).toBeNull()
+    // Malformed slide
+    expect(parseClip(JSON.stringify({ kind: 'slides', docId: 'd', slides: [{ id: 's1', layoutId: 'l1', elements: [{ id: '1', type: 'bogus' }] }] }))).toBeNull()
+  })
 })

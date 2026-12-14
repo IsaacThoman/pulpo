@@ -157,6 +157,87 @@ describe('tables', () => {
     const widths = table().columns.map((column) => column.w)
     expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1)
   })
+
+  it('rebalances tied fractional-index keys so inserts between concurrent slides keep exact order', () => {
+    const a = fresh()
+    const b = new Y.Doc()
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a))
+
+    // Both replicas concurrently insert a slide right after the first slide -> identical order key!
+    const idA = addSlide(a, readDeck(a), { afterId: PULPO_FIRST_SLIDE_ID })!
+    const idB = addSlide(b, readDeck(b), { afterId: PULPO_FIRST_SLIDE_ID })!
+    Y.applyUpdate(a, Y.encodeStateAsUpdate(b))
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a))
+
+    const beforeIds = readDeck(a).slides.map((s) => s.id)
+    expect(beforeIds).toHaveLength(3)
+    const firstTied = beforeIds[1]!
+    const secondTied = beforeIds[2]!
+    expect(readDeck(a).slides[1]!.order).toBe(readDeck(a).slides[2]!.order)
+
+    // Now insert a new slide strictly between the two tied slides.
+    const idMid = addSlide(a, readDeck(a), { afterId: firstTied })!
+    const afterIds = readDeck(a).slides.map((s) => s.id)
+    expect(afterIds).toEqual([PULPO_FIRST_SLIDE_ID, firstTied, idMid, secondTied])
+    // All resulting order keys are strictly ascending.
+    const orders = readDeck(a).slides.map((s) => s.order)
+    expect(orders[0]! < orders[1]! && orders[1]! < orders[2]! && orders[2]! < orders[3]!).toBe(true)
+    expect([idA, idB]).toContain(firstTied)
+  })
+
+  it('handles zero-width table column insertion without NaN', () => {
+    const doc = fresh()
+    const zeroTable = newTable(2, 2, { x: 0, y: 0, w: 0, rowHeight: 500_000 })
+    zeroTable.columns.forEach((col) => { col.w = 0 })
+    const [tableId] = insertElements(doc, PULPO_FIRST_SLIDE_ID, [zeroTable])
+    const current = slideOf(doc, PULPO_FIRST_SLIDE_ID).elements.find((e) => e.id === tableId) as TableElement
+    insertTableColumn(doc, PULPO_FIRST_SLIDE_ID, current, 0, 'right')
+    const updated = slideOf(doc, PULPO_FIRST_SLIDE_ID).elements.find((e) => e.id === tableId) as TableElement
+    expect(updated.columns).toHaveLength(3)
+    for (const col of updated.columns) expect(Number.isFinite(col.w)).toBe(true)
+    expect(updated.columns[1]!.w).toBe(914_400)
+  })
+
+  it('scales tables and reroutes attached connectors in a single transaction on multi-element resize', () => {
+    const doc = fresh()
+    const tbl = newTable(2, 2, { x: 100_000, y: 100_000, w: 1_000_000, rowHeight: 250_000 })
+    const box = rect(1_500_000, 100_000)
+    const [tableId, boxId] = insertElements(doc, PULPO_FIRST_SLIDE_ID, [tbl, box])
+    const connector: ShapeElement = {
+      type: 'shape',
+      id: '',
+      z: '',
+      name: 'Conn',
+      xfrm: { x: 1_100_000, y: 350_000, w: 400_000, h: 100 },
+      geometry: { kind: 'preset', name: 'straightConnector1' },
+      connector: { start: { id: tableId!, idx: 3 }, end: { id: boxId!, idx: 1 } },
+    }
+    const [connId] = insertElements(doc, PULPO_FIRST_SLIDE_ID, [connector])
+    const beforeConn = slideOf(doc, PULPO_FIRST_SLIDE_ID).elements.find((e) => e.id === connId)!.xfrm!
+
+    let txCount = 0
+    const onAfter = () => { txCount += 1 }
+    doc.on('afterTransaction', onAfter)
+    setBoxes(
+      doc,
+      readDeck(doc),
+      PULPO_FIRST_SLIDE_ID,
+      [
+        { id: tableId!, box: { x: 100_000, y: 100_000, w: 2_000_000, h: 1_000_000, rot: 0 } },
+        { id: boxId!, box: { x: 2_500_000, y: 100_000, w: 400_000, h: 200_000, rot: 0 } },
+      ],
+      { scaleTables: true },
+    )
+    doc.off('afterTransaction', onAfter)
+
+    expect(txCount).toBe(1)
+    const afterSlide = slideOf(doc, PULPO_FIRST_SLIDE_ID)
+    const afterTable = afterSlide.elements.find((e) => e.id === tableId) as TableElement
+    expect(afterTable.columns.reduce((sum, c) => sum + c.w, 0)).toBe(2_000_000)
+    expect(afterTable.rows.reduce((sum, r) => sum + r.h, 0)).toBe(1_000_000)
+    const afterConn = afterSlide.elements.find((e) => e.id === connId)!.xfrm!
+    expect(afterConn.x).not.toBe(beforeConn.x)
+  })
 })
 
 describe('undo', () => {

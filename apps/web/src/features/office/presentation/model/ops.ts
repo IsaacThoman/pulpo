@@ -217,13 +217,31 @@ export interface BoxChange {
   flipV?: boolean
 }
 
+function applyTableScale(doc: Y.Doc, slideId: string, table: TableElement, box: Box): void {
+  const maps = tableMaps(doc, slideId, table.id)
+  if (!maps || !table.xfrm) return
+  const sx = table.xfrm.w ? box.w / table.xfrm.w : 1
+  const sy = table.xfrm.h ? box.h / table.xfrm.h : 1
+  for (const column of table.columns) maps.columns.get(column.id)?.set('w', Math.max(9525, Math.round(column.w * sx)))
+  for (const row of table.rows) maps.rows.get(row.id)?.set('h', Math.max(9525, Math.round(row.h * sy)))
+  writeXfrm(maps.table, box)
+}
+
 /** Moves, resizes, or rotates elements (each written whole, as placeholders may not have their own box yet). */
-export function setBoxes(doc: Y.Doc, deck: Deck, slideId: string, changes: readonly BoxChange[]): void {
+export function setBoxes(doc: Y.Doc, deck: Deck, slideId: string, changes: readonly BoxChange[], options: { scaleTables?: boolean } = {}): void {
   const slide = slideMap(doc, slideId)
   if (!slide || !changes.length) return
+  const modelSlide = options.scaleTables ? deck.slides.find((item) => item.id === slideId) : undefined
   transact(doc, () => {
     const elements = elementsOf(slide)
     for (const change of changes) {
+      if (options.scaleTables) {
+        const table = modelSlide?.elements.find((item) => item.id === change.id)
+        if (table?.type === 'table' && table.xfrm) {
+          applyTableScale(doc, slideId, table, change.box)
+          continue
+        }
+      }
       const map = elements.get(change.id)
       if (!(map instanceof Y.Map)) continue
       writeXfrm(map, { ...change.box, ...(change.flipH !== undefined ? { flipH: change.flipH } : {}), ...(change.flipV !== undefined ? { flipV: change.flipV } : {}) })
@@ -356,21 +374,72 @@ export function reorderElements(doc: Y.Doc, slide: Slide, ids: readonly string[]
     const below = [...ordered.slice(0, bottom)].reverse().find((element) => !selected.has(element.id))
     index = below ? others.indexOf(below) : 0
   }
-  const before = others[index - 1]?.z ?? null
-  const after = others[index]?.z ?? null
-  const keys = safeKeysBetween(before, after, moving.length)
+  const plan = planOrderKeys(others.map((element) => ({ id: element.id, key: element.z })), index, moving.length)
   transact(doc, () => {
     const elements = elementsOf(map)
-    moving.forEach((element, i) => elements.get(element.id)?.set('z', keys[i]!))
+    for (const fix of plan.rebalanced) elements.get(fix.id)?.set('z', fix.key)
+    moving.forEach((element, i) => elements.get(element.id)?.set('z', plan.keys[i]!))
   })
 }
 
-/** Keys between two neighbours; malformed neighbour keys (from a damaged file) are ignored. */
-function safeKeysBetween(before: string | null, after: string | null, count: number): string[] {
-  const a = before && isOrderKey(before) ? before : null
-  const b = after && isOrderKey(after) ? after : null
-  if (a && b && a >= b) return orderKeysBetween(a, null, count)
-  return orderKeysBetween(a, b, count)
+interface KeyedItem {
+  id: string
+  key: string | null
+}
+
+/**
+ * Allocates `count` fractional-index keys at position `at` in `items`. When adjacent keys are tied
+ * (e.g. concurrent inserts at the same spot) or malformed, expands to the minimal contiguous run
+ * of tied/out-of-order neighbours and returns their replacement keys so everything lands in exact
+ * order inside a single transaction.
+ */
+function planOrderKeys(items: readonly KeyedItem[], at: number, count: number): { keys: string[]; rebalanced: { id: string; key: string }[] } {
+  const index = Math.max(0, Math.min(items.length, at))
+  const validKey = (k: string | null | undefined): string | null => (k && isOrderKey(k) ? k : null)
+  const before = index > 0 ? items[index - 1]!.key : null
+  const after = index < items.length ? items[index]!.key : null
+  const validBefore = validKey(before)
+  const validAfter = validKey(after)
+  if ((before === null || validBefore !== null) && (after === null || validAfter !== null) && (!validBefore || !validAfter || validBefore < validAfter)) {
+    return { keys: orderKeysBetween(validBefore, validAfter, count), rebalanced: [] }
+  }
+
+  let lo = index > 0 ? index - 1 : 0
+  let hi = index < items.length ? index + 1 : items.length
+  for (;;) {
+    let expanded = false
+    const left = lo > 0 ? validKey(items[lo - 1]!.key) : null
+    const right = hi < items.length ? validKey(items[hi]!.key) : null
+    if (lo > 0 && left === null) {
+      lo -= 1
+      expanded = true
+    } else if (hi < items.length && right === null) {
+      hi += 1
+      expanded = true
+    } else if (lo > 0 && left !== null && lo < items.length && validKey(items[lo]!.key) !== null && left >= validKey(items[lo]!.key)!) {
+      lo -= 1
+      expanded = true
+    } else if (hi < items.length && right !== null && hi > 0 && validKey(items[hi - 1]!.key) !== null && validKey(items[hi - 1]!.key)! >= right) {
+      hi += 1
+      expanded = true
+    } else if (left !== null && right !== null && left >= right) {
+      if (lo > 0) lo -= 1
+      if (hi < items.length) hi += 1
+      expanded = true
+    }
+    if (!expanded) break
+  }
+
+  const leftAnchor = lo > 0 ? validKey(items[lo - 1]!.key) : null
+  const rightAnchor = hi < items.length ? validKey(items[hi]!.key) : null
+  const leftCount = index - lo
+  const rightCount = hi - index
+  const fresh = orderKeysBetween(leftAnchor, rightAnchor, leftCount + count + rightCount)
+  const rebalanced: { id: string; key: string }[] = []
+  for (let i = 0; i < leftCount; i += 1) rebalanced.push({ id: items[lo + i]!.id, key: fresh[i]! })
+  const keys = fresh.slice(leftCount, leftCount + count)
+  for (let i = 0; i < rightCount; i += 1) rebalanced.push({ id: items[index + i]!.id, key: fresh[leftCount + count + i]! })
+  return { keys, rebalanced }
 }
 
 /* ------------------------------------------------------------------ align, distribute, flip, rotate */
@@ -516,17 +585,25 @@ export function ungroupElements(doc: Y.Doc, slide: Slide, ids: readonly string[]
   transact(doc, () => {
     const elements = elementsOf(map)
     const taken = new Set(allIds(slide))
+    const liveItems: KeyedItem[] = slide.elements.map((element) => ({ id: element.id, key: element.z }))
     for (const group of groups) {
       const xfrm = group.xfrm
       if (!xfrm) continue
-      const index = slide.elements.indexOf(group)
-      const next = slide.elements[index + 1]?.z ?? null
-      const keys = safeKeysBetween(group.z, next, group.children.length)
+      const index = liveItems.findIndex((item) => item.id === group.id)
+      const withoutGroup = liveItems.filter((item) => item.id !== group.id)
+      const plan = planOrderKeys(withoutGroup, index >= 0 ? index : withoutGroup.length, group.children.length)
+      for (const fix of plan.rebalanced) {
+        elements.get(fix.id)?.set('z', fix.key)
+        const entry = liveItems.find((item) => item.id === fix.id)
+        if (entry) entry.key = fix.key
+      }
+      const keys = plan.keys
       const sx = group.child.w ? xfrm.w / group.child.w : 1
       const sy = group.child.h ? xfrm.h / group.child.h : 1
       const groupCenter = { x: xfrm.x + xfrm.w / 2, y: xfrm.y + xfrm.h / 2 }
       const rot = xfrm.rot ?? 0
       elements.delete(group.id)
+      const addedItems: KeyedItem[] = []
       group.children.forEach((child, i) => {
         const copy = structuredClone(child) as SlideElement
         if (copy.xfrm) {
@@ -554,8 +631,11 @@ export function ungroupElements(doc: Y.Doc, slide: Slide, ids: readonly string[]
         copy.id = id
         copy.z = keys[i]!
         elements.set(id, elementToYMap(copy))
+        addedItems.push({ id, key: copy.z })
         out.push(id)
       })
+      if (index >= 0) liveItems.splice(index, 1, ...addedItems)
+      else liveItems.push(...addedItems)
     }
   })
   return out
@@ -563,11 +643,6 @@ export function ungroupElements(doc: Y.Doc, slide: Slide, ids: readonly string[]
 
 /* ------------------------------------------------------------------ slides */
 
-function slideOrderKeys(deck: Deck): string[] {
-  return deck.slides.map((slide) => slide.order)
-}
-
-/** Placeholders a new slide gets from its layout (not the footers, as PowerPoint does). */
 /** The deck's layouts in their order (the layout picker's order). */
 export function sortedLayouts(deck: Deck): Layout[] {
   return Object.values(deck.layouts).sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : 0))
@@ -609,12 +684,10 @@ export function nextLayoutId(deck: Deck, after: Slide | undefined): string | und
   return current?.id ?? layouts[0]?.id
 }
 
-function orderAfter(deck: Deck, afterId: string | null | undefined, count: number): string[] {
-  const keys = slideOrderKeys(deck)
+function planOrderAfter(deck: Deck, afterId: string | null | undefined, count: number) {
+  const items: KeyedItem[] = deck.slides.map((slide) => ({ id: slide.id, key: slide.order }))
   const index = afterId ? deck.slides.findIndex((slide) => slide.id === afterId) : deck.slides.length - 1
-  const before = index >= 0 ? keys[index] ?? null : null
-  const after = keys[index + 1] ?? null
-  return safeKeysBetween(before, after, count)
+  return planOrderKeys(items, index >= 0 ? index + 1 : 0, count)
 }
 
 /** Adds a slide with `layoutId` after `afterId` (or at the end); returns its id. */
@@ -624,27 +697,32 @@ export function addSlide(doc: Y.Doc, deck: Deck, options: { layoutId?: string; a
   if (!layoutId) return null
   const layout = deck.layouts[layoutId]
   const id = newSlideId()
-  const [order] = orderAfter(deck, after?.id ?? null, 1)
+  const plan = planOrderAfter(deck, after?.id ?? null, 1)
   const placeholders = layoutPlaceholders(layout)
   const zs = orderKeysBetween(null, null, placeholders.length)
   const elements = placeholders.map((element, index) => ({ ...element, z: zs[index]! }))
-  const slide: Slide = { id, order: order!, layoutId, elements }
-  transact(doc, () => slidesRoot(doc).set(id, slideToYMap(slide)))
+  const slide: Slide = { id, order: plan.keys[0]!, layoutId, elements }
+  transact(doc, () => {
+    const root = slidesRoot(doc)
+    for (const fix of plan.rebalanced) root.get(fix.id)?.set('order', fix.key)
+    root.set(id, slideToYMap(slide))
+  })
   return id
 }
 
 /** Inserts slides (copies, or pasted from elsewhere) after `afterId`; returns their new ids. */
 export function insertSlides(doc: Y.Doc, deck: Deck, slides: readonly Slide[], afterId: string | null): string[] {
   if (!slides.length) return []
-  const keys = orderAfter(deck, afterId, slides.length)
+  const plan = planOrderAfter(deck, afterId, slides.length)
   const fallbackLayout = nextLayoutId(deck, undefined)
   const ids: string[] = []
   transact(doc, () => {
     const root = slidesRoot(doc)
+    for (const fix of plan.rebalanced) root.get(fix.id)?.set('order', fix.key)
     slides.forEach((source, index) => {
       const copy = structuredClone(source) as Slide
       copy.id = newSlideId()
-      copy.order = keys[index]!
+      copy.order = plan.keys[index]!
       delete copy.sldId
       if (!deck.layouts[copy.layoutId] && fallbackLayout) copy.layoutId = fallbackLayout
       root.set(copy.id, slideToYMap(copy))
@@ -674,10 +752,11 @@ export function moveSlides(doc: Y.Doc, deck: Deck, ids: readonly string[], index
   const others = deck.slides.filter((slide) => !ids.includes(slide.id))
   if (!moving.length) return
   const at = Math.max(0, Math.min(others.length, index))
-  const keys = safeKeysBetween(others[at - 1]?.order ?? null, others[at]?.order ?? null, moving.length)
+  const plan = planOrderKeys(others.map((slide) => ({ id: slide.id, key: slide.order })), at, moving.length)
   transact(doc, () => {
     const root = slidesRoot(doc)
-    moving.forEach((slide, i) => root.get(slide.id)?.set('order', keys[i]!))
+    for (const fix of plan.rebalanced) root.get(fix.id)?.set('order', fix.key)
+    moving.forEach((slide, i) => root.get(slide.id)?.set('order', plan.keys[i]!))
   })
 }
 
@@ -825,13 +904,14 @@ export function insertTableRow(doc: Y.Doc, slideId: string, table: TableElement,
   const maps = tableMaps(doc, slideId, table.id)
   if (!maps) return
   const index = where === 'above' ? rowIndex : rowIndex + 1
-  const orders = table.rows.map((row) => (maps.rows.get(row.id)?.get('order') as string | undefined) ?? null)
-  const [order] = safeKeysBetween(orders[index - 1] ?? null, orders[index] ?? null, 1)
+  const items: KeyedItem[] = table.rows.map((row) => ({ id: row.id, key: (maps.rows.get(row.id)?.get('order') as string | undefined) ?? null }))
+  const plan = planOrderKeys(items, index, 1)
   const template = table.rows[rowIndex]
   const id = newElementId(table.rows.map((row) => row.id))
   transact(doc, () => {
+    for (const fix of plan.rebalanced) maps.rows.get(fix.id)?.set('order', fix.key)
     const row = new Y.Map<unknown>()
-    row.set('order', order!)
+    row.set('order', plan.keys[0]!)
     row.set('h', template?.h ?? 370_840)
     maps.rows.set(`r${id}`, row)
     table.columns.forEach((column, c) => maps.cells.set(cellKey(`r${id}`, column.id), freshCell(template?.cells[c])))
@@ -840,21 +920,29 @@ export function insertTableRow(doc: Y.Doc, slideId: string, table: TableElement,
   })
 }
 
+const DEFAULT_TABLE_COLUMN_WIDTH = 914_400
+
 export function insertTableColumn(doc: Y.Doc, slideId: string, table: TableElement, colIndex: number, where: 'left' | 'right'): void {
   const maps = tableMaps(doc, slideId, table.id)
   if (!maps) return
   const index = where === 'left' ? colIndex : colIndex + 1
-  const orders = table.columns.map((column) => (maps.columns.get(column.id)?.get('order') as string | undefined) ?? null)
-  const [order] = safeKeysBetween(orders[index - 1] ?? null, orders[index] ?? null, 1)
-  const total = table.columns.reduce((sum, column) => sum + column.w, 0)
-  const width = Math.round(total / (table.columns.length + 1))
+  const items: KeyedItem[] = table.columns.map((column) => ({ id: column.id, key: (maps.columns.get(column.id)?.get('order') as string | undefined) ?? null }))
+  const plan = planOrderKeys(items, index, 1)
+  const total = table.columns.reduce((sum, column) => sum + (Number.isFinite(column.w) && column.w > 0 ? column.w : 0), 0)
+  const width = total > 0 ? Math.max(9525, Math.round(total / (table.columns.length + 1))) : DEFAULT_TABLE_COLUMN_WIDTH
   const id = `c${newElementId(table.columns.map((column) => column.id))}`
   transact(doc, () => {
-    // Keep the table's width: the others shrink to make room.
-    const scale = (total - width) / total
-    for (const column of table.columns) maps.columns.get(column.id)?.set('w', Math.round(column.w * scale))
+    for (const fix of plan.rebalanced) maps.columns.get(fix.id)?.set('order', fix.key)
+    if (total > 0) {
+      // Keep the table's width: the others shrink to make room.
+      const scale = (total - width) / total
+      for (const column of table.columns) maps.columns.get(column.id)?.set('w', Math.max(9525, Math.round(column.w * scale)))
+    } else {
+      const currentW = (maps.table.get('w') as number | undefined) ?? 0
+      maps.table.set('w', Math.max(0, currentW) + width)
+    }
     const column = new Y.Map<unknown>()
-    column.set('order', order!)
+    column.set('order', plan.keys[0]!)
     column.set('w', width)
     maps.columns.set(id, column)
     table.rows.forEach((row) => maps.cells.set(cellKey(row.id, id), freshCell(row.cells[colIndex])))
@@ -914,15 +1002,8 @@ export function distributeTableColumns(doc: Y.Doc, slideId: string, table: Table
 
 /** Scales a table's columns and rows to a new box (resizing the table). */
 export function scaleTable(doc: Y.Doc, slideId: string, table: TableElement, box: Box): void {
-  const maps = tableMaps(doc, slideId, table.id)
-  if (!maps || !table.xfrm) return
-  const sx = table.xfrm.w ? box.w / table.xfrm.w : 1
-  const sy = table.xfrm.h ? box.h / table.xfrm.h : 1
-  transact(doc, () => {
-    for (const column of table.columns) maps.columns.get(column.id)?.set('w', Math.max(9525, Math.round(column.w * sx)))
-    for (const row of table.rows) maps.rows.get(row.id)?.set('h', Math.max(9525, Math.round(row.h * sy)))
-    writeXfrm(maps.table, box)
-  })
+  if (!table.xfrm) return
+  transact(doc, () => applyTableScale(doc, slideId, table, box))
 }
 
 /** Records a row's laid-out height (text grows rows) and the table's total. */

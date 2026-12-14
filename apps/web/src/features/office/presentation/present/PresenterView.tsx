@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw, X } from 'lucide-react'
 import { paragraphText } from '@pulpo/office/presentation'
 import { ui, uit } from '@/i18n/ui'
 import { cn } from '@/lib/utils'
@@ -43,7 +43,6 @@ export function PresenterView({ onClosed, onKey }: { onClosed: () => void; onKey
   useEffect(() => {
     let disposed = false
     let opened: Window | null = null
-    let timer: number | undefined
     const closed = () => close.current()
     // Strict Mode replays mount effects. Only the surviving mount should consume
     // the gesture and open a window.
@@ -52,7 +51,6 @@ export function PresenterView({ onClosed, onKey }: { onClosed: () => void; onKey
       opened = window.open('', 'pulpo-presenter-view', 'popup=yes,width=1100,height=720')
       if (!opened) {
         setBlocked(true)
-        timer = window.setTimeout(closed, 4000)
         return
       }
       adoptStyles(opened.document)
@@ -62,7 +60,6 @@ export function PresenterView({ onClosed, onKey }: { onClosed: () => void; onKey
     })
     return () => {
       disposed = true
-      window.clearTimeout(timer)
       opened?.removeEventListener('pagehide', closed)
       opened?.close()
     }
@@ -76,8 +73,12 @@ export function PresenterView({ onClosed, onKey }: { onClosed: () => void; onKey
 
   if (blocked) {
     return (
-      <div role="alert" className="absolute top-4 left-1/2 -translate-x-1/2 rounded-md bg-neutral-900/90 px-4 py-2 text-sm text-white" data-show-controls="">
-        {ui("Allow pop-ups for Pulpo to open presenter view.")}
+      <div
+        className="fixed inset-0 z-[110] bg-background text-foreground antialiased"
+        data-presenter-fallback=""
+        data-show-controls=""
+      >
+        <PresenterBody onClose={onClosed} />
       </div>
     )
   }
@@ -85,7 +86,7 @@ export function PresenterView({ onClosed, onKey }: { onClosed: () => void; onKey
   return createPortal(<PresenterBody />, popup.document.body)
 }
 
-function PresenterBody() {
+function PresenterBody({ onClose }: { onClose?: () => void }) {
   const { controller, deck, shown, index, go } = useShowNavigation()
   const version = useAssetsVersion()
   const [started, setStarted] = useState(() => Date.now())
@@ -119,6 +120,9 @@ function PresenterBody() {
           <span className={cn('font-mono text-xl tabular-nums', paused !== null && 'text-muted-foreground')} data-presenter-timer="" aria-label={ui("Elapsed time")}>{clock(elapsed)}</span>
           <button type="button" aria-label={paused === null ? ui("Pause timer") : ui("Resume timer")} title={paused === null ? ui("Pause timer") : ui("Resume timer")} onClick={togglePause} className="grid size-8 place-items-center rounded-md hover:bg-accent [&_svg]:size-4">{paused === null ? <Pause /> : <Play />}</button>
           <button type="button" aria-label={ui("Reset timer")} title={ui("Reset timer")} onClick={() => { setStarted(Date.now()); setPaused(null) }} className="grid size-8 place-items-center rounded-md hover:bg-accent [&_svg]:size-4"><RotateCcw /></button>
+          {onClose && (
+            <button type="button" aria-label={ui("Close presenter view")} title={ui("Close presenter view")} onClick={onClose} className="grid size-8 place-items-center rounded-md hover:bg-accent [&_svg]:size-4"><X /></button>
+          )}
         </div>
       </header>
       <div className="grid min-h-0 flex-1 grid-cols-[3fr_2fr] gap-4">

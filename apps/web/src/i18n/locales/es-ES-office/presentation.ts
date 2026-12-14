@@ -257,7 +257,7 @@ const strings: Record<string, string> = {
   'Slideshow options': 'Opciones de presentación',
   'Present from current slide': 'Presentar desde la diapositiva actual',
   'Present from beginning': 'Presentar desde el principio',
-  'Allow pop-ups for Pulpo to open presenter view.': 'Permite las ventanas emergentes para que Pulpo abra la vista del presentador.',
+  'Close presenter view': 'Cerrar la vista del presentador',
   'Slide {{0}} of {{1}}': 'Diapositiva {{0}} de {{1}}',
   'Elapsed time': 'Tiempo transcurrido',
   'Pause timer': 'Pausar el temporizador',

@@ -7,8 +7,10 @@ import { ui, uit } from '@/i18n/ui'
 import { cn } from '@/lib/utils'
 import type { OfficePreviewBodyProps } from '../preview/types'
 import { loadSlideFonts } from './fonts'
+import { activateSlideLink } from './links'
 import { needsConversion } from './preview-support'
 import { SlideCanvas } from './stage/SlideCanvas'
+import { toRenderableImageBlob } from './svg-sanitize'
 
 /** Picture formats a browser can draw. */
 const DRAWABLE = /^image\/(png|jpeg|gif|webp|bmp|svg\+xml|avif)$/
@@ -52,7 +54,11 @@ export default function PresentationPreview({ loadFile, onUnsupported }: OfficeP
         const bySha = new Map<string, string>()
         for (const asset of parsed.assets) {
           if (!DRAWABLE.test(asset.mimeType)) continue
-          const url = URL.createObjectURL(new Blob([asset.bytes as Uint8Array<ArrayBuffer>], { type: asset.mimeType }))
+          const rawBlob = new Blob([asset.bytes as Uint8Array<ArrayBuffer>], { type: asset.mimeType })
+          const renderable = await toRenderableImageBlob(rawBlob, asset.mimeType)
+          if (cancelled) return
+          if (!renderable) continue
+          const url = URL.createObjectURL(renderable)
           urls.push(url)
           bySha.set(asset.sha256, url)
         }
@@ -134,8 +140,19 @@ export default function PresentationPreview({ loadFile, onUnsupported }: OfficeP
         </div>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="grid min-h-0 flex-1 place-items-center bg-muted/25 p-4 [container-type:size] @[40rem]/preview:p-6">
-            <figure className="m-0 w-full max-w-5xl" style={{ width: `min(100%, ${100 * deck.size.cx / deck.size.cy}cqh)` }} aria-label={ui('Slide {{number}}', { number: start + index })} data-preview-current={current.id}>
-              <SlideCanvas key={current.id} deck={deck} slide={current} assetUrl={assetUrl} number={start + index} liveCharts className="rounded-sm shadow-sm ring-1 ring-black/5" />
+            <figure
+              className="m-0 w-full max-w-5xl [[data-link-url]]:cursor-pointer [[data-link-slide]]:cursor-pointer [&_[data-link-url]]:cursor-pointer [&_[data-link-slide]]:cursor-pointer"
+              style={{ width: `min(100%, ${100 * deck.size.cx / deck.size.cy}cqh)` }}
+              aria-label={ui('Slide {{number}}', { number: start + index })}
+              data-preview-current={current.id}
+              onClick={(event) => {
+                activateSlideLink(event.target, (slideId) => {
+                  const target = deck.slides.findIndex((slide) => slide.id === slideId)
+                  if (target >= 0) setIndex(target)
+                })
+              }}
+            >
+              <SlideCanvas key={current.id} deck={deck} slide={current} assetUrl={assetUrl} number={start + index} liveCharts interactive className="rounded-sm shadow-sm ring-1 ring-black/5" />
             </figure>
           </div>
           <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5">

@@ -76,20 +76,6 @@ export function usePeerPlaces(): PeerPlace[] {
   return peers
 }
 
-/** The width of an element, followed as it resizes. */
-export function useElementWidth(element: HTMLElement | null): number {
-  const [width, setWidth] = useState(0)
-  useEffect(() => {
-    if (!element) return
-    setWidth(element.clientWidth)
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => setWidth(element.clientWidth))
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [element])
-  return width
-}
-
 /** Things the workspace does outside the controller: file pickers. */
 export interface WorkspaceActions {
   /** Opens the file picker to insert pictures. */

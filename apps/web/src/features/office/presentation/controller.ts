@@ -52,7 +52,6 @@ export type DialogState =
   | { kind: 'chart'; elementId: string }
   | { kind: 'alt'; elementId: string }
   | { kind: 'link' }
-  | { kind: 'size' }
   | { kind: 'table' }
   | { kind: 'shortcuts' }
 
@@ -537,10 +536,10 @@ export class PresentationController {
     if (ids.length) this.select(ids)
   }
 
-  setBoxes(changes: Parameters<typeof setBoxes>[3]): void {
+  setBoxes(changes: Parameters<typeof setBoxes>[3], options?: Parameters<typeof setBoxes>[4]): void {
     const slide = this.editableSlide
     if (!slide) return
-    setBoxes(this.doc, this.deck, slide.id, changes)
+    setBoxes(this.doc, this.deck, slide.id, changes, options)
     this.scheduleFit(changes.map((change) => change.id))
   }
 
@@ -893,14 +892,16 @@ export class PresentationController {
   }
 
   private pasteClip(clip: Clip): void {
+    if (!this.editable) return
     const deck = this.deck
     if (clip.kind === 'slides') {
+      if (!clip.slides.length) return
       const ids = insertSlides(this.doc, deck, clip.slides, this.state.getState().slideId)
       if (ids.length) this.state.setState({ slideId: ids[0]!, slideSelection: ids, selection: [], editing: null })
       return
     }
     const slide = this.slide
-    if (!slide) return
+    if (!slide || !clip.elements.length) return
     if (clip.docId !== this.docId && clip.elements.some((element) => element.type === 'picture')) {
       this.notice(ui("Pictures copied from another presentation may not show until they are inserted again."))
     }

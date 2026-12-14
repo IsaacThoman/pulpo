@@ -8,7 +8,7 @@ import {
   bounds, center, constrainMove, EMU_PER_INCH, EMU_PER_PX, hitBox, rectFrom, resizeBox, rotationAt, scaleInto, snapMove, snapResize, snapTargets,
   type Box, type Guide, type Handle, type Point, type SnapTargets,
 } from '../model/geometry'
-import { effectiveXfrm, elementBox, isLine, lineEnds, lineXfrm, nearestSite, scaleTable, toBox } from '../model/ops'
+import { effectiveXfrm, elementBox, isLine, lineEnds, lineXfrm, nearestSite, toBox } from '../model/ops'
 import { cellTextContext, shapeTextContext } from '../text/style-context'
 import { refreshTextStyles } from '../text/editor'
 import { ContextMenu, type ContextMenuState } from '../ContextMenu'
@@ -408,11 +408,7 @@ export function Stage({ editable }: { editable: boolean }) {
       case 'rotate': {
         if (!preview) break
         const changes = [...preview.boxes].map(([id, value]) => ({ id, box: value.box }))
-        if (current.kind === 'resize') {
-          const tables = slide.elements.filter((item) => item.type === 'table' && preview.boxes.has(item.id))
-          for (const table of tables) if (table.type === 'table') scaleTable(controller.doc, slide.id, table, preview.boxes.get(table.id)!.box)
-          controller.setBoxes(changes.filter((change) => !tables.some((table) => table.id === change.id)))
-        } else controller.setBoxes(changes)
+        controller.setBoxes(changes, { scaleTables: current.kind === 'resize' })
         break
       }
       case 'line-end': {
