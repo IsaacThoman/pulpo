@@ -13,13 +13,12 @@ import { availableName, mutateFileTree, toFileNode } from '../tree-service.js'
 type OriginalRow = typeof fileVersions.$inferSelect
 
 /** The newest upload a live document was imported from, if it is still kept. */
-async function originalOf(userId: string, nodeId: string): Promise<OriginalRow> {
+async function originalOf(userId: string, nodeId: string): Promise<OriginalRow | undefined> {
   const access = await resolveFileAccess(db, userId, nodeId)
   if (!access || access.node.kind !== 'doc') throw notFound('Original file')
   const [row] = await db.select().from(fileVersions).where(and(
     eq(fileVersions.nodeId, nodeId), eq(fileVersions.userId, userId), eq(fileVersions.reason, 'original'),
   )).orderBy(desc(fileVersions.createdAt)).limit(1)
-  if (!row) throw notFound('Original file')
   return row
 }
 
@@ -34,13 +33,15 @@ function describe(row: OriginalRow): FileOriginalVersion {
 }
 
 /** `GET /api/files/:id/original`. */
-export async function getOriginalVersion(userId: string, nodeId: string): Promise<FileOriginalVersion> {
-  return describe(await originalOf(userId, nodeId))
+export async function getOriginalVersion(userId: string, nodeId: string): Promise<FileOriginalVersion | null> {
+  const row = await originalOf(userId, nodeId)
+  return row ? describe(row) : null
 }
 
 /** `GET /api/files/:id/original/content`: the original bytes, streamed through the API. */
 export async function originalContent(userId: string, nodeId: string): Promise<{ original: FileOriginalVersion; objectKey: string }> {
   const row = await originalOf(userId, nodeId)
+  if (!row) throw notFound('Original file')
   return { original: describe(row), objectKey: row.objectKey }
 }
 
@@ -50,6 +51,7 @@ export async function originalContent(userId: string, nodeId: string): Promise<{
  */
 export async function restoreOriginalVersion(userId: string, nodeId: string): Promise<FileNode> {
   const row = await originalOf(userId, nodeId)
+  if (!row) throw notFound('Original file')
   const id = newId()
   const objectKey = `users/${userId}/files/${id}`
   await getBlobStore().copy(row.objectKey, objectKey)
