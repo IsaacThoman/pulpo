@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { buildDocEditorPage } from '../../../../scripts/build-doc-editor.mjs'
 import { docEditorInputHash } from '../../../../scripts/doc-editor-inputs.mjs'
 import { EDITOR_BUNDLE } from './editorBundle.generated'
+import { EDITOR_SCHEMA_VERSION } from './editorSchemaVersion.generated'
 import { EDITOR_PROTOCOL_VERSION } from './protocol'
 
 describe('the bundled document editor', () => {
@@ -15,6 +16,8 @@ describe('the bundled document editor', () => {
     expect(EDITOR_BUNDLE.inputHash).toBe(docEditorInputHash())
     expect(EDITOR_BUNDLE.schemaVersion).toBe(DOC_SCHEMA_VERSION)
     expect(EDITOR_BUNDLE.protocolVersion).toBe(EDITOR_PROTOCOL_VERSION)
+    // Startup code reads the version without loading the page.
+    expect(EDITOR_SCHEMA_VERSION).toBe(EDITOR_BUNDLE.schemaVersion)
   })
 
   it('is exactly the page those sources build', async () => {
