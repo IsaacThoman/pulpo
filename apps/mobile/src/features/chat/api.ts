@@ -5,12 +5,12 @@ import { retryUploadInterruptedInBackground } from './backgroundUploadRetry'
 import { isInterruptedTransfer, uploadFileWithStallTimeout } from './nativeUpload'
 import { Directory, File, Paths } from 'expo-file-system'
 import * as Crypto from 'expo-crypto'
-import * as Sharing from 'expo-sharing'
 import { attachmentValidationError, createUploadQueue, retryBusyUpload } from '@pulpo/client-core'
 import { MESSAGE_REPORT_CONTEXT_MAX_LENGTH, type FileAccessMode, type FilesPermissionDecision, type PhoneSelection, type ResponseSnapshot, type ShareSelection } from '@pulpo/contracts'
 import { apiOrigin, apiRequest, apiUrl, isNetworkError, nativeAuthorizationHeaders } from '../../api/client'
 import { cacheNamespace, cachedAttachmentUri, recordCachedAttachment, removeCachedAttachment } from '../../data/database'
 import { queueOfflineMutation } from '../../data/mutations'
+import { shareLocalFile } from '../../native/shareFile'
 import type { AttachmentDraft, BranchActivationResult, ServerAttachment, ServerChat, ServerFolder } from '../../types'
 import { useRealtimeStore } from '../../providers/realtimeStore'
 import { usePreferencesStore } from '../../store/preferences'
@@ -527,6 +527,5 @@ export function downloadAttachmentThumbnail(id: string): Promise<File> {
 
 export async function shareAttachment(id: string, name: string, mimeType?: string): Promise<void> {
   const file = await downloadAttachment(id, name)
-  if (!(await Sharing.isAvailableAsync())) throw new Error('Sharing is not available on this device')
-  await Sharing.shareAsync(file.uri, { mimeType, dialogTitle: name })
+  await shareLocalFile(file.uri, name, mimeType)
 }

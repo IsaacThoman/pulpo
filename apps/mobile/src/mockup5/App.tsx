@@ -32,7 +32,7 @@ import { mobileShelf, durableShelfAttachments, shelfComposerAttachments } from '
 import { useAppTheme } from './src/theme';
 import { MaterialSearchField, MaterialSuggestionButton, MaterialNavigationRow, MaterialButton, MaterialContextMenu, MaterialIconButton, MaterialLoading, MaterialMenu, type Action as MaterialAction } from '../platform/MaterialUI';
 import type { MenuAnchor } from '../platform/MaterialUI.types';
-import { promptText, selectText, showActions } from '../platform/materialActions';
+import { promptText, selectText, showActions, showAlert } from '../platform/materialActions';
 import { announce, useAccessibilityAnnouncement } from '../platform/accessibilityAnnouncement';
 import { NativeMenuPicker } from '../platform/NativeMenuPicker';
 import { materialSelectionColors } from '../platform/selectionColors';
@@ -150,7 +150,7 @@ import {
 } from '@expo/ui/swift-ui/modifiers';
 import { glassButtonStyle, liquidGlassAvailable } from '../platform/glass';
 import { Haptics, setHapticsEnabled } from '../platform/haptics';
-import { useSnackbarBottomInset } from '../platform/snackbar';
+import { showSnackbar, useSnackbarBottomInset } from '../platform/snackbar';
 import { GlassView, isGlassEffectAPIAvailable } from 'expo-glass-effect';
 import * as Clipboard from 'expo-clipboard';
 import * as Crypto from 'expo-crypto';
@@ -261,7 +261,7 @@ import { useFileReferencePicker } from '../features/files/scopePicker';
 import { addComposerReferences, composerMessageText, mediaMimeType, removeComposerReference } from '@pulpo/client-core/files';
 import { appendComposerText, composerTextEnd, draftPreviewText, draftReferenceNames, withComposerText } from '../features/files/composerDraft';
 import { fileReferenceHref, type FileReference } from '@pulpo/contracts';
-import { useOpenFileItem } from '../features/files/open';
+import { openLocalFile, useOpenFileItem } from '../features/files/open';
 import { fileOpenTarget } from '../features/files/itemActions';
 import { FilesToastHost } from '../features/files/components/FilesToastHost';
 import { FolderPickerSheet } from '../features/files/components/FolderPickerSheet';
@@ -344,7 +344,7 @@ import {
   type ChatHeaderTrailingAction,
 } from '../features/chat/headerAction';
 import { copyFile, supportsFileClipboard } from '../native/fileClipboard';
-import { saveFileToDevice, saveImageToPhotos, supportsSaveToDevice, supportsSaveToPhotos } from '../native/fileSaving';
+import { saveFileToDevice, saveFileToDeviceLabel, saveImageToPhotos, supportsSaveToDevice, supportsSaveToPhotos } from '../native/fileSaving';
 import {
   AttachmentPreviewError,
   previewImages as previewNativeImages,
@@ -1145,6 +1145,7 @@ function SentAttachmentPreview({ attachment, group, onPreviewFile, onPreviewImag
   onPreviewImages: (attachments: Attachment[], selected: Attachment, origin?: AttachmentImageTransitionOrigin) => void;
 }) {
   const { styles, COLORS } = useChatStyles();
+  const menuAccessibilityActions = useContext(AttachmentAccessibilityActionsContext);
   const imageRef = useRef<View>(null);
   const imageSourceRef = useRef<{ height: number; uri: string; width: number } | undefined>(undefined);
   const uploading = attachment.state === 'local' || attachment.state === 'uploading';
@@ -1188,6 +1189,7 @@ function SentAttachmentPreview({ attachment, group, onPreviewFile, onPreviewImag
       <Pressable
         accessibilityLabel={`Preview ${attachment.name}${uploading ? ', uploading' : failed ? ', upload failed' : ''}`}
         accessibilityRole="button"
+        {...menuAccessibilityActions}
         onPress={previewImage}
         ref={imageRef}
         style={({ pressed }) => pressed && styles.attachmentPressed}
@@ -1220,6 +1222,7 @@ function SentAttachmentPreview({ attachment, group, onPreviewFile, onPreviewImag
     <Pressable
       accessibilityLabel={`Preview ${attachment.name}${uploading ? ', uploading' : failed ? ', upload failed' : ''}`}
       accessibilityRole="button"
+      {...menuAccessibilityActions}
       onPress={() => onPreviewFile(attachment)}
       style={({ pressed }) => [styles.sentFileAttachment, failed && styles.failedAttachment, pressed && styles.attachmentPressed]}
     >
@@ -1765,6 +1768,7 @@ const getFilesFolderScreen = () => (require('../features/files/screens/FilesFold
 const getFileDocumentScreen = () => (require('../features/files/screens/FileDocumentScreen') as typeof import('../features/files/screens/FileDocumentScreen')).FileDocumentScreen;
 const getFileMarkdownScreen = () => (require('../features/files/screens/FileMarkdownScreen') as typeof import('../features/files/screens/FileMarkdownScreen')).FileMarkdownScreen;
 const getAudioPreviewScreen = () => (require('../features/files/screens/AudioPreviewScreen') as typeof import('../features/files/screens/AudioPreviewScreen')).AudioPreviewScreen;
+const getTextPreviewScreen = () => (require('../features/files/screens/TextPreviewScreen') as typeof import('../features/files/screens/TextPreviewScreen')).TextPreviewScreen;
 const getFileQuizScreen = () => (require('../features/files/screens/FileQuizScreen') as typeof import('../features/files/screens/FileQuizScreen')).FileQuizScreen;
 
 function LazyAuthExperience() {
@@ -1910,6 +1914,7 @@ function PrototypeRoot() {
         <RootStack.Screen name="FileDocument" getComponent={getFileDocumentScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Document' }} />
         <RootStack.Screen name="FileMarkdown" getComponent={getFileMarkdownScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Markdown' }} />
         <RootStack.Screen name="AudioPreview" getComponent={getAudioPreviewScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Audio preview' }} />
+        <RootStack.Screen name="TextPreview" getComponent={getTextPreviewScreen} options={{ headerShown: false, title: 'File preview' }} />
         <RootStack.Screen name="FileQuiz" getComponent={getFileQuizScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Quiz' }} />
       </RootStack.Navigator>
     </NavigationContainer>
@@ -3625,10 +3630,19 @@ function MessageContextMenu({
   );
 }
 
+type AttachmentAccessibilityActions = Pick<ComponentProps<typeof View>, 'accessibilityActions' | 'onAccessibilityAction'>;
+const NO_ATTACHMENT_ACCESSIBILITY_ACTIONS: AttachmentAccessibilityActions = {};
+/**
+ * The attachment menu as screen-reader actions for the attachment's own button. Android's context
+ * menu wrapper is not an accessibility element, so TalkBack reaches the menu only through these.
+ */
+const AttachmentAccessibilityActionsContext = createContext<AttachmentAccessibilityActions>(NO_ATTACHMENT_ACCESSIBILITY_ACTIONS);
+
 /**
  * Long-press actions shared by attachments in messages and in the composer: open, copy, share,
- * save to Photos, download to the device, and save into Files. `serverId` is the uploaded
- * attachment, when there is one; a local copy (`attachment.uri`) is used first when present.
+ * save to Photos (the gallery on Android), download to the device, and save into Files.
+ * `serverId` is the uploaded attachment, when there is one; a local copy (`attachment.uri`) is
+ * used first when present.
  */
 function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, androidActions, children }: {
   attachment: Attachment;
@@ -3649,36 +3663,49 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
   const hasFile = Boolean(attachment.uri || serverId);
   // Saving to Files copies the uploaded original on the server, so the upload has to be done.
   const canSaveToFiles = Boolean(filesNamespace && filesEnabled && serverId);
-  const canSaveToPhotos = hasFile && supportsSaveToPhotos && attachment.kind === 'image';
+  // Android's gallery takes videos as well as photos.
+  const isVideo = Platform.OS === 'android' && Boolean(mediaMimeType(attachment.name, attachment.mimeType)?.startsWith('video/'));
+  const canSaveToPhotos = hasFile && supportsSaveToPhotos && (attachment.kind === 'image' || isVideo);
   const canDownload = hasFile && supportsSaveToDevice;
   const localFile = async () => {
     if (attachment.uri) return attachment.uri;
     if (!serverId) throw new Error('The attachment is still uploading.');
     return (await downloadAttachment(serverId, attachment.name)).uri;
   };
-  const reportFailure = (title: string) => (error: unknown) => Alert.alert(title, error instanceof Error ? error.message : undefined);
+  const reportFailure = (title: string) => (error: unknown) => showAlert(title, error instanceof Error ? error.message : undefined);
   const share = () => {
     if (attachment.uri) void (Platform.OS === 'android' ? shareLocalFile(attachment.uri, attachment.name, attachment.mimeType) : Share.share({ message: attachment.name, url: attachment.uri })).catch(reportFailure('Couldn’t share attachment'));
     else if (serverId) void shareServerAttachment(serverId, attachment.name, attachment.mimeType).catch(reportFailure('Couldn’t share attachment'));
   };
   const copy = () => {
     void (async () => {
-      await copyFile(await localFile());
-      AccessibilityInfo.announceForAccessibility('File copied');
+      await copyFile(await localFile(), attachment.name);
+      // Android 13 and later confirm every copy themselves.
+      if (Platform.OS === 'android' && Number(Platform.Version) < 33) showSnackbar({ message: 'Image copied' });
+      else AccessibilityInfo.announceForAccessibility(Platform.OS === 'android' ? 'Image copied' : 'File copied');
     })().catch(reportFailure('Couldn’t copy file'));
   };
   const saveToPhotos = () => {
     void (async () => {
-      await saveImageToPhotos(await localFile());
+      await saveImageToPhotos(await localFile(), attachment.name, attachment.mimeType);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      AccessibilityInfo.announceForAccessibility('Saved to Photos');
+      if (Platform.OS === 'android') showSnackbar({ message: 'Saved to gallery' });
+      else AccessibilityInfo.announceForAccessibility('Saved to Photos');
     })().catch(reportFailure('Couldn’t save image'));
   };
   const download = () => {
     void (async () => {
-      if (!(await saveFileToDevice(await localFile(), attachment.name, attachment.mimeType))) return;
+      const saved = await saveFileToDevice(await localFile(), attachment.name, attachment.mimeType);
+      if (!saved) return;
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      AccessibilityInfo.announceForAccessibility('File saved');
+      if (Platform.OS !== 'android') AccessibilityInfo.announceForAccessibility('File saved');
+      else if (saved.place === 'downloads') {
+        showSnackbar({
+          message: 'Saved to Downloads',
+          actionLabel: 'Open',
+          onAction: () => { void openAttachmentFile(saved.uri, attachment.name, attachment.mimeType).catch(reportFailure('Can’t open file')); },
+        });
+      } else showSnackbar({ message: 'File saved' });
     })().catch(reportFailure('Couldn’t save file'));
   };
   const saveToFiles = (folderId: string | null, folderName: string) => {
@@ -3687,24 +3714,34 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
     void saveAttachmentToFiles(serverId, { parentId: folderId }).then(({ node }) => {
       if (filesNamespace) void queryClient.invalidateQueries({ queryKey: filesQueryKeys.all(filesNamespace) });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      Alert.alert('Saved to My Files', `“${node.name}” is in ${folderName}.`, [
+      showAlert('Saved to My Files', `“${node.name}” is in ${folderName}.`, [
         { text: 'Show', onPress: () => navigation.push('FilesFolder', { folderId, name: folderName }) },
         { text: 'OK', style: 'cancel' },
       ]);
-    }, (error) => Alert.alert('Couldn’t save to Files', filesErrorMessage(error, attachment.name)));
+    }, (error) => showAlert('Couldn’t save to Files', filesErrorMessage(error, attachment.name)));
   };
+  const androidMenu: MaterialAction[] = [
+    { label: 'Open', icon: 'eye', onPress: onOpen },
+    ...(supportsFileClipboard && hasFile && attachment.kind === 'image' ? [{ label: 'Copy image', icon: 'doc.on.doc', onPress: copy }] : []),
+    ...(hasFile ? [{ label: 'Share file', icon: 'square.and.arrow.up', onPress: share }] : []),
+    ...(canSaveToPhotos ? [{ label: 'Save to gallery', icon: 'photo.on.rectangle', onPress: saveToPhotos }] : []),
+    ...(canDownload ? [{ label: saveFileToDeviceLabel, icon: 'square.and.arrow.down', onPress: download }] : []),
+    ...(canSaveToFiles ? [{ label: 'Save to My Files…', icon: 'folder.badge.plus', onPress: () => setPickingFolder(true) }] : []),
+    ...(androidActions ?? []),
+  ];
+  const accessibilityActions: AttachmentAccessibilityActions = Platform.OS === 'android' ? {
+    accessibilityActions: [{ name: 'activate' }, { name: 'longpress', label: 'Show actions' }],
+    onAccessibilityAction: (event: AccessibilityActionEvent) => {
+      if (event.nativeEvent.actionName === 'activate') onOpen();
+      else if (event.nativeEvent.actionName === 'longpress') showActions(attachment.name, androidMenu);
+    },
+  } : NO_ATTACHMENT_ACCESSIBILITY_ACTIONS;
   return (
     <>
       <NativeObjectContextMenu
         style={style}
         title={attachment.name}
-        androidActions={[
-          { label: 'Open', icon: 'eye', onPress: onOpen },
-          ...(hasFile ? [{ label: 'Share file', icon: 'square.and.arrow.up', onPress: share }] : []),
-          ...(canDownload ? [{ label: 'Download…', icon: 'square.and.arrow.down', onPress: download }] : []),
-          ...(canSaveToFiles ? [{ label: 'Save to My Files…', icon: 'folder.badge.plus', onPress: () => setPickingFolder(true) }] : []),
-          ...(androidActions ?? []),
-        ]}
+        androidActions={androidMenu}
         preview={attachment.kind === 'image' ? (
           <ResolvedAttachmentImage attachment={serverId ? { ...attachment, id: serverId } : attachment} variant="preview" />
         ) : (
@@ -3729,7 +3766,7 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
           </>
         )}
       >
-        {children}
+        <AttachmentAccessibilityActionsContext.Provider value={accessibilityActions}>{children}</AttachmentAccessibilityActionsContext.Provider>
       </NativeObjectContextMenu>
       {pickingFolder && filesNamespace ? (
         <FolderPickerSheet
@@ -6428,6 +6465,21 @@ const ChatView = memo(function ChatView({
       .catch((error) => Alert.alert('Couldn’t share image', error instanceof Error ? error.message : undefined));
   }, []);
 
+  // On Android the image viewer saves too: to the gallery, or where the user picks before Android 10.
+  const saveImagePreview = useCallback(async (item: AttachmentImagePreviewItem): Promise<boolean> => {
+    try {
+      const uri = await resolvePreviewImageUri(item);
+      if (supportsSaveToPhotos) await saveImageToPhotos(uri, item.name);
+      else if (!(await saveFileToDevice(uri, item.name))) return false;
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      AccessibilityInfo.announceForAccessibility(supportsSaveToPhotos ? 'Saved to gallery' : 'Image saved');
+      return true;
+    } catch (error) {
+      showAlert('Couldn’t save image', error instanceof Error ? error.message : undefined);
+      return false;
+    }
+  }, [resolvePreviewImageUri]);
+
   const shareResolvedAttachment = useCallback((attachment: Attachment) => {
     if (attachment.uri) {
       void (Platform.OS === 'android' ? shareLocalFile(attachment.uri, attachment.name, attachment.mimeType) : Share.share({ message: attachment.name, url: attachment.uri }))
@@ -6443,18 +6495,15 @@ const ChatView = memo(function ChatView({
       const uri = attachment.uri || (await downloadAttachment(attachment.id, attachment.name)).uri;
       // Quizzes open in the app, where they can be taken.
       if (isQuizFileName(attachment.name)) navigation.push('FileQuiz', { uri, name: attachment.name });
-      else {
-        const mimeType = mediaMimeType(attachment.name, attachment.mimeType);
-        if (mimeType?.startsWith('audio/')) navigation.push('AudioPreview', { uri, name: attachment.name, mimeType });
-        else await openAttachmentFile(uri, attachment.name, attachment.mimeType);
-      }
+      else await openLocalFile(navigation, uri, attachment.name, attachment.mimeType);
     })().catch((error) => {
+      const android = Platform.OS === 'android';
       const message = error instanceof AttachmentPreviewError
-        ? previewFallbackMessage(error.code)
-        : error instanceof Error ? error.message : previewFallbackMessage();
-      Alert.alert('Preview unavailable', message, [
+        ? previewFallbackMessage(error.code, Platform.OS)
+        : error instanceof Error ? error.message : previewFallbackMessage(undefined, Platform.OS);
+      showAlert(android ? 'Can’t open file' : 'Preview unavailable', message, [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Share…', onPress: () => shareResolvedAttachment(attachment) },
+        { text: android ? 'Share' : 'Share…', onPress: () => shareResolvedAttachment(attachment) },
       ]);
     });
   }, [navigation, shareResolvedAttachment]);
@@ -7869,11 +7918,13 @@ const ChatView = memo(function ChatView({
         initialIndex={imageViewer?.initialIndex ?? 0}
         items={imageViewer?.attachments ?? []}
         onClose={() => setImageViewer(null)}
+        onSave={Platform.OS === 'android' && supportsSaveToDevice ? saveImagePreview : undefined}
         onShare={shareImagePreview}
         origin={imageViewer?.origin}
         reduceMotion={reduceMotion}
         reduceTransparency={reduceTransparency}
         resolveUri={resolvePreviewImageUri}
+        saveLabel={supportsSaveToPhotos ? 'Save to gallery' : 'Download'}
         visible={Boolean(imageViewer)}
       />
       <LazyWorkspaceScreenHost />
