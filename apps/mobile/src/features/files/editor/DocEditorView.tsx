@@ -1,4 +1,6 @@
-import type { FormatCommand } from '@pulpo/client-core/doc-editor'
+import { toolbarItems, type Item } from './toolbar'
+import { editorAsset } from './assets'
+import { useFilesNamespace } from '../useFilesNamespace'
 import * as Crypto from 'expo-crypto'
 import { requireNativeViewManager } from 'expo-modules-core'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type Ref } from 'react'
@@ -8,16 +10,16 @@ import PulpoDocEditor from '../../../../modules/pulpo-doc-editor'
 import { useAppTheme } from '../../../theme'
 import type { DocHandle } from '../doc/sessions'
 import { EditorBridge, type EditorBridgeState } from './bridge'
-import { EDITOR_BUNDLE } from './editorBundle.generated'
+import { EDITOR_PAGES } from './editorPages.generated'
 import { editorTheme, normalizeHref } from './presentation'
-import type { ReviewAction } from './protocol'
+import { EDITOR_PROTOCOL_VERSION, type CommandArgs, type ReviewAction } from './protocol'
 
-type NativeToolbar = { visible: boolean; active: string[]; disabled: string[]; tint: string }
+type NativeToolbar = { items: Item[]; visible: boolean; active: string[]; disabled: string[]; tint: string }
 type NativeProps = {
   ref?: Ref<NativeRef>
   style?: StyleProp<ViewStyle>
   instanceId: string
-  html: string
+  page: string
   pageBackground: string
   toolbar: NativeToolbar
   onMessage: (event: { nativeEvent: { data: string } }) => void
@@ -30,7 +32,7 @@ interface NativeRef {
   dismissKeyboard(): Promise<void>
 }
 
-const NativeDocEditor = PulpoDocEditor
+const NativeDocEditor = PulpoDocEditor?.protocolVersion === EDITOR_PROTOCOL_VERSION
   ? requireNativeViewManager<NativeProps>('PulpoDocEditor')
   : null
 
@@ -43,13 +45,16 @@ export const docEditorAvailable = NativeDocEditor !== null
  */
 const closing = new Map<string, { bridge: EditorBridge; handle: DocHandle; timer: ReturnType<typeof setTimeout> }>()
 /** Editors on screen: the native host also sends their state when they leave the window (e.g. covered by another screen). */
-const live = new Map<string, EditorBridge>()
+const live = new Map<string, { bridge: EditorBridge; handle: DocHandle }>()
 const FINAL_STATE_WAIT_MS = 3_000
 
 PulpoDocEditor?.addListener('onFinalState', ({ instanceId, state }) => {
   // Merging is idempotent, so a state sent while the editor is still mounted is merged too.
   const mounted = live.get(instanceId)
-  if (mounted) mounted.mergeFinalState(state)
+  if (mounted) {
+    mounted.bridge.mergeFinalState(state)
+    void mounted.handle.persistence.flush()
+  }
   const pending = closing.get(instanceId)
   if (!pending) return
   closing.delete(instanceId)
@@ -64,11 +69,15 @@ const INITIAL: EditorBridgeState = { loaded: false, formatting: null, focused: f
 const initialState = () => INITIAL
 
 export interface DocEditorHandle {
-  format(command: FormatCommand, href?: string): void
+  command(command: string, args?: CommandArgs): void
+  present(start?: string): void
+  presentEnd(): void
+  format(command: string, href?: string): void
   /** A formatting bar's command, asking for a link's address where needed. */
-  toolbar(command: FormatCommand): void
+  toolbar(command: string): void
   review(action: ReviewAction): void
   focus(at?: 'start' | 'end'): void
+  flush(): Promise<void>
   exportMarkdown(): Promise<string>
   showFind(): void
   dismissKeyboard(): void
@@ -84,6 +93,7 @@ interface Props {
   sessionColor: string
   bottomPadding?: number
   style?: StyleProp<ViewStyle>
+  onToolbar?: (command: string) => boolean
   onStateChange?: (state: EditorBridgeState) => void
   onLink?: (href: string) => void
   onResolved?: () => void
@@ -97,10 +107,12 @@ export const DocEditorView = forwardRef<DocEditorHandle, Props>(function DocEdit
   sessionColor,
   bottomPadding = 0,
   style,
+  onToolbar,
   onStateChange,
   onLink,
   onResolved,
 }, ref) {
+  const namespace = useFilesNamespace()
   const native = useRef<NativeRef>(null)
   const theme = useAppTheme()
   const latest = useRef({ acquire, editable, placeholder, sessionLabel, sessionColor, theme, bottomPadding, onLink, onResolved })
@@ -115,6 +127,9 @@ export const DocEditorView = forwardRef<DocEditorHandle, Props>(function DocEdit
     const { controller } = handle
     const id = Crypto.randomUUID()
     const bridge = new EditorBridge({
+      kind: controller.layout.kind,
+      asset: (sha) => editorAsset(namespace, handle.docId, sha),
+      onNotice: (message) => Alert.alert('Pulpo', message),
       doc: controller.doc,
       awareness: controller.provider.awareness,
       send: (message) => { void native.current?.postMessage(message).catch(() => undefined) },
@@ -122,14 +137,14 @@ export const DocEditorView = forwardRef<DocEditorHandle, Props>(function DocEdit
       placeholder: props.placeholder,
       user: { name: props.sessionLabel, color: props.sessionColor },
       theme: editorTheme(props.theme, props.bottomPadding),
-      schemaVersion: EDITOR_BUNDLE.schemaVersion,
+      schemaVersion: EDITOR_PAGES[controller.layout.kind].schemaVersion,
       onLink: (href) => latest.current.onLink?.(href),
       onResolved: () => latest.current.onResolved?.(),
     })
     // This session's caret is labeled for other devices viewing the document.
     controller.provider.awareness.setLocalStateField('user', { name: props.sessionLabel, color: props.sessionColor })
     setInstance({ id, bridge, handle })
-    live.set(id, bridge)
+    live.set(id, { bridge, handle })
     return () => {
       live.delete(id)
       // Keep the session until the page's final state is merged; see `closing`.
@@ -140,10 +155,19 @@ export const DocEditorView = forwardRef<DocEditorHandle, Props>(function DocEdit
       }, FINAL_STATE_WAIT_MS)
       closing.set(id, { bridge, handle, timer })
     }
-  }, [])
+  }, [namespace])
 
   const bridge = instance?.bridge ?? null
   const state = useSyncExternalStore(bridge?.subscribe ?? noSubscription, bridge?.getState ?? initialState)
+
+  // A missing resource or a failed WebView startup may never send ready.
+  useEffect(() => {
+    if (!bridge || state.loaded || state.incompatible || state.error) return
+    const timer = setTimeout(() => {
+      if (!bridge.getState().loaded) bridge.fail('The editor took too long to start.')
+    }, 30_000)
+    return () => clearTimeout(timer)
+  }, [bridge, state.loaded, state.incompatible, state.error])
 
   useEffect(() => {
     onStateChange?.(state)
@@ -159,8 +183,9 @@ export const DocEditorView = forwardRef<DocEditorHandle, Props>(function DocEdit
 
   const runToolbar = (command: string) => {
     if (!bridge) return
+    if (onToolbar?.(command)) return
     if (command !== 'link') {
-      bridge.format(command as FormatCommand)
+      bridge.format(command)
       return
     }
     const current = state.formatting?.linkHref ?? null
@@ -186,10 +211,14 @@ export const DocEditorView = forwardRef<DocEditorHandle, Props>(function DocEdit
   runToolbarRef.current = runToolbar
 
   useImperativeHandle(ref, () => ({
+    command: (command, args) => bridge?.command(command, args),
+    present: (start) => bridge?.present(start),
+    presentEnd: () => bridge?.presentEnd(),
     format: (command, href) => bridge?.format(command, href),
     toolbar: (command) => runToolbarRef.current(command),
     review: (action) => bridge?.review(action),
     focus: (at) => bridge?.focus(at),
+    flush: () => bridge ? bridge.flush() : Promise.reject(new Error('The editor has not loaded')),
     exportMarkdown: () => bridge ? bridge.exportMarkdown() : Promise.reject(new Error('The editor has not loaded')),
     showFind: () => { void native.current?.showFind() },
     dismissKeyboard: () => { void native.current?.dismissKeyboard() },
@@ -202,9 +231,10 @@ export const DocEditorView = forwardRef<DocEditorHandle, Props>(function DocEdit
       ref={native}
       style={style}
       instanceId={instance.id}
-      html={EDITOR_BUNDLE.html}
+      page={instance.handle.controller.layout.kind}
       pageBackground={editorTheme(theme).background}
       toolbar={{
+        items: toolbarItems(instance.handle.controller.layout.kind),
         visible: editable && state.loaded,
         active: formatting?.active ?? [],
         disabled: formatting?.disabled ?? [],

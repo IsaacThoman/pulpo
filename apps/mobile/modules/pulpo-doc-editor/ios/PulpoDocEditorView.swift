@@ -5,37 +5,45 @@ import UIKit
 import WebKit
 
 /*
- * Hosts the document editor page (built from apps/mobile/editor). The page is served from memory by a
+ * Hosts the document editor page (built from apps/mobile/editor). The page is served from the app bundle by a
  * custom scheme, has a non-persistent data store and a CSP that loads nothing from anywhere, and talks to
  * the app only through the `pulpoEditor` message handler. The app owns the document; the page is a
  * replica, so this view can reload it whenever WebKit ends its content process.
  */
 
 private let editorScheme = "pulpo-editor"
-private let editorURL = URL(string: "\(editorScheme)://editor/index.html")!
+private let pages = Set(["markdown", "document", "spreadsheet", "presentation"])
 private let messageHandlerName = "pulpoEditor"
 
 private final class EditorSchemeHandler: NSObject, WKURLSchemeHandler {
-  var document = Data()
+  var page: String?
+  var url: URL? { page.flatMap { URL(string: "\(editorScheme)://\($0)/index.html") } }
 
   func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
     guard let url = urlSchemeTask.request.url else {
       urlSchemeTask.didFailWithError(URLError(.badURL))
       return
     }
-    let found = url.host == editorURL.host && url.path == editorURL.path
+    // Exact, encoded URL match rejects traversal, credentials, extra paths and queries.
+    guard let page, pages.contains(page), url.absoluteString == self.url?.absoluteString,
+          urlSchemeTask.request.httpMethod == "GET",
+          let file = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "PulpoEditors/\(page)"),
+          let document = try? Data(contentsOf: file, options: .mappedIfSafe) else {
+      urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+      return
+    }
     let headers = [
       "Cache-Control": "no-store",
-      "Content-Type": found ? "text/html; charset=utf-8" : "text/plain; charset=utf-8",
+      "Content-Type": "text/html; charset=utf-8",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
     ]
-    guard let response = HTTPURLResponse(url: url, statusCode: found ? 200 : 404, httpVersion: "HTTP/1.1", headerFields: headers) else {
+    guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers) else {
       urlSchemeTask.didFailWithError(URLError(.cannotParseResponse))
       return
     }
     urlSchemeTask.didReceive(response)
-    if found { urlSchemeTask.didReceive(document) }
+    urlSchemeTask.didReceive(document)
     urlSchemeTask.didFinish()
   }
 
@@ -97,8 +105,7 @@ public final class PulpoDocEditorView: ExpoView, WKNavigationDelegate, WKUIDeleg
 
   var instanceId = ""
   private let schemeHandler = EditorSchemeHandler()
-  private var html: String?
-  private var loadedHTML: String?
+  private var loading = false
   private lazy var webView = makeWebView()
   private let toolbarModel = DocEditorToolbarModel()
   private lazy var accessory = DocEditorAccessoryView(model: toolbarModel) { [weak self] command in
@@ -113,6 +120,7 @@ public final class PulpoDocEditorView: ExpoView, WKNavigationDelegate, WKUIDeleg
     webView.frame = bounds
     webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     addSubview(webView)
+    NotificationCenter.default.addObserver(self, selector: #selector(background), name: UIApplication.willResignActiveNotification, object: nil)
   }
 
   deinit {
@@ -145,12 +153,22 @@ public final class PulpoDocEditorView: ExpoView, WKNavigationDelegate, WKUIDeleg
     return webView
   }
 
-  func load(html: String) {
-    self.html = html
-    guard html != loadedHTML else { return }
-    loadedHTML = html
-    schemeHandler.document = Data(html.utf8)
-    webView.load(URLRequest(url: editorURL))
+  func load(page: String) {
+    guard pages.contains(page), page != schemeHandler.page else { return }
+    schemeHandler.page = page
+    reloadPage()
+  }
+
+  private func reloadPage() {
+    guard let url = schemeHandler.url else { return }
+    loading = true
+    webView.load(URLRequest(url: url))
+  }
+
+  @objc private func background() {
+    guard window != nil else { return }
+    sendFinalState()
+    finalStateSent = false
   }
 
   func setPageBackground(hex: String) {
@@ -160,6 +178,7 @@ public final class PulpoDocEditorView: ExpoView, WKNavigationDelegate, WKUIDeleg
   }
 
   func configureToolbar(_ state: DocEditorToolbarState) {
+    toolbarModel.items = state.items
     toolbarModel.active = Set(state.active)
     toolbarModel.disabled = Set(state.disabled)
     toolbarModel.tint = UIColor(hexString: state.tint).map { Color(uiColor: $0) } ?? .accentColor
@@ -187,7 +206,7 @@ public final class PulpoDocEditorView: ExpoView, WKNavigationDelegate, WKUIDeleg
   }
 
   fileprivate func receive(_ message: WKScriptMessage) {
-    guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.scheme == editorScheme,
+    guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.absoluteString == schemeHandler.url?.absoluteString,
           let data = message.body as? String else { return }
     onMessage(["data": data])
   }
@@ -212,7 +231,7 @@ public final class PulpoDocEditorView: ExpoView, WKNavigationDelegate, WKUIDeleg
   }
 
   private func sendFinalState() {
-    guard !finalStateSent, loadedHTML != nil else { return }
+    guard !finalStateSent, schemeHandler.page != nil else { return }
     finalStateSent = true
     let id = instanceId
     let webView = self.webView
@@ -231,16 +250,15 @@ public final class PulpoDocEditorView: ExpoView, WKNavigationDelegate, WKUIDeleg
   ) {
     // The page itself; links are opened by the app (the editor reports taps on them).
     let url = navigationAction.request.url
-    decisionHandler(url?.scheme == editorScheme && url?.host == editorURL.host && navigationAction.targetFrame?.isMainFrame == true ? .allow : .cancel)
+    let allowed = loading && url?.absoluteString == schemeHandler.url?.absoluteString && navigationAction.targetFrame?.isMainFrame == true
+    if allowed { loading = false }
+    decisionHandler(allowed ? .allow : .cancel)
   }
 
   public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     onTerminate([:])
     // The app keeps the document; a reloaded page gets it again through `init`.
-    if let html {
-      loadedHTML = nil
-      load(html: html)
-    }
+    reloadPage()
   }
 
   // MARK: WKUIDelegate

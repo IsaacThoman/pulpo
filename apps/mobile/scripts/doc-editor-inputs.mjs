@@ -19,12 +19,15 @@ const SOURCE_FILES = [
   join(mobileRoot, 'src/features/files/editor/protocol.ts'),
   join(mobileRoot, 'src/features/files/editor/base64.ts'),
   join(mobileRoot, 'scripts/build-doc-editor.mjs'),
+  join(mobileRoot, 'scripts/doc-editor-inputs.mjs'),
+  join(repositoryRoot, 'packages/contracts/src/doc-kinds.ts'),
 ]
 /** Packages bundled into the editor; their installed versions are part of the hash. */
-const BUNDLED_PACKAGES = /^node_modules\/(@tiptap\/[^/]+|prosemirror-[^/]+|yjs|y-protocols|lib0|marked|linkifyjs|orderedmap|rope-sequence|w3c-keyname)$/
+const BUNDLED_PACKAGES = /^node_modules\/(esbuild|echarts|react|react-dom|@univerjs\/[^/]+|@tiptap\/[^/]+|prosemirror-[^/]+|yjs|y-protocols|lib0|marked|linkifyjs|orderedmap|rope-sequence|w3c-keyname)$/
 
 function walk(directory) {
   return readdirSync(directory).flatMap((name) => {
+    if (name === 'dist') return []
     const path = join(directory, name)
     if (statSync(path).isDirectory()) return walk(path)
     return /\.test\.|\.test\.helpers\./.test(name) ? [] : [path]

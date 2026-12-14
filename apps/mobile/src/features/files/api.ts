@@ -1,3 +1,5 @@
+import type { DocKind, FileExportFormat } from '@pulpo/contracts/doc-kinds'
+import type { FileImportPreview, FileImportResult, FileOriginalVersion, FileRenditionStatus } from '@pulpo/contracts'
 import type {
   FileChangesResponse,
   FileConversionPreview,
@@ -31,8 +33,8 @@ export function createFolder(parentId: string | null, name: string): Promise<Fil
   return apiRequest<FileNode>('/api/files/folders', { method: 'POST', body: { parentId, name } })
 }
 
-export function createDoc(parentId: string | null, name: string, markdown?: string): Promise<FileNode> {
-  return apiRequest<FileNode>('/api/files/docs', { method: 'POST', body: { parentId, name, markdown } })
+export function createDoc(parentId: string | null, name: string, markdown?: string, kind: DocKind = 'markdown'): Promise<FileNode> {
+  return apiRequest<FileNode>('/api/files/docs', { method: 'POST', body: { parentId, name, markdown, ...(kind === 'markdown' ? {} : { docKind: kind }) } })
 }
 
 export function updateFileNode(id: string, input: UpdateFileNode): Promise<FileNode> {
@@ -189,7 +191,7 @@ function cacheDestination(node: Pick<FileNode, 'id' | 'name'>): File {
   return new File(directory, safeName(node.name))
 }
 
-function currentNamespace(): string | null {
+export function currentNamespace(): string | null {
   const { instanceUrl, user } = useSessionStore.getState()
   return user ? cacheNamespace(instanceUrl, user.id) : null
 }
@@ -288,4 +290,70 @@ export function clearMarkdownExports(): void {
   } catch {
     // Nothing to remove.
   }
+}
+
+export function fetchOfficeImportPreview(id: string) {
+  return apiRequest<FileImportPreview>(`/api/files/${encodeURIComponent(id)}/import-preview`, { timeoutMs: 120_000 })
+}
+
+export function importOfficeFile(id: string, expectedChecksum?: string | null) {
+  return apiRequest<FileImportResult>(`/api/files/${encodeURIComponent(id)}/import`, {
+    method: 'POST', body: { expectedChecksum: expectedChecksum ?? undefined }, timeoutMs: 180_000,
+  })
+}
+
+export function fetchOriginal(id: string) {
+  return apiRequest<FileOriginalVersion | null>(`/api/files/${encodeURIComponent(id)}/original`)
+}
+
+export function restoreOriginal(id: string) {
+  return apiRequest<FileNode>(`/api/files/${encodeURIComponent(id)}/original/restore`, { method: 'POST' })
+}
+
+export async function downloadOfficeExport(id: string, name: string, format: FileExportFormat | 'original', sheet?: string) {
+  const suffix = format === 'original' ? 'original/content'
+    : 'export?format=' + format + (sheet && format === 'csv' ? '&sheet=' + encodeURIComponent(sheet) : '')
+  return officeDownload(id, name, suffix)
+}
+
+/** Downloads only from an app-constructed route. Never forward a credential to a page-provided URL. */
+export async function officeDownload(id: string, name: string, path: string, cache?: { key: string; version: string }, bypassCache = false) {
+  const namespace = currentNamespace()
+  if (!namespace || !ITEM_ID.test(id)) throw new Error('This document is unavailable.')
+  if (cache && !bypassCache) {
+    const uri = await cachedFileUri(namespace, cache.key, cache.version)
+    if (currentNamespace() !== namespace) throw new Error('Account changed.')
+    if (uri && new File(uri).exists) return new File(uri)
+  }
+  const directory = new Directory(Paths.cache, cache ? 'files' : EXPORT_DIRECTORY, id, Date.now() + '-' + Math.random().toString(36).slice(2))
+  directory.create({ intermediates: true, idempotent: true })
+  const url = apiUrl(`/api/files/${id}/${path}`)
+  const file = await File.downloadFileAsync(url, new File(directory, safeName(name)), { headers: nativeAuthorizationHeaders(url) })
+  if (currentNamespace() !== namespace) {
+    if (file.exists) file.delete()
+    throw new Error('Account changed.')
+  }
+  if (cache) await recordCachedFile(namespace, cache.key, cache.version, file)
+  return file
+}
+
+export async function officeRendition(node: FileNode, signal: AbortSignal, retry: boolean) {
+  const cache = { key: 'pdf:' + node.id, version: fileContentVersion(node) }
+  const namespace = currentNamespace()
+  const cached = namespace && !retry && await cachedFileUri(namespace, cache.key, cache.version)
+  if (cached && new File(cached).exists && namespace === currentNamespace()) return { uri: cached, truncated: cached.endsWith('/Preview-partial.pdf') }
+  const bypassCache = retry
+  const deadline = Date.now() + 120_000
+  while (!signal.aborted && Date.now() < deadline && namespace === currentNamespace()) {
+    const status = await apiRequest<FileRenditionStatus>(`/api/files/${encodeURIComponent(node.id)}/rendition?format=pdf${retry ? '&retry=1' : ''}`, { signal })
+    retry = false
+    if (status.status === 'ready') {
+      if (signal.aborted || namespace !== currentNamespace()) break
+      const file = await officeDownload(node.id, status.truncated ? 'Preview-partial.pdf' : 'Preview.pdf', 'rendition/pdf/content', cache, bypassCache)
+      return { uri: file.uri, truncated: status.truncated }
+    }
+    if (status.status !== 'pending') throw new Error(status.error || 'PDF preview is unavailable on this server.')
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+  }
+  throw new Error('Preview took too long. Try again.')
 }

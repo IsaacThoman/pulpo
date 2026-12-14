@@ -6,8 +6,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import { EditorBridge } from './bridge'
-import { EDITOR_BUNDLE } from './editorBundle.generated'
-import type { EditorTheme } from './protocol'
+import { buildDocEditorPage } from '../../../../scripts/build-doc-editor.mjs'
+import { EDITOR_PROTOCOL_VERSION, CHUNK_SIZE, type HostMessage, type EditorTheme } from './protocol'
+import { EDITOR_PAGES } from './editorPages.generated'
+import { DOC_KINDS, type DocKind } from '@pulpo/contracts/doc-kinds'
+import { base64ToBytes, bytesToBase64 } from './base64'
+
+const markdownPage = await buildDocEditorPage('markdown')
+
 
 interface PageWindow extends Window { close(): void }
 const JSDOM = UntypedJSDOM as new (html: string, options: {
@@ -28,7 +34,7 @@ class Page {
   private readonly toPage: string[] = []
 
   constructor(private readonly bridge: EditorBridge) {
-    this.dom = new JSDOM(EDITOR_BUNDLE.html, {
+    this.dom = new JSDOM(markdownPage.html, {
       runScripts: 'dangerously',
       pretendToBeVisual: true,
       beforeParse: (window) => {
@@ -83,6 +89,7 @@ function open(markdown = '', options: Partial<{ schemaVersion: number; editable:
   let page!: Page
   const resolved: number[] = []
   const bridge = new EditorBridge({
+    kind: 'markdown',
     doc,
     awareness,
     send: (message) => page.send(message),
@@ -90,7 +97,7 @@ function open(markdown = '', options: Partial<{ schemaVersion: number; editable:
     placeholder: 'Start writing…',
     user: { name: 'Pulpo on iPhone', color: '#123456' },
     theme,
-    schemaVersion: options.schemaVersion ?? EDITOR_BUNDLE.schemaVersion,
+    schemaVersion: options.schemaVersion ?? markdownPage.page.schemaVersion,
     onResolved: () => resolved.push(Date.now()),
     onError: (message) => { throw new Error(`editor error: ${message}`) },
   })
@@ -174,6 +181,16 @@ describe('editor bridge with the built editor', () => {
     expect(ydocToMarkdown(doc).trim()).toBe('Draft\n\nTyped while closing')
   })
 
+  it('waits for pending page edits before a server-side export', async () => {
+    const { bridge, page } = open('Draft')
+    const barrier = bridge.flush()
+    page.flush()
+    await expect(barrier).resolves.toBeUndefined()
+    const interrupted = bridge.flush()
+    bridge.reset()
+    await expect(interrupted).rejects.toThrow('reloaded')
+  })
+
   it('reviews suggestions through the editor, so its undo covers them', async () => {
     const { doc, bridge, page, resolved } = open('The quick fox.')
     const merged = mergeMarkdown(ydocToNode(doc), 'The quick brown fox.', { mode: 'suggest', changeId: 'change-1' })
@@ -215,7 +232,7 @@ describe('editor bridge with the built editor', () => {
   })
 
   it('refuses a page built for another schema and stays read only when asked', () => {
-    const outdated = open('Text', { schemaVersion: EDITOR_BUNDLE.schemaVersion + 1 })
+    const outdated = open('Text', { schemaVersion: markdownPage.page.schemaVersion + 1 })
     expect(outdated.bridge.getState()).toMatchObject({ incompatible: true, loaded: false })
     const readOnly = open('Text', { editable: false })
     expect(readOnly.bridge.getState().formatting?.editable).toBe(false)
@@ -229,6 +246,7 @@ describe('editor bridge with the built editor', () => {
     // A second editor on the same app copy (e.g. the same document opened again from a folder).
     let second!: Page
     const bridge = new EditorBridge({
+      kind: 'markdown',
       doc: first.doc,
       awareness: first.awareness,
       send: (message) => second.send(message),
@@ -236,7 +254,7 @@ describe('editor bridge with the built editor', () => {
       placeholder: '',
       user: { name: 'Pulpo on iPhone', color: '#123456' },
       theme,
-      schemaVersion: EDITOR_BUNDLE.schemaVersion,
+      schemaVersion: markdownPage.page.schemaVersion,
     })
     second = new Page(bridge)
     pages.push(second)
@@ -249,3 +267,81 @@ describe('editor bridge with the built editor', () => {
   })
 })
 
+describe('native page protocol v2', () => {
+  function connect(kind: DocKind, asset?: (sha: string) => Promise<string>) {
+    const doc = new Y.Doc()
+    const awareness = new Awareness(doc)
+    const messages: HostMessage[] = []
+    const schemaVersion = EDITOR_PAGES[kind].schemaVersion
+    const bridge = new EditorBridge({
+      kind, schemaVersion, asset, doc, awareness, theme, editable: true, placeholder: '',
+      user: { name: 'Mobile', color: '#123456' }, send: (data) => messages.push(JSON.parse(data)),
+    })
+    const ready = () => bridge.receive(JSON.stringify({ type: 'ready', protocolVersion: EDITOR_PROTOCOL_VERSION, schemaVersion, kind }))
+    return { doc, bridge, ready, messages, close() { bridge.destroy(); awareness.destroy(); doc.destroy() } }
+  }
+
+  it.each(DOC_KINDS)('opens only the %s page and ignores stale events', (kind) => {
+    const { bridge, ready, messages, close } = connect(kind)
+    bridge.receive(JSON.stringify({ type: 'ready', kind: 'wrong', protocolVersion: 2, schemaVersion: EDITOR_PAGES[kind].schemaVersion }))
+    expect(bridge.getState().incompatible).toBe(true)
+    expect(messages).toHaveLength(0)
+    ready()
+    expect(messages[0]).toMatchObject({ type: 'init', kind, session: 1 })
+    ready()
+    bridge.receive(JSON.stringify({ type: 'loaded', session: 1 }))
+    expect(bridge.getState().loaded).toBe(false)
+    bridge.receive(JSON.stringify({ type: 'loaded', session: 2 }))
+    bridge.command('bold')
+    expect(messages.at(-1)).toMatchObject({ type: 'command', command: 'bold', session: 2 })
+    close()
+  })
+
+  it('splits a workbook across ordered, bounded messages and merges final edits once', () => {
+    const { doc, bridge, ready, messages, close } = connect('spreadsheet')
+    const payload = new Uint8Array(700_000).fill(23)
+    doc.getMap('workbook').set('data', payload)
+    ready()
+    const parts = messages.filter((message) => message.type === 'initChunk')
+    expect(messages[0]).toMatchObject({ type: 'init', update: '', chunks: 2 })
+    expect(parts.map((part) => part.index)).toEqual([0, 1])
+    expect(messages.every((message) => JSON.stringify(message).length <= 512 * 1024)).toBe(true)
+    const replica = new Y.Doc()
+    Y.applyUpdate(replica, base64ToBytes(parts.map((part) => part.data).join('')))
+    expect(Buffer.compare(replica.getMap('workbook').get('data') as Uint8Array, payload)).toBe(0)
+    replica.getArray('sheetOrder').push(['sheet'])
+    const final = bytesToBase64(Y.encodeStateAsUpdate(replica))
+    bridge.mergeFinalState(final)
+    bridge.mergeFinalState(final)
+    expect(doc.getArray('sheetOrder').toArray()).toEqual(['sheet'])
+    replica.getMap('slides').set('invalid', true)
+    bridge.mergeFinalState(bytesToBase64(Y.encodeStateAsUpdate(replica)))
+    expect(doc.share.has('slides')).toBe(false)
+    bridge.setEditable(false)
+    replica.getArray('sheetOrder').push(['unsolicited'])
+    bridge.mergeFinalState(bytesToBase64(Y.encodeStateAsUpdate(replica, Y.encodeStateVector(doc))))
+    expect(doc.getArray('sheetOrder').length).toBe(1)
+    close()
+  })
+
+  it('relays assets by digest only, in chunks, and drops replies after a reload', async () => {
+    const data = 'data:image/png;base64,' + 'A'.repeat(CHUNK_SIZE)
+    const requests: string[] = []
+    const { ready, bridge, messages, close } = connect('presentation', async (sha) => { requests.push(sha); return data })
+    const request = (sha256: string) => bridge.receive(JSON.stringify({ type: 'assetRequest', session: 1, sha256 }))
+    const sha = 'a'.repeat(64)
+    ready()
+    request('../image.png')
+    request(sha)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(requests).toEqual([sha])
+    const parts = messages.filter((message) => message.type === 'assetResponse')
+    expect(parts.map((part) => part.done)).toEqual([false, true])
+    expect(parts.map((part) => part.data).join('')).toBe(data)
+    request(sha)
+    ready()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(messages.filter((message) => message.type === 'assetResponse')).toHaveLength(2)
+    close()
+  })
+})
