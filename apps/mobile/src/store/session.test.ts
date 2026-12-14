@@ -152,7 +152,7 @@ beforeEach(() => {
   mocks.logoutWithToken.mockReset().mockResolvedValue(undefined)
   mocks.clearNamespace.mockReset().mockResolvedValue([])
   useSessionStore.setState({
-    status: 'hydrating', instanceUrl, token: null, user: null, accounts: [], config: null, error: null, firstRun: false,
+    status: 'hydrating', instanceUrl, token: null, user: null, accounts: [], addAccountReturnId: null, config: null, error: null, firstRun: false,
   })
   mocks.values.set('global:instanceUrl', instanceUrl)
   mocks.syncShortcuts.mockClear()
@@ -652,6 +652,16 @@ describe('multiple signed-in accounts', () => {
     await useSessionStore.getState().hydrate()
 
     expect(useSessionStore.getState()).toMatchObject({ status: 'anonymous', token: null, accounts: [personal] })
+  })
+
+  it('remembers which account to return to when adding one is cancelled, after a restart too', async () => {
+    signedIn(work, personal)
+    await useSessionStore.getState().addAccount()
+    expect(useSessionStore.getState()).toMatchObject({ status: 'anonymous', addAccountReturnId: work.id })
+
+    useSessionStore.setState({ status: 'hydrating', accounts: [], addAccountReturnId: null })
+    await useSessionStore.getState().hydrate()
+    expect(useSessionStore.getState()).toMatchObject({ status: 'anonymous', accounts: [work, personal], addAccountReturnId: work.id })
   })
 })
 

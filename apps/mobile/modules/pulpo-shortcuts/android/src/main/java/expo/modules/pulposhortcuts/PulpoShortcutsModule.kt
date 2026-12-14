@@ -56,6 +56,7 @@ class PulpoShortcutsModule : Module() {
         KeyboardCommands.observer = null
         KeyboardCommands.enabled = false
         KeyboardCommands.stopAvailable = false
+        KeyboardCommands.escapeAvailable = false
       }
       inputDevices?.stop()
       inputDevices = null
@@ -65,6 +66,7 @@ class PulpoShortcutsModule : Module() {
 
     Function("setKeyboardShortcutsEnabled") { enabled: Boolean -> KeyboardCommands.enabled = enabled }
     Function("setStopShortcutAvailable") { available: Boolean -> KeyboardCommands.stopAvailable = available }
+    Function("setEscapeShortcutAvailable") { available: Boolean -> KeyboardCommands.escapeAvailable = available }
     Function("getInputDevices") { inputDevices?.snapshot() ?: mapOf("hardwareKeyboard" to false, "pointer" to false) }
 
     AsyncFunction("clearTextSelection") {

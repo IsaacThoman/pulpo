@@ -1,4 +1,4 @@
-import { MaterialButton, MaterialField } from '../../../platform/MaterialUI';
+import { MaterialButton, MaterialField, MaterialIconButton } from '../../../platform/MaterialUI';
 import type { FieldHandle } from '../../../platform/MaterialUI.types';
 import { useSubpageBack } from '../../../platform/useSubpageBack';
 import { announce, useAccessibilityAnnouncement } from '../../../platform/accessibilityAnnouncement';
@@ -94,12 +94,15 @@ function useCompactAuthLayout() {
   return useWindowDimensions().height <= COMPACT_AUTH_HEIGHT;
 }
 
-function AuthShell({ title, subtitle, children, footer, notice, colors }: PropsWithChildren<{ title: string; subtitle: string; footer?: ReactNode; /** Shown above the form. */ notice?: ReactNode; colors: AuthColors }>) {
+function AuthShell({ title, subtitle, children, footer, notice, onClose, colors }: PropsWithChildren<{ title: string; subtitle: string; footer?: ReactNode; /** Shown above the form. */ notice?: ReactNode; /** Android: a top app bar's close button, which cancels the page. */ onClose?: { label: string; onPress: () => void }; colors: AuthColors }>) {
   const insets = useSafeAreaInsets();
   const compact = useCompactAuthLayout();
   // Side insets keep the form out of iPhone Duo's vertical status bar.
   const shellStyle = [styles.root, { backgroundColor: colors.background, paddingLeft: insets.left, paddingRight: insets.right }];
-  const content = <ScrollView alwaysBounceVertical={false} automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, compact && styles.compactContent, { paddingTop: insets.top + (compact ? 14 : 42), paddingBottom: insets.bottom + (compact ? 8 : 24) }]}>
+  const appBar = Platform.OS === 'android' && onClose ? <View style={[styles.appBar, { paddingTop: insets.top, height: insets.top + 64 }]}>
+    <MaterialIconButton label={onClose.label} icon="xmark" onPress={onClose.onPress} />
+  </View> : null;
+  const content = <ScrollView alwaysBounceVertical={false} automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, compact && styles.compactContent, { paddingTop: (appBar ? 0 : insets.top) + (compact ? 14 : 42), paddingBottom: insets.bottom + (compact ? 8 : 24) }]}>
       <View style={[styles.brand, compact && styles.compactBrand]}>
         <Image accessible={false} accessibilityElementsHidden importantForAccessibility="no" source={require('../../assets/pulpo-smiley.png')} style={[styles.logo, compact && styles.compactLogo]} />
         <Text maxFontSizeMultiplier={2} style={[styles.brandName, compact && styles.compactBrandName, { color: colors.text }]}>Pulpo</Text>
@@ -113,7 +116,7 @@ function AuthShell({ title, subtitle, children, footer, notice, colors }: PropsW
       {footer ? <View style={[styles.footer, compact && styles.compactFooter]}>{footer}</View> : null}
     </ScrollView>;
   // React Native's own view only hears about the Android keyboard once it has finished moving.
-  if (Platform.OS === 'android') return <FrameSyncedKeyboardAvoidingView behavior="padding" style={shellStyle}>{content}</FrameSyncedKeyboardAvoidingView>;
+  if (Platform.OS === 'android') return <FrameSyncedKeyboardAvoidingView behavior="padding" style={shellStyle}>{appBar}{content}</FrameSyncedKeyboardAvoidingView>;
   return <KeyboardAvoidingView style={shellStyle}>{content}</KeyboardAvoidingView>;
 }
 
@@ -363,6 +366,15 @@ export function AuthExperience() {
   // Sign-up and the server page open from either the welcome page or the sign-in form.
   const backTarget: AuthPage = page === 'login' ? homePage : openedFromWelcome && (page === 'signup' || page === 'instance') ? 'welcome' : 'login';
   useSubpageBack(page !== homePage, () => goTo(backTarget));
+  // Adding an account parks the one in use. On Android, Back and the close button cancel and return
+  // to it, rather than leaving the app on a sign-in page that looks signed out.
+  const addAccountReturnId = useSessionStore((state) => state.addAccountReturnId);
+  const returnAccount = signedInAccounts.find((account) => account.id === addAccountReturnId) ?? signedInAccounts[0];
+  const cancelAddAccount = () => {
+    if (returnAccount && !loading) void run(() => switchAccount(returnAccount.id));
+  };
+  const addingAccount = Platform.OS === 'android' && session.status === 'signed-out' && !unconfirmedSession && Boolean(returnAccount);
+  useSubpageBack(addingAccount && page === homePage, cancelAddAccount);
   // Once signed in, this screen only stays up while the keyboard hands over to the chat. Without
   // iOS's minimum wait the buttons would come back to life for that moment, so they stay busy.
   const leavingForChat = () => Platform.OS === 'android' && useSessionStore.getState().status === 'authenticated';
@@ -621,7 +633,7 @@ export function AuthExperience() {
     {productionConfig && !instance.signupOpen ? null : <SecondaryAuthButton label="Create account" colors={colors} disabled={!productionConfig} onPress={() => goTo('signup')} />}
   </AuthShell>;
 
-  return <AuthShell colors={colors} notice={noticeBanner} title={signedInAccounts.length ? 'Add an account' : firstRun ? 'Sign in' : 'Welcome back'} subtitle={signedInAccounts.length ? 'Sign in to another Pulpo account. Your other accounts stay signed in.' : 'Sign in with your Pulpo account to sync conversations, models, and settings.'} footer={
+  return <AuthShell colors={colors} notice={noticeBanner} onClose={addingAccount && returnAccount ? { label: `Cancel and go back to ${returnAccount.name}`, onPress: cancelAddAccount } : undefined} title={signedInAccounts.length ? 'Add an account' : firstRun ? 'Sign in' : 'Welcome back'} subtitle={signedInAccounts.length ? 'Sign in to another Pulpo account. Your other accounts stay signed in.' : 'Sign in with your Pulpo account to sync conversations, models, and settings.'} footer={
     <AppPressable accessibilityRole="button" accessibilityLabel={`Change server, currently ${instance.url}`} onPress={() => goTo('instance')} style={styles.instanceButton}>
       <SymbolView name="server.rack" tintColor={colors.textFaint} size={14} />
       <Text style={[styles.instanceText, { color: colors.textMuted }]} numberOfLines={2}>{instance.url}</Text>
@@ -646,6 +658,7 @@ export function AuthExperience() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
+  appBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4 },
   content: { flexGrow: 1, width: '100%', maxWidth: FORM_CONTENT_MAX, alignSelf: 'center', paddingHorizontal: 22 },
   compactContent: { paddingHorizontal: 20 },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },

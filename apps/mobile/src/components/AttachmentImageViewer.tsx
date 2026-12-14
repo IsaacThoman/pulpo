@@ -449,20 +449,31 @@ export function AttachmentImageViewer({
     }
   }, [nativeFromFrame, nativeToFrame, origin?.uri, presentationProgress, reduceMotion, visible])
 
+  // Opens on the chosen image. A later size change (rotation, unfolding, split screen) remounts the
+  // list, which then starts at the image on screen, and its layout scrolls there too.
+  const listKey = `${Math.round(width)}x${Math.round(height)}`
+  const [listSize, setListSize] = useState<{ key: string; resized: boolean } | null>(null)
+  if (!visible) {
+    if (listSize) setListSize(null)
+  } else if (!listSize) setListSize({ key: listKey, resized: false })
+  else if (listSize.key !== listKey) setListSize({ key: listKey, resized: true })
+  const listStartIndex = listSize?.resized ? index : initialIndex
+  const widthRef = useRef(width)
+  widthRef.current = width
   useEffect(() => {
     if (!visible) return
     const targetIndex = Math.min(Math.max(0, initialIndex), Math.max(0, items.length - 1))
     let secondFrame = 0
     const firstFrame = requestAnimationFrame(() => {
       secondFrame = requestAnimationFrame(() => {
-        listRef.current?.scrollToOffset({ animated: false, offset: width * targetIndex })
+        listRef.current?.scrollToOffset({ animated: false, offset: widthRef.current * targetIndex })
       })
     })
     return () => {
       cancelAnimationFrame(firstFrame)
       if (secondFrame) cancelAnimationFrame(secondFrame)
     }
-  }, [height, initialIndex, items.length, visible, width])
+  }, [initialIndex, items.length, visible])
 
   useEffect(() => {
     const target = chromeVisible ? 1 : 0
@@ -565,14 +576,14 @@ export function AttachmentImageViewer({
           <Reanimated.View pointerEvents="none" style={[styles.backdrop, backdropStyle]} />
           <Reanimated.View pointerEvents={presentationReady ? 'auto' : 'none'} style={[styles.gallery, galleryStyle]}>
             <FlatList
-              key={`${Math.round(width)}x${Math.round(height)}`}
+              key={listKey}
               data={items}
               decelerationRate="fast"
               getItemLayout={getItemLayout}
               horizontal
               initialNumToRender={3}
               maxToRenderPerBatch={3}
-              initialScrollIndex={Math.min(initialIndex, Math.max(0, items.length - 1))}
+              initialScrollIndex={Math.min(listStartIndex, Math.max(0, items.length - 1))}
               keyExtractor={(item) => item.id}
               onLayout={handleListLayout}
               onMomentumScrollEnd={handleScrollEnd}

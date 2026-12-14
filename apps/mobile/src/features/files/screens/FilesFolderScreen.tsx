@@ -188,6 +188,17 @@ export function FilesFolderScreen({ navigation, route }: Props) {
     })
     return () => subscription.remove()
   }, [exitSelection, navigation, selecting])
+  // Then it clears a search, as the chats drawer's does, before it leaves the folder.
+  const searching = search.length > 0
+  useEffect(() => {
+    if (Platform.OS !== 'android' || selecting || !searching) return
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!navigation.isFocused()) return false
+      setSearch('')
+      return true
+    })
+    return () => subscription.remove()
+  }, [navigation, searching, selecting])
 
   const newFolder = useCallback(() => promptName('New Folder', 'Untitled folder', 'Create', (name) => {
     void operations.createFolder(folderId, name).then((created) => { if (created) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success) })

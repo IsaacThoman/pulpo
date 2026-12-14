@@ -4,6 +4,7 @@ const native = vi.hoisted(() => ({
   listeners: new Map<string, Set<(event: never) => void>>(),
   setKeyboardShortcutsEnabled: vi.fn(),
   setStopShortcutAvailable: vi.fn(),
+  setEscapeShortcutAvailable: vi.fn(),
   getInputDevices: vi.fn(() => ({ hardwareKeyboard: true, pointer: false })),
   emit(event: string, body: unknown) {
     for (const listener of native.listeners.get(event) ?? []) listener(body as never)
@@ -13,6 +14,7 @@ vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => ({
     setKeyboardShortcutsEnabled: native.setKeyboardShortcutsEnabled,
     setStopShortcutAvailable: native.setStopShortcutAvailable,
+    setEscapeShortcutAvailable: native.setEscapeShortcutAvailable,
     getInputDevices: native.getInputDevices,
     addListener: (event: string, listener: (event: never) => void) => {
       const set = native.listeners.get(event) ?? new Set()
@@ -22,12 +24,13 @@ vi.mock('expo-modules-core', () => ({
     },
   }),
 }))
-import { hardwareKeyboardAttached, inputDevices, listenForKeyboardCommands, setStopShortcutAvailable } from './keyboard.android'
+import { hardwareKeyboardAttached, inputDevices, listenForKeyboardCommands, setEscapeShortcutAvailable, setStopShortcutAvailable } from './keyboard.android'
 
 beforeEach(() => {
   native.listeners.get('keyboardCommand')?.clear()
   native.setKeyboardShortcutsEnabled.mockClear()
   native.setStopShortcutAvailable.mockClear()
+  native.setEscapeShortcutAvailable.mockClear()
 })
 
 it('takes shortcut keys only while something listens, and hands over known commands', () => {
@@ -57,6 +60,18 @@ it('passes on whether Escape stops a reply', () => {
   setStopShortcutAvailable(true)
   setStopShortcutAvailable(false)
   expect(native.setStopShortcutAvailable.mock.calls).toEqual([[true], [false]])
+})
+
+it('passes on whether Escape belongs to the chat screen, and hands its command over', () => {
+  setEscapeShortcutAvailable(true)
+  setEscapeShortcutAvailable(false)
+  expect(native.setEscapeShortcutAvailable.mock.calls).toEqual([[true], [false]])
+
+  const handle = vi.fn()
+  const stop = listenForKeyboardCommands(handle)
+  native.emit('keyboardCommand', { command: 'escape' })
+  expect(handle.mock.calls).toEqual([['escape']])
+  stop()
 })
 
 it('reads attached devices once and follows their changes', () => {

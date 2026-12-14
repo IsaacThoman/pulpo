@@ -22,7 +22,7 @@ import { FocusGate } from '../native/FocusGate';
 import { InvertedWheelView } from '../native/InvertedWheelView';
 import { pickedPhotoName } from '../native/pickedPhotoName';
 import { useShortcutInbox } from '../shortcuts/inbox';
-import { hardwareKeyboardAttached, listenForKeyboardCommands, setStopShortcutAvailable, useInputDevices, type KeyboardCommand } from '../shortcuts/keyboard';
+import { hardwareKeyboardAttached, listenForKeyboardCommands, setEscapeShortcutAvailable, setStopShortcutAvailable, useInputDevices, type KeyboardCommand } from '../shortcuts/keyboard';
 import { useAssistantLinkInbox } from '../features/assistant/links';
 import { shortcutsScope } from '../shortcuts/native';
 import { useDictation } from '../features/chat/useDictation';
@@ -279,7 +279,8 @@ import { markLaunchContentReady } from '../providers/launchSplash';
 import type { ServerLoadStatus } from './src/production/loadStatus';
 import { AttachmentImageViewer, type AttachmentImagePreviewItem, type AttachmentImageTransitionOrigin } from '../components/AttachmentImageViewer';
 import { filesCapability, useFilesCapabilityRefresh, useFilesEnabled } from '../features/files/availability';
-import { openFilesLinkInApp, parseFilesLink, useFilesLinkInbox } from '../features/files/links';
+import { filesLinkWebFallback, openFilesLinkInApp, parseFilesLink, useFilesLinkInbox } from '../features/files/links';
+import { openInCustomTab } from '../native/customTab';
 import { trashFolderRef } from '../features/trash/folder';
 import { FILE_ACCESS_MODES, FILE_CHANGE_MODE_LABELS, useChatFilesAccess } from '../features/files/chatScope';
 import { FileChangesCard } from '../features/files/components/FileChangesCard';
@@ -2072,6 +2073,8 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   const [wideSidebarFrameOpen, setWideSidebarFrameOpen] = useState(true);
   const drawerPanStart = useSharedValue({ x: 0, y: 0, armed: false });
   const historyBackAction = useRef<(() => boolean) | null>(null);
+  // What a hardware keyboard's Escape ends in the chat itself (an edit, dictation), set by the chat view.
+  const chatEscapeAction = useRef<(() => boolean) | null>(null);
   const composerInputRef = useRef<TextInput>(null);
   const [composerFocusSuppressed, setComposerFocusSuppressed] = useState(false);
   const composerFocusRevision = useRef(0);
@@ -2315,7 +2318,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
 
   const animateWideSidebar = useCallback((visible: boolean, velocity = 0) => {
     setWideSidebarVisible(visible);
-    if (!visible) Keyboard.dismiss();
+    if (!visible) dismissOnScreenKeyboard();
     else clearTextSelection();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const target = visible ? 1 : 0;
@@ -2750,12 +2753,30 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     const incoming = pendingImports.find((item) => item.namespace === namespace);
     if (!incoming || navigatedImport.current === incoming.id) return;
     navigatedImport.current = incoming.id;
-    navigation.popTo('Chat', { chatId: undefined });
-    if (activeChatId) newChat();
-    animatePanel(false);
-    setComposerFocusSuppressed(false);
-    composerFocusRevision.current += 1;
-    setComposerFocusRequest({ revision: composerFocusRevision.current, target: 'composer' });
+    const openInNewChat = () => {
+      navigation.popTo('Chat', { chatId: undefined });
+      if (activeChatId) newChat();
+      animatePanel(false);
+      setComposerFocusSuppressed(false);
+      composerFocusRevision.current += 1;
+      setComposerFocusRequest({ revision: composerFocusRevision.current, target: 'composer' });
+    };
+    const temporaryChatOpen = Boolean(activeChatId) && usePrototypeStore.getState().chats.some((chat) => chat.id === activeChatId && chat.temporary);
+    if (Platform.OS !== 'android' || !temporaryChatOpen) {
+      openInNewChat();
+      return;
+    }
+    // Starting the new chat deletes the temporary one, so Android asks first. Keeping it drops
+    // what was shared rather than leaving it to turn up in some later new chat.
+    const keepTemporaryChat = () => {
+      for (const item of incomingFiles.getSnapshot()) {
+        if (item.namespace === namespace) void incomingFiles.finish(item.id, false).catch(() => undefined);
+      }
+    };
+    showAlert('Discard temporary chat?', 'What you shared opens in a new chat, and this temporary chat is deleted.', [
+      { text: 'Keep chat', style: 'cancel', onPress: keepTemporaryChat },
+      { text: 'Discard', style: 'destructive', onPress: openInNewChat },
+    ], { cancelable: true, onDismiss: keepTemporaryChat });
   }, [activeChatId, animatePanel, navigation, newChat, pendingImports, productionInstanceUrl, productionScopeReady, productionUserId]);
   // Files links (pulpo://files/…) open their screen once the account's data is ready.
   const filesLink = useFilesLinkInbox((state) => state.pending);
@@ -2767,7 +2788,17 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     if (!filesLink || !productionScopeReady || !productionUserId) return;
     const url = useFilesLinkInbox.getState().take();
     const destination = url ? parseFilesLink(url, productionInstanceUrl) : null;
-    if (!destination) return;
+    if (!destination) {
+      // Android opens pulpo.baby's Files links in the app (a verified App Link) for every account,
+      // so one this account can't open goes on to the browser, or says why it can't.
+      if (url && Platform.OS === 'android') {
+        const page = filesLinkWebFallback(url);
+        const cannotOpen = () => { showSnackbar({ message: 'Pulpo can’t open this link' }); };
+        if (page) void openInCustomTab(page).catch(cannotOpen);
+        else cannotOpen();
+      }
+      return;
+    }
     const generation = ++filesLinkGeneration.current;
     animatePanel(false);
     Keyboard.dismiss();
@@ -2851,8 +2882,14 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       if (Platform.OS === 'ios') return;
       shortcutActions.current.animatePanel(false);
       Keyboard.dismiss();
-      shortcutActions.current.navigation.navigate('Settings');
-      shortcutActions.current.navigation.push('SettingsDetail', { section: 'assistant' });
+      // Settings already open is brought back instead of being stacked again, and the assistant
+      // page already in front stays as it is.
+      const { navigation: stack } = shortcutActions.current;
+      const state = stack.getState();
+      const top = state.routes[state.index];
+      if (top?.name === 'SettingsDetail' && (top.params as RootStackParamList['SettingsDetail'] | undefined)?.section === 'assistant') return;
+      stack.navigate('Settings', undefined, { pop: true });
+      stack.push('SettingsDetail', { section: 'assistant' });
       return;
     }
     const generation = ++assistantLinkGeneration.current;
@@ -3523,8 +3560,28 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     setComposerFocusRequest({ revision: composerFocusRevision.current, target: 'composer' });
   }, [activeChatTemporary, newChat]);
 
+  const requestComposerFocus = useCallback(() => {
+    setComposerFocusSuppressed(false);
+    composerFocusRevision.current += 1;
+    setComposerFocusRequest({ revision: composerFocusRevision.current, target: 'composer' });
+  }, []);
+  // Closing the drawer without picking anything hands typing back to the composer when a hardware
+  // keyboard is attached; on a touch screen the keyboard stays closed.
+  const closeDrawer = useCallback(() => {
+    animatePanel(false);
+    if (Platform.OS === 'android' && hardwareKeyboardAttached()) requestComposerFocus();
+  }, [animatePanel, requestComposerFocus]);
+  // Coming back to the chat from Settings, My files or another screen above it does the same.
+  const chatWasFocused = useRef(isFocused);
+  useEffect(() => {
+    const regained = isFocused && !chatWasFocused.current;
+    chatWasFocused.current = isFocused;
+    if (Platform.OS !== 'android' || !regained || (!persistentSidebar && panelOpen) || !hardwareKeyboardAttached()) return;
+    requestComposerFocus();
+  }, [isFocused, panelOpen, persistentSidebar, requestComposerFocus]);
+
   // Hardware keyboard shortcuts (Android). New chat and search bring the chat screen back to the
-  // front; the sidebar and Stop act only while it is in front.
+  // front; the sidebar, Stop and Escape act only while it is in front.
   const [historySearchRequest, setHistorySearchRequest] = useState(0);
   const runKeyboardCommand = useRef<(command: KeyboardCommand) => void>(() => undefined);
   runKeyboardCommand.current = (command) => {
@@ -3546,7 +3603,8 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       case 'toggle-sidebar':
         if (!chatInFront) break;
         if (persistentSidebar) animateWideSidebar(!wideSidebarVisible);
-        else animatePanel(!panelOpen);
+        else if (panelOpen) closeDrawer();
+        else animatePanel(true);
         break;
       case 'settings':
         // From a screen above the chat, an open Settings is brought back rather than stacked again.
@@ -3556,24 +3614,34 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       case 'stop':
         if (chatInFront) stopGeneration();
         break;
+      // Closes the topmost thing open on the chat screen, as on the web; with nothing open it does
+      // nothing, so a second Escape after stopping a reply never leaves the chat.
+      case 'escape':
+        if (!chatInFront) break;
+        if (!persistentSidebar && panelOpen) {
+          if (!historyBackAction.current?.()) closeDrawer();
+        } else if (!chatEscapeAction.current?.() && !(historyVisible && historyBackAction.current?.())) {
+          clearTextSelection();
+        }
+        break;
     }
   };
   useEffect(() => listenForKeyboardCommands((command) => runKeyboardCommand.current(command)), []);
+  useEffect(() => {
+    setEscapeShortcutAvailable(isFocused);
+    return () => setEscapeShortcutAvailable(false);
+  }, [isFocused]);
 
-  // Android Back on the chat screen: clears the history search, then closes the drawer, then goes
-  // from an open chat to a new one, and only then leaves the app. A temporary chat stays open (a
-  // new chat would discard it). Screens above the chat and modes inside it register later, so
-  // they handle Back first.
+  // Android Back on the chat screen: clears the history search, then closes the drawer, and then
+  // leaves the app. The open chat (a temporary one too) stays as it is, and the last-location
+  // restore below reopens it if the system ends the app meanwhile. Screens above the chat and
+  // modes inside it register later, so they handle Back first.
   const chatScreenBack = useRef<() => boolean>(() => false);
   chatScreenBack.current = () => {
     if (!navigation.isFocused()) return false;
     if (historyVisible && historyBackAction.current?.()) return true;
     if (!persistentSidebar && panelOpen) {
-      animatePanel(false);
-      return true;
-    }
-    if (activeChatId && !(activePrototypeChat?.temporary ?? newChatTemporary)) {
-      newChat();
+      closeDrawer();
       return true;
     }
     return false;
@@ -3631,6 +3699,8 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           collapsable={false}
           style={[persistentSidebar ? styles.persistentMainView : styles.mainView, mainAnimatedStyle]}
         >
+          {/* The open drawer covers the chat, so Tab and the arrow keys stay out of it too. */}
+          <FocusGate closed={!persistentSidebar && panelOpen} style={styles.flex}>
           <View collapsable={false} style={styles.flex} importantForAccessibility={!persistentSidebar && panelOpen ? 'no-hide-descendants' : 'auto'} accessibilityElementsHidden={!persistentSidebar && panelOpen}>
           <ChatView
             acceptIncomingFiles={!activeChatId && productionScopeReady && isFocused}
@@ -3676,12 +3746,14 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             onSaveTemporary={handleSaveTemporary}
             onNewChat={handleNewChatFromHeader}
             stopShortcutEnabled={isFocused && (persistentSidebar || !panelOpen)}
+            escapeActionRef={chatEscapeAction}
           />
           </View>
+          </FocusGate>
           {materialDrawer && !persistentSidebar ? <Reanimated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.drawerScrim, scrimAnimatedStyle]} /> : null}
           {/* Tap catcher while the panel is open */}
           {!persistentSidebar && panelOpen && (
-            <AppPressable accessibilityLabel="Close chats" accessibilityRole="button" android_ripple={null} style={StyleSheet.absoluteFill} onPress={() => animatePanel(false)} />
+            <AppPressable accessibilityLabel="Close chats" accessibilityRole="button" android_ripple={null} style={StyleSheet.absoluteFill} onPress={closeDrawer} />
           )}
         </Reanimated.View>
       </View>
@@ -6322,7 +6394,7 @@ const ChatTranscript = memo(function ChatTranscript({
 
 const ChatView = memo(function ChatView({
   acceptIncomingFiles, title, chatId, chatModelId, onTranscriptReady, openingChatId, draftNamespace, keyboardLayoutEnabled, transcriptTransitionActive, model, models, prototypeModel, presetSelections: defaultPresetSelections, composerInputRef, composerFocusSuppressed, composerFocusRequest, onSend, onRemoteChatStarted, localAssistantStatus, useRemoteAssistantStatus,
-  onEdit, onRegenerate, onActivateBranch, onOpenChat, onStop, onTogglePanel, onSelectModel, onSavePresetDefault, onNewChat, onSaveTemporary, persistentSidebar, sidebarVisible, sidebarWidth, foldMargin, temporary, autoExpire, expirationPeriod, showAutoExpirationControl, expired, savingTemporary, onTemporaryChange, onAutoExpirationChange, stopShortcutEnabled,
+  onEdit, onRegenerate, onActivateBranch, onOpenChat, onStop, onTogglePanel, onSelectModel, onSavePresetDefault, onNewChat, onSaveTemporary, persistentSidebar, sidebarVisible, sidebarWidth, foldMargin, temporary, autoExpire, expirationPeriod, showAutoExpirationControl, expired, savingTemporary, onTemporaryChange, onAutoExpirationChange, stopShortcutEnabled, escapeActionRef,
 }: {
   acceptIncomingFiles: boolean;
   /** The open chat's title, announced as the screen's heading. */
@@ -6371,6 +6443,8 @@ const ChatView = memo(function ChatView({
   onAutoExpirationChange: (value: boolean) => void;
   /** Whether a hardware keyboard's Escape may stop the reply being written (Android): the chat is in front and the drawer closed. */
   stopShortcutEnabled: boolean;
+  /** Set to what a hardware keyboard's Escape ends here (dictation, then an edit); true when it ended something. */
+  escapeActionRef: RefObject<(() => boolean) | null>;
 }) {
   const { styles, COLORS } = useChatStyles();
   // The transcript subscribes to the messages themselves; the screen only to what it shows of them,
@@ -6881,6 +6955,38 @@ const ChatView = memo(function ChatView({
   // drawer closed (keyboard layout is off only while the drawer is open).
   const cancelMessageEditOnBack = useCallback(() => { void cancelMessageEdit(); }, [cancelMessageEdit]);
   useSubpageBack(Boolean(messageEdit) && composerScreenFocused && keyboardLayoutEnabled, cancelMessageEditOnBack);
+  // Android names a new chat too, so the heading is always there for TalkBack to start from.
+  const chatHeading = chatId ? title || null : Platform.OS === 'android' ? temporary ? 'New temporary chat' : 'New chat' : null;
+  const chatHeadingRef = useRef<RNText>(null);
+  // When the drawer closes, TalkBack starts again at the chat's heading, as at a destination's
+  // title, instead of losing its place with the row that disappeared.
+  const drawerWasOpen = useRef(sidebarVisible);
+  useEffect(() => {
+    const closed = drawerWasOpen.current && !sidebarVisible;
+    drawerWasOpen.current = sidebarVisible;
+    if (Platform.OS !== 'android' || persistentSidebar || !closed) return undefined;
+    // After the chat stops being hidden from screen readers and the slide settles.
+    const timer = setTimeout(() => {
+      const tag = composerScreenFocused ? findNodeHandle(chatHeadingRef.current) : null;
+      if (tag) AccessibilityInfo.setAccessibilityFocus(tag);
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [composerScreenFocused, persistentSidebar, sidebarVisible]);
+
+  const { phase: dictationPhase, cancel: cancelDictation } = dictation;
+  useEffect(() => {
+    if (Platform.OS !== 'android') return undefined;
+    escapeActionRef.current = () => {
+      if (dictationBusy) {
+        if (dictationPhase !== 'cancelling') cancelDictation();
+        return true;
+      }
+      if (!messageEdit) return false;
+      void cancelMessageEdit();
+      return true;
+    };
+    return () => { escapeActionRef.current = null; };
+  }, [cancelDictation, cancelMessageEdit, dictationBusy, dictationPhase, escapeActionRef, messageEdit]);
 
   const activeDraftSnapshot = useCallback(() => ({
     body: preservedComposerRef.current?.input ?? inputStore.get(),
@@ -8301,7 +8407,7 @@ const ChatView = memo(function ChatView({
           }} />
         )}
         {/* Screen readers start an open chat at its title; the screen shows no title bar. */}
-        {chatId && title ? <Text accessibilityRole="header" style={styles.chatTitleHeading}>{title}</Text> : null}
+        {chatHeading ? <RNText ref={chatHeadingRef} accessibilityRole="header" style={styles.chatTitleHeading}>{chatHeading}</RNText> : null}
         {/* Header */}
         <AppHeader edgeAligned style={verticalBar && styles.appHeaderBelowCorner} collapseStyle={Platform.OS === 'android' ? headerCollapseAnimatedStyle : undefined}>
           <RoundButton

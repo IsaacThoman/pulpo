@@ -31,6 +31,7 @@ function configKey(instanceUrl: string): string {
 }
 const ACTIVE_SESSION_NAMESPACE_KEY = 'activeSessionNamespace'
 const SIGNED_IN_ACCOUNTS_KEY = 'signedInAccounts'
+const ADD_ACCOUNT_RETURN_KEY = 'addAccountReturn'
 const TOKEN_OPTIONS = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }
 const DEFAULT_INSTANCE = process.env.EXPO_PUBLIC_DEFAULT_INSTANCE_URL ?? 'https://pulpo.baby'
 
@@ -43,6 +44,8 @@ interface SessionState {
   user: User | null
   /** Every signed-in account on this instance (active and inactive), from each namespace's cached profile. */
   accounts: User[]
+  /** The account that was active when sign-in opened for another one; cancelling that sign-in returns to it. */
+  addAccountReturnId: string | null
   config: MobileConfig | null
   error: string | null
   /** Nobody has signed in or chosen a server on this install yet. */
@@ -294,6 +297,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     token: null,
     user: null,
     accounts: [],
+    addAccountReturnId: null,
     config: null,
     error: null,
     firstRun: false,
@@ -306,6 +310,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
             [GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY],
             [GLOBAL_NAMESPACE, SIGNED_IN_ACCOUNTS_KEY],
             [GLOBAL_NAMESPACE, 'knownNamespaces'],
+            [GLOBAL_NAMESPACE, ADD_ACCOUNT_RETURN_KEY],
           ]),
           SecureStore.getItemAsync(SESSION_TOKEN_KEY),
         ])
@@ -313,6 +318,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
         const preferredNamespace = kvFromBatch<string>(bootBatch, GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY)
         const signedInIndex = kvFromBatch<{ instanceUrl: string; userIds: string[] }>(bootBatch, GLOBAL_NAMESPACE, SIGNED_IN_ACCOUNTS_KEY)
         const knownNamespaces = kvFromBatch<string[]>(bootBatch, GLOBAL_NAMESPACE, 'knownNamespaces') ?? []
+        const addAccountReturn = kvFromBatch<{ instanceUrl: string; userId: string }>(bootBatch, GLOBAL_NAMESPACE, ADD_ACCOUNT_RETURN_KEY)
         const instanceUrl = normalizeInstanceUrl(storedInstance ?? DEFAULT_INSTANCE, allowLocalhost())
         const expectedOrigin = new URL(instanceUrl).origin
         const signedInIds = signedInIndex?.instanceUrl === instanceUrl ? signedInIndex.userIds : []
@@ -341,7 +347,14 @@ export const useSessionStore = create<SessionState>((set, get) => {
           .filter((user): user is User => user !== null)
 
         configureApi({ instanceUrl, token, onUnauthorized })
-        set({ instanceUrl, token, status: token ? 'hydrating' : 'anonymous', accounts, firstRun: !token && storedInstance === null && knownNamespaces.length === 0 })
+        set({
+          instanceUrl,
+          token,
+          status: token ? 'hydrating' : 'anonymous',
+          accounts,
+          addAccountReturnId: !token && addAccountReturn?.instanceUrl === instanceUrl ? addAccountReturn.userId : null,
+          firstRun: !token && storedInstance === null && knownNamespaces.length === 0,
+        })
         if (!token) {
           void mobileApi.config()
             .then((config) => {
@@ -485,10 +498,11 @@ export const useSessionStore = create<SessionState>((set, get) => {
       await rememberSignedInAccount(instanceUrl, user.id)
       clearShortcutsSession()
       configureApi({ instanceUrl, token: null, onUnauthorized })
-      set({ token: null, user: null, status: 'anonymous', error: null, accounts: await loadAccounts(instanceUrl) })
+      set({ token: null, user: null, status: 'anonymous', error: null, accounts: await loadAccounts(instanceUrl), addAccountReturnId: user.id })
       await Promise.all([
         SecureStore.deleteItemAsync(SESSION_TOKEN_KEY),
         setValue(GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY, null),
+        setValue(GLOBAL_NAMESPACE, ADD_ACCOUNT_RETURN_KEY, { instanceUrl, userId: user.id }),
       ])
     },
 

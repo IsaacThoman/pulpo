@@ -8,19 +8,20 @@ interface Subscription { remove(): void }
 interface KeyboardModule {
   setKeyboardShortcutsEnabled(enabled: boolean): void
   setStopShortcutAvailable(available: boolean): void
+  setEscapeShortcutAvailable(available: boolean): void
   getInputDevices(): InputDevices
   addListener(event: 'keyboardCommand', listener: (event: { command: string }) => void): Subscription
   addListener(event: 'inputDevices', listener: (devices: InputDevices) => void): Subscription
 }
 const native = requireOptionalNativeModule<KeyboardModule>('PulpoShortcuts')
 
-const COMMANDS: ReadonlySet<string> = new Set<KeyboardCommand>(['new-chat', 'search', 'toggle-sidebar', 'settings', 'stop'])
+const COMMANDS: ReadonlySet<string> = new Set<KeyboardCommand>(['new-chat', 'search', 'toggle-sidebar', 'settings', 'stop', 'escape'])
 const NO_INPUT_DEVICES: InputDevices = { hardwareKeyboard: false, pointer: false }
 
 let commandListeners = 0
 
 /**
- * Ctrl+N, Ctrl+K, Ctrl+Shift+S, Ctrl+, and Escape while a reply is written. The native side takes
+ * Ctrl+N, Ctrl+K, Ctrl+Shift+S, Ctrl+, and Escape on the chat screen. The native side takes
  * these keys, and lists them in the Keyboard Shortcuts Helper (Meta+/), only while something listens.
  */
 export function listenForKeyboardCommands(handle: (command: KeyboardCommand) => void): () => void {
@@ -43,6 +44,14 @@ export function listenForKeyboardCommands(handle: (command: KeyboardCommand) => 
 /** Whether Escape should stop the reply being written in the chat on screen, rather than go back. */
 export function setStopShortcutAvailable(available: boolean): void {
   native?.setStopShortcutAvailable(available)
+}
+
+/**
+ * Whether the chat screen is in front, so Escape closes what is open in it ('escape') and never acts
+ * as Back, which would leave the chat. A reply being written takes Escape first ('stop').
+ */
+export function setEscapeShortcutAvailable(available: boolean): void {
+  native?.setEscapeShortcutAvailable(available)
 }
 
 let devices: InputDevices | null = null
