@@ -59,6 +59,13 @@ describe('attachment upload coordinator', () => {
     expect(attachmentSendPolicy([item({ state: 'failed' })], { editing: false })).toEqual({ allowed: false, reason: 'failed' })
   })
 
+  it('holds the send while a picked photo is still on its way to the composer', () => {
+    expect(attachmentSendPolicy([], { editing: false, preparing: true })).toEqual({ allowed: false, reason: 'preparing' })
+    expect(attachmentSendPolicy([item({ state: 'ready' })], { editing: true, preparing: true })).toEqual({ allowed: false, reason: 'preparing' })
+    expect(attachmentSendPolicy([item({ state: 'failed' })], { editing: false, preparing: true })).toEqual({ allowed: false, reason: 'preparing' })
+    expect(attachmentSendPolicy([item({ state: 'uploading' })], { editing: false, preparing: false })).toEqual({ allowed: true })
+  })
+
   it('cleans only newly managed and unreferenced uploads', () => {
     expect(cleanupServerIdOnRemoval(item({ serverId: 'new' }))).toBe('new')
     expect(cleanupServerIdOnRemoval(item({ serverId: 'sent', managed: false }))).toBeUndefined()

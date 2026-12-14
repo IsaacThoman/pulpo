@@ -15,6 +15,8 @@ import { incomingFiles, releaseImportedFile } from '../native/incomingFiles';
 import { useIncomingFileImport } from '../features/chat/useIncomingFileImport';
 import { incomingFileAttachment } from '../features/chat/incomingFileAttachment';
 import { pastedFileAttachments, type PastedFiles } from '../features/chat/pastedFileAttachments';
+import { NO_PENDING_PICKS, pendingAttachmentPicks, runAttachmentPick, type PendingAttachmentPick } from '../features/chat/pendingAttachmentPicks';
+import { usePendingAttachmentPicks } from '../features/chat/usePendingAttachmentPicks';
 import { ComposerPasteView } from '../native/ComposerPasteView';
 import { useShortcutInbox } from '../shortcuts/inbox';
 import { useAssistantLinkInbox } from '../features/assistant/links';
@@ -935,8 +937,10 @@ function openFileReference(reference: FileReference) {
 
 const NO_FILE_REFERENCES: readonly FileReference[] = [];
 
-function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNamespace, onPreviewFile, onPreviewImage, onRemove, onRetry, onRemoveReference }: {
+function AttachmentStrip({ attachments, pendingPicks = NO_PENDING_PICKS, references = NO_FILE_REFERENCES, filesNamespace, onPreviewFile, onPreviewImage, onRemove, onRetry, onRemoveReference, onCancelPick }: {
   attachments: ComposerAttachment[];
+  /** Photos the system picker is still preparing; each shows as a placeholder after the attachments. */
+  pendingPicks?: readonly PendingAttachmentPick[];
   /** Files items the draft mentions; shown after the attachments as cards of the same shape. */
   references?: readonly FileReference[];
   filesNamespace?: string;
@@ -945,8 +949,23 @@ function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNa
   onRemove: (localId: string) => void;
   onRetry: (localId: string) => void;
   onRemoveReference?: (id: string) => void;
+  onCancelPick?: (id: string) => void;
 }) {
   const { styles, COLORS } = useChatStyles();
+  const listRef = useRef<FlatList<ComposerAttachment>>(null);
+  // The placeholder is the strip's last item, off screen once the strip is full. Scroll to it
+  // once the native content has grown to include it; the list's own estimate can lag.
+  const revealPlaceholder = useRef(false);
+  const pendingPickCount = pendingPicks.length;
+  useEffect(() => {
+    if (pendingPickCount > 0) revealPlaceholder.current = true;
+  }, [pendingPickCount]);
+  const scrollToPlaceholder = useCallback(() => {
+    if (!revealPlaceholder.current) return;
+    revealPlaceholder.current = false;
+    // The native scroll view measures the real content; FlatList's own scrollToEnd uses a footer estimate.
+    (listRef.current?.getNativeScrollRef() as ScrollView | null | undefined)?.scrollToEnd({ animated: false });
+  }, []);
   const referenceAppearance = useMemo((): FileReferenceCardAppearance => ({
     card: styles.fileAttachment,
     tile: styles.fileAttachmentIcon,
@@ -996,11 +1015,14 @@ function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNa
       });
     });
   }, [onPreviewImage]);
-  if (attachments.length === 0 && references.length === 0) return null;
+  if (attachments.length === 0 && pendingPicks.length === 0 && references.length === 0) return null;
   return (
     <FlatList
+      ref={listRef}
+      onContentSizeChange={scrollToPlaceholder}
       accessibilityLabel={[
         attachments.length ? `${attachments.length} of ${MAX_COMPOSER_ATTACHMENTS} attachments` : '',
+        pendingPicks.length ? 'adding photos' : '',
         references.length ? `${references.length} ${references.length === 1 ? 'item' : 'items'} from Files` : '',
       ].filter(Boolean).join(', ')}
       keyboardShouldPersistTaps="handled"
@@ -1010,7 +1032,7 @@ function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNa
       style={styles.attachmentStrip}
       data={attachments}
       ListFooterComponentStyle={styles.fileReferenceStripFooter}
-      ListFooterComponent={references.length ? <>
+      ListFooterComponent={pendingPicks.length || references.length ? <>
         {references.map((reference) => (
           <View key={reference.id} style={styles.attachmentFrame}>
             <FileReferenceCard namespace={filesNamespace} reference={reference} appearance={referenceAppearance} onOpen={openFileReference} />
@@ -1030,6 +1052,35 @@ function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNa
             </Pressable>
           </View>
         ))}
+        {pendingPicks.map((pick) => {
+          const what = pick.source === 'camera' ? 'photo' : 'photos';
+          return (
+            <View key={pick.id} style={styles.attachmentFrame}>
+              <View
+                accessible
+                accessibilityLabel={`Adding ${what}`}
+                accessibilityRole="progressbar"
+                style={[styles.imageAttachment, styles.attachmentImagePlaceholder]}
+              >
+                <ActivityIndicator color={COLORS.muted} size="small" />
+              </View>
+              <Pressable
+                accessibilityLabel={`Cancel adding ${what}`}
+                accessibilityRole="button"
+                onPress={(event) => {
+                  event.stopPropagation();
+                  Haptics.selectionAsync();
+                  onCancelPick?.(pick.id);
+                }}
+                style={styles.removeAttachmentHitTarget}
+              >
+                <View style={styles.removeAttachmentButton}>
+                  <Icon name="xmark" size={9} color="#ffffff" weight="bold" />
+                </View>
+              </Pressable>
+            </View>
+          );
+        })}
       </> : null}
       initialNumToRender={4}
       maxToRenderPerBatch={4}
@@ -5516,6 +5567,7 @@ const ComposerTextField = memo(function ComposerTextField({
 const ComposerShelfAction = memo(function ComposerShelfAction({
   inputStore,
   hasAttachments,
+  preparingAttachments,
   shelfBusy,
   sending,
   dictationBusy,
@@ -5523,13 +5575,14 @@ const ComposerShelfAction = memo(function ComposerShelfAction({
 }: {
   inputStore: ComposerInputStore;
   hasAttachments: boolean;
+  preparingAttachments: boolean;
   shelfBusy: boolean;
   sending: boolean;
   dictationBusy: boolean;
   onTransferShelf: () => void;
 }) {
   const hasText = useComposerHasText(inputStore);
-  const disabled = !(hasText || hasAttachments) || shelfBusy || sending || dictationBusy;
+  const disabled = !(hasText || hasAttachments) || preparingAttachments || shelfBusy || sending || dictationBusy;
   return Platform.OS === 'ios'
     ? <NativeComposerShelfButton disabled={disabled} onPress={onTransferShelf} />
     : <MaterialIconButton label="Shelve draft" icon="archivebox" disabled={disabled} onPress={onTransferShelf} />;
@@ -5845,6 +5898,16 @@ const ChatView = memo(function ChatView({
   // Whether dictation inserted text into the current draft (analytics only).
   // Client-local: not persisted or synced with the draft.
   const usedDictationRef = useRef(false);
+  // The system pickers close before the chosen photos are exported. Until a pick lands, the
+  // draft it was opened from shows a placeholder and cannot be sent, shelved or moved without it.
+  const attachmentPicks = usePendingAttachmentPicks({
+    target: () => ({
+      scope: activeDraftRef.current?.scope ?? null,
+      editSession: preservedComposerRef.current ? draftOwnerRef.current : null,
+    }),
+    makeId: () => Crypto.randomUUID(),
+  });
+  const { begin: beginAttachmentPick, guard: guardAttachmentPick, dismiss: dismissAttachmentPick, isPending: isAttachmentPickPending } = attachmentPicks;
   const [inputStore] = useState(() => createComposerInputStore());
   const setComposerInput = useCallback((next: string) => {
     if (!next.trim()) usedDictationRef.current = false;
@@ -5921,7 +5984,7 @@ const ChatView = memo(function ChatView({
   useFollowStartedChat({
     namespace: draftNamespace, chatId, textarea: composerInputRef, temporary,
     screenFocused: composerScreenFocused && keyboardLayoutEnabled && !composerFocusSuppressed,
-    busy: () => sendingRef.current || handoffBusyRef.current || shelfBusyRef.current || isDictationBusy(),
+    busy: () => sendingRef.current || handoffBusyRef.current || shelfBusyRef.current || isDictationBusy() || isAttachmentPickPending(),
     open: onRemoteChatStarted,
   });
   const dictationDisabled = dictationBusy || !composerScreenFocused || networkOffline || sending || queueBusy || shelfBusy || expired || composerFocusSuppressed
@@ -6293,7 +6356,8 @@ const ChatView = memo(function ChatView({
   };
 
   const beginQueueEdit = async (item: MobileQueuedMessage) => {
-    if (!chatId || !draftNamespace || messageEdit) return;
+    // Checked before begin_edit reaches the server, so there is nothing to undo.
+    if (!chatId || !draftNamespace || messageEdit || isAttachmentPickPending()) return;
     const selected = models.find((candidate) => candidate.id === item.modelId) ?? model;
     if (!selected.id) { Alert.alert('Model unavailable', 'Choose an available model before editing this queued message.'); return; }
     const editingChatId = chatId;
@@ -6329,11 +6393,13 @@ const ChatView = memo(function ChatView({
   const handleMessageEditAction = useCallback((message: Message, content: string) => {
     if (isDictationBusy()) return;
     if (message.role === 'user') {
+      // Editing would set the draft aside without the photos still on their way to it.
+      if (isAttachmentPickPending()) return;
       beginMessageEdit(message);
       return;
     }
     void onEdit(message, content);
-  }, [beginMessageEdit, onEdit, isDictationBusy]);
+  }, [beginMessageEdit, onEdit, isAttachmentPickPending, isDictationBusy]);
 
   const resolvePreviewImageUri = useCallback(async (item: AttachmentImagePreviewItem): Promise<string> => {
     const source = previewSource({ ...item, kind: 'image' });
@@ -6498,45 +6564,70 @@ const ChatView = memo(function ChatView({
     },
   });
 
+  const reportMisplacedPick = useCallback(() => {
+    Alert.alert('Couldn’t add attachments', 'The draft changed before the attachments were ready. Add them again.');
+  }, []);
+  const reportAttachmentLimit = useCallback(() => {
+    Alert.alert('Attachment limit reached', `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items.`);
+  }, []);
+
+  // A pick is bound to the draft it opens in, so none may start while that draft is about
+  // to move: during a temporary-mode handoff, or while a new chat's first send starts the
+  // chat and carries the composer over to it.
+  const attachmentPickBlocked = useCallback(
+    () => handoffBusyRef.current || (!chatId && sendingRef.current),
+    [chatId],
+  );
+
   const pickPhotos = useCallback(async () => {
-    try {
-      const remaining = MAX_COMPOSER_ATTACHMENTS - attachments.length;
-      if (remaining <= 0) {
-        Alert.alert('Attachment limit reached', `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items.`);
-        return;
-      }
-      const result = await ImagePicker.launchImageLibraryAsync({
-        allowsMultipleSelection: true,
-        mediaTypes: ['images'],
-        // Keep HEIC inputs compatible without applying an extra lossy JPEG encode.
-        quality: 1,
-        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
-        selectionLimit: remaining,
-      });
-      if (result.canceled) return;
-      addAttachments(result.assets.map((asset, index) => {
-        const localId = `photo:${Crypto.randomUUID()}`;
-        return {
-        id: localId,
-        localId,
-        kind: 'image' as const,
-        mimeType: asset.mimeType ?? 'image/jpeg',
-        name: asset.fileName ?? `Photo ${index + 1}`,
-        size: asset.fileSize,
-        uri: asset.uri,
-        state: 'local' as const,
-      }}));
-    } catch {
-      Alert.alert('Couldn’t open Photos', 'Please try again or choose the image from Files.');
+    if (attachmentPickBlocked()) return;
+    const remaining = MAX_COMPOSER_ATTACHMENTS - attachmentsRef.current.length;
+    if (remaining <= 0) {
+      reportAttachmentLimit();
+      return;
     }
-  }, [addAttachments, attachments.length]);
+    await runAttachmentPick({
+      begin: () => beginAttachmentPick('photos'),
+      pick: async () => {
+        const result = await ImagePicker.launchImageLibraryAsync({
+          allowsMultipleSelection: true,
+          mediaTypes: ['images'],
+          // Keep HEIC inputs compatible without applying an extra lossy JPEG encode.
+          quality: 1,
+          preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+          selectionLimit: remaining,
+        });
+        return result.canceled ? null : result.assets;
+      },
+      deliver: (assets) => {
+        addAttachments(assets.map((asset, index) => {
+          const localId = `photo:${Crypto.randomUUID()}`;
+          return {
+            id: localId,
+            localId,
+            kind: 'image' as const,
+            mimeType: asset.mimeType ?? 'image/jpeg',
+            name: asset.fileName ?? `Photo ${index + 1}`,
+            size: asset.fileSize,
+            uri: asset.uri,
+            state: 'local' as const,
+          };
+        }));
+      },
+      misplaced: reportMisplacedPick,
+      // Reached when Photos could not open and when an export fails after the picker closed.
+      failed: () => Alert.alert('Couldn’t add photos', 'Please try again or choose the image from Files.'),
+    });
+  }, [addAttachments, attachmentPickBlocked, beginAttachmentPick, reportAttachmentLimit, reportMisplacedPick]);
 
   const takePhoto = useCallback(async () => {
+    if (attachmentPickBlocked()) return;
+    const reportCameraUnavailable = () => Alert.alert('Camera unavailable', 'Pulpo could not open the camera on this device.');
+    if (attachmentsRef.current.length >= MAX_COMPOSER_ATTACHMENTS) {
+      reportAttachmentLimit();
+      return;
+    }
     try {
-      if (attachments.length >= MAX_COMPOSER_ATTACHMENTS) {
-        Alert.alert('Attachment limit reached', `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items.`);
-        return;
-      }
       const permission = await ImagePicker.requestCameraPermissionsAsync();
       if (!permission.granted) {
         Alert.alert(
@@ -6551,53 +6642,72 @@ const ChatView = memo(function ChatView({
         );
         return;
       }
-      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1 });
-      const asset = result.canceled ? null : result.assets[0];
-      if (!asset) return;
-      const id = `camera:${Crypto.randomUUID()}`;
-      addAttachments([{
-        id,
-        localId: id,
-        kind: 'image',
-        mimeType: asset.mimeType ?? 'image/jpeg',
-        name: asset.fileName ?? `Photo ${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`,
-        size: asset.fileSize,
-        uri: asset.uri,
-        state: 'local',
-      }]);
     } catch {
-      Alert.alert('Camera unavailable', 'Pulpo could not open the camera on this device.');
+      reportCameraUnavailable();
+      return;
     }
-  }, [addAttachments, attachments.length]);
+    // Tracked only from here, so the permission prompt never leaves a placeholder behind it.
+    await runAttachmentPick({
+      begin: () => beginAttachmentPick('camera'),
+      pick: async () => {
+        const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1 });
+        return result.canceled ? null : result.assets[0] ?? null;
+      },
+      deliver: (asset) => {
+        const id = `camera:${Crypto.randomUUID()}`;
+        addAttachments([{
+          id,
+          localId: id,
+          kind: 'image',
+          mimeType: asset.mimeType ?? 'image/jpeg',
+          name: asset.fileName ?? `Photo ${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`,
+          size: asset.fileSize,
+          uri: asset.uri,
+          state: 'local',
+        }]);
+      },
+      misplaced: reportMisplacedPick,
+      failed: reportCameraUnavailable,
+    });
+  }, [addAttachments, attachmentPickBlocked, beginAttachmentPick, reportAttachmentLimit, reportMisplacedPick]);
 
   const pickFiles = useCallback(async () => {
-    try {
-      if (attachments.length >= MAX_COMPOSER_ATTACHMENTS) {
-        Alert.alert('Attachment limit reached', `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items.`);
-        return;
-      }
-      const result = await DocumentPicker.getDocumentAsync({
-        copyToCacheDirectory: true,
-        multiple: true,
-        type: '*/*',
-      });
-      if (result.canceled) return;
-      addAttachments(result.assets.map((asset) => {
-        const localId = `file:${Crypto.randomUUID()}`;
-        return {
-        id: localId,
-        localId,
-        kind: attachmentKind(asset.name, asset.mimeType ?? 'application/octet-stream'),
-        mimeType: asset.mimeType ?? 'application/octet-stream',
-        name: asset.name,
-        size: asset.size,
-        uri: asset.uri,
-        state: 'local' as const,
-      }}));
-    } catch {
-      Alert.alert('Couldn’t open Files', 'Please try choosing the file again.');
+    if (attachmentPickBlocked()) return;
+    if (attachmentsRef.current.length >= MAX_COMPOSER_ATTACHMENTS) {
+      reportAttachmentLimit();
+      return;
     }
-  }, [addAttachments, attachments.length]);
+    await runAttachmentPick({
+      // Files hands its copies over before the composer can be touched again, so there is
+      // nothing to wait on. Only keep a late result out of a draft the user has left.
+      begin: guardAttachmentPick,
+      pick: async () => {
+        const result = await DocumentPicker.getDocumentAsync({
+          copyToCacheDirectory: true,
+          multiple: true,
+          type: '*/*',
+        });
+        return result.canceled ? null : result.assets;
+      },
+      deliver: (assets) => {
+        addAttachments(assets.map((asset) => {
+          const localId = `file:${Crypto.randomUUID()}`;
+          return {
+            id: localId,
+            localId,
+            kind: attachmentKind(asset.name, asset.mimeType ?? 'application/octet-stream'),
+            mimeType: asset.mimeType ?? 'application/octet-stream',
+            name: asset.name,
+            size: asset.size,
+            uri: asset.uri,
+            state: 'local' as const,
+          };
+        }));
+      },
+      misplaced: reportMisplacedPick,
+      failed: () => Alert.alert('Couldn’t open Files', 'Please try choosing the file again.'),
+    });
+  }, [addAttachments, attachmentPickBlocked, guardAttachmentPick, reportAttachmentLimit, reportMisplacedPick]);
 
   const pasteContext = useCallback(() => activeDraftRef.current?.scope ?? null, []);
   const pasteFiles = useCallback((pasted: PastedFiles, startedInScope: string | null) => {
@@ -6664,7 +6774,8 @@ const ChatView = memo(function ChatView({
     try { await action(); } catch (error) { setShelfError(error instanceof Error ? error.message : 'Could not save draft'); }
     finally { shelfBusyRef.current = false; setShelfBusy(false); }
   };
-  const transferShelf = (restoreId?: string) => runShelfAction(async () => {
+  // Shelving or restoring swaps the visible draft, which would orphan a photo still on its way to it.
+  const transferShelf = (restoreId?: string) => isAttachmentPickPending() ? Promise.resolve() : runShelfAction(async () => {
     if (!shelf || !draftNamespace) return;
     const identity = activeDraftRef.current;
     const before = { content: inputStore.get(), attachments: durableShelfAttachments(draftNamespace, attachmentsRef.current) };
@@ -6698,7 +6809,8 @@ const ChatView = memo(function ChatView({
 
   const toggleTemporary = async () => {
     if (chatId || messages.length || handoffBusyRef.current) return;
-    if (sendingRef.current || messageEdit || shelfBusyRef.current || isDictationBusy()
+    // A pending pick is bound to this draft's scope; moving the draft would orphan its photos.
+    if (sendingRef.current || messageEdit || shelfBusyRef.current || isDictationBusy() || isAttachmentPickPending()
       || hydratedDraftScopeRef.current !== activeDraftRef.current?.scope) return;
     const previous = activeDraftRef.current!;
     const identity = handoffIdentityRef.current;
@@ -6860,8 +6972,13 @@ const ChatView = memo(function ChatView({
       Alert.alert('Agent mode required', agentRestriction.message);
       return;
     }
-    const sendPolicy = attachmentSendPolicy(attachments, { editing: Boolean(messageEdit) });
+    const sendPolicy = attachmentSendPolicy(attachments, { editing: Boolean(messageEdit), preparing: isAttachmentPickPending() });
     if (!sendPolicy.allowed) {
+      if (sendPolicy.reason === 'preparing') {
+        // Send is disabled while a pick is pending; this only catches a tap that beat that render.
+        Alert.alert('Still adding photos', 'Wait for them to appear in the message, then send.');
+        return;
+      }
       Alert.alert(
         sendPolicy.reason === 'failed' ? 'Some files couldn’t upload' : 'Uploads still in progress',
         sendPolicy.reason === 'failed'
@@ -6979,7 +7096,8 @@ const ChatView = memo(function ChatView({
   };
 
   const submitSuggestion = useCallback((message: string) => {
-    if (isDictationBusy()) return;
+    // In a new chat a suggestion starts the chat, moving the draft a pending photo belongs to.
+    if (isDictationBusy() || (!chatId && isAttachmentPickPending())) return;
     const followSnapshot = armSubmittedTurnFollow();
     const startToken = beginStart(captureStartingPresets());
     void onSend(message, [], { presetSelections, agentEnabled: activeAgentEnabled, temporary, autoExpire, onStartDiscarded: () => discardStart(startToken) }).then((accepted) => {
@@ -6990,7 +7108,7 @@ const ChatView = memo(function ChatView({
       restoreSubmittedTurnFollow(followSnapshot);
       Alert.alert('Couldn’t send message', error instanceof Error ? error.message : undefined);
     });
-  }, [activeAgentEnabled, armSubmittedTurnFollow, autoExpire, onSend, presetSelections, restoreSubmittedTurnFollow, temporary, isDictationBusy]);
+  }, [activeAgentEnabled, armSubmittedTurnFollow, autoExpire, onSend, presetSelections, chatId, restoreSubmittedTurnFollow, temporary, isDictationBusy, isAttachmentPickPending]);
 
   const nativeAgentTint = colorScheme === 'dark' ? '#BF5AF2' : '#AF52DE';
   const agentLabel = activeAgentEnabled ? 'Pulpo Agent' : 'Disabled';
@@ -7229,7 +7347,14 @@ const ChatView = memo(function ChatView({
       </AssistantFrame>
     </View>
   ) : null;
-  const attachmentPolicy = attachmentSendPolicy(attachments, { editing: Boolean(messageEdit) });
+  // Not folded into hasAttachments below: a pending pick is not draft content yet, and counting
+  // it would turn Stop into a disabled Send while a response is generating.
+  const pendingDraftPicks = pendingAttachmentPicks(attachmentPicks.picks, {
+    scope: `${draftNamespace ?? 'local'}\u0000${currentLocalDraftId}`,
+    editSession: messageEdit ? draftOwnerRef.current : null,
+  });
+  const preparingAttachments = pendingDraftPicks.length > 0;
+  const attachmentPolicy = attachmentSendPolicy(attachments, { editing: Boolean(messageEdit), preparing: preparingAttachments });
   const canSendWithoutTextCheck = Boolean(model.id)
     && (!chatId || chatLoaded)
     && !sending
@@ -7569,7 +7694,7 @@ const ChatView = memo(function ChatView({
                 <QueuedMessagesView maxHeight={Math.min(200, windowHeight * 0.25)} style={styles.composerQueueRows}
                   rows={shelfRows.map((row) => ({ id: row.id, kind: 'shelf', content: draftPreviewText(row.content).slice(0, 200),
                     detail: [[...row.attachments.map((a) => a.name), ...draftReferenceNames(row.content)].join(', '), row.error || (row.status === 'uploading' ? 'Uploading…' : row.showPendingStatus ? 'Waiting to sync' : '')].filter(Boolean).join(' · '),
-                    status: row.status ?? '', isEditing: false, canEdit: !shelfBusy && !sending && !dictationBusy, canDelete: !shelfBusy && !sending && !dictationBusy, canReorder: !shelfBusy && !sending && !dictationBusy,
+                    status: row.status ?? '', isEditing: false, canEdit: !shelfBusy && !sending && !dictationBusy && !preparingAttachments, canDelete: !shelfBusy && !sending && !dictationBusy, canReorder: !shelfBusy && !sending && !dictationBusy,
                     canRetry: row.status === 'failed' && !shelfBusy && !sending && !dictationBusy,
                   }))}
                   onAction={({ nativeEvent: action }) => {
@@ -7644,6 +7769,8 @@ const ChatView = memo(function ChatView({
               ) : null}
               <AttachmentStrip
                 attachments={attachments}
+                pendingPicks={pendingDraftPicks.filter((pick) => pick.revealed)}
+                onCancelPick={dismissAttachmentPick}
                 references={filesAccess.available ? composerFileReferences : undefined}
                 filesNamespace={filesNamespace}
                 onRemoveReference={(id) => updateComposerDraft(removeComposerReference(inputStore.get(), id))}
@@ -7722,6 +7849,7 @@ const ChatView = memo(function ChatView({
                   <ComposerShelfAction
                     inputStore={inputStore}
                     hasAttachments={attachments.length > 0}
+                    preparingAttachments={preparingAttachments}
                     shelfBusy={shelfBusy}
                     sending={sending}
                     dictationBusy={dictationBusy}
