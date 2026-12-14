@@ -8,6 +8,7 @@ const require = createRequire(import.meta.url)
 const {
   LAUNCHER_SHORTCUTS,
   OPENABLE_MIME_TYPES,
+  applyPulpoAlertDialogTheme,
   applyPulpoAndroidManifest,
   claimMathScrollGestures,
   claimTableScrollGestures,
@@ -240,6 +241,34 @@ describe('Android main activity manifest', () => {
     const stale = mainActivity(earlier)['intent-filter'].find((filter) => filter.action[0]!.$['android:name'] === 'android.intent.action.VIEW') as IntentFilter & { $?: Record<string, string> }
     delete stale.$
     expect(applyPulpoAndroidManifest(earlier)).toEqual(applyPulpoAndroidManifest(createManifest()))
+  })
+})
+
+describe('Android alert dialog theme', () => {
+  type Style = { $: { name: string; parent?: string }; item: { $: { name: string }; _: string }[] }
+  const styles = () => ({ resources: { style: [{
+    $: { name: 'AppTheme', parent: 'Theme.AppCompat.DayNight.NoActionBar' },
+    item: [{ $: { name: 'colorPrimary' }, _: '@color/colorPrimary' }],
+  }] as Style[] } })
+  const items = (xml: ReturnType<typeof styles>, name: string) => Object.fromEntries(
+    xml.resources.style.find((style) => style.$.name === name)!.item.map((item) => [item.$.name, item._]),
+  )
+
+  it('gives platform alert dialogs the app’s primary color, Material corners and sentence-case buttons', () => {
+    const xml = applyPulpoAlertDialogTheme(styles())
+    expect(items(xml, 'AppTheme')).toEqual({ colorPrimary: '@color/colorPrimary', alertDialogTheme: '@style/PulpoAlertDialog' })
+    const dialog = items(xml, 'PulpoAlertDialog')
+    expect(dialog.colorAccent).toBe('@color/pulpo_primary')
+    expect(dialog.colorPrimary).toBe('@color/pulpo_primary')
+    expect(dialog['android:windowBackground']).toBe('@drawable/pulpo_alert_dialog_background')
+    expect(dialog.buttonBarPositiveButtonStyle).toBe('@style/PulpoAlertDialogButton')
+    expect(items(xml, 'PulpoAlertDialogButton').textAllCaps).toBe('false')
+    expect(items(xml, 'PulpoAlertDialogTitle')['android:textSize']).toBe('24sp')
+  })
+
+  it('changes nothing when prebuild runs again', () => {
+    const once = applyPulpoAlertDialogTheme(styles())
+    expect(applyPulpoAlertDialogTheme(structuredClone(once))).toEqual(once)
   })
 })
 

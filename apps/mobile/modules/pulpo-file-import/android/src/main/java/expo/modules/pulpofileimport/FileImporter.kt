@@ -24,7 +24,8 @@ internal object FileImporter {
     }
     val resolver = context.contentResolver
     val mimeType = resolver.getType(source) ?: mimeTypeFromName(source.lastPathSegment)
-    val name = fileName(displayName(resolver, source) ?: source.lastPathSegment, mimeType)
+    // A provider that won't name the file leaves its address, whose last part may be a row id.
+    val name = fileName(displayName(resolver, source) ?: source.lastPathSegment?.takeUnless { it.all(Char::isDigit) }, mimeType)
     val directory = File(File(context.filesDir, "incoming-files"), UUID.randomUUID().toString())
     if (!directory.mkdirs()) throw FileImportException(UNREADABLE)
     var completed = false
@@ -73,10 +74,16 @@ internal object FileImporter {
       .filterNot(Char::isISOControl)
       .trim()
       .take(255)
-    val base = if (cleaned.isEmpty() || cleaned.startsWith(".")) "file" else cleaned
+    val base = if (cleaned.isEmpty() || cleaned.startsWith(".")) unnamed(mimeType) else cleaned
     val extension = mimeType?.let(MimeTypeMap.getSingleton()::getExtensionFromMimeType)
     val named = if (base.contains('.') || extension.isNullOrEmpty()) base else "$base.$extension"
     return fit(named)
+  }
+
+  private fun unnamed(mimeType: String?): String = when {
+    mimeType?.startsWith("image/") == true -> "Photo"
+    mimeType?.startsWith("video/") == true -> "Video"
+    else -> "file"
   }
 
   private fun fit(name: String): String {

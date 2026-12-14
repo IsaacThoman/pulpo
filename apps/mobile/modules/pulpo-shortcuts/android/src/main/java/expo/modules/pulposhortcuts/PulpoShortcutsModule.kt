@@ -1,6 +1,7 @@
 package expo.modules.pulposhortcuts
 
 import android.net.Uri
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.util.UUID
@@ -65,6 +66,14 @@ class PulpoShortcutsModule : Module() {
     Function("setKeyboardShortcutsEnabled") { enabled: Boolean -> KeyboardCommands.enabled = enabled }
     Function("setStopShortcutAvailable") { available: Boolean -> KeyboardCommands.stopAvailable = available }
     Function("getInputDevices") { inputDevices?.snapshot() ?: mapOf("hardwareKeyboard" to false, "pointer" to false) }
+
+    AsyncFunction("clearTextSelection") {
+      appContext.currentActivity?.let(TextSelection::clear)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("selectAllText") { viewTag: Int ->
+      val view = appContext.findView<android.view.View>(viewTag) ?: return@AsyncFunction
+      TextSelection.selectAll(view)
+    }.runOnQueue(Queues.MAIN)
 
     View(FocusGateView::class) {
       Prop("closed") { view: FocusGateView, closed: Boolean -> view.setClosed(closed) }
