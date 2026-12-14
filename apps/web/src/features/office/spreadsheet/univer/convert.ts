@@ -30,6 +30,7 @@ import {
   formatRange,
   parseRangeReference,
   quoteSheetName,
+  sanitizeExternalUrl,
   type Sheet,
   normalizeColor,
   normalizeStyle,
@@ -369,18 +370,23 @@ export function modelLink(sheet: Sheet, link: CellLink | null, names: Record<str
 }
 
 export function linkUrl(link: CellLink): string | null {
-  if (link.url) return link.url
+  if (link.url) {
+    if (link.url.startsWith('#')) return link.url
+    return sanitizeExternalUrl(link.url)
+  }
   if (link.location) return `#${INTERNAL_PREFIX}${encodeURIComponent(link.location)}`
   return null
 }
 
 const INTERNAL_PREFIX = 'location='
 
-export function linkFromUrl(url: string, tooltip?: string): CellLink {
+export function linkFromUrl(url: string, tooltip?: string): CellLink | null {
   const base: CellLink = tooltip ? { tooltip } : {}
   if (url.startsWith(`#${INTERNAL_PREFIX}`)) return { ...base, location: new URLSearchParams(url.slice(1)).get('location') ?? '' }
   if (url.startsWith('#')) return { ...base, location: url.slice(1) }
-  return { ...base, url }
+  const safe = sanitizeExternalUrl(url)
+  if (!safe) return null
+  return { ...base, url: safe }
 }
 
 // Values -------------------------------------------------------------------------------------

@@ -5,7 +5,7 @@
  */
 import * as Y from 'yjs'
 import { decodeDelimitedBytes, workbookFromDelimited, workbookSnapshot, type WorkbookSnapshot } from '@pulpo/office/spreadsheet'
-import { buildPreview, type PreviewFormat, type PreviewValues, type PreviewWorkbook } from './preview-model'
+import { buildPreview, PREVIEW_MAX_COLS, PREVIEW_MAX_ROWS, type PreviewFormat, type PreviewValues, type PreviewWorkbook } from './preview-model'
 
 export class PreviewParseError extends Error {
   readonly code: string
@@ -23,6 +23,8 @@ async function readSnapshot(bytes: Uint8Array, format: PreviewFormat, name: stri
       workbookFromDelimited(doc, decodeDelimitedBytes(bytes), {
         delimiter: /\.tsv$/i.test(name) ? '\t' : 'auto',
         sheetName: name.replace(/\.[^.]+$/, '').slice(0, 31) || undefined,
+        maxRows: PREVIEW_MAX_ROWS + 1,
+        maxColumns: PREVIEW_MAX_COLS + 1,
       })
       return workbookSnapshot(doc)
     } finally {
@@ -44,9 +46,11 @@ export async function parseSpreadsheetPreview(bytes: Uint8Array, format: Preview
   const hasFormulas = snapshot.sheets.some((sheet) => sheet.cells.some((cell) => cell.content?.f !== undefined))
   const hasFormats = Object.values(snapshot.styles).some((style) => style.numFmt)
   if (!hasFormulas && !hasFormats) return buildPreview(snapshot)
-  // The engine (and its number formatter) only for workbooks that need them.
-  const engine = await import('@pulpo/office/spreadsheet/formula').catch(() => null)
+  // Load the lightweight number formatter separately so non-formula workbooks skip the formula engine.
+  const numberFormat = hasFormats
+    ? await import('@pulpo/office/spreadsheet/formula/helpers').then((module) => module.formatNumber).catch(() => undefined)
+    : undefined
   let values: Map<string, PreviewValues> | undefined
   if (hasFormulas) values = await import('./evaluate').then((module) => module.evaluatePreview(snapshot)).catch(() => undefined)
-  return buildPreview(snapshot, { values, format: engine?.formatNumber })
+  return buildPreview(snapshot, { values, format: numberFormat })
 }

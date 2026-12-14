@@ -18,6 +18,7 @@ export function printActiveSheet(controller: SheetController): void {
   const cols = endColumn - startColumn + 1
   const rows = Math.min(endRow - startRow + 1, Math.max(1, Math.floor(MAX_CELLS / cols)))
   const values = sheet.getRange(startRow, startColumn, rows, cols).getDisplayValues()
+  for (const stale of document.querySelectorAll('.pulpo-sheet-print')) stale.remove()
   const container = document.createElement('div')
   container.className = 'pulpo-sheet-print'
   const style = document.createElement('style')
@@ -52,11 +53,19 @@ export function printActiveSheet(controller: SheetController): void {
     container.append(note)
   }
   document.body.append(container)
+  const mediaQuery = typeof window.matchMedia === 'function' ? window.matchMedia('print') : null
+  let cleaned = false
   const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
     container.remove()
     window.removeEventListener('afterprint', cleanup)
+    mediaQuery?.removeEventListener?.('change', onMediaChange)
+  }
+  const onMediaChange = (event: MediaQueryListEvent) => {
+    if (!event.matches) cleanup()
   }
   window.addEventListener('afterprint', cleanup)
+  mediaQuery?.addEventListener?.('change', onMediaChange)
   window.print()
-  setTimeout(cleanup, 1000)
 }

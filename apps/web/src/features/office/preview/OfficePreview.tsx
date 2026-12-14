@@ -127,7 +127,7 @@ export function OfficePreview({ node, ancestors, view, kind }: {
             <SpreadsheetPreview
               key={previewKey}
               node={node}
-              loadFile={async () => new Uint8Array(await (await fetchFileBlob(node)).arrayBuffer())}
+              loadFile={async (signal) => new Uint8Array(await (await fetchFileBlob(node, signal)).arrayBuffer())}
               onUnsupported={() => setFailedPreview(previewKey)}
             />
           </Suspense>

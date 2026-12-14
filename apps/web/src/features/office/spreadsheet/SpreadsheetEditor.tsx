@@ -10,8 +10,9 @@ import { useOfficeDocument, type OfficeDocumentState } from '@/features/office/e
 import type { OfficeEditorChrome } from '@/features/office/editor/use-office-chrome'
 import { OfficeBodySkeleton } from '@/features/office/OfficeEditorLoading'
 import type { FileViewContext } from '@/features/files/file-view'
+import { localAccountKey } from '@/lib/local-first/database'
 import { useAuth } from '@/stores/auth'
-import { serverAssetBackend, SheetAssetStore } from './assets'
+import { idbAssetCache, serverAssetBackend, SheetAssetStore } from './assets'
 import { printActiveSheet } from './print'
 import type { SheetController } from './univer/controller'
 import { useSpreadsheetWorkspace } from './use-spreadsheet-workspace'
@@ -56,7 +57,10 @@ function LiveSpreadsheet({ document, session, view, chrome, userId, onSheet, onC
   useEffect(() => {
     if (!awareness?.getLocalState()?.user) awareness?.setLocalStateField('user', { name: sessionLabel(), color: sessionColor(session.doc.clientID) })
   }, [awareness, session.doc])
-  const assets = useMemo(() => new SheetAssetStore(serverAssetBackend(document.docId)), [document.docId])
+  const assets = useMemo(
+    () => new SheetAssetStore(serverAssetBackend(document.docId), idbAssetCache(localAccountKey(userId), document.docId)),
+    [userId, document.docId],
+  )
   useEffect(() => () => assets.dispose(), [assets])
   const user = useMemo(() => ({ id: userId, name }), [userId, name])
   const workspace = useSpreadsheetWorkspace({

@@ -200,9 +200,14 @@ function connect(univer: Univer, api: FUniver, props: SheetSurfaceProps, callbac
  * Resolves once the grid takes input: Univer has rendered and removed its loading skeleton (an
  * invisible overlay that swallows clicks for two frames after rendering).
  */
-function whenInteractive(univer: Univer): Promise<void> {
+function whenInteractive(univer: Univer, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
   const injector = univer.__getInjector()
   return injector.get(LifecycleService).onStage(LifecycleStages.Rendered).catch(() => undefined).then(() => new Promise<void>((resolve) => {
+    if (signal.aborted) {
+      resolve()
+      return
+    }
     let workbench: IWorkbenchService | null = null
     try {
       workbench = injector.get(IWorkbenchService)
@@ -213,16 +218,33 @@ function whenInteractive(univer: Univer): Promise<void> {
       resolve()
       return
     }
-    const timer = setTimeout(() => {
-      subscription.unsubscribe()
-      resolve()
-    }, 2000)
-    const subscription = workbench.skeletonVisible$.subscribe((visible) => {
-      if (visible) return
+    let settled = false
+    let rafId = 0
+    let subscription: { unsubscribe: () => void } | null = null
+    const finish = () => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
-      queueMicrotask(() => subscription.unsubscribe())
+      if (rafId) cancelAnimationFrame(rafId)
+      signal.removeEventListener('abort', finish)
+      const sub = subscription
+      subscription = null
+      if (sub) queueMicrotask(() => sub.unsubscribe())
+      resolve()
+    }
+    const timer = setTimeout(finish, 2000)
+    signal.addEventListener('abort', finish, { once: true })
+    subscription = workbench.skeletonVisible$.subscribe((visible) => {
+      if (visible || settled) return
+      clearTimeout(timer)
+      const sub = subscription
+      subscription = null
+      if (sub) queueMicrotask(() => sub.unsubscribe())
       // React removes the overlay on its next render.
-      requestAnimationFrame(() => resolve())
+      rafId = requestAnimationFrame(() => {
+        rafId = 0
+        finish()
+      })
     })
   }))
 }
@@ -235,13 +257,15 @@ export default function SheetSurface(props: SheetSurfaceProps) {
   latest.current = props
   const lastSheet = useRef<{ doc: Y.Doc; id: string } | null>(null)
   const rebuilds = useRef<number[]>([])
-  const { doc, locale, readOnly } = props
+  const { doc, locale, readOnly, assets, awareness, user } = props
+  const { id: userId, name: userName } = user
 
   useEffect(() => {
     const element = container.current
     if (!element) return
     let broken = false
     const chartListeners = new Set<() => void>()
+    const abort = new AbortController()
     const onBroken = (error: unknown) => {
       if (broken || disposed) return
       broken = true
@@ -269,7 +293,7 @@ export default function SheetSurface(props: SheetSurfaceProps) {
       const current = instance
       // The chrome gets the controller once the grid has rendered: before that, typed keys don't
       // open the cell editor yet.
-      void whenInteractive(current.univer).then(() => {
+      void whenInteractive(current.univer, abort.signal).then(() => {
         if (disposed || broken) return
         current.bridge.measureRows()
         setMounted(current)
@@ -278,6 +302,7 @@ export default function SheetSurface(props: SheetSurfaceProps) {
     }, 0)
     return () => {
       disposed = true
+      abort.abort()
       clearTimeout(timer)
       if (!instance) return
       const id = instance.controller.activeSheetId()
@@ -286,7 +311,7 @@ export default function SheetSurface(props: SheetSurfaceProps) {
       setMounted(null)
       instance.dispose()
     }
-  }, [doc, locale, readOnly, generation])
+  }, [doc, locale, readOnly, assets, awareness, userId, userName, generation])
 
   return (
     <div className="relative size-full" data-spreadsheet-surface>

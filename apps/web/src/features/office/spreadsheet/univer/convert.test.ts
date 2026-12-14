@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
 import { createWorkbook, normalizeStyle, type CellContent } from '@pulpo/office/spreadsheet'
-import { contentFromUniver, contentToUniver, styleFromUniver, styleToUniver } from './convert'
+import { contentFromUniver, contentToUniver, linkFromUrl, linkUrl, styleFromUniver, styleToUniver } from './convert'
 import { workbookToUniver } from './snapshot'
 import { IGNORED_MUTATIONS, SYNCED_MUTATIONS, unclassifiedMutations } from './mutations'
 import { __test, pluginForMutation } from './plugins'
@@ -26,6 +26,20 @@ describe('workbook to grid conversion', () => {
       const grid = contentToUniver(cell, link)
       expect(contentFromUniver(grid, null, cell)).toEqual({ content: cell, link })
     }
+  })
+
+  it('restricts external hyperlink schemes to https:, http:, and mailto: (#10)', () => {
+    expect(linkUrl({ url: 'https://example.com' })).toBe('https://example.com')
+    expect(linkUrl({ url: 'http://example.com/a' })).toBe('http://example.com/a')
+    expect(linkUrl({ url: 'mailto:hi@example.com' })).toBe('mailto:hi@example.com')
+    expect(linkUrl({ url: '#gid=s1&range=A1' })).toBe('#gid=s1&range=A1')
+    expect(linkUrl({ location: 'Sheet2!A1' })).toBe('#location=Sheet2!A1')
+    for (const unsafe of ['javascript:alert(1)', 'data:text/html,hi', 'file:///etc/passwd', 'ms-msdt:/id', '\\\\host\\share', '/api/files', '//evil.com']) {
+      expect(linkUrl({ url: unsafe }), unsafe).toBeNull()
+      expect(linkFromUrl(unsafe), unsafe).toBeNull()
+    }
+    expect(linkFromUrl('https://example.com', 'Tip')).toEqual({ url: 'https://example.com', tooltip: 'Tip' })
+    expect(linkFromUrl('#location=Sheet1!B2')).toEqual({ location: 'Sheet1!B2' })
   })
 
   it('preserves model-only style details when a visible attribute changes', () => {

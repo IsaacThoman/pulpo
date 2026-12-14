@@ -11,7 +11,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { ui } from '@/i18n/ui'
-import { formatRange, parseRangeReference, quoteSheetName, type CellRange, type ChartSpec, type ChartType } from '@pulpo/office/spreadsheet'
+import { formatRange, parseRangeReference, quoteSheetName, stableStringify, type CellRange, type ChartSpec, type ChartType } from '@pulpo/office/spreadsheet'
 import type { SheetController } from '../univer/controller'
 import { CHART_PALETTE, chartSpecFromRange, detectLayout } from './chart-option'
 import { findChart, univerValues } from './chart-host'
@@ -167,7 +167,8 @@ export function ChartDialog({ controller, target, onClose }: { controller: Sheet
     if (!sheet) return
     controller.bridge.cutUndoStep()
     if (target.id) {
-      sheet.updateDrawing(target.id, { chart: spec })
+      const changed = stableStringify(spec) !== stableStringify(initial.spec)
+      sheet.updateDrawing(target.id, changed ? { chart: spec, original: undefined } : { chart: spec })
     } else {
       const selection = controller.selection()
       const range = selection?.range ?? { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }

@@ -64,10 +64,11 @@ export class SheetController {
 
   /** Re-reads the state on the next frame (cheap to call often). */
   refresh(): void {
-    if (this.scheduled) return
+    if (this.scheduled || this.bridge.isDisposed) return
     this.scheduled = true
     queueMicrotask(() => {
       this.scheduled = false
+      if (this.bridge.isDisposed) return
       const next = this.read()
       if (JSON.stringify(next) === JSON.stringify(this.state)) return
       this.state = next
@@ -289,9 +290,10 @@ export class SheetController {
       keycode: KeyCode.ENTER,
       unitId: this.bridge.unitId,
     }).then(() => {
-      if (!asArray || !selection) return
+      if (!asArray || !selection || this.bridge.isDisposed) return
       // Keep Excel's legacy array (CSE) flag on the formula so export writes it as one.
       queueMicrotask(() => {
+        if (this.bridge.isDisposed) return
         this.bridge.flush()
         const sheet = this.bridge.localModel.sheet(selection.sheetId)
         const key = sheet?.axes().key(selection.row, selection.col)

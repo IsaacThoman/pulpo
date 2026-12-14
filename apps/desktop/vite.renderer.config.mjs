@@ -15,9 +15,11 @@ export default defineConfig({
   resolve: {
     alias: { '@': new URL('../web/src', import.meta.url).pathname },
   },
+  // Scan the preview worker up front, matching the web build.
+  optimizeDeps: { entries: ['index.html', 'sandbox.html', '../web/src/features/office/spreadsheet/preview/preview.worker.ts'] },
   worker: { format: 'es' },
   build: {
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         // Relative to Forge's renderer root.
         main_window: 'index.html',
@@ -25,7 +27,26 @@ export default defineConfig({
         sandbox: 'sandbox.html',
       },
       output: {
-        codeSplitting: { groups: officeChunkGroups },
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /[\\/]node_modules[\\/](?:react|react-dom|react-router|react-router-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'vendor-radix',
+              test: /[\\/]node_modules[\\/]@radix-ui[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-data',
+              test: /[\\/]node_modules[\\/](?:@tanstack|dexie|socket\.io-client|engine\.io-client|zustand)[\\/]/,
+              priority: 15,
+            },
+            ...officeChunkGroups,
+          ],
+        },
       },
     },
   },

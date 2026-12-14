@@ -175,7 +175,8 @@ export default function SpreadsheetPreview({ node, loadFile, onUnsupported }: Of
       setWorkbook(event.data.workbook)
     }
     worker.onerror = () => fail('worker_failed')
-    load.current().then((bytes) => {
+    const abort = new AbortController()
+    load.current(abort.signal).then((bytes) => {
       if (done) return
       // The preview host can reuse its bytes for a fallback. Transfer only our own buffer.
       const copy = new Uint8Array(bytes)
@@ -183,6 +184,7 @@ export default function SpreadsheetPreview({ node, loadFile, onUnsupported }: Of
     }).catch(() => fail('load_failed'))
     return () => {
       done = true
+      abort.abort()
       worker.terminate()
     }
   }, [node.id, node.name, node.sizeBytes])

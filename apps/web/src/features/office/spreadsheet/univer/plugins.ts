@@ -1056,12 +1056,14 @@ const IMAGES: Collection<Drawing, UImage> = {
         const bridge = ctx.bridge
         const sheetId = ctx.sheetId
         void bridge.assets!.upload(source).then((asset) => {
+          if (bridge.isDisposed) return
           const current = get<ISheetDrawingService>(bridge, ISheetDrawingService)?.getDrawingData(bridge.unitId, sheetId)?.[key]
           if (!current) return
           bridge.cutUndoStep()
           bridge.exec('sheet.mutation.set-drawing-apply', updateOp(bridge, sheetId, [{ ...current, source: asset.url, imageSourceType: 'URL' }]))
           bridge.requestPull(sheetId, 'images')
         }).catch(() => {
+          if (bridge.isDisposed) return
           bridge.notice(ui('The image could not be saved. Try inserting it again.'))
           bridge.repush(sheetId, 'images')
         }).finally(() => pending.delete(key))
@@ -1103,8 +1105,10 @@ const IMAGES: Collection<Drawing, UImage> = {
         const token = `${ctx.sheetId}:${asset}`
         if (bridge.assets && !loading.has(token)) {
           loading.add(token)
-          void bridge.assets.load(asset).then(() => bridge.repush(ctx.sheetId, 'images')).catch(() => {
-            bridge.notice(ui('An image could not be loaded.'))
+          void bridge.assets.load(asset).then(() => {
+            if (!bridge.isDisposed) bridge.repush(ctx.sheetId, 'images')
+          }).catch(() => {
+            if (!bridge.isDisposed) bridge.notice(ui('An image could not be loaded.'))
           }).finally(() => loading.delete(token))
         }
         continue

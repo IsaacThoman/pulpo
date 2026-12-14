@@ -7,6 +7,6 @@ import type { FileNode } from '@pulpo/contracts'
  */
 export interface OfficePreviewBodyProps {
   node: FileNode
-  loadFile: () => Promise<Uint8Array>
+  loadFile: (signal?: AbortSignal) => Promise<Uint8Array>
   onUnsupported: (reason: string) => void
 }

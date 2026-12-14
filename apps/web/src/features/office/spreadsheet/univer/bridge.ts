@@ -76,6 +76,7 @@ interface SheetDirty {
   rows: AxisSet
   cols: AxisSet
   meta: boolean
+  sizeChanged: boolean
   merges: boolean
   plugins: Set<string>
   sort?: SortState
@@ -161,6 +162,10 @@ export class SheetBridge {
     return this.options.assets
   }
 
+  get isDisposed(): boolean {
+    return this.disposed
+  }
+
   readonly univer: Univer
   readonly doc: Y.Doc
   private readonly options: BridgeOptions
@@ -182,7 +187,9 @@ export class SheetBridge {
     this.nativeHistory.pushUndoRedo = (item) => { if (item.unitID !== this.unitId) push(item) }
 
     this.undoManager = new Y.UndoManager(
-      [doc.getMap(SPREADSHEET_ROOTS.workbook), doc.getArray(SPREADSHEET_ROOTS.sheetOrder), doc.getMap(SPREADSHEET_ROOTS.sheets), doc.getMap(SPREADSHEET_ROOTS.styles)],
+      // Shared `sheetStyles` is an append-only intern table; never track it so one peer's undo
+      // cannot delete a style definition still referenced by another peer's cells.
+      [doc.getMap(SPREADSHEET_ROOTS.workbook), doc.getArray(SPREADSHEET_ROOTS.sheetOrder), doc.getMap(SPREADSHEET_ROOTS.sheets)],
       // Steps are cut at each top-level command (see `beforeCommand`), not by time.
       { trackedOrigins: new Set([this, this.localOrigin]), captureTimeout: 2 ** 31 - 1 },
     )
@@ -193,10 +200,14 @@ export class SheetBridge {
     })
     this.undoManager.on('stack-item-popped', (event: { stackItem: { meta: Map<string, unknown> } }) => {
       const place = event.stackItem.meta.get('selection') as SelectionMeta | null | undefined
-      if (place) queueMicrotask(() => this.options.onRestoreSelection?.(place))
+      if (place) queueMicrotask(() => { if (!this.disposed) this.options.onRestoreSelection?.(place) })
       history()
     })
     this.undoManager.on('stack-cleared', history)
+
+    // Eagerly seed axesCache from the mounted workbook so pending local edits always resolve
+    // against pre-remote axes if a remote structural delta arrives before flush().
+    for (const sheet of this.model.sheets()) this.axesCache.set(sheet.id, sheet.axes())
 
     const before = this.commands.beforeCommandExecuted((info, options) => this.beforeCommand(info, options))
     const after = this.commands.onCommandExecuted((info, options) => this.afterCommand(info, options))
@@ -366,7 +377,7 @@ export class SheetBridge {
 
   private sheetDirty(sheetId: string): SheetDirty {
     let dirty = this.dirty.get(sheetId)
-    if (!dirty) this.dirty.set(sheetId, dirty = { cells: new Set(), rows: new Set(), cols: new Set(), meta: false, merges: false, plugins: new Set() })
+    if (!dirty) this.dirty.set(sheetId, dirty = { cells: new Set(), rows: new Set(), cols: new Set(), meta: false, sizeChanged: false, merges: false, plugins: new Set() })
     return dirty
   }
 
@@ -516,7 +527,11 @@ export class SheetBridge {
       }
       case 'row-count':
       case 'col-count':
-        if (sheetId) this.sheetDirty(sheetId).meta = true
+        if (sheetId) {
+          const dirty = this.sheetDirty(sheetId)
+          dirty.meta = true
+          dirty.sizeChanged = true
+        }
         return
       case 'merges':
         if (sheetId) this.sheetDirty(sheetId).merges = true
@@ -548,7 +563,7 @@ export class SheetBridge {
   }
 
   /** Writes pending local changes into the model (one transaction). */
-  flush(): void {
+  flush(inRemote = false): void {
     this.flushScheduled = false
     if (this.disposed) return
     if (!this.structural.length && !this.dirty.size && !this.sheetsDirty && !this.calculationDirty && !this.namesDirty && !this.formulasDirty) return
@@ -578,7 +593,7 @@ export class SheetBridge {
           const worksheet = workbook.getSheetBySheetId(sheetId)
           const sheet = this.sheet(sheetId)
           if (!worksheet || !sheet) continue
-          this.reconcileSize(worksheet, sheet)
+          if (marks.sizeChanged && !inRemote) this.reconcileSize(worksheet, sheet)
           if (marks.sort) sheet.setSortState(marks.sort)
           if (marks.meta) this.syncMeta(worksheet, sheet)
           if (marks.cells === 'all') this.syncAllCells(workbook, worksheet, sheet)
@@ -613,25 +628,27 @@ export class SheetBridge {
       else if (op.index < sheet.rowCount && sheet.rowCount > 1) deleteRows(sheet, op.index, Math.min(op.count, sheet.rowCount - op.index, sheet.rowCount - 1))
     } else if (op.kind === 'insert') insertColumns(sheet, op.index, op.count, { inheritFormat: 'none' })
     else if (op.index < sheet.colCount && sheet.colCount > 1) deleteColumns(sheet, op.index, Math.min(op.count, sheet.colCount - op.index, sheet.colCount - 1))
-    this.axesCache.delete(op.sheetId)
+    this.axesCache.set(op.sheetId, sheet.axes())
   }
 
   /** Rows or columns added or removed at the end without a structural mutation (row count). */
   private reconcileSize(worksheet: Worksheet, sheet: Sheet): void {
     const rows = worksheet.getMaxRows()
     const cols = worksheet.getMaxColumns()
+    let changed = false
     if (rows > sheet.rowCount || cols > sheet.colCount) {
       sheet.ensureSize(rows, cols)
-      this.axesCache.delete(sheet.id)
+      changed = true
     }
     if (rows < sheet.rowCount && rows > 0) {
       deleteRows(sheet, rows, sheet.rowCount - rows)
-      this.axesCache.delete(sheet.id)
+      changed = true
     }
     if (cols < sheet.colCount && cols > 0) {
       deleteColumns(sheet, cols, sheet.colCount - cols)
-      this.axesCache.delete(sheet.id)
+      changed = true
     }
+    if (changed) this.axesCache.set(sheet.id, sheet.axes())
   }
 
   private syncSheetList(workbook: UniverWorkbook): void {
@@ -643,7 +660,8 @@ export class SheetBridge {
       if (!worksheet) continue
       this.model.sheetMaps.set(id, createSheetMap({ name: worksheet.getName(), rows: worksheet.getMaxRows(), cols: worksheet.getMaxColumns() }))
       this.model.order.insert(Math.min(index, this.model.order.length), [id])
-      this.axesCache.delete(id)
+      const created = this.sheet(id)
+      if (created) this.axesCache.set(id, created.axes())
       // Its content is read by the marks `insert-sheet` made (every cell, row, column, plugin).
     }
     for (const id of known) {
@@ -671,7 +689,8 @@ export class SheetBridge {
       try {
         this.model.renameSheet(sheet.id, name)
       } catch {
-        sheet.map.set(SHEET_FIELDS.name, name)
+        // Invalid or duplicate sheet name: keep the model valid and restore Univer's tab name.
+        this.exec('sheet.mutation.set-worksheet-name', { unitId: this.unitId, subUnitId: sheet.id, name: sheet.name })
       }
     }
     const config = worksheet.getConfig()
@@ -922,8 +941,9 @@ export class SheetBridge {
   private applyRemote(remote: NonNullable<SheetBridge['remote']>): void {
     const workbook = this.workbook()
     if (!workbook || this.disposed) return
-    // Local marks refer to Univer's current grid: write them before Univer changes under them.
-    this.flush()
+    // Local marks refer to Univer's pre-remote grid: flush them against the preserved pre-remote
+    // `axesCache` without letting `reconcileSize` truncate or expand Yjs against stale Univer dimensions.
+    this.flush(true)
     this.applyingRemote++
     try {
       const added = remote.sheetList ? this.applySheetList(workbook) : new Set<string>()
@@ -938,6 +958,7 @@ export class SheetBridge {
           if (entry.rowsDelta) this.applyAxisDelta(worksheet, 'row', entry.rowsDelta)
           if (entry.colsDelta) this.applyAxisDelta(worksheet, 'column', entry.colsDelta)
           this.reconcileUniverSize(worksheet, sheet)
+          this.axesCache.set(sheetId, sheet.axes())
         }
         if (entry.meta.size) this.applyMeta(worksheet, sheet, entry.meta)
         if (entry.cells.size) this.applyCells(sheet, entry.cells)
@@ -986,6 +1007,7 @@ export class SheetBridge {
         styles: Object.fromEntries(Object.entries(styles).filter(([, style]) => style)),
       })
       added.add(id)
+      this.axesCache.set(id, sheet.axes())
       for (const plugin of PLUGIN_SYNCS) plugin.push(this, id)
     })
     ids.forEach((id, toOrder) => {

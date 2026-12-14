@@ -30,3 +30,12 @@ it('bounds the preview, skips hidden sheets and falls back to raw formulas', () 
   expect(buildPreview(snapshot, { values }).sheets[0]?.cells.map((cell) => cell.text)).toEqual(['0', '5'])
   doc.destroy()
 })
+
+it('bounds delimited preview parsing to PREVIEW_MAX_ROWS + 1 × PREVIEW_MAX_COLS + 1 (#1)', async () => {
+  const wideRow = Array.from({ length: 120 }, (_, i) => `c${i}`).join(',')
+  const bigCsv = Array.from({ length: PREVIEW_MAX_ROWS + 200 }, (_, r) => (r === 0 ? wideRow : `${r},x`)).join('\n')
+  const preview = await parseSpreadsheetPreview(new TextEncoder().encode(bigCsv), 'delimited', 'huge.csv')
+  expect(preview.sheets[0]?.rows).toHaveLength(PREVIEW_MAX_ROWS)
+  expect(preview.sheets[0]?.cols).toHaveLength(100)
+  expect(preview.sheets[0]?.truncated).toBe(true)
+})
