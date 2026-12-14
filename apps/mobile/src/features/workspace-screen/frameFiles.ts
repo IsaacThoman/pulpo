@@ -7,13 +7,24 @@ import { Directory, File, Paths } from 'expo-file-system'
  */
 const directory = () => new Directory(Paths.cache, 'workspace-screen')
 let sequence = 0
+/** The folder is made once per viewer, not for every picture. */
+let folderMade = false
 
 export function writeFrame(bytes: Uint8Array): string {
   const folder = directory()
-  folder.create({ idempotent: true, intermediates: true })
+  if (!folderMade) {
+    folder.create({ idempotent: true, intermediates: true })
+    folderMade = true
+  }
   sequence += 1
   const file = new File(folder, `frame-${Date.now()}-${sequence}.jpg`)
-  file.write(bytes)
+  try {
+    file.write(bytes)
+  } catch (error) {
+    // The system may have cleared the cache meanwhile; the next picture makes the folder again.
+    folderMade = false
+    throw error
+  }
   return file.uri
 }
 
@@ -27,6 +38,7 @@ export function deleteFrame(uri: string): void {
 }
 
 export function clearFrames(): void {
+  folderMade = false
   try {
     const folder = directory()
     if (folder.exists) folder.delete()

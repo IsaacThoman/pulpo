@@ -15,6 +15,7 @@ function harness() {
   const batches: WorkspaceScreenInputEventInput[][] = []
   const pending: Array<ReturnType<typeof deferred>> = []
   const errors: unknown[] = []
+  const busy: boolean[] = []
   let inFlight = 0
   let mostInFlight = 0
   const queue = new InputQueue({
@@ -27,6 +28,7 @@ function harness() {
       return request.promise.finally(() => { inFlight -= 1 })
     },
     onError: (error) => errors.push(error),
+    onBusy: (value) => busy.push(value),
     now: () => now,
   })
   const finish = async () => {
@@ -34,7 +36,7 @@ function harness() {
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
   return {
-    queue, batches, errors, pending, finish,
+    queue, batches, errors, busy, pending, finish,
     advance: (milliseconds: number) => { now += milliseconds },
     mostInFlight: () => mostInFlight,
   }
@@ -43,6 +45,18 @@ function harness() {
 const click = (x: number, y: number, button: 'left' | 'right' = 'left'): WorkspaceScreenInputEventInput => ({ type: 'click', x, y, button, count: 1 })
 
 describe('InputQueue', () => {
+  it('says when requests start going out and when everything has been sent', async () => {
+    const h = harness()
+    h.queue.push(click(10, 10))
+    h.advance(1_000)
+    h.queue.push(click(300, 300))
+    expect(h.busy).toEqual([true])
+    await h.finish()
+    expect(h.busy).toEqual([true])
+    await h.finish()
+    expect(h.busy).toEqual([true, false])
+  })
+
   it('sends in order, one request at a time, batching what happened meanwhile', async () => {
     const h = harness()
     h.queue.push(click(10, 10))

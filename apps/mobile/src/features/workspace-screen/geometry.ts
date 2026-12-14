@@ -16,6 +16,10 @@ export const DOUBLE_TAP_ZOOM = 2.5
 /** How far a finger drags on the workspace's screen, in its pixels, for one wheel notch. */
 export const SCROLL_NOTCH_PIXELS = 48
 
+/** The narrowest and the widest the controls beside the picture get on a phone held sideways. */
+export const SIDE_RAIL_MIN_WIDTH = 200
+export const SIDE_RAIL_MAX_WIDTH = 280
+
 export function clampValue(value: number, minimum: number, maximum: number): number {
   'worklet'
   // `|| 0` turns -0 (from a zero range) and NaN into a plain 0.
@@ -28,6 +32,15 @@ export function fittedSize(viewport: Size, screen: Size): Size {
   const ratio = Math.min(viewport.width / Math.max(1, screen.width), viewport.height / Math.max(1, screen.height))
   const factor = Number.isFinite(ratio) && ratio > 0 ? ratio : 0
   return { width: screen.width * factor, height: screen.height * factor }
+}
+
+/**
+ * How wide the controls are beside the picture, in `area` (the window without the system's bars):
+ * what the picture leaves free at full height, so nothing is taken from it that it could use.
+ */
+export function sideRailWidth(area: Size, screen: Size): number {
+  const free = area.width - area.height * screen.width / Math.max(1, screen.height)
+  return clampValue(free, SIDE_RAIL_MIN_WIDTH, SIDE_RAIL_MAX_WIDTH)
 }
 
 /** Keeps the zoomed picture covering the viewport where it can, and centred where it is smaller. */
@@ -61,6 +74,28 @@ export function pinchTransform(
     scale,
     x: focal.x - centreX - ratio * (focalStart.x - centreX - start.x),
     y: focal.y - centreY - ratio * (focalStart.y - centreY - start.y),
+  }, viewport, fitted)
+}
+
+/**
+ * The view while the keyboard covers part of the viewer. The viewport got shorter (`viewport`,
+ * from `baseViewport`), and a picture fitted into what is left would be a thumbnail. Instead it
+ * keeps the size it had with `base`, and moves so that `focus` stays in sight: a point on the
+ * workspace's screen, usually the field that was just clicked. Without one it shows the part it
+ * showed before, as far as that still fits.
+ */
+export function keyboardTransform(base: ViewTransform, baseViewport: Size, viewport: Size, screen: Size, focus: Point | null): ViewTransform {
+  const baseFitted = fittedSize(baseViewport, screen)
+  const fitted = fittedSize(viewport, screen)
+  if (baseFitted.width <= 0 || fitted.width <= 0) return clampTransform(base, viewport, fitted)
+  const scale = clampValue(base.scale * baseFitted.width / fitted.width, MIN_ZOOM, MAX_ZOOM)
+  // How many points of the viewer one pixel of the workspace's screen takes.
+  const zoom = fitted.width * scale / Math.max(1, screen.width)
+  const baseZoom = baseFitted.width * base.scale / Math.max(1, screen.width)
+  return clampTransform({
+    scale,
+    x: focus ? (screen.width / 2 - focus.x) * zoom : base.x * zoom / baseZoom,
+    y: focus ? (screen.height / 2 - focus.y) * zoom : base.y * zoom / baseZoom,
   }, viewport, fitted)
 }
 

@@ -1,5 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
-import { frameRetryDelay, startFrameLoop, type FrameAnswer } from './frameLoop'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FRAME_STALL_MARGIN_MS, frameRetryDelay, startFrameLoop, type FrameAnswer } from './frameLoop'
+
+afterEach(() => { vi.useRealTimers() })
 
 const bytes = (value: number) => new Uint8Array([value])
 
@@ -98,6 +100,72 @@ describe('startFrameLoop', () => {
     answer({ kind: 'frame', id: 'aaaaaaaa', bytes: bytes(1) })
     await loop.done
     expect(seen.frames).toEqual([])
+  })
+
+  it('asks again at once when told to, without counting the dropped request as a failure', async () => {
+    const { requests, seen, loop } = start([{ kind: 'frame', id: 'aaaaaaaa', bytes: bytes(1) }])
+    await vi.waitFor(() => expect(requests).toHaveLength(2))
+    loop.retryNow()
+    await vi.waitFor(() => expect(requests).toHaveLength(3))
+    loop.stop()
+    await loop.done
+    expect(requests.at(-1)).toEqual({ after: 'aaaaaaaa', waitMs: 5_000 })
+    expect(seen.connection).toEqual([])
+    expect(seen.sleeps).toEqual([])
+  })
+
+  it('cuts the wait after a failure short when told to, and starts backing off afresh', async () => {
+    const failure = new Error('offline')
+    const fake = scripted([failure, failure, failure, { kind: 'gone' }])
+    const seen = callbacks()
+    let wake!: () => void
+    const loop = startFrameLoop({
+      fetchFrame: fake.fetchFrame,
+      onFrame: (frame) => seen.frames.push(frame.id),
+      onGone: () => { seen.gone += 1 },
+      onConnection: (connected) => seen.connection.push(connected),
+      waitMs: 5_000,
+      sleep: (milliseconds, signal) => {
+        seen.sleeps.push(milliseconds)
+        if (seen.sleeps.length !== 2) return Promise.resolve()
+        return new Promise((resolve) => {
+          wake = resolve
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+      },
+    })
+    await vi.waitFor(() => expect(wake).toBeTypeOf('function'))
+    expect(fake.requests).toHaveLength(2)
+    loop.retryNow()
+    await loop.done
+    expect(seen.sleeps).toEqual([1_000, 2_000, 1_000])
+    expect(seen.connection).toEqual([false, true])
+    expect(seen.gone).toBe(1)
+  })
+
+  it('reports a request that stays unanswered as a lost connection until one is answered', async () => {
+    vi.useFakeTimers()
+    let answer!: (value: FrameAnswer) => void
+    const seen = callbacks()
+    const loop = startFrameLoop({
+      fetchFrame: (_after, _waitMs, signal) => new Promise((resolve, reject) => {
+        answer = resolve
+        signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      }),
+      onFrame: (frame) => seen.frames.push(frame.id),
+      onGone: () => { seen.gone += 1 },
+      onConnection: (connected) => seen.connection.push(connected),
+      waitMs: 5_000,
+    })
+    await vi.advanceTimersByTimeAsync(5_000 + FRAME_STALL_MARGIN_MS - 1)
+    expect(seen.connection).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(seen.connection).toEqual([false])
+    answer({ kind: 'unchanged' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen.connection).toEqual([false, true])
+    loop.stop()
+    await loop.done
   })
 })
 
