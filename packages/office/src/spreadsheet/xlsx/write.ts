@@ -333,10 +333,14 @@ function absoluteRange(range: CellRange): string {
 
 // Sheets ----------------------------------------------------------------------------------------
 
+// Excel rejects modern error strings such as #SPILL! in a legacy t="e" cell and
+// prompts to repair the workbook. Leave those caches empty for fullCalcOnLoad.
+const CELL_ERRORS = new Set(['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A', '#GETTING_DATA'])
+
 /** Where formula results go: the cached value element and the type attribute. */
 function cachedValue(value: ComputedValue | undefined): { t?: string; v: string } | null {
   if (!value || value.v === null) return null
-  if (value.t === 'e') return { t: 'e', v: String(value.v) }
+  if (value.t === 'e') return CELL_ERRORS.has(String(value.v)) ? { t: 'e', v: String(value.v) } : null
   if (typeof value.v === 'number') return { v: numberText(value.v) }
   if (typeof value.v === 'boolean') return { t: 'b', v: value.v ? '1' : '0' }
   return { t: 'str', v: clipText(value.v) }
@@ -422,7 +426,7 @@ async function writeSheet(sheet: SheetSnapshot, index: number, context: ExportCo
     } else if (content.r?.length) {
       const index = strings.rich(content.r, fullFont(styleOf(cell.style), snapshot.defaultFont))
       xml = `<c r="${at}"${sAttr} t="s"><v>${index}</v></c>`
-    } else if (content.t === 'e' && typeof content.v === 'string') {
+    } else if (content.t === 'e' && typeof content.v === 'string' && CELL_ERRORS.has(content.v)) {
       xml = `<c r="${at}"${sAttr} t="e"><v>${escapeXmlText(content.v)}</v></c>`
     } else if (typeof content.v === 'number') {
       xml = `<c r="${at}"${sAttr}><v>${numberText(content.v)}</v></c>`

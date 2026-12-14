@@ -196,6 +196,23 @@ describe('xlsx writing', () => {
     expect(reread.kind === 'chart' && reread.chart.title).toEqual({ text: 'Renamed' })
   })
 
+  it('omits modern error caches Excel would repair while preserving formulas and literal text', async () => {
+    const sheet = blankSheetSnapshot('Sheet1', 'one')
+    sheet.cells.push(
+      { row: 0, col: 0, content: { f: 'UNIQUE(B1:B3)' } },
+      { row: 1, col: 0, content: { f: 'FILTER(B1:B3,B1:B3>10)' } },
+      { row: 2, col: 0, content: { v: '#SPILL!', t: 'e' } },
+    )
+    const bytes = await writeXlsx({ ...emptyBook(), sheets: [sheet] }, {
+      values: new Map([['one', new Map([['0:0', { v: '#SPILL!', t: 'e' }], ['1:0', { v: '#CALC!', t: 'e' }]])]]),
+    })
+    const xml = partText(bytes, 'xl/worksheets/sheet1.xml')
+    expect(xml).toContain('<c r="A1"><f>_xlfn.UNIQUE(B1:B3)</f></c>')
+    expect(xml).toContain('<c r="A2"><f>_xlfn._xlws.FILTER(B1:B3,B1:B3&gt;10)</f></c>')
+    expect(xml).not.toContain('t="e"')
+    expect(cellAt(readXlsx(bytes).snapshot.sheets[0]!, 'A3')?.content?.v).toBe('#SPILL!')
+  })
+
   it('writes dynamic arrays with metadata, spilled values, and cached results', async () => {
     const doc = new Y.Doc()
     const workbook = new Workbook(doc)

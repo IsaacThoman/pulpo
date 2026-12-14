@@ -33,6 +33,7 @@
       "types": "./dist/spreadsheet/formula/index.d.ts",
       "import": "./dist/spreadsheet/formula/index.js"
     },
+    "./spreadsheet/formula/worker": "./dist/spreadsheet/formula/worker.js",
     "./presentation": {
       "types": "./dist/presentation/index.d.ts",
       "import": "./dist/presentation/index.js"

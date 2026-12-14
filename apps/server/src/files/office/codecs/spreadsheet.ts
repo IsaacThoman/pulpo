@@ -1,3 +1,5 @@
+import { Worker } from 'node:worker_threads'
+import type { EvaluationResult } from '@pulpo/office/spreadsheet/formula'
 import * as Y from 'yjs'
 import type { OfficeImportIssue } from '@pulpo/contracts'
 import {
@@ -62,6 +64,33 @@ function rememberValues(snapshot: WorkbookSnapshot, hash: string, values: Comput
 }
 
 /**
+ * Run the compiled engine with Node's own ESM loader. Under tsx Univer can load both its
+ * CJS and ESM singletons, throwing from an RxJS callback outside evaluateWorkbook's catch.
+ * A worker also keeps a slow or failed calculation from blocking or crashing the API.
+ */
+async function calculate(snapshot: WorkbookSnapshot): Promise<EvaluationResult> {
+  const started = performance.now()
+  const elapsed = () => Math.round(performance.now() - started)
+  const worker = new Worker(new URL(import.meta.resolve('@pulpo/office/spreadsheet/formula/worker')), {
+    execArgv: [],
+    workerData: { snapshot, options: EVALUATION_LIMITS },
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await new Promise<EvaluationResult>((resolve) => {
+      const failed = (error: string) => resolve({ status: 'failed', error, values: new Map(), ms: elapsed() })
+      worker.once('message', resolve)
+      worker.once('error', (error) => failed(error.message))
+      worker.once('exit', (code) => failed(`Calculation worker exited with code ${code}`))
+      timer = setTimeout(() => resolve({ status: 'timeout', values: new Map(), ms: elapsed() }), EVALUATION_LIMITS.timeoutMs)
+    })
+  } finally {
+    clearTimeout(timer)
+    await worker.terminate()
+  }
+}
+
+/**
  * The workbook's computed values, evaluated one workbook at a time (bounding the engine's memory
  * and CPU in this process) and cached by model hash. Null when the workbook is too large, the
  * evaluation timed out, or failed; the projection then shows formulas without values.
@@ -74,8 +103,7 @@ export async function computeWorkbookValues(snapshot: WorkbookSnapshot, hash = m
   const run = evaluations.then(async () => {
     const again = cachedValues(snapshot, hash)
     if (again) return again
-    const { evaluateWorkbook } = await import('@pulpo/office/spreadsheet/formula')
-    const result = await evaluateWorkbook(snapshot, EVALUATION_LIMITS)
+    const result = await calculate(snapshot)
     if (result.status === 'ok' || result.status === 'none') {
       rememberValues(snapshot, hash, result.values)
       return result.values

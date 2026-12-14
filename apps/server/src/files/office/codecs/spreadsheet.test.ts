@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as Y from 'yjs'
@@ -33,6 +34,22 @@ describe('spreadsheet codec', () => {
     expect(doc.getMap(SPREADSHEET_ROOTS.workbook).get('names')).toBeInstanceOf(Y.Map)
     expect(adapter.deriveText(doc)).toBe('## Sheet1')
     expect(adapter.deriveText(new Y.Doc())).toBe('')
+  })
+
+  it('calculates a CSV export without crashing the tsx development server', ENGINE, () => {
+    // Vitest and plain Node both load Univer differently from the development server.
+    const output = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import { createWorkbook } from '@pulpo/office/spreadsheet'
+      import * as Y from 'yjs'
+      import { installSpreadsheetCodec } from './spreadsheet.ts'
+      const adapter = {}
+      installSpreadsheetCodec(adapter)
+      const doc = new Y.Doc()
+      createWorkbook(doc).sheets()[0].setFormula(0, 0, '6*7')
+      const result = await adapter.exportFile(doc, { format: 'csv' })
+      console.log(new TextDecoder().decode(result.bytes).trim())
+    `], { cwd: import.meta.dirname, encoding: 'utf8', stdio: 'pipe', timeout: 45_000 })
+    expect(output.trim()).toBe('42')
   })
 
   it('projects cells synchronously, with formula values only once computed', ENGINE, async () => {
