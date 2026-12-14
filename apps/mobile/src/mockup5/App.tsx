@@ -47,6 +47,7 @@ import type { MenuAnchor, SearchFieldHandle } from '../platform/MaterialUI.types
 import { chatPaneSideInsets } from '../platform/androidLayout';
 import { materialTypeScale } from '../platform/materialTypography';
 import { promptText, showActions, showAlert } from '../platform/materialActions';
+import { pressMenuAnchor } from '../platform/menuAnchor';
 import { AppPressable, SCROLL_PRESS_DELAY } from '../platform/AppPressable';
 import { longPressDuration } from '../platform/longPress';
 import { announce, useAccessibilityAnnouncement } from '../platform/accessibilityAnnouncement';
@@ -3873,7 +3874,7 @@ function useMessageMenu({ message, onEdit, onRegenerate }: {
   const speaking = speechPhase !== null && speechPhase !== 'ended';
   const readable = useMemo(() => sentMessageReadableText(message.role, message.text), [message.role, message.text]);
   const canSpeak = canReadMessageAloud(message, readable);
-  const speak = () => { void readAloud(speechKey, readable).then(() => { const error = speechPlayback.getSnapshot().error; if (error) showAlert('Read aloud', error); }).catch(error => showAlert('Read aloud', error.message)); };
+  const speak = useCallback(() => { void readAloud(speechKey, readable).then(() => { const error = speechPlayback.getSnapshot().error; if (error) showAlert('Read aloud', error); }).catch(error => showAlert('Read aloud', error.message)); }, [readable, speechKey]);
   const speechLabel = speaking ? (speechPhase === 'loading' ? 'Stop preparing speech' : 'Stop reading') : 'Read aloud';
   const runAction = useMessageActionRunner({ message, onEdit, onRegenerate });
   const canReport = useCanReportMessage(message);
@@ -3962,32 +3963,62 @@ function SelectMessageTextDialog({ text, onClose }: { text: string; onClose: () 
   );
 }
 
+// Material's icon button state layer: a 40 dp circle centred in the 48 dp target.
+const MESSAGE_ACTION_RIPPLE = { borderless: true, radius: 20 } as const;
+
+/**
+ * One of a reply's action buttons. A list row mounts several, so they are plain views rather than
+ * Compose icon buttons, each of which would be a Compose host with a composition of its own.
+ */
+const MessageActionButton = memo(function MessageActionButton({ label, icon, onPress, buttonRef }: {
+  label: string;
+  icon: SymbolName;
+  onPress: (event: GestureResponderEvent) => void;
+  buttonRef?: RefObject<View | null>;
+}) {
+  const { styles, COLORS } = useChatStyles();
+  return (
+    <AppPressable ref={buttonRef} accessibilityLabel={label} accessibilityRole="button" android_ripple={MESSAGE_ACTION_RIPPLE} onPress={onPress} style={styles.messageActionButton}>
+      <Icon name={icon} size={24} color={COLORS.muted} />
+    </AppPressable>
+  );
+});
+
 /**
  * Android: the actions under a finished reply, whose text is selectable in place. Copy, Regenerate,
- * Read aloud and Share are buttons and the rest are under More; the reply's meta line follows.
+ * Read aloud and Share are buttons and the rest open from More, in the shared anchored menu; the
+ * reply's meta line follows.
  */
 function MessageActionRow({ message, meta, menu }: {
   message: Message;
   meta?: string;
   menu: MessageMenu;
 }) {
-  const { styles, COLORS } = useChatStyles();
-  const { readable, runAction, speechKey } = menu;
+  const { styles } = useChatStyles();
+  const { canSpeak, readable, runAction, speak, speaking, speechKey, speechLabel } = menu;
   const [selecting, setSelecting] = useState(false);
   useEffect(() => () => { if (speechPlayback.getSnapshot().key === speechKey) speechPlayback.stop(); }, [speechKey, message.text]);
   const actions = androidMessageActions(message, menu, () => setSelecting(true));
   // Work with no answer text (a reply that stopped or failed while working) has nothing to copy or quote.
   const hasText = readable.trim().length > 0;
-  const more = availableActions(hasText
+  const moreActions = useRef<MaterialAction[]>([]);
+  moreActions.current = availableActions(hasText
     ? [actions.edit, actions.reply, actions.selectText, actions.shareChat, actions.print, actions.report, actions.delete]
     : [actions.edit, actions.shareChat, actions.report, actions.delete]);
+  const moreButton = useRef<View>(null);
+  const copy = useCallback(() => runAction('copy'), [runAction]);
+  const regenerate = useCallback(() => runAction('regenerate'), [runAction]);
+  const share = useCallback(() => runAction('share'), [runAction]);
+  const openMore = useCallback(({ nativeEvent }: GestureResponderEvent) => {
+    pressMenuAnchor(nativeEvent, moreButton.current, (anchor) => showActions('More actions', moreActions.current, anchor));
+  }, []);
   return (
     <View style={styles.messageActionRow}>
-      {hasText ? <MaterialIconButton label="Copy" icon="doc.on.doc" color={COLORS.muted} onPress={() => runAction('copy')} /> : null}
-      <MaterialIconButton label="Regenerate" icon="arrow.clockwise" color={COLORS.muted} onPress={() => runAction('regenerate')} />
-      {actions.speak ? <MaterialIconButton label={actions.speak.label} icon={actions.speak.icon} color={COLORS.muted} onPress={actions.speak.onPress} /> : null}
-      {hasText ? <MaterialIconButton label="Share" icon="square.and.arrow.up" color={COLORS.muted} onPress={() => runAction('share')} /> : null}
-      <MaterialMenu label="More actions" icon="ellipsis" color={COLORS.muted} actions={more} />
+      {hasText ? <MessageActionButton label="Copy" icon="doc.on.doc" onPress={copy} /> : null}
+      <MessageActionButton label="Regenerate" icon="arrow.clockwise" onPress={regenerate} />
+      {canSpeak ? <MessageActionButton label={speechLabel} icon={speaking ? 'stop.fill' : 'speaker.wave.2'} onPress={speak} /> : null}
+      {hasText ? <MessageActionButton label="Share" icon="square.and.arrow.up" onPress={share} /> : null}
+      <MessageActionButton buttonRef={moreButton} label="More actions" icon="ellipsis" onPress={openMore} />
       {meta ? <Text style={styles.messageActionMeta}>{meta}</Text> : null}
       {selecting ? <SelectMessageTextDialog text={readable} onClose={() => setSelecting(false)} /> : null}
     </View>
@@ -5260,10 +5291,17 @@ const MessageRow = memo(function MessageRow({
       duration ?? Math.max(0, Date.now() - responseStartedAt)
     ));
   }, [activityFinishedDuringStream, responseStartedAt, streaming]);
+  // Starts each sent message for screen readers, which also find its actions here. Android puts it
+  // first and under the whole message, so TalkBack reads it before any attachments, outlines the
+  // message with it, and finds it on touch wherever the bubble's text and attachments are not.
+  const userHeader = message.role === 'user'
+    ? <View accessible accessibilityLabel="You" accessibilityRole="header" {...headerActions} style={styles.userMessageHeader} />
+    : null;
   return (
     <View style={message.role === 'user' ? styles.userRow : styles.assistantRow}>
       {message.role === 'user' ? (
         <View style={styles.userMessageContent}>
+          {Platform.OS === 'android' ? userHeader : null}
           {(message.attachments?.length ?? 0) > 0 ? (
             <SentAttachmentWindow attachments={message.attachments ?? []} after={sent.references.length ? <SentFileReferences references={sent.references} /> : null}>{(visible) => <>
               {visible.map((attachment) => (
@@ -5292,8 +5330,7 @@ const MessageRow = memo(function MessageRow({
               </MessageContextMenu>
             )
           ) : null}
-          {/* Starts each sent message for screen readers, which also find its actions here. */}
-          <View accessible accessibilityLabel="You" accessibilityRole="header" {...headerActions} style={styles.userMessageHeader} />
+          {Platform.OS === 'android' ? null : userHeader}
           {sent.text.length > 0 && <UserMessageText message={message} model={model} menu={menu} text={sent.text} />}
         </View>
       ) : (
@@ -6267,9 +6304,9 @@ const ComposerSubmitAction = memo(function ComposerSubmitAction({
   );
 });
 
-// Android cells are costly to create (native Markdown, Compose controls); larger batches keep a fling
-// from outrunning the rows it reveals.
-const TRANSCRIPT_BATCH_ROWS = Platform.OS === 'android' ? 10 : 4;
+// Android cells each measure native Markdown as they mount; a batch of five keeps that work within a
+// frame, and a new batch every frame (the batching period) keeps a fling from outrunning its rows.
+const TRANSCRIPT_BATCH_ROWS = Platform.OS === 'android' ? 5 : 4;
 
 // Android keeps every chat in one inverted list, so a chat growing past a few turns never rebuilds its
 // transcript and screen readers always meet the same order. A short chat stays at the top: the space
@@ -9770,8 +9807,9 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   emptyProvider: { color: COLORS.muted, fontSize: 13.5 },
   userRow: { width: '100%', minWidth: 0, alignItems: 'flex-end', marginBottom: 30 },
   userMessageContent: { alignItems: 'flex-end', maxWidth: `${USER_MESSAGE_MAX_PERCENT}%`, minWidth: 0, gap: 7 },
-  // Invisible, and just above the message so screen readers reach it first.
-  userMessageHeader: { position: 'absolute', top: -2, left: 0, width: 1, height: 1 },
+  // Invisible. iOS keeps it just above the message, so screen readers reach it first; Android lays it
+  // under the whole message.
+  userMessageHeader: Platform.OS === 'android' ? { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 } : { position: 'absolute', top: -2, left: 0, width: 1, height: 1 },
   // Read first (top left), but not drawn.
   // (Zero opacity would hide it from VoiceOver too.)
   chatTitleHeading: { position: 'absolute', top: 0, left: 0, width: 1, height: 1, overflow: 'hidden', color: 'transparent' },
@@ -9823,7 +9861,10 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   assistantText: { color: COLORS.textSoft, fontSize: 15.5, lineHeight: 25.5, letterSpacing: -0.1 },
   responsePending: { alignItems: 'center', flexDirection: 'row', gap: 4, minHeight: 28, paddingVertical: 4 },
   responsePendingDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: COLORS.muted },
-  reasoningTrigger: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
+  // Android: a 48 dp target whose extra height and ripple padding are taken back by negative margins.
+  reasoningTrigger: Platform.OS === 'android'
+    ? { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 48, paddingVertical: 15.5, marginVertical: -11.5, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 24 }
+    : { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
   reasoningContextHost: { width: '100%' },
   reasoningLabel: { color: COLORS.muted, fontSize: 12.5, fontWeight: '500' },
   reasoningBody: { borderLeftWidth: 2, borderLeftColor: COLORS.line, paddingLeft: 12, marginBottom: 16, marginLeft: 2, gap: 8 },
@@ -9853,7 +9894,8 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   recallSourceAction: { color: COLORS.link, fontSize: 11.5, lineHeight: 17, fontWeight: '600' },
   recallSourceUnavailable: { color: COLORS.muted, fontSize: 10.5, lineHeight: 17 },
   recallSourceExcerpt: { color: COLORS.muted, fontSize: 12, lineHeight: 18 },
-  workToolTrigger: { minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  // Android: 48 dp rows; the negative margins meet the 8 dp gap between steps, so neighbours' targets touch without overlapping.
+  workToolTrigger: { minHeight: Platform.OS === 'android' ? 48 : 28, marginVertical: Platform.OS === 'android' ? -4 : 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
   workToolName: { color: COLORS.textSoft, fontSize: 12, lineHeight: 17, fontWeight: '600' },
   workToolSummary: { color: COLORS.muted, fontSize: 11, lineHeight: 16, fontFamily: COLORS.mono, flex: 1 },
   workToolDuration: { color: COLORS.muted, fontSize: 10.5, fontVariant: ['tabular-nums'] },
@@ -9868,6 +9910,7 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   messageMeta: { color: COLORS.muted, fontSize: 11, marginTop: 12, fontFamily: COLORS.mono, letterSpacing: -0.2 },
   // Icon buttons pad their glyphs by 12dp; the row starts that much early so the first lines up with the text.
   messageActionRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 4, marginStart: -12 },
+  messageActionButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   messageActionMeta: { flexShrink: 1, color: COLORS.muted, fontSize: 11, fontFamily: COLORS.mono, letterSpacing: -0.2, marginStart: 4 },
   selectTextContent: { paddingBottom: 24 },
   responseError: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,92,92,0.35)', backgroundColor: 'rgba(255,92,92,0.10)', borderRadius: 12, padding: 11, marginTop: 10 },
@@ -9914,19 +9957,21 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   composerCompact: { minHeight: 0 },
   messageEditBanner: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 6, paddingBottom: 8 },
   speechPlayer: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingBottom: 6, marginBottom: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: COLORS.line },
-  speechPlayerButton: { width: Platform.OS === 'android' ? 40 : 36, height: Platform.OS === 'android' ? 48 : 40, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  speechPlayerRateButton: { width: Platform.OS === 'android' ? 48 : 44 },
+  // Android: 48 dp targets that keep the 40 dp spacing of the row, overlapping only its blank edges.
+  speechPlayerButton: { width: Platform.OS === 'android' ? 48 : 36, height: Platform.OS === 'android' ? 48 : 40, marginHorizontal: Platform.OS === 'android' ? -4 : 0, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  speechPlayerRateButton: { width: Platform.OS === 'android' ? 48 : 44, marginHorizontal: 0 },
   speechPlayerRate: { color: COLORS.text, fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] },
   speechPlayerInfo: { flex: 1, minWidth: 0, gap: 1, paddingHorizontal: 6 },
   speechPlayerMeta: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 6 },
   speechPlayerStatus: { flexShrink: 1, color: COLORS.muted, fontSize: 12, fontWeight: '500' },
   speechPlayerStatusMeasure: { position: 'absolute', left: 0, opacity: 0 },
   speechPlayerTime: { color: COLORS.muted, fontSize: 12, fontVariant: ['tabular-nums'] },
-  speechPlayerScrub: { height: 18, justifyContent: 'center' },
+  // Android: a 48 dp tall target around the track, keeping the bar's 18 dp of height.
+  speechPlayerScrub: { height: Platform.OS === 'android' ? 48 : 18, marginVertical: Platform.OS === 'android' ? -15 : 0, justifyContent: 'center' },
   speechPlayerTrack: { height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: COLORS.fill },
   speechPlayerBuffered: { position: 'absolute', top: 0, bottom: 0, left: 0, backgroundColor: COLORS.line },
   speechPlayerFill: { position: 'absolute', top: 0, bottom: 0, left: 0, borderRadius: 2, backgroundColor: COLORS.muted },
-  speechPlayerThumb: { position: 'absolute', top: 3, width: 12, height: 12, marginLeft: -6, borderRadius: 6, backgroundColor: COLORS.text },
+  speechPlayerThumb: { position: 'absolute', top: Platform.OS === 'android' ? 18 : 3, width: 12, height: 12, marginLeft: -6, borderRadius: 6, backgroundColor: COLORS.text },
   messageEditBannerText: { flex: 1, color: COLORS.text, fontSize: 12, fontWeight: '600' },
   messageEditCancel: { color: COLORS.muted, fontSize: 12, fontWeight: '600', paddingHorizontal: 4, paddingVertical: 2 },
   attachmentRestriction: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingHorizontal: 6, paddingBottom: 6 },

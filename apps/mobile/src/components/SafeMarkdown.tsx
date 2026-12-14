@@ -13,6 +13,7 @@ import { ChatColumnWidthContext } from './chatColumnWidth'
 import { beginsWithMarkdownHeading, inlineMathTextWidth, linkMarkdownImages, normalizeMathDelimiters, scaleMarkdownStyle, unwrapBoxedMinipages, widestTextWidth, type MeasuredTextWidth } from './markdown'
 import { openMarkdownLink, showMarkdownLinkMenu } from './markdownActions'
 import { markdownLinkTarget } from './markdownLinks'
+import { renderableStreamingMarkdown } from './streamingMarkdown'
 
 /** Room left beside a formula for list and quote indents, and for the estimate's error. */
 const INLINE_MATH_WIDTH_SHARE = 0.9
@@ -37,15 +38,21 @@ function preprocessMarkdown(source: string, maxInlineMathWidth?: number): string
 
 export const SafeMarkdown = memo(function SafeMarkdown({
   children,
+  streaming = false,
   compact = false,
   large = false,
   selectable = true,
   containerStyle,
   tightenLeadingHeading = false,
   availableWidth,
+  trailingMargin = false,
   onLinkPress,
 }: {
   children: string
+  /**
+   * Text still arriving. Android leaves out a display formula or table that is not complete yet,
+   * which the renderer would otherwise show as raw source until it closes.
+   */
   streaming?: boolean
   compact?: boolean
   /** Larger, semibold paragraphs, for a heading-like line such as a quiz question. */
@@ -58,6 +65,8 @@ export const SafeMarkdown = memo(function SafeMarkdown({
    * whose measured width is only as wide as the text already is. Android sizes inline math by it.
    */
   availableWidth?: number
+  /** Keeps the last block's bottom margin, for text that continues in the view below. */
+  trailingMargin?: boolean
   /** Return true when the link was handled; otherwise http(s) links open externally. */
   onLinkPress?: (url: string) => boolean
 }) {
@@ -86,7 +95,10 @@ export const SafeMarkdown = memo(function SafeMarkdown({
       windowWidth: layoutWidth,
     }) * INLINE_MATH_WIDTH_SHARE / ((large ? 18 : compact ? 13 : 16) * textScale * textFontScale))
     : undefined
-  const markdown = useMemo(() => preprocessMarkdown(children, maxInlineMathWidth), [children, maxInlineMathWidth])
+  const markdown = useMemo(
+    () => preprocessMarkdown(Platform.OS === 'android' && streaming ? renderableStreamingMarkdown(children) : children, maxInlineMathWidth),
+    [children, maxInlineMathWidth, streaming],
+  )
   const markdownStyle = useMemo<MarkdownStyle>(() => {
     const fontSize = compact ? 13 : 16
     const lineHeight = compact ? 19 : 24
@@ -161,7 +173,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
     // resolved palette.
     key={`${theme.isDark ? 'markdown-dark' : 'markdown-light'}-${paletteVersion}`}
     accessibilityRole="text"
-    allowTrailingMargin={false}
+    allowTrailingMargin={trailingMargin}
     containerStyle={resolvedContainerStyle}
     flavor="github"
     markdown={markdown}

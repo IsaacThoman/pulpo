@@ -14,9 +14,12 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-gesture-handler', () => ({
   ScrollView: ({ children, horizontal }: { children?: ReactNode; horizontal?: boolean }) => createElement('section', { 'data-horizontal': String(horizontal) }, children),
 }))
-vi.mock('../platform/MaterialUI', () => ({
-  MaterialIconButton: ({ label, icon, onPress }: { label: string; icon: string; onPress: () => void }) =>
-    createElement('button', { 'aria-label': label, 'data-icon': icon, onClick: onPress }),
+vi.mock('../platform/AppPressable', () => ({
+  AppPressable: ({ accessibilityLabel, onPress, children }: { accessibilityLabel: string; onPress: () => void; children?: ReactNode }) =>
+    createElement('button', { 'aria-label': accessibilityLabel, onClick: onPress }, children),
+}))
+vi.mock('../platform/SymbolView', () => ({
+  SymbolView: ({ name }: { name: string }) => createElement('i', { 'data-icon': name }),
 }))
 vi.mock('../theme', () => ({ useAppTheme: () => ({ text: '#111', secondary: '#666', blue: '#00f', green: '#0f0', orange: '#f80', elevated: '#fff', separator: '#ddd', accent: '#4455FF' }) }))
 vi.mock('../mockup5/src/store/prototypeStore', () => ({
@@ -48,6 +51,16 @@ describe('code block card', () => {
     expect(keyword?.getAttribute('data-style')).toContain('#00f')
   })
 
+  it('highlights code still streaming in runs of lines, and keeps it intact', async () => {
+    const code = Array.from({ length: 90 }, (_, line) => `const line${line} = ${line}`).join('\n')
+    await act(async () => root.render(<CodeBlockCard code={code} language="js" streaming />))
+    expect(container.querySelector('section')?.textContent).toBe(code)
+    const keywords = Array.from(container.querySelectorAll('span')).filter((span) => span.textContent === 'const')
+    expect(keywords).toHaveLength(90)
+    await act(async () => root.render(<CodeBlockCard code={code} language="js" />))
+    expect(container.querySelector('section')?.textContent).toBe(code)
+  })
+
   it('copies the code and confirms on the button for a moment', async () => {
     await act(async () => root.render(<CodeBlockCard code={'print(1)'} language="python" />))
     const button = () => container.querySelector('button')!
@@ -55,7 +68,7 @@ describe('code block card', () => {
     await act(async () => button().click())
     expect(mocks.copy).toHaveBeenCalledWith('print(1)', 'Code copied')
     expect(button().getAttribute('aria-label')).toBe('Copied')
-    expect(button().getAttribute('data-icon')).toBe('checkmark')
+    expect(button().querySelector('i')?.getAttribute('data-icon')).toBe('checkmark')
     await act(async () => { vi.advanceTimersByTime(2_000) })
     expect(button().getAttribute('aria-label')).toBe('Copy code')
   })
