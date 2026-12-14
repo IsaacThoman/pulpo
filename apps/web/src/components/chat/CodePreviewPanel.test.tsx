@@ -72,4 +72,33 @@ describe('code previews', () => {
     fireEvent.click(view.getByRole('button', { name: 'Close preview' }))
     expect(view.queryByTestId('code-preview-panel')).toBeNull()
   })
+
+  it('publishes --code-preview-width only while docked at wide viewports', () => {
+    let wide = true
+    let onChange: (() => void) | undefined
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      get matches() { return wide },
+      addEventListener: (_: string, listener: () => void) => { onChange = listener },
+      removeEventListener: vi.fn(),
+    })))
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480)
+
+    const view = renderChat(fence('html', '<p>hi</p>'))
+    fireEvent.click(view.getByRole('button', { name: 'Preview' }))
+    const panel = view.getByTestId('code-preview-panel')
+    expect(panel.getAttribute('data-docked')).toBe('true')
+    expect(document.documentElement.style.getPropertyValue('--code-preview-width')).toBe('480px')
+
+    act(() => { wide = false; onChange?.() })
+    expect(panel.getAttribute('data-docked')).toBeNull()
+    expect(document.documentElement.style.getPropertyValue('--code-preview-width')).toBe('')
+
+    act(() => { wide = true; onChange?.() })
+    expect(document.documentElement.style.getPropertyValue('--code-preview-width')).toBe('480px')
+
+    fireEvent.click(view.getByRole('button', { name: 'Close preview' }))
+    expect(document.documentElement.style.getPropertyValue('--code-preview-width')).toBe('')
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
 })

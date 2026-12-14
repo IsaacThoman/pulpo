@@ -199,4 +199,46 @@ describe('side panel tabs', () => {
     act(() => { fireEvent.keyDown(window, { key: '\\', ctrlKey: true }) })
     expect(useSidePanel.getState().content).toBeNull()
   })
+
+  it('publishes --side-panel-width only while docked and clears it when resized, full-screen, or closed', async () => {
+    useSidePanel.getState().open({ kind: 'folder', id: null })
+    const view = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })}>
+        <MemoryRouter initialEntries={['/c/chat']}>
+          <TooltipProvider>
+            <SidePanel available={1400} />
+          </TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(document.documentElement.style.getPropertyValue('--side-panel-width')).toBe('520px')
+
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize side panel' }), { key: 'ArrowLeft' })
+    expect(document.documentElement.style.getPropertyValue('--side-panel-width')).toBe('552px')
+
+    view.rerender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })}>
+        <MemoryRouter initialEntries={['/c/chat']}>
+          <TooltipProvider>
+            <SidePanel available={390} full />
+          </TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(document.documentElement.style.getPropertyValue('--side-panel-width')).toBe('')
+
+    view.rerender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })}>
+        <MemoryRouter initialEntries={['/c/chat']}>
+          <TooltipProvider>
+            <SidePanel available={1400} />
+          </TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(document.documentElement.style.getPropertyValue('--side-panel-width')).toBe('552px')
+
+    act(() => { useSidePanel.getState().close() })
+    expect(document.documentElement.style.getPropertyValue('--side-panel-width')).toBe('')
+  })
 })

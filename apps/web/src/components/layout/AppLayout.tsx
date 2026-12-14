@@ -337,6 +337,7 @@ export function AppLayout() {
         <DesktopSidebarTitleBar
           collapsed={sidebarCollapsed}
           compact={mobile}
+          hideSlots={panelFull}
           transitions={sidebarTransitionsActive}
           visible={desktopTitleBarVisible}
           animationSpeed={animationSpeed}

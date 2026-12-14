@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useRef, useState, type PointerEvent } from 'react'
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import { Loader2 } from 'lucide-react'
 import { ui } from '@/i18n/ui'
 import { cn } from '@/lib/utils'
@@ -41,6 +41,18 @@ export function SidePanel({ available, full = false }: { available: number; full
   const [preferred, setPreferred] = useState(readPanelWidth)
   const [resizing, setResizing] = useState(false)
   const width = clampPanelWidth(preferred, available)
+  const docked = Boolean(panel) && !full && splitFits(available)
+
+  // Mirror the docked panel's width onto the root so fixed desktop title-bar slots track the chat
+  // pane's right edge without rerendering the chat view during resize drags.
+  useLayoutEffect(() => {
+    if (docked) document.documentElement.style.setProperty('--side-panel-width', `${width}px`)
+    else document.documentElement.style.removeProperty('--side-panel-width')
+  }, [docked, width])
+
+  useLayoutEffect(() => () => {
+    document.documentElement.style.removeProperty('--side-panel-width')
+  }, [])
 
   const go = useMainNavigate()
   const goRef = useRef(go)
