@@ -1,0 +1,19 @@
+import { NativeModule, requireOptionalNativeModule } from 'expo'
+
+declare class PulpoAndroidFilesModule extends NativeModule {
+  /** Adds a photo or video to the gallery (Pictures/Pulpo or Movies/Pulpo). Android 10+. Resolves its content URI. */
+  saveToGallery(source: string, name: string, mimeType: string): Promise<string>
+  /** Adds a copy to Downloads, renamed when the name is taken. Android 10+. Resolves its content URI. */
+  saveToDownloads(source: string, name: string, mimeType: string): Promise<string>
+  /** Asks where to save a copy with the system's save dialog. Resolves its URI, or null when cancelled. */
+  saveAs(source: string, name: string, mimeType: string): Promise<string | null>
+  /** Opens a content URI in another app; rejects with `ERR_NO_APP` when none other than Pulpo views its type. */
+  openWith(uri: string, name: string, mimeType: string): Promise<void>
+  /** The share sheet for a content URI, without Pulpo in it. */
+  share(uri: string, name: string, mimeType: string): Promise<void>
+  /** Puts a content URI on the clipboard. */
+  copyToClipboard(uri: string, name: string): Promise<void>
+}
+
+/** Null on iOS. */
+export default requireOptionalNativeModule<PulpoAndroidFilesModule>('PulpoAndroidFiles')

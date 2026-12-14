@@ -27,6 +27,8 @@ export type RootStackParamList = {
   /** An uploaded Markdown file: read only until it is made editable. */
   FileMarkdown: { fileId: string; name?: string };
   AudioPreview: { uri: string; name: string; mimeType: string };
+  /** A text, code or Markdown file already on the device, shown in Pulpo (Android). */
+  TextPreview: { uri: string; name: string; mimeType?: string };
   /** A quiz to take: a `.quiz` file in Files, or one already on the device (a chat attachment). */
   FileQuiz: { fileId: string; name?: string } | { uri: string; name: string };
 };

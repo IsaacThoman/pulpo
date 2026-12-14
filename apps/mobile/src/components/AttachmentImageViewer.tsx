@@ -31,20 +31,24 @@ import {
   truncationMode,
 } from '@expo/ui/swift-ui/modifiers'
 import { glassButtonStyle } from '../platform/glass'
+import { MaterialIconButton } from '../platform/MaterialUI'
 import { StatusBar } from 'expo-status-bar'
-import { Gesture, GestureDetector } from 'react-native-gesture-handler'
+import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler'
 import Reanimated, {
+  Extrapolation,
   interpolate,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated'
 import { RefreshCw } from 'lucide-react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { GlassIconButton } from './GlassIconButton'
 import { fittedFullscreenImageFrame, type AttachmentPreviewFrame } from '../features/chat/attachmentPreviewPolicy'
+import { clampTransform, DOUBLE_TAP_ZOOM, pinchTransform, type Point, type ViewTransform } from '../features/workspace-screen/geometry'
 import { animateImageTransition, supportsNativeImageTransition } from '../native/attachmentPreview'
 
 export interface AttachmentImagePreviewItem {
@@ -66,11 +70,15 @@ interface AttachmentImageViewerProps {
   initialIndex: number
   items: AttachmentImagePreviewItem[]
   onClose: () => void
+  /** Saves the image to the device; resolves whether it was saved. Android shows it in the top bar. */
+  onSave?: (item: AttachmentImagePreviewItem) => Promise<boolean>
   onShare: (item: AttachmentImagePreviewItem) => void
   origin?: AttachmentImageTransitionOrigin
   reduceMotion?: boolean
   reduceTransparency?: boolean
   resolveUri: (item: AttachmentImagePreviewItem) => Promise<string>
+  /** What the save button does, such as "Save to gallery". */
+  saveLabel?: string
   visible: boolean
 }
 
@@ -126,13 +134,12 @@ function GalleryMetadata({ count, name, onPress, reduceTransparency }: {
   )
 }
 
-function clamp(value: number, minimum: number, maximum: number): number {
-  'worklet'
-  return Math.min(maximum, Math.max(minimum, value))
-}
+/** Android fades the viewer as the image is dragged away and flings it off on release; iOS keeps its dismissal as it was. */
+const DRAG_DISMISS_FEEDBACK = Platform.OS === 'android'
 
 function ZoomableImage({
   chromeVisible,
+  dismissOffset,
   height,
   item,
   onChromeToggle,
@@ -144,6 +151,8 @@ function ZoomableImage({
   width,
 }: {
   chromeVisible: boolean
+  /** How far the image is dragged towards dismissal, for the viewer to fade its backdrop. */
+  dismissOffset: SharedValue<number>
   height: number
   item: AttachmentImagePreviewItem
   onChromeToggle: () => void
@@ -160,13 +169,14 @@ function ZoomableImage({
   const [retryRevision, setRetryRevision] = useState(0)
   const [zoomMode, setZoomMode] = useState(false)
   const scale = useSharedValue(1)
-  const savedScale = useSharedValue(1)
   const translateX = useSharedValue(0)
   const translateY = useSharedValue(0)
   const savedX = useSharedValue(0)
   const savedY = useSharedValue(0)
   const fittedWidth = useSharedValue(width)
   const fittedHeight = useSharedValue(height)
+  const pinchStart = useSharedValue<ViewTransform>({ scale: 1, x: 0, y: 0 })
+  const pinchFocus = useSharedValue<Point>({ x: 0, y: 0 })
 
   useEffect(() => {
     let cancelled = false
@@ -187,14 +197,13 @@ function ZoomableImage({
 
   useEffect(() => {
     scale.value = 1
-    savedScale.value = 1
     translateX.value = 0
     translateY.value = 0
     savedX.value = 0
     savedY.value = 0
     setZoomMode(false)
     onZoomChange(false)
-  }, [item.id, onZoomChange, savedScale, savedX, savedY, scale, translateX, translateY])
+  }, [item.id, onZoomChange, savedX, savedY, scale, translateX, translateY])
 
   const updateZoomMode = useCallback((nextZoomMode: boolean) => {
     setZoomMode(nextZoomMode)
@@ -210,8 +219,24 @@ function ZoomableImage({
   }))
 
   const pinch = Gesture.Pinch()
-    .onBegin(() => { savedScale.value = scale.value })
-    .onUpdate((event) => { scale.value = clamp(savedScale.value * event.scale, 1, 4) })
+    .onStart((event) => {
+      pinchStart.value = { scale: scale.value, x: translateX.value, y: translateY.value }
+      pinchFocus.value = { x: event.focalX, y: event.focalY }
+    })
+    .onUpdate((event) => {
+      // The point of the image between the fingers stays between them as they spread and move.
+      const next = pinchTransform(
+        pinchStart.value,
+        pinchFocus.value,
+        { x: event.focalX, y: event.focalY },
+        event.scale,
+        { width, height },
+        { width: fittedWidth.value, height: fittedHeight.value },
+      )
+      scale.value = next.scale
+      translateX.value = next.x
+      translateY.value = next.y
+    })
     .onEnd(() => {
       if (scale.value < 1.04) {
         scale.value = withTiming(1)
@@ -219,7 +244,6 @@ function ZoomableImage({
         translateY.value = withTiming(0)
         runOnJS(updateZoomMode)(false)
       } else {
-        savedScale.value = scale.value
         runOnJS(updateZoomMode)(true)
       }
     })
@@ -227,15 +251,20 @@ function ZoomableImage({
   const zoomPan = Gesture.Pan()
     .enabled(zoomMode)
     .minDistance(5)
+    // Two fingers move the image through the pinch.
+    .maxPointers(1)
     .onBegin(() => {
       savedX.value = translateX.value
       savedY.value = translateY.value
     })
     .onUpdate((event) => {
-      const maxX = Math.max(0, (fittedWidth.value * scale.value - width) / 2)
-      const maxY = Math.max(0, (fittedHeight.value * scale.value - height) / 2)
-      translateX.value = clamp(savedX.value + event.translationX, -maxX, maxX)
-      translateY.value = clamp(savedY.value + event.translationY, -maxY, maxY)
+      const next = clampTransform(
+        { scale: scale.value, x: savedX.value + event.translationX, y: savedY.value + event.translationY },
+        { width, height },
+        { width: fittedWidth.value, height: fittedHeight.value },
+      )
+      translateX.value = next.x
+      translateY.value = next.y
     })
     .onEnd(() => {
       savedX.value = translateX.value
@@ -249,26 +278,31 @@ function ZoomableImage({
     .failOffsetX([-18, 18])
     .onUpdate((event) => {
       translateY.value = event.translationY
+      if (DRAG_DISMISS_FEEDBACK) dismissOffset.value = event.translationY
     })
     .onEnd((event) => {
       if (Math.abs(event.translationY) > 110 || Math.abs(event.velocityY) > 900) {
+        // The image carries on the way it was flung while the viewer fades.
+        if (DRAG_DISMISS_FEEDBACK && !reduceMotion) translateY.value = withTiming(Math.sign(event.translationY || event.velocityY) * height, { duration: 220 })
         runOnJS(onDismiss)()
         return
       }
       translateY.value = reduceMotion ? 0 : withSpring(0, { damping: 18, stiffness: 220 })
+      if (DRAG_DISMISS_FEEDBACK) dismissOffset.value = reduceMotion ? 0 : withSpring(0, { damping: 18, stiffness: 220 })
     })
 
-  const doubleTap = Gesture.Tap().numberOfTaps(2).onEnd(() => {
+  const doubleTap = Gesture.Tap().numberOfTaps(2).onEnd((event) => {
     const zooming = scale.value <= 1.01
-    const target = zooming ? 2.5 : 1
-    scale.value = reduceMotion ? target : withTiming(target, { duration: 180 })
-    if (!zooming) {
-      translateX.value = reduceMotion ? 0 : withTiming(0, { duration: 180 })
-      translateY.value = reduceMotion ? 0 : withTiming(0, { duration: 180 })
-    }
-    savedScale.value = target
-    savedX.value = 0
-    savedY.value = 0
+    const current = { scale: scale.value, x: translateX.value, y: translateY.value }
+    // Zooming in keeps the tapped point under the finger; zooming out recentres the image.
+    const next = zooming
+      ? pinchTransform(current, { x: event.x, y: event.y }, { x: event.x, y: event.y }, DOUBLE_TAP_ZOOM / current.scale, { width, height }, { width: fittedWidth.value, height: fittedHeight.value })
+      : { scale: 1, x: 0, y: 0 }
+    scale.value = reduceMotion ? next.scale : withTiming(next.scale, { duration: 180 })
+    translateX.value = reduceMotion ? next.x : withTiming(next.x, { duration: 180 })
+    translateY.value = reduceMotion ? next.y : withTiming(next.y, { duration: 180 })
+    savedX.value = next.x
+    savedY.value = next.y
     runOnJS(updateZoomMode)(zooming)
   })
   const singleTap = Gesture.Tap().numberOfTaps(1).onEnd(() => runOnJS(onChromeToggle)())
@@ -339,11 +373,13 @@ export function AttachmentImageViewer({
   initialIndex,
   items,
   onClose,
+  onSave,
   onShare,
   origin,
   reduceMotion = false,
   reduceTransparency = false,
   resolveUri,
+  saveLabel = 'Save',
   visible,
 }: AttachmentImageViewerProps) {
   const { height, width } = useWindowDimensions()
@@ -352,11 +388,14 @@ export function AttachmentImageViewer({
   const [chromeVisible, setChromeVisible] = useState(true)
   const [presentationReady, setPresentationReady] = useState(reduceMotion)
   const [zoomed, setZoomed] = useState(false)
+  const [savingId, setSavingId] = useState<string | null>(null)
+  const [savedIds, setSavedIds] = useState<ReadonlySet<string>>(() => new Set())
   const listRef = useRef<FlatList<AttachmentImagePreviewItem>>(null)
   const closingRef = useRef(false)
   const resolvedUrisRef = useRef(new Map<string, string>())
   const chromeProgress = useSharedValue(1)
   const presentationProgress = useSharedValue(reduceMotion ? 1 : 0)
+  const dismissOffset = useSharedValue(0)
   const destinationFrame = useMemo(() => fittedFullscreenImageFrame(
     width,
     height,
@@ -383,7 +422,9 @@ export function AttachmentImageViewer({
     setIndex(Math.min(Math.max(0, initialIndex), Math.max(0, items.length - 1)))
     setChromeVisible(true)
     setZoomed(false)
-  }, [initialIndex, items.length, reduceMotion, visible])
+    setSavedIds(new Set())
+    dismissOffset.value = 0
+  }, [dismissOffset, initialIndex, items.length, reduceMotion, visible])
 
   useEffect(() => {
     if (!visible) return
@@ -466,9 +507,17 @@ export function AttachmentImageViewer({
     }
     setTimeout(onClose, 420)
   }, [current?.id, nativeFromFrame, nativeToFrame, onClose, origin?.itemId, origin?.uri, presentationProgress, reduceMotion])
+  const save = useCallback((item: AttachmentImagePreviewItem) => {
+    if (!onSave || savingId) return
+    setSavingId(item.id)
+    void onSave(item).then((saved) => {
+      if (saved) setSavedIds((ids) => new Set(ids).add(item.id))
+    }).finally(() => setSavingId(null))
+  }, [onSave, savingId])
   const renderItem = useCallback(({ item }: { item: AttachmentImagePreviewItem }) => (
     <ZoomableImage
       chromeVisible={chromeVisible}
+      dismissOffset={dismissOffset}
       height={height}
       item={item}
       onChromeToggle={() => setChromeVisible((value) => !value)}
@@ -479,13 +528,16 @@ export function AttachmentImageViewer({
       resolveUri={resolveUri}
       width={width}
     />
-  ), [chromeVisible, height, reduceMotion, requestClose, resolveUri, width])
+  ), [chromeVisible, dismissOffset, height, reduceMotion, requestClose, resolveUri, width])
   const chromeStyle = useAnimatedStyle(() => ({
-    opacity: chromeProgress.value * interpolate(presentationProgress.value, [0, 0.72, 1], [0, 0, 1]),
+    opacity: chromeProgress.value
+      * interpolate(presentationProgress.value, [0, 0.72, 1], [0, 0, 1])
+      * interpolate(Math.abs(dismissOffset.value), [0, 80], [1, 0], Extrapolation.CLAMP),
     transform: [{ translateY: interpolate(chromeProgress.value, [0, 1], [-8, 0]) }],
   }))
+  // Dragging the image away shows more and more of the chat behind it.
   const backdropStyle = useAnimatedStyle(() => ({
-    opacity: presentationProgress.value,
+    opacity: presentationProgress.value * interpolate(Math.abs(dismissOffset.value), [0, height / 2], [1, 0.2], Extrapolation.CLAMP),
   }))
   const galleryStyle = useAnimatedStyle(() => ({
     opacity: interpolate(presentationProgress.value, [0, 0.76, 1], [0, 0, 1]),
@@ -506,55 +558,78 @@ export function AttachmentImageViewer({
       transparent
       visible={visible}
     >
-      <View accessibilityViewIsModal onAccessibilityEscape={requestClose} style={styles.root}>
-        <StatusBar hidden style="light" />
-        <Reanimated.View pointerEvents="none" style={[styles.backdrop, backdropStyle]} />
-        <Reanimated.View pointerEvents={presentationReady ? 'auto' : 'none'} style={[styles.gallery, galleryStyle]}>
-          <FlatList
-            key={`${Math.round(width)}x${Math.round(height)}`}
-            data={items}
-            decelerationRate="fast"
-            getItemLayout={getItemLayout}
-            horizontal
-            initialNumToRender={3}
-            maxToRenderPerBatch={3}
-            initialScrollIndex={Math.min(initialIndex, Math.max(0, items.length - 1))}
-            keyExtractor={(item) => item.id}
-            onLayout={handleListLayout}
-            onMomentumScrollEnd={handleScrollEnd}
-            pagingEnabled
-            renderItem={renderItem}
-            scrollEnabled={!zoomed}
-            showsHorizontalScrollIndicator={false}
-            windowSize={3}
-            ref={listRef}
-          />
-        </Reanimated.View>
-        <Reanimated.View
-          // Faded-out controls cannot be used, so screen readers skip them too.
-          accessibilityElementsHidden={!chromeVisible}
-          importantForAccessibility={chromeVisible ? 'auto' : 'no-hide-descendants'}
-          pointerEvents={presentationReady && chromeVisible ? 'box-none' : 'none'}
-          style={[styles.chrome, { paddingTop: chromeTop }, chromeStyle]}
-        >
-          {/* Side insets keep the buttons out of the iPhone Duo's vertical bar. */}
-          <View style={[styles.topBar, { paddingLeft: 16 + insets.left, paddingRight: 16 + insets.right }]}>
-            <GlassIconButton colorScheme="dark" icon="xmark" label="Close image preview" onPress={requestClose} />
-            <GalleryMetadata
-              count={items.length > 1 ? `${index + 1} of ${items.length}` : undefined}
-              name={current?.name ?? 'Image'}
-              onPress={() => setChromeVisible(false)}
-              reduceTransparency={reduceTransparency}
+      {/* A modal is a window of its own on Android, and gestures there need their own root. */}
+      <GestureHandlerRootView style={styles.root}>
+        <View accessibilityViewIsModal onAccessibilityEscape={requestClose} style={styles.root}>
+          <StatusBar hidden style="light" />
+          <Reanimated.View pointerEvents="none" style={[styles.backdrop, backdropStyle]} />
+          <Reanimated.View pointerEvents={presentationReady ? 'auto' : 'none'} style={[styles.gallery, galleryStyle]}>
+            <FlatList
+              key={`${Math.round(width)}x${Math.round(height)}`}
+              data={items}
+              decelerationRate="fast"
+              getItemLayout={getItemLayout}
+              horizontal
+              initialNumToRender={3}
+              maxToRenderPerBatch={3}
+              initialScrollIndex={Math.min(initialIndex, Math.max(0, items.length - 1))}
+              keyExtractor={(item) => item.id}
+              onLayout={handleListLayout}
+              onMomentumScrollEnd={handleScrollEnd}
+              pagingEnabled
+              renderItem={renderItem}
+              scrollEnabled={!zoomed}
+              showsHorizontalScrollIndicator={false}
+              windowSize={3}
+              ref={listRef}
             />
-            <GlassIconButton
-              colorScheme="dark"
-              icon="square.and.arrow.up"
-              label={`Share ${current?.name ?? 'image'}`}
-              onPress={() => current && onShare(current)}
-            />
-          </View>
-        </Reanimated.View>
-      </View>
+          </Reanimated.View>
+          <Reanimated.View
+            // Faded-out controls cannot be used, so screen readers skip them too.
+            accessibilityElementsHidden={!chromeVisible}
+            importantForAccessibility={chromeVisible ? 'auto' : 'no-hide-descendants'}
+            pointerEvents={presentationReady && chromeVisible ? 'box-none' : 'none'}
+            style={[styles.chrome, { paddingTop: Platform.OS === 'android' ? 0 : chromeTop }, chromeStyle]}
+          >
+            {Platform.OS === 'android' ? (
+              <View style={[styles.appBar, { paddingTop: insets.top, paddingLeft: 4 + insets.left, paddingRight: 4 + insets.right }]}>
+                <MaterialIconButton color="#ffffff" icon="arrow.left" label="Close image preview" onPress={requestClose} />
+                <View style={styles.appBarTitle}>
+                  <Text accessibilityRole="header" numberOfLines={1} style={styles.appBarName}>{current?.name ?? 'Image'}</Text>
+                  {items.length > 1 ? <Text style={styles.count}>{`${index + 1} of ${items.length}`}</Text> : null}
+                </View>
+                {onSave && current ? (
+                  <MaterialIconButton
+                    color="#ffffff"
+                    disabled={savingId !== null || savedIds.has(current.id)}
+                    icon={savedIds.has(current.id) ? 'checkmark' : 'square.and.arrow.down'}
+                    label={savedIds.has(current.id) ? 'Saved' : saveLabel}
+                    onPress={() => save(current)}
+                  />
+                ) : null}
+                <MaterialIconButton color="#ffffff" icon="square.and.arrow.up" label={`Share ${current?.name ?? 'image'}`} onPress={() => current && onShare(current)} />
+              </View>
+            ) : (
+              // Side insets keep the buttons out of the iPhone Duo's vertical bar.
+              <View style={[styles.topBar, { paddingLeft: 16 + insets.left, paddingRight: 16 + insets.right }]}>
+                <GlassIconButton colorScheme="dark" icon="xmark" label="Close image preview" onPress={requestClose} />
+                <GalleryMetadata
+                  count={items.length > 1 ? `${index + 1} of ${items.length}` : undefined}
+                  name={current?.name ?? 'Image'}
+                  onPress={() => setChromeVisible(false)}
+                  reduceTransparency={reduceTransparency}
+                />
+                <GlassIconButton
+                  colorScheme="dark"
+                  icon="square.and.arrow.up"
+                  label={`Share ${current?.name ?? 'image'}`}
+                  onPress={() => current && onShare(current)}
+                />
+              </View>
+            )}
+          </Reanimated.View>
+        </View>
+      </GestureHandlerRootView>
     </Modal>
   )
 }
@@ -572,6 +647,9 @@ const styles = StyleSheet.create({
   retryButton: { minHeight: 44, marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 7, borderRadius: 22, paddingHorizontal: 18, backgroundColor: 'rgba(255,255,255,0.16)' },
   retryText: { color: '#ffffff', fontSize: 14, fontWeight: '700' },
   chrome: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, justifyContent: 'flex-start' },
+  appBar: { minHeight: 64, flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.45)' },
+  appBarTitle: { minWidth: 0, flex: 1, paddingHorizontal: 4 },
+  appBarName: { color: '#ffffff', fontSize: 16, fontWeight: '500', lineHeight: 24, letterSpacing: 0.15 },
   topBar: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingHorizontal: 16 },
   metadataSlot: { minWidth: 0, flex: 1, alignItems: 'center', justifyContent: 'center' },
   metadataNativeHost: { minHeight: 44, justifyContent: 'center' },
