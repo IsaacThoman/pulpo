@@ -3,7 +3,8 @@ import type { ColorValue, ImageSourcePropType, StyleProp, TextInputProps, ViewSt
 export type Action = { id?: string; image?: ImageSourcePropType; keepOpen?: boolean; submenu?: { title: string; actions: Action[] }; label: string; icon?: string; onPress: () => void; destructive?: boolean; disabled?: boolean; selected?: boolean; detail?: string };
 export type ButtonProps = { label: string; icon?: string; onPress: () => void; disabled?: boolean; loading?: boolean; variant?: 'primary' | 'secondary' | 'destructive' | 'plain'; compact?: boolean; /** Standard 40dp height for buttons inside list rows; implies compact. */ dense?: boolean; /** Screen-reader label when the visible label needs more context. */ accessibilityLabel?: string };
 export type IconButtonProps = { label: string; icon: string; onPress: () => void; disabled?: boolean; selected?: boolean; prominent?: boolean; size?: number; color?: ColorValue; containerColor?: ColorValue };
-export type FieldProps = TextInputProps & { label?: string; error?: string; icon?: string; trailingAction?: { label: string; icon: string; onPress: () => void } };
+export type FieldHandle = { focus: () => void };
+export type FieldProps = TextInputProps & { label?: string; error?: string; icon?: string; trailingAction?: { label: string; icon: string; onPress: () => void }; /** Lets a form move focus here, e.g. from the previous field's Next key. */ fieldRef?: Ref<FieldHandle> };
 export type DialogProps = { visible: boolean; title: string; onClose: () => void; children: ReactNode; contentHeight?: number; fullScreen?: boolean };
 export type RowProps = { title: string; detail?: string; detailLines?: number; value?: string; image?: ImageSourcePropType; icon?: string; destructive?: boolean; selected?: boolean; onPress?: () => void };
 export type ContextMenuProps = { children: ReactNode; title: string; actions: Action[]; style?: StyleProp<ViewStyle> };

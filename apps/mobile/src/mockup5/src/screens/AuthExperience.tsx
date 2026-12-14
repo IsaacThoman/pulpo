@@ -1,10 +1,12 @@
 import { MaterialButton, MaterialField } from '../../../platform/MaterialUI';
+import type { FieldHandle } from '../../../platform/MaterialUI.types';
 import { useSubpageBack } from '../../../platform/useSubpageBack';
-import { useAccessibilityAnnouncement } from '../../../platform/accessibilityAnnouncement';
+import { announce, useAccessibilityAnnouncement } from '../../../platform/accessibilityAnnouncement';
 import { DeleteAccountAction } from '../../../components/DeleteAccount';
-import type { ComponentProps, PropsWithChildren, ReactNode } from 'react';
-import { useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import type { ComponentProps, PropsWithChildren, ReactNode, RefObject } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, AppState, Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { KeyboardAvoidingView as FrameSyncedKeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SymbolView } from '../../../platform/SymbolView';
 import { useAppTheme } from '../theme';
@@ -15,8 +17,11 @@ import { NativePasskeyError, PasskeyCancelledError } from '../../../auth/passkey
 import { useSessionStore } from '../../../store/session';
 import { unsyncedEditsNote } from '../../../features/files/doc/accountSessions';
 import { FORM_CONTENT_MAX } from '../../../responsive';
+import { useNetworkOffline } from '../../../providers/useNetworkOffline';
+import { authErrorMessage, serverName, sessionNotice, type AuthNotice } from './authNotice';
+import { watchPendingApproval } from './pendingApprovalWatch';
 
-type AuthPage = 'login' | 'login-options' | 'two-factor' | 'signup' | 'forgot' | 'instance';
+type AuthPage = 'welcome' | 'login' | 'login-options' | 'two-factor' | 'signup' | 'forgot' | 'instance';
 
 const mockupOneDark = {
   background: '#101014', surface: '#18181C', border: '#303036', text: '#FAFAFA',
@@ -39,12 +44,22 @@ type AuthFieldProps = ComponentProps<typeof TextInput> & {
   /** Shown under the field and outlines it; takes the place of `invalid`. */
   error?: string | null;
   label: string;
+  /** Android: lets the field before this one hand focus over. */
+  fieldRef?: RefObject<FieldHandle | null>;
+  /** Android: the keyboard's action key becomes Next and moves to this field. iOS keeps its Return key. */
+  nextField?: RefObject<FieldHandle | null>;
 };
 
 const COMPACT_AUTH_HEIGHT = 700;
 const TITLE_MAX_FONT_SIZE_MULTIPLIER = 1.6;
 const INVITE_CODE_LENGTH = 6;
 const DEFAULT_PENDING_MESSAGE = 'Your account is pending approval. An admin will review it shortly.';
+// iOS holds its spinner this long so a fast answer does not flash it.
+const IOS_MINIMUM_LOADING_MS = 650;
+// Android answers as soon as the server does and only shows a spinner once the wait is noticeable.
+const ANDROID_SPINNER_DELAY_MS = 150;
+// Gboard would otherwise "correct" an email address or a handle. iOS keeps its own default.
+const IDENTIFIER_AUTO_CORRECT = Platform.OS === 'android' ? false : undefined;
 
 type PendingAction = 'redeem' | 'refresh' | 'signout';
 
@@ -77,12 +92,12 @@ function useCompactAuthLayout() {
   return useWindowDimensions().height <= COMPACT_AUTH_HEIGHT;
 }
 
-function AuthShell({ title, subtitle, children, footer, colors }: PropsWithChildren<{ title: string; subtitle: string; footer?: ReactNode; colors: AuthColors }>) {
+function AuthShell({ title, subtitle, children, footer, notice, colors }: PropsWithChildren<{ title: string; subtitle: string; footer?: ReactNode; /** Shown above the form. */ notice?: ReactNode; colors: AuthColors }>) {
   const insets = useSafeAreaInsets();
   const compact = useCompactAuthLayout();
   // Side insets keep the form out of iPhone Duo's vertical status bar.
-  return <KeyboardAvoidingView behavior={Platform.OS === 'android' ? 'padding' : undefined} style={[styles.root, { backgroundColor: colors.background, paddingLeft: insets.left, paddingRight: insets.right }]}>
-    <ScrollView alwaysBounceVertical={false} automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, compact && styles.compactContent, { paddingTop: insets.top + (compact ? 14 : 42), paddingBottom: insets.bottom + (compact ? 8 : 24) }]}>
+  const shellStyle = [styles.root, { backgroundColor: colors.background, paddingLeft: insets.left, paddingRight: insets.right }];
+  const content = <ScrollView alwaysBounceVertical={false} automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, compact && styles.compactContent, { paddingTop: insets.top + (compact ? 14 : 42), paddingBottom: insets.bottom + (compact ? 8 : 24) }]}>
       <View style={[styles.brand, compact && styles.compactBrand]}>
         <Image accessible={false} accessibilityElementsHidden importantForAccessibility="no" source={require('../../assets/pulpo-smiley.png')} style={[styles.logo, compact && styles.compactLogo]} />
         <Text maxFontSizeMultiplier={2} style={[styles.brandName, compact && styles.compactBrandName, { color: colors.text }]}>Pulpo</Text>
@@ -92,21 +107,57 @@ function AuthShell({ title, subtitle, children, footer, colors }: PropsWithChild
         <Text accessibilityRole="header" maxFontSizeMultiplier={TITLE_MAX_FONT_SIZE_MULTIPLIER} style={[styles.title, compact && styles.compactTitle, { color: colors.text }]}>{title}</Text>
         {subtitle ? <Text style={[styles.subtitle, compact && styles.compactSubtitle, { color: colors.textMuted }]}>{subtitle}</Text> : null}
       </View>
-      <View style={[styles.form, compact && styles.compactForm]}>{children}</View>
+      <View style={[styles.form, compact && styles.compactForm]}>{notice}{children}</View>
       {footer ? <View style={[styles.footer, compact && styles.compactFooter]}>{footer}</View> : null}
-    </ScrollView>
-  </KeyboardAvoidingView>;
+    </ScrollView>;
+  // React Native's own view only hears about the Android keyboard once it has finished moving.
+  if (Platform.OS === 'android') return <FrameSyncedKeyboardAvoidingView behavior="padding" style={shellStyle}>{content}</FrameSyncedKeyboardAvoidingView>;
+  return <KeyboardAvoidingView style={shellStyle}>{content}</KeyboardAvoidingView>;
 }
 
-function AuthField({ colors, icon, invalid = false, error, label, ...props }: AuthFieldProps) {
+function AndroidAuthField({ nextField, ...props }: ComponentProps<typeof MaterialField> & Pick<AuthFieldProps, 'nextField'>) {
+  const [revealed, setRevealed] = useState(false);
+  const next = nextField ? { returnKeyType: 'next' as const, onSubmitEditing: () => nextField.current?.focus() } : null;
+  // A revealed password keeps the password keyboard, so it is still not learned or suggested.
+  const password = props.secureTextEntry ? {
+    secureTextEntry: !revealed,
+    keyboardType: revealed ? 'visible-password' as const : undefined,
+    autoCorrect: false,
+    trailingAction: { label: revealed ? 'Hide password' : 'Show password', icon: revealed ? 'eye.slash' : 'eye', onPress: () => setRevealed((value) => !value) },
+  } : null;
+  return <MaterialField autoCapitalize="none" {...props} {...next} {...password} />;
+}
+
+function AuthField({ colors, icon, invalid = false, error, label, fieldRef, nextField, ...props }: AuthFieldProps) {
   const compact = useCompactAuthLayout();
-  if (Platform.OS === 'android') return <MaterialField label={label} icon={typeof icon === 'string' ? icon : undefined} error={error || (invalid ? 'Check this value' : undefined)} autoCapitalize="none" {...props} />;
+  // One field instance serves several pages; a password field starts hidden on each of them.
+  if (Platform.OS === 'android') return <AndroidAuthField key={props.secureTextEntry ? 'secure' : 'plain'} label={label} icon={typeof icon === 'string' ? icon : undefined} error={error || (invalid ? 'Check this value' : undefined)} fieldRef={fieldRef} nextField={nextField} {...props} />;
   const field = <View style={[styles.field, compact && styles.compactField, { backgroundColor: colors.surface, borderColor: invalid || error ? colors.destructive : colors.fieldBorder }]}>
     <SymbolView accessibilityElementsHidden importantForAccessibility="no-hide-descendants" name={icon} tintColor={colors.textFaint} size={18} />
     <TextInput accessibilityLabel={label} accessibilityHint={error || undefined} placeholder={label} placeholderTextColor={colors.textFaint} autoCapitalize="none" style={[styles.input, compact && styles.compactInput, { color: colors.text }]} {...props} />
   </View>;
   if (!error) return field;
   return <>{field}<Text style={[styles.hint, { color: colors.destructive }]}>{error}</Text></>;
+}
+
+/** True once `active` has lasted `delayMs`, so an action that finishes at once never flashes a spinner. */
+function useDelayedFlag(active: boolean, delayMs: number) {
+  const [elapsed, setElapsed] = useState(false);
+  useEffect(() => {
+    if (!active) return undefined;
+    const timer = setTimeout(() => setElapsed(true), delayMs);
+    return () => {
+      clearTimeout(timer);
+      setElapsed(false);
+    };
+  }, [active, delayMs]);
+  return active && elapsed;
+}
+
+function AndroidAuthButton({ loading = false, onPress, ...props }: ComponentProps<typeof MaterialButton>) {
+  const spinning = useDelayedFlag(loading, ANDROID_SPINNER_DELAY_MS);
+  // Until the spinner shows, the button looks unchanged but no longer starts the action again.
+  return <MaterialButton {...props} loading={spinning} onPress={() => { if (!loading) onPress(); }} />;
 }
 
 function PrimaryAuthButton({ label, colors, loading = false, disabled = false, icon, onPress }: {
@@ -118,7 +169,7 @@ function PrimaryAuthButton({ label, colors, loading = false, disabled = false, i
   onPress: () => void;
 }) {
   const compact = useCompactAuthLayout();
-  if (Platform.OS === 'android') return <MaterialButton label={label} onPress={onPress} disabled={disabled} loading={loading} icon={typeof icon === 'string' ? icon : undefined} />;
+  if (Platform.OS === 'android') return <AndroidAuthButton label={label} onPress={onPress} disabled={disabled} loading={loading} icon={typeof icon === 'string' ? icon : undefined} />;
   const inactive = disabled || loading;
   const backgroundColor = inactive ? colors.border : colors.accent;
   const foregroundColor = inactive ? colors.textMuted : colors.accentText;
@@ -137,7 +188,7 @@ function SecondaryAuthButton({ label, colors, loading = false, disabled = false,
   onPress: () => void;
 }) {
   const compact = useCompactAuthLayout();
-  if (Platform.OS === 'android') return <MaterialButton label={label} variant="secondary" onPress={onPress} disabled={disabled} loading={loading} icon={typeof icon === 'string' ? icon : undefined} />;
+  if (Platform.OS === 'android') return <AndroidAuthButton label={label} variant="secondary" onPress={onPress} disabled={disabled} loading={loading} icon={typeof icon === 'string' ? icon : undefined} />;
   const inactive = disabled || loading;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={inactive} onPress={onPress} style={[styles.secondaryButton, compact && styles.compactSecondaryButton, { borderColor: colors.border }, tonal && { backgroundColor: colors.surface }, inactive && !loading && styles.inactiveButton]}>
     {loading ? <ActivityIndicator color={colors.text} /> : <>{icon ? <SymbolView name={icon} tintColor={colors.text} size={16} weight="semibold" /> : null}<Text style={[styles.secondaryButtonText, { color: colors.text }]}>{label}</Text></>}
@@ -187,6 +238,15 @@ function InviteCodeField({ colors, value, disabled, error, onChangeText, onSubmi
   </View>;
 }
 
+/** Android: why the form may not work as expected, before the user has tried anything. */
+function AuthNoticeBanner({ notice, colors, retrying, onRetry }: { notice: AuthNotice; colors: AuthColors; retrying: boolean; onRetry: () => void }) {
+  return <View style={[styles.notice, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+    <SymbolView name={notice.canRetry ? 'wifi.slash' : 'exclamationmark.circle'} tintColor={colors.textMuted} size={20} />
+    <Text accessibilityRole="alert" style={[styles.noticeText, { color: colors.text }]}>{notice.message}</Text>
+    {notice.canRetry ? <AndroidAuthButton label="Retry" variant="plain" dense loading={retrying} onPress={onRetry} /> : null}
+  </View>;
+}
+
 function BackToSignIn({ colors, onPress, label = 'Back to sign in' }: { colors: AuthColors; onPress: () => void; label?: string }) {
   return <Pressable accessibilityRole="link" onPress={onPress} style={styles.backLink}><Text style={[styles.backLinkText, { color: colors.textMuted }]}>{label}</Text></Pressable>;
 }
@@ -198,6 +258,9 @@ export function AuthExperience() {
   const productionUser = useSessionStore((state) => state.user);
   const productionInstanceUrl = useSessionStore((state) => state.instanceUrl);
   const productionConfig = useSessionStore((state) => state.config);
+  const sessionError = useSessionStore((state) => state.error);
+  // A stored session the server could not confirm; the store holds on to it while showing sign-in.
+  const unconfirmedSession = useSessionStore((state) => state.status === 'anonymous' && Boolean(state.token));
   const login = useSessionStore((state) => state.login);
   const loginWithPasskey = useSessionStore((state) => state.loginWithPasskey);
   const signup = useSessionStore((state) => state.signup);
@@ -215,9 +278,14 @@ export function AuthExperience() {
   };
   const instance = {
     url: productionInstanceUrl,
-    signupOpen: productionConfig?.auth.signupEnabled ?? true,
+    // Android waits for the instance to say sign-up is open instead of offering it on a guess.
+    signupOpen: productionConfig?.auth.signupEnabled ?? Platform.OS !== 'android',
   };
-  const [page, setPage] = useState<AuthPage>('login');
+  // Android greets a fresh install with a choice instead of a sign-in form.
+  const [firstRun] = useState(() => Platform.OS === 'android' && Boolean(useSessionStore.getState().firstRun));
+  const homePage: AuthPage = firstRun ? 'welcome' : 'login';
+  const [page, setPage] = useState<AuthPage>(homePage);
+  const [openedFromWelcome, setOpenedFromWelcome] = useState(false);
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   // Too short is only worth saying once they move on; a character like `.` is worth saying at once.
@@ -230,6 +298,7 @@ export function AuthExperience() {
   const [instanceUrl, setInstanceUrl] = useState(productionInstanceUrl);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [passkeyLoading, setPasskeyLoading] = useState(false);
   const [sent, setSent] = useState(false);
   const [pendingFeedback, setPendingFeedback] = useState('');
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
@@ -243,23 +312,68 @@ export function AuthExperience() {
   useAccessibilityAnnouncement(page === 'signup' && shownUsernameError);
   const [passkeyFallback, setPasskeyFallback] = useState(false);
   const [inviteCode, setInviteCode] = useState('');
+  const usernameField = useRef<FieldHandle>(null);
+  const emailField = useRef<FieldHandle>(null);
+  const passwordField = useRef<FieldHandle>(null);
+  const confirmPasswordField = useRef<FieldHandle>(null);
+  const [retryingNotice, setRetryingNotice] = useState(false);
+  const notice = Platform.OS === 'android' && session.status === 'signed-out' && !unconfirmedSession
+    ? sessionNotice({ error: sessionError, configLoaded: productionConfig !== null, instanceUrl: productionInstanceUrl })
+    : null;
+  useAccessibilityAnnouncement(notice?.message);
+  const canRetryNotice = Boolean(notice?.canRetry);
+  const retryNotice = () => {
+    setRetryingNotice(true);
+    // The store keeps its error on failure, so the banner stays as it is.
+    void discover().catch(() => undefined).finally(() => setRetryingNotice(false));
+  };
+  // Coming back online answers the banner without the user having to ask.
+  const offline = useNetworkOffline();
+  const wasOffline = useRef(offline);
+  useEffect(() => {
+    const reconnected = wasOffline.current && !offline;
+    wasOffline.current = offline;
+    if (reconnected && canRetryNotice) void discover().catch(() => undefined);
+  }, [offline, canRetryNotice, discover]);
+  const pending = productionStatus === 'pending';
+  useEffect(() => {
+    if (!pending) return undefined;
+    return watchPendingApproval(AppState, async (resumed) => {
+      // A button on the page is already asking, and reports its own result.
+      if (pendingActionRef.current) return;
+      // The pending message and invite settings are only read again after time away.
+      await Promise.all([refreshSession(), resumed ? discover().catch(() => undefined) : undefined]);
+      if (useSessionStore.getState().status === 'authenticated') announce('Your account was approved.');
+    });
+  }, [pending, refreshSession, discover]);
 
+  // On Android a failed connection names the server instead of quoting the network stack.
+  const describeError = (nextError: unknown, fallback: string, server = productionInstanceUrl) => Platform.OS === 'android'
+    ? authErrorMessage(nextError, server, fallback)
+    : nextError instanceof Error ? nextError.message : fallback;
   const goTo = (next: AuthPage) => {
     setError('');
     setSent(false);
     setPasskeyFallback(false);
+    setOpenedFromWelcome(page === 'welcome');
     setPage(next);
   };
-  useSubpageBack(page !== 'login', () => goTo('login'));
-  const run = async (action: () => Promise<void>) => {
+  // Sign-up and the server page open from either the welcome page or the sign-in form.
+  const backTarget: AuthPage = page === 'login' ? homePage : openedFromWelcome && (page === 'signup' || page === 'instance') ? 'welcome' : 'login';
+  useSubpageBack(page !== homePage, () => goTo(backTarget));
+  // Once signed in, this screen only stays up while the keyboard hands over to the chat. Without
+  // iOS's minimum wait the buttons would come back to life for that moment, so they stay busy.
+  const leavingForChat = () => Platform.OS === 'android' && useSessionStore.getState().status === 'authenticated';
+  const run = async (action: () => Promise<void>, server?: string) => {
     setError('');
     setLoading(true);
     try {
-      await Promise.all([action(), new Promise((resolve) => setTimeout(resolve, 650))]);
+      if (Platform.OS === 'android') await action();
+      else await Promise.all([action(), new Promise((resolve) => setTimeout(resolve, IOS_MINIMUM_LOADING_MS))]);
     } catch (nextError) {
-      setError(nextError instanceof Error ? nextError.message : 'Something went wrong.');
+      setError(describeError(nextError, 'Something went wrong.', server));
     } finally {
-      setLoading(false);
+      if (!leavingForChat()) setLoading(false);
     }
   };
   const submitLogin = () => {
@@ -274,6 +388,8 @@ export function AuthExperience() {
     setError('');
     setPasskeyFallback(false);
     setLoading(true);
+    // iOS asks from its own page, where the Sign in button keeps showing the wait as before.
+    setPasskeyLoading(Platform.OS === 'android');
     void loginWithPasskey(forceBrowser).catch((nextError) => {
       if (nextError instanceof PasskeyCancelledError) return;
       if (nextError instanceof NativePasskeyError) {
@@ -281,8 +397,12 @@ export function AuthExperience() {
         setError('Native passkeys are not available for this server configuration. Continue securely in your browser.');
         return;
       }
-      setError(nextError instanceof Error ? nextError.message : 'Could not sign in with a passkey.');
-    }).finally(() => setLoading(false));
+      setError(describeError(nextError, 'Could not sign in with a passkey.'));
+    }).finally(() => {
+      if (leavingForChat()) return;
+      setLoading(false);
+      setPasskeyLoading(false);
+    });
   };
   const submitTwoFactor = () => {
     if (recoveryMode ? twoFactorCode.trim().length < 12 : !/^\d{6}$/.test(twoFactorCode)) return setError('Enter a valid code.');
@@ -318,16 +438,18 @@ export function AuthExperience() {
     } catch {
       // Not a valid address for the session; the switch reports it.
     }
+    const returnPage: AuthPage = openedFromWelcome ? 'welcome' : 'login';
     if (sameServer) {
       setInstanceUrl(normalized);
-      setPage('login');
+      setPage(returnPage);
       return;
     }
+    // A failure here is about the server being switched to, not the current one.
     const change = () => void run(async () => {
       await switchInstance(normalized);
       setInstanceUrl(normalized);
-      setPage('login');
-    });
+      setPage(returnPage);
+    }, normalized);
     if (!signedInAccounts.length) {
       change();
       return;
@@ -360,7 +482,7 @@ export function AuthExperience() {
       await Promise.all([refreshSession(), discover().catch(() => undefined)]);
       if (useSessionStore.getState().status === 'pending') setPendingFeedback('Still waiting for administrator approval.');
     } catch (nextError) {
-      setError(nextError instanceof Error ? nextError.message : 'Could not refresh approval status. Check your connection and try again.');
+      setError(describeError(nextError, 'Could not refresh approval status. Check your connection and try again.'));
     }
   });
   const redeemInvite = async () => {
@@ -371,7 +493,7 @@ export function AuthExperience() {
       try {
         redeemed = await mobileApi.redeemInviteCode(inviteCode);
       } catch (nextError) {
-        if (useSessionStore.getState().token === token) setInviteError(nextError instanceof Error ? nextError.message : 'Unable to redeem this invite code.');
+        if (useSessionStore.getState().token === token) setInviteError(describeError(nextError, 'Unable to redeem this invite code.'));
         return;
       }
       // The session may have expired or switched while the code was being redeemed.
@@ -388,6 +510,14 @@ export function AuthExperience() {
       await logout();
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : 'Could not sign out.');
+    }
+  });
+  const retryUnconfirmedSession = () => runPendingAction('refresh', async () => {
+    try {
+      await Promise.all([refreshSession(), discover().catch(() => undefined)]);
+    } catch (nextError) {
+      // A session the server rejected has already moved on to the sign-in form, which says so itself.
+      if (useSessionStore.getState().token) setError(authErrorMessage(nextError, productionInstanceUrl, 'Could not restore your session.'));
     }
   });
 
@@ -424,6 +554,14 @@ export function AuthExperience() {
     </AuthShell>;
   }
 
+  if (Platform.OS === 'android' && unconfirmedSession) return <AuthShell colors={colors} title="Couldn’t restore your session" subtitle={`Pulpo couldn’t confirm your saved sign-in with ${serverName(productionInstanceUrl)}.`}>
+    {error ? <Text accessibilityRole="alert" style={[styles.error, { color: colors.destructive }]}>{error}</Text> : null}
+    <PrimaryAuthButton label="Try again" colors={colors} icon="arrow.clockwise" loading={pendingAction === 'refresh'} disabled={pendingAction !== null} onPress={() => { void retryUnconfirmedSession(); }} />
+    <SecondaryAuthButton label="Sign in again" colors={colors} loading={pendingAction === 'signout'} disabled={pendingAction !== null} onPress={() => { void signOut(); }} />
+  </AuthShell>;
+
+  const noticeBanner = notice ? <AuthNoticeBanner notice={notice} colors={colors} retrying={retryingNotice} onRetry={retryNotice} /> : null;
+
   if (page === 'two-factor') return <AuthShell colors={colors} title="Verify your identity" subtitle={recoveryMode ? 'Enter one of your saved recovery codes.' : 'Enter the six-digit code from your authenticator app.'}>
     <AuthField colors={colors} icon="checkmark.shield" label={recoveryMode ? 'Recovery code' : 'Authenticator code'} value={twoFactorCode} onChangeText={(value) => setTwoFactorCode(recoveryMode ? value.toUpperCase() : value.replace(/\D/g, '').slice(0, 6))} autoComplete="one-time-code" keyboardType={recoveryMode ? 'default' : 'number-pad'} maxLength={recoveryMode ? 14 : 6} />
     {error ? <Text accessibilityRole="alert" style={[styles.error, { color: colors.destructive }]}>{error}</Text> : null}
@@ -434,12 +572,12 @@ export function AuthExperience() {
 
   if (page === 'signup') {
     const valid = Boolean(name.trim() && !usernameError && email.trim() && password.length >= 8);
-    return <AuthShell colors={colors} title="Create an account" subtitle="Join this Pulpo instance. Your administrator may need to approve new accounts.">
-      <AuthField colors={colors} icon="person" label="Display name" value={name} onChangeText={setName} autoComplete="name" />
-      <AuthField colors={colors} icon="at" label="Username" value={username} onChangeText={(value) => setUsername(value.replace(/^@/, '').toLowerCase())} onBlur={() => setUsernameLeft(true)} error={shownUsernameError} autoComplete="username" maxLength={30} />
-      <AuthField colors={colors} icon="envelope" label="Email" value={email} onChangeText={setEmail} autoComplete="email" keyboardType="email-address" />
-      <AuthField colors={colors} icon="lock" label="Password" value={password} onChangeText={setPassword} autoComplete="new-password" secureTextEntry returnKeyType="go" onSubmitEditing={submitSignup} />
-      <AuthField colors={colors} icon="lock" label="Confirm password" invalid={Boolean(confirmPassword && password !== confirmPassword)} value={confirmPassword} onChangeText={setConfirmPassword} autoComplete="new-password" secureTextEntry returnKeyType="go" onSubmitEditing={submitSignup} />
+    return <AuthShell colors={colors} notice={noticeBanner} title="Create an account" subtitle="Join this Pulpo instance. Your administrator may need to approve new accounts.">
+      <AuthField colors={colors} icon="person" label="Display name" value={name} onChangeText={setName} autoComplete="name" nextField={usernameField} />
+      <AuthField colors={colors} icon="at" label="Username" value={username} onChangeText={(value) => setUsername(value.replace(/^@/, '').toLowerCase())} onBlur={() => setUsernameLeft(true)} error={shownUsernameError} autoComplete="username" autoCorrect={IDENTIFIER_AUTO_CORRECT} maxLength={30} fieldRef={usernameField} nextField={emailField} />
+      <AuthField colors={colors} icon="envelope" label="Email" value={email} onChangeText={setEmail} autoComplete="email" autoCorrect={IDENTIFIER_AUTO_CORRECT} keyboardType="email-address" fieldRef={emailField} nextField={passwordField} />
+      <AuthField colors={colors} icon="lock" label="Password" value={password} onChangeText={setPassword} autoComplete="new-password" secureTextEntry returnKeyType="go" onSubmitEditing={submitSignup} fieldRef={passwordField} nextField={confirmPasswordField} />
+      <AuthField colors={colors} icon="lock" label="Confirm password" invalid={Boolean(confirmPassword && password !== confirmPassword)} value={confirmPassword} onChangeText={setConfirmPassword} autoComplete="new-password" secureTextEntry returnKeyType="go" onSubmitEditing={submitSignup} fieldRef={confirmPasswordField} />
       <Text style={[styles.hint, { color: colors.textFaint }]}>Use at least 8 characters.</Text>
       {error ? <Text accessibilityRole="alert" style={[styles.error, { color: colors.destructive }]}>{error}</Text> : null}
       <PrimaryAuthButton label="Create account" colors={colors} loading={loading} disabled={!valid} onPress={submitSignup} />
@@ -449,7 +587,7 @@ export function AuthExperience() {
 
   if (page === 'forgot') return <AuthShell colors={colors} title={sent ? 'Check your email' : 'Reset your password'} subtitle={sent ? 'If this address belongs to a Pulpo account, the instance sent password reset instructions.' : 'Enter the email address for your Pulpo account.'}>
     {!sent ? <>
-      <AuthField colors={colors} icon="envelope" label="Email" value={email} onChangeText={setEmail} autoComplete="email" keyboardType="email-address" returnKeyType="go" onSubmitEditing={submitForgotPassword} />
+      <AuthField colors={colors} icon="envelope" label="Email" value={email} onChangeText={setEmail} autoComplete="email" autoCorrect={IDENTIFIER_AUTO_CORRECT} keyboardType="email-address" returnKeyType="go" onSubmitEditing={submitForgotPassword} />
       {error ? <Text accessibilityRole="alert" style={[styles.error, { color: colors.destructive }]}>{error}</Text> : null}
       <PrimaryAuthButton label="Send reset link" colors={colors} loading={loading} disabled={!email.trim()} onPress={submitForgotPassword} />
     </> : null}
@@ -470,18 +608,32 @@ export function AuthExperience() {
     <BackToSignIn colors={colors} onPress={() => goTo('login')} />
   </AuthShell>;
 
-  return <AuthShell colors={colors} title={signedInAccounts.length ? 'Add an account' : 'Welcome back'} subtitle={signedInAccounts.length ? 'Sign in to another Pulpo account. Your other accounts stay signed in.' : 'Sign in with your Pulpo account to sync conversations, models, and settings.'} footer={
+  if (page === 'welcome') return <AuthShell colors={colors} notice={noticeBanner} title="Welcome to Pulpo" subtitle="Sign in or create an account to get started." footer={
+    <View style={styles.welcomeServer}>
+      <Text style={[styles.instanceText, { color: colors.textMuted }]} numberOfLines={2}>{serverName(instance.url)}</Text>
+      <MaterialButton label="Use a different server" variant="plain" onPress={() => goTo('instance')} />
+    </View>
+  }>
+    <PrimaryAuthButton label="Sign in" colors={colors} onPress={() => goTo('login')} />
+    {/* Stays in place, inactive, until the instance says whether it takes sign-ups. */}
+    {productionConfig && !instance.signupOpen ? null : <SecondaryAuthButton label="Create account" colors={colors} disabled={!productionConfig} onPress={() => goTo('signup')} />}
+  </AuthShell>;
+
+  return <AuthShell colors={colors} notice={noticeBanner} title={signedInAccounts.length ? 'Add an account' : firstRun ? 'Sign in' : 'Welcome back'} subtitle={signedInAccounts.length ? 'Sign in to another Pulpo account. Your other accounts stay signed in.' : 'Sign in with your Pulpo account to sync conversations, models, and settings.'} footer={
     <Pressable accessibilityRole="button" accessibilityLabel={`Change server, currently ${instance.url}`} onPress={() => goTo('instance')} style={styles.instanceButton}>
       <SymbolView name="server.rack" tintColor={colors.textFaint} size={14} />
       <Text style={[styles.instanceText, { color: colors.textMuted }]} numberOfLines={2}>{instance.url}</Text>
       <Text style={[styles.change, { color: colors.text }]}>Change</Text>
     </Pressable>
   }>
-    <AuthField colors={colors} icon="envelope" label="Email" value={email} onChangeText={setEmail} autoComplete="email" keyboardType="email-address" />
-    <AuthField colors={colors} icon="lock" label="Password" value={password} onChangeText={setPassword} autoComplete="current-password" secureTextEntry returnKeyType="go" onSubmitEditing={submitLogin} />
+    <AuthField colors={colors} icon="envelope" label="Email" value={email} onChangeText={setEmail} autoComplete="email" autoCorrect={IDENTIFIER_AUTO_CORRECT} keyboardType="email-address" nextField={passwordField} />
+    <AuthField colors={colors} icon="lock" label="Password" value={password} onChangeText={setPassword} autoComplete="current-password" secureTextEntry returnKeyType="go" onSubmitEditing={submitLogin} fieldRef={passwordField} />
     {error ? <Text accessibilityRole="alert" style={[styles.error, { color: colors.destructive }]}>{error}</Text> : null}
-    <PrimaryAuthButton label="Sign in" colors={colors} loading={loading} disabled={!email.trim() || !password} onPress={submitLogin} />
-    {productionConfig?.capabilities.passkeys ? <BackToSignIn colors={colors} label="More login options" onPress={() => goTo('login-options')} /> : null}
+    <PrimaryAuthButton label="Sign in" colors={colors} loading={loading && !passkeyLoading} disabled={!email.trim() || !password || passkeyLoading} onPress={submitLogin} />
+    {/* Android offers the passkey next to the password form; iOS keeps it one page away. */}
+    {!productionConfig?.capabilities.passkeys ? null : Platform.OS === 'android'
+      ? <SecondaryAuthButton label={passkeyFallback ? 'Try passkey in browser' : 'Sign in with a passkey'} colors={colors} icon="person.badge.key" loading={passkeyLoading} disabled={loading && !passkeyLoading} onPress={() => submitPasskey(passkeyFallback)} />
+      : <BackToSignIn colors={colors} label="More login options" onPress={() => goTo('login-options')} />}
     <View style={styles.links}>
       {instance.signupOpen ? <Pressable accessibilityRole="link" onPress={() => goTo('signup')} style={styles.linkTarget}><Text style={[styles.link, { color: colors.text }]}>Create account</Text></Pressable> : null}
       <Pressable accessibilityRole="link" onPress={() => goTo('forgot')} style={styles.linkTarget}><Text style={[styles.link, { color: colors.textMuted }]}>Forgot password?</Text></Pressable>
@@ -553,4 +705,7 @@ const styles = StyleSheet.create({
   dangerTitle: { fontSize: 15, fontWeight: '600' },
   dangerText: { fontSize: 13.5, lineHeight: 19 },
   dangerAction: { alignItems: 'flex-start', marginTop: 4, marginLeft: Platform.OS === 'ios' ? -8 : 0 },
+  notice: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingLeft: 16, paddingRight: 8, paddingVertical: 8, minHeight: 56 },
+  noticeText: { flex: 1, fontSize: 14, lineHeight: 20, paddingVertical: 4 },
+  welcomeServer: { alignItems: 'center', gap: 4 },
 });

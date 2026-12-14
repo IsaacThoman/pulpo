@@ -19,6 +19,7 @@ import {
 } from '../auth/passkeys'
 import { cacheNamespace, clearNamespace, getValue, getValues, kvLookupKey, setValue } from '../data/database'
 import { runAccountCleanups } from './accountCleanup'
+import { SESSION_EXPIRED_ERROR, SESSION_STORAGE_ERROR } from './sessionErrors'
 
 const SESSION_TOKEN_KEY = 'pulpo.native.session'
 const GLOBAL_NAMESPACE = 'global'
@@ -43,6 +44,8 @@ interface SessionState {
   accounts: User[]
   config: MobileConfig | null
   error: string | null
+  /** Nobody has signed in or chosen a server on this install yet. */
+  firstRun: boolean
   hydrate: () => Promise<void>
   discover: (url?: string) => Promise<MobileConfig>
   login: (email: string, password: string, twoFactorCode?: string) => Promise<'authenticated' | 'two-factor-required'>
@@ -202,7 +205,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     }
     await persistSession(instanceUrl, user, token)
     configureApi({ instanceUrl, token, onUnauthorized })
-    set({ token, user, status: sessionStatus(user), error: null, accounts: await loadAccounts(instanceUrl) })
+    set({ token, user, status: sessionStatus(user), error: null, firstRun: false, accounts: await loadAccounts(instanceUrl) })
     refreshConfig(instanceUrl, token)
   }
 
@@ -292,6 +295,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     accounts: [],
     config: null,
     error: null,
+    firstRun: false,
 
     hydrate: async () => {
       try {
@@ -336,7 +340,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
           .filter((user): user is User => user !== null)
 
         configureApi({ instanceUrl, token, onUnauthorized })
-        set({ instanceUrl, token, status: token ? 'hydrating' : 'anonymous', accounts })
+        set({ instanceUrl, token, status: token ? 'hydrating' : 'anonymous', accounts, firstRun: !token && storedInstance === null && knownNamespaces.length === 0 })
         if (!token) {
           void mobileApi.config()
             .then((config) => {
@@ -390,7 +394,11 @@ export const useSessionStore = create<SessionState>((set, get) => {
       } catch {
         const instanceUrl = normalizeInstanceUrl(DEFAULT_INSTANCE, allowLocalhost())
         configureApi({ instanceUrl, token: null, onUnauthorized })
-        set({ instanceUrl, token: null, user: null, accounts: [], config: null, status: 'anonymous', error: 'Could not securely load session data.' })
+        set({ instanceUrl, token: null, user: null, accounts: [], config: null, status: 'anonymous', error: SESSION_STORAGE_ERROR })
+        // The sign-in screen still needs to know what the instance offers (sign-up, passkeys).
+        void mobileApi.config().then((config) => {
+          if (get().instanceUrl === instanceUrl && !get().token) set({ config })
+        }).catch(() => undefined)
       }
     },
 
@@ -518,8 +526,10 @@ export const useSessionStore = create<SessionState>((set, get) => {
       const { user } = await mobileApi.me()
       if (get().token !== token || get().instanceUrl !== instanceUrl) return
       await persistAccount(instanceUrl, user)
+      // A session that could not be confirmed at launch joins the account list here.
+      const accounts = await loadAccounts(instanceUrl)
       if (get().token !== token || get().instanceUrl !== instanceUrl) return
-      set({ user, status: sessionStatus(user), error: null })
+      set({ user, status: sessionStatus(user), error: null, accounts })
     },
 
     switchInstance: async (value) => {
@@ -548,7 +558,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
       if (previous.user) await clearAccountData(previous.instanceUrl, previous.user.id)
       await setValue(GLOBAL_NAMESPACE, 'instanceUrl', instanceUrl)
       configureApi({ instanceUrl, token: null, onUnauthorized })
-      set({ instanceUrl, config, token: null, user: null, accounts: [], status: 'anonymous', error: null })
+      set({ instanceUrl, config, token: null, user: null, accounts: [], status: 'anonymous', error: null, firstRun: false })
       return config
     },
 
@@ -565,7 +575,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
       const { instanceUrl, token, user, accounts } = get()
       // Only the active bearer session can expire; anonymous 401s are not session loss.
       if (!token) return
-      const error = 'Your session expired. Sign in again.'
+      const error = SESSION_EXPIRED_ERROR
       clearShortcutsSession()
       // Stop authenticated work immediately, even if platform storage is unavailable.
       configureApi({ instanceUrl, token: null })

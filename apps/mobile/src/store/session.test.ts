@@ -151,7 +151,7 @@ beforeEach(() => {
   mocks.logoutWithToken.mockReset().mockResolvedValue(undefined)
   mocks.clearNamespace.mockReset().mockResolvedValue([])
   useSessionStore.setState({
-    status: 'hydrating', instanceUrl, token: null, user: null, accounts: [], config: null, error: null,
+    status: 'hydrating', instanceUrl, token: null, user: null, accounts: [], config: null, error: null, firstRun: false,
   })
   mocks.values.set('global:instanceUrl', instanceUrl)
   mocks.syncShortcuts.mockClear()
@@ -230,6 +230,59 @@ describe('local-first session hydration', () => {
     expect(useSessionStore.getState()).toMatchObject({ status: 'anonymous', token: null, user: null })
     expect(mocks.clearShortcuts).toHaveBeenCalled()
     expect(mocks.syncShortcuts).toHaveBeenLastCalledWith(expect.objectContaining({ token: null, user: null, status: 'anonymous' }))
+  })
+})
+
+describe('first run', () => {
+  const signedIn = user('11111111-1111-4111-8111-111111111111')
+
+  it('is a launch with no session, no chosen server and no earlier account', async () => {
+    mocks.token = null
+    mocks.values.clear()
+    await useSessionStore.getState().hydrate()
+    expect(useSessionStore.getState()).toMatchObject({ status: 'anonymous', firstRun: true })
+  })
+
+  it.each([
+    ['a server was chosen', () => { mocks.values.set('global:instanceUrl', instanceUrl) }],
+    ['an account signed in here before', () => { mocks.values.set('global:knownNamespaces', [`${instanceUrl}|${signedIn.id}`]) }],
+  ])('is over once %s', async (_name, remember) => {
+    mocks.token = null
+    mocks.values.clear()
+    remember()
+    await useSessionStore.getState().hydrate()
+    expect(useSessionStore.getState()).toMatchObject({ status: 'anonymous', firstRun: false })
+  })
+
+  it('ends with the first sign-in, so signing out returns to the sign-in form', async () => {
+    mocks.token = null
+    mocks.values.clear()
+    await useSessionStore.getState().hydrate()
+    mocks.login.mockResolvedValue({ user: signedIn, session: { token: 'new-token' } })
+    await useSessionStore.getState().login(signedIn.email, 'password')
+    await useSessionStore.getState().logout()
+    expect(useSessionStore.getState()).toMatchObject({ status: 'anonymous', firstRun: false })
+  })
+
+  it('ends when another server is chosen', async () => {
+    mocks.token = null
+    mocks.values.clear()
+    await useSessionStore.getState().hydrate()
+    mocks.config.mockResolvedValue({ instance: { name: 'Other' } })
+    await useSessionStore.getState().switchInstance('https://other.pulpo.test')
+    expect(useSessionStore.getState().firstRun).toBe(false)
+  })
+})
+
+describe('a session that cannot be loaded', () => {
+  it('still learns what the instance offers for the sign-in screen', async () => {
+    const config = { auth: { signupEnabled: false } }
+    mocks.config.mockResolvedValue(config)
+    mocks.values.set('global:instanceUrl', 'not a url')
+    await useSessionStore.getState().hydrate()
+    expect(useSessionStore.getState()).toMatchObject({ status: 'anonymous', token: null, error: 'Could not securely load session data.' })
+    await vi.waitFor(() => expect(useSessionStore.getState().config).toEqual(config))
+    expect(useSessionStore.getState().error).toBe('Could not securely load session data.')
   })
 })
 
@@ -393,6 +446,17 @@ describe('signup and approval', () => {
     mocks.me.mockResolvedValue({ user: { ...pending, role: 'user' } })
     await useSessionStore.getState().refreshSession()
     expect(useSessionStore.getState()).toMatchObject({ status: 'authenticated', token: 'signup-token', user: { role: 'user' } })
+  })
+
+  it('lists a session that could only be confirmed after launch', async () => {
+    const serverUser = user('33333333-3333-4333-8333-333333333333', 'Server Isaac')
+    mocks.me.mockRejectedValueOnce(new TypeError('Network request failed'))
+    await useSessionStore.getState().hydrate()
+    expect(useSessionStore.getState()).toMatchObject({ status: 'anonymous', token: 'session-token', accounts: [] })
+
+    mocks.me.mockResolvedValue({ user: serverUser })
+    await useSessionStore.getState().refreshSession()
+    expect(useSessionStore.getState()).toMatchObject({ status: 'authenticated', token: 'session-token', user: serverUser, accounts: [serverUser], error: null })
   })
 })
 
