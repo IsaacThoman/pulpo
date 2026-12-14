@@ -44,7 +44,27 @@ describe('normalizeMathDelimiters', () => {
   })
 
   it('does not mistake numeric math followed by an operator for emphasized currency', () => {
-    expect(normalizeMathDelimiters('$100*x$ and $20_000$')).toBe('$100*x$ and $20_000$')
+    expect(normalizeMathDelimiters('$100*x$ and $20_000$ and $1+2$ and $200+x$ and $1+(x+y)$ and $200+$'))
+      .toBe('$100*x$ and $20_000$ and $1+2$ and $200+x$ and $1+(x+y)$ and $200+$')
+  })
+
+  it('escapes currency amounts with trailing plus signs and does not pair across prose', () => {
+    const markdown = [
+      'Normally a standalone Touch ID repair is around $150–$200+, **but** because it\'s a liquid spill, quoting a full liquid-damage repair ($700+).',
+      'Expect **$200+**, $10k+, $1.5M+, or $200+/month.',
+    ].join('\n')
+
+    expect(normalizeMathDelimiters(markdown)).toBe([
+      'Normally a standalone Touch ID repair is around \\$150–\\$200+, **but** because it\'s a liquid spill, quoting a full liquid-damage repair (\\$700+).',
+      'Expect **\\$200+**, \\$10k+, \\$1.5M+, or \\$200+/month.',
+    ].join('\n'))
+  })
+
+  it('does not let a currency dollar followed by a digit close an earlier literal dollar', () => {
+    expect(normalizeMathDelimiters('Set $PATH (costs $700) and **$50**, or $150~$200, or |$150|$200|, and solve $x + 1 = 2$.'))
+      .toBe('Set \\$PATH (costs \\$700) and **\\$50**, or \\$150~\\$200, or |\\$150|\\$200|, and solve $x + 1 = 2$.')
+    expect(normalizeMathDelimiters('The $x$-axis and $n$th term cost ($100).'))
+      .toBe('The $x$-axis and $n$th term cost (\\$100).')
   })
 
   it('treats a dollar-delimited number as math but a bare amount as currency', () => {

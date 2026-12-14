@@ -2,7 +2,7 @@ import { estimateInlineMathWidth } from './math-width.js'
 
 type DisplayMathStyle = NonNullable<MathDelimiterOptions['displayMathStyle']>
 
-const CURRENCY_AMOUNT_STICKY = /-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[kKmMbB])?/y
+const CURRENCY_AMOUNT_STICKY = /-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[kKmMbB])?\+?/y
 const CURRENCY_DELIM_CHAR = /[\s.,;:!?)}\]/“”‘’'"–—-]/
 const CURRENCY_EMPHASIS_STICKY = /[*_~]{1,3}(?=$|[\s.,;:!?)}\]/“”‘’'"–—-])/y
 
@@ -72,6 +72,10 @@ function isCurrencyDollar(content: string, index: number): boolean {
   return CURRENCY_EMPHASIS_STICKY.test(content)
 }
 
+function isDigit(code: number): boolean {
+  return code >= 48 /* '0' */ && code <= 57 /* '9' */
+}
+
 function closingInlineDollar(content: string, opening: number): number {
   for (let cursor = opening + 1; cursor < content.length; cursor += 1) {
     const code = content.charCodeAt(cursor)
@@ -128,7 +132,9 @@ function protectLiteralDollars(content: string, options: MathDelimiterOptions, s
     }
     if (!isCurrencyDollar(content, pos)) {
       const closing = closingInlineDollar(content, pos)
-      if (closing !== -1) {
+      // Pandoc/LaTeX inline-math rule: a closing `$` cannot be followed immediately by a digit,
+      // preventing an unescaped `$` (e.g. `$FOO` or `$200s`) from pairing with a later currency `($700+)`.
+      if (closing !== -1 && !isDigit(content.charCodeAt(closing + 1))) {
         const tex = content.slice(pos + 1, closing)
         if (tex.length > 0 && tex.trim() === tex) {
           let next = closing + 1

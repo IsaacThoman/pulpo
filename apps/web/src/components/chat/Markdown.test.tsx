@@ -37,6 +37,22 @@ describe('Markdown responsive containment', () => {
     expect(markup).not.toContain('class="katex"')
   })
 
+  it('keeps plus-suffixed currency ranges out of math spans', () => {
+    const content = 'Normally a standalone Touch ID repair is around $150–$200+, **but** because it\'s a liquid spill, Apple will refuse to swap just the button—instead quoting a full liquid-damage repair ($700+).'
+    const markup = renderToStaticMarkup(<Markdown content={content} />)
+
+    expect(markup).toContain('$150–$200+,')
+    expect(markup).toContain('<strong class="font-semibold">but</strong>')
+    expect(markup).toContain('($700+)')
+    expect(markup).not.toContain('class="katex"')
+  })
+
+  it('still renders numeric inline math with a plus operator', () => {
+    const markup = renderToStaticMarkup(<Markdown content={'Compute $1+2$ and $200+x$.'} />)
+
+    expect(markup.match(/class="katex"/g)).toHaveLength(2)
+  })
+
   it('still renders explicit inline and display math delimiters', () => {
     const markup = renderToStaticMarkup(
       <Markdown content={String.raw`Inline \(E=mc^2\) and display \[x^2 + y^2\]`} />,
