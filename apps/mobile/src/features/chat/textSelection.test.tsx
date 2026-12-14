@@ -3,9 +3,23 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const native = vi.hoisted(() => ({ clearNativeTextSelection: vi.fn(), selectAllNativeText: vi.fn() }))
+const native = vi.hoisted(() => {
+  const ended = new Set<(viewTag: number) => void>()
+  return {
+    ended,
+    clearNativeTextSelection: vi.fn(),
+    clearNativeTextSelectionOutside: vi.fn(),
+    selectAllNativeText: vi.fn(),
+    onNativeSelectAllEnded: vi.fn((listener: (viewTag: number) => void) => {
+      ended.add(listener)
+      return () => { ended.delete(listener) }
+    }),
+  }
+})
 vi.mock('../../native/textSelection', () => native)
-import { clearTextSelection, selectMessageTextInPlace, useSelectingMessageText } from './textSelection'
+import { clearTextSelection, endTextSelectionForTouch, selectMessageTextInPlace, useSelectingMessageText } from './textSelection'
+
+const endNativeSelection = (viewTag: number) => { for (const listener of native.ended) listener(viewTag) }
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -67,5 +81,36 @@ describe('clearing the selection', () => {
     act(() => clearTextSelection())
     expect(native.clearNativeTextSelection).toHaveBeenCalledTimes(1)
     expect(seen.a!.length).toBe(renders)
+  })
+})
+
+describe('the end of a selection made in place', () => {
+  it('makes the message unselectable again once its own selection ends natively', () => {
+    act(() => selectMessageTextInPlace('a', 5))
+    act(() => endNativeSelection(5))
+    expect(latest('a')).toBe(false)
+  })
+
+  it('ignores the end of an earlier selection', () => {
+    act(() => selectMessageTextInPlace('a', 5))
+    act(() => selectMessageTextInPlace('b', 6))
+    act(() => endNativeSelection(5))
+    expect(latest('b')).toBe(true)
+  })
+
+  it('follows native selections with one listener however often text is selected', () => {
+    act(() => selectMessageTextInPlace('a', 5))
+    act(() => selectMessageTextInPlace('a', 8))
+    expect(native.ended.size).toBe(1)
+  })
+})
+
+describe('a touch in the chat', () => {
+  it('ends the native selection where the touch is not, and leaves the selecting message to the native end', () => {
+    act(() => selectMessageTextInPlace('a', 3))
+    act(() => endTextSelectionForTouch(120, 300))
+    expect(native.clearNativeTextSelectionOutside).toHaveBeenCalledWith(120, 300)
+    expect(native.clearNativeTextSelection).not.toHaveBeenCalled()
+    expect(latest('a')).toBe(true)
   })
 })

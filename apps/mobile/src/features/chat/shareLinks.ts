@@ -50,3 +50,20 @@ export function redirectShareLink(path: string): string {
   useShareLinkInbox.getState().receive(token)
   return '/'
 }
+
+/**
+ * Opens a link to a chat shared on the signed-in instance over the app, as the link would from
+ * another app, and returns true; any other link is left to the caller.
+ */
+export function openShareLinkInApp(url: string, instanceUrl: string): boolean {
+  let sameInstance = false
+  try {
+    sameInstance = new URL(url).origin === new URL(instanceUrl).origin
+  } catch {
+    return false
+  }
+  const token = sameInstance ? parseShareLink(url) : null
+  if (!token) return false
+  useShareLinkInbox.getState().receive(token)
+  return true
+}

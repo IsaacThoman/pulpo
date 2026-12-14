@@ -1,6 +1,7 @@
-import { memo, useCallback, useMemo, useState } from 'react'
-import { Linking, Platform, StyleSheet, useWindowDimensions, type LayoutChangeEvent, type TextStyle, type ViewStyle } from 'react-native'
+import { memo, useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
+import { Dimensions, Linking, Platform, StyleSheet, type LayoutChangeEvent, type ScaledSize, type TextStyle, type ViewStyle } from 'react-native'
 import { EnrichedMarkdownText, type MarkdownStyle } from 'react-native-enriched-markdown'
+import { openShareLinkInApp } from '../features/chat/shareLinks'
 import { openFilesLinkInApp } from '../features/files/links'
 import { usePrototypeStore } from '../mockup5/src/store/prototypeStore'
 import { TEXT_SIZE_SCALE } from '../store/preferenceMapping'
@@ -8,14 +9,23 @@ import { useSessionStore } from '../store/session'
 import { usePlatformThemeVersion } from '../platform/materialTheme'
 import { materialSelectionColors } from '../platform/selectionColors'
 import { useAppTheme } from '../theme'
-import { beginsWithMarkdownHeading, linkMarkdownImages, normalizeMathDelimiters, scaleMarkdownStyle, unwrapBoxedMinipages, widestTextWidth, type MeasuredTextWidth } from './markdown'
+import { ChatColumnWidthContext } from './chatColumnWidth'
+import { beginsWithMarkdownHeading, inlineMathTextWidth, linkMarkdownImages, normalizeMathDelimiters, scaleMarkdownStyle, unwrapBoxedMinipages, widestTextWidth, type MeasuredTextWidth } from './markdown'
 import { openMarkdownLink, showMarkdownLinkMenu } from './markdownActions'
 import { markdownLinkTarget } from './markdownLinks'
 
 /** Room left beside a formula for list and quote indents, and for the estimate's error. */
 const INLINE_MATH_WIDTH_SHARE = 0.9
-/** The chat's side margins, until the text column has been measured. */
-const UNMEASURED_INSET = 32
+
+function subscribeToWindow(listener: () => void): () => void {
+  const subscription = Dimensions.addEventListener('change', listener)
+  return () => subscription.remove()
+}
+
+/** One measure of the window, which re-renders only when that measure changes, not on every resize. */
+function useWindowMeasure(measure: (window: ScaledSize) => number): number {
+  return useSyncExternalStore(subscribeToWindow, () => measure(Dimensions.get('window')))
+}
 
 function preprocessMarkdown(source: string, maxInlineMathWidth?: number): string {
   if (!source) return source
@@ -32,6 +42,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
   selectable = true,
   containerStyle,
   tightenLeadingHeading = false,
+  availableWidth,
   onLinkPress,
 }: {
   children: string
@@ -42,6 +53,11 @@ export const SafeMarkdown = memo(function SafeMarkdown({
   selectable?: boolean
   containerStyle?: ViewStyle | TextStyle
   tightenLeadingHeading?: boolean
+  /**
+   * The widest the text can grow, for a container sized to its text such as a message bubble,
+   * whose measured width is only as wide as the text already is. Android sizes inline math by it.
+   */
+  availableWidth?: number
   /** Return true when the link was handled; otherwise http(s) links open externally. */
   onLinkPress?: (url: string) => boolean
 }) {
@@ -50,18 +66,25 @@ export const SafeMarkdown = memo(function SafeMarkdown({
   const instanceUrl = useSessionStore((state) => state.instanceUrl)
   // The in-app Text size preference applies to messages as it does to the rest of the chat.
   const textScale = usePrototypeStore((state) => TEXT_SIZE_SCALE[state.preferences.textSize] ?? 1)
-  const { width: windowWidth, fontScale } = useWindowDimensions()
-  const textFontScale = Math.min(fontScale, 2)
+  const textFontScale = Math.min(useWindowMeasure((window) => window.fontScale), 2)
+  // In a chat, the text is measured against its column, which a window resize often leaves as it
+  // was; elsewhere against the window.
+  const columnWidth = useContext(ChatColumnWidthContext)
+  const layoutWidth = useWindowMeasure((window) => columnWidth ?? window.width)
   const [measured, setMeasured] = useState<MeasuredTextWidth>()
   const handleLayout = useCallback((event: LayoutChangeEvent) => {
     const { width } = event.nativeEvent.layout
-    setMeasured((previous) => widestTextWidth(previous, windowWidth, width))
-  }, [windowWidth])
-  const measuredWidth = measured?.windowWidth === windowWidth ? measured.width : undefined
+    setMeasured((previous) => widestTextWidth(previous, layoutWidth, width))
+  }, [layoutWidth])
   // Android's native inline math is a single bitmap span with no horizontal gesture handling, so a
   // formula wider than the text column moves into the scrollable display-math view.
   const maxInlineMathWidth = Platform.OS === 'android'
-    ? Math.floor((measuredWidth ?? windowWidth - UNMEASURED_INSET) * INLINE_MATH_WIDTH_SHARE / ((large ? 18 : compact ? 13 : 16) * textScale * textFontScale))
+    ? Math.floor(inlineMathTextWidth({
+      available: availableWidth,
+      measured: measured?.layoutWidth === layoutWidth ? measured.width : undefined,
+      columnWidth,
+      windowWidth: layoutWidth,
+    }) * INLINE_MATH_WIDTH_SHARE / ((large ? 18 : compact ? 13 : 16) * textScale * textFontScale))
     : undefined
   const markdown = useMemo(() => preprocessMarkdown(children, maxInlineMathWidth), [children, maxInlineMathWidth])
   const markdownStyle = useMemo<MarkdownStyle>(() => {
@@ -119,6 +142,8 @@ export const SafeMarkdown = memo(function SafeMarkdown({
     // Files on this instance open in the app rather than the browser.
     if (openFilesLinkInApp(url, instanceUrl)) return
     if (Platform.OS === 'android') {
+      // So do chats shared on it, as their links do from any other app.
+      if (openShareLinkInApp(url, instanceUrl)) return
       const target = markdownLinkTarget(url)
       if (target.kind !== 'unsupported') openMarkdownLink(target)
     } else if (/^https?:\/\//i.test(url)) void Linking.openURL(url)
@@ -142,7 +167,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
     markdown={markdown}
     markdownStyle={markdownStyle}
     maxFontSizeMultiplier={2}
-    onLayout={Platform.OS === 'android' ? handleLayout : undefined}
+    onLayout={Platform.OS === 'android' && availableWidth === undefined ? handleLayout : undefined}
     onLinkPress={handleLinkPress}
     // A link's own long press replaces the message menu with link actions. iOS keeps the system
     // link preview, which a long-press handler would turn off.

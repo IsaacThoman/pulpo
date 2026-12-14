@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { beginsWithMarkdownHeading, normalizeMathDelimiters, scaleMarkdownStyle, widestTextWidth } from './markdown'
+import { beginsWithMarkdownHeading, inlineMathTextWidth, normalizeMathDelimiters, scaleMarkdownStyle, widestTextWidth } from './markdown'
 
 describe('beginsWithMarkdownHeading', () => {
   it('recognizes a leading heading after blank lines', () => {
@@ -118,13 +118,28 @@ describe('scaleMarkdownStyle', () => {
 describe('widestTextWidth', () => {
   it('keeps the widest width measured, so a bubble resizing around promoted math settles', () => {
     const first = widestTextWidth(undefined, 400, 120)
-    expect(first).toEqual({ windowWidth: 400, width: 120 })
+    expect(first).toEqual({ layoutWidth: 400, width: 120 })
     const wider = widestTextWidth(first, 400, 300)
-    expect(wider).toEqual({ windowWidth: 400, width: 300 })
+    expect(wider).toEqual({ layoutWidth: 400, width: 300 })
     expect(widestTextWidth(wider, 400, 120)).toBe(wider)
   })
 
-  it('starts over when the window changes size', () => {
-    expect(widestTextWidth({ windowWidth: 800, width: 700 }, 400, 360)).toEqual({ windowWidth: 400, width: 360 })
+  it('starts over when the column or window it was measured in changes width', () => {
+    expect(widestTextWidth({ layoutWidth: 800, width: 700 }, 400, 360)).toEqual({ layoutWidth: 400, width: 360 })
+  })
+})
+
+describe('inlineMathTextWidth', () => {
+  it('sizes a bubble sized to its text by the width it can grow to, not the text it holds', () => {
+    expect(inlineMathTextWidth({ available: 300, measured: 90, columnWidth: 384, windowWidth: 420 })).toBe(300)
+  })
+
+  it('uses the measured width of other text', () => {
+    expect(inlineMathTextWidth({ measured: 350, columnWidth: 384, windowWidth: 420 })).toBe(350)
+  })
+
+  it('falls back to the chat column, then to the window less the chat margins', () => {
+    expect(inlineMathTextWidth({ columnWidth: 840, windowWidth: 1900 })).toBe(840)
+    expect(inlineMathTextWidth({ columnWidth: null, windowWidth: 420 })).toBe(388)
   })
 })

@@ -1,6 +1,9 @@
 package expo.modules.pulposhortcuts
 
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewConfiguration
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -38,10 +41,11 @@ internal object ShortcutInbox {
 
 class PulpoShortcutsModule : Module() {
   private var inputDevices: InputDevices? = null
+  private val reportSelectAllEnded: (Int) -> Unit = { viewTag -> sendEvent("textSelectionEnd", mapOf("viewTag" to viewTag)) }
 
   override fun definition() = ModuleDefinition {
     Name("PulpoShortcuts")
-    Events("navigation", "keyboardCommand", "inputDevices")
+    Events("navigation", "keyboardCommand", "inputDevices", "textSelectionEnd")
 
     OnCreate {
       ShortcutInbox.observer = this@PulpoShortcutsModule
@@ -49,6 +53,11 @@ class PulpoShortcutsModule : Module() {
       inputDevices = appContext.reactContext?.applicationContext
         ?.let { context -> InputDevices(context) { devices -> sendEvent("inputDevices", devices) } }
         ?.also(InputDevices::start)
+      TextSelection.onSelectAllEnded = reportSelectAllEnded
+      Handler(Looper.getMainLooper()).post { appContext.currentActivity?.let(TextSelection::watch) }
+    }
+    OnActivityEntersForeground {
+      appContext.currentActivity?.let(TextSelection::watch)
     }
     OnDestroy {
       if (ShortcutInbox.observer === this@PulpoShortcutsModule) ShortcutInbox.observer = null
@@ -59,6 +68,10 @@ class PulpoShortcutsModule : Module() {
       }
       inputDevices?.stop()
       inputDevices = null
+      if (TextSelection.onSelectAllEnded === reportSelectAllEnded) {
+        TextSelection.onSelectAllEnded = null
+        Handler(Looper.getMainLooper()).post { TextSelection.unwatch() }
+      }
     }
 
     Function("takePendingNavigation") { ShortcutInbox.take() }
@@ -66,18 +79,26 @@ class PulpoShortcutsModule : Module() {
     Function("setKeyboardShortcutsEnabled") { enabled: Boolean -> KeyboardCommands.enabled = enabled }
     Function("setStopShortcutAvailable") { available: Boolean -> KeyboardCommands.stopAvailable = available }
     Function("getInputDevices") { inputDevices?.snapshot() ?: mapOf("hardwareKeyboard" to false, "pointer" to false) }
+    // The system's touch & hold delay, which the user can lengthen in the accessibility settings.
+    Function("getLongPressTimeout") { ViewConfiguration.getLongPressTimeout() }
 
     AsyncFunction("clearTextSelection") {
       appContext.currentActivity?.let(TextSelection::clear)
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("clearTextSelectionOutside") { x: Double, y: Double ->
+      appContext.currentActivity?.let { TextSelection.clearOutside(it, x, y) }
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("selectAllText") { viewTag: Int ->
-      val view = appContext.findView<android.view.View>(viewTag) ?: return@AsyncFunction
-      TextSelection.selectAll(view)
+      appContext.currentActivity?.let(TextSelection::watch)
+      val view = appContext.findView<android.view.View>(viewTag)
+      if (view == null) TextSelection.onSelectAllEnded?.invoke(viewTag) else TextSelection.selectAll(view, viewTag)
     }.runOnQueue(Queues.MAIN)
 
     View(FocusGateView::class) {
       Prop("closed") { view: FocusGateView, closed: Boolean -> view.setClosed(closed) }
     }
+
+    View(TapFocusGuardView::class) {}
 
     View(InvertedWheelView::class) {
       Prop("inverted") { view: InvertedWheelView, inverted: Boolean -> view.inverted = inverted }

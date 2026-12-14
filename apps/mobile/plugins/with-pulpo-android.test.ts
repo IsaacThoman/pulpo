@@ -13,6 +13,7 @@ const {
   claimMathScrollGestures,
   claimTableScrollGestures,
   keepListItemCodeFont,
+  keepTapsFromFocusingText,
   unclipDropdownMenu,
   writeLauncherShortcutResources,
 } = require('./with-pulpo-android.js')
@@ -80,15 +81,34 @@ class MathContainerView(
 `
 
 describe('Android display math scroll prebuild patch', () => {
-  it('lets overflowing math claim horizontal drags from the drawer and chat list', () => {
+  it('lets overflowing math claim a sideways drag past the touch slop, not the touch down', () => {
     const source = claimMathScrollGestures(mathContainer)
     expect(source).toContain('private val scrollView: HorizontalScrollView = MathScrollView(context)')
     expect(source).toContain('import android.view.MotionEvent\nimport android.view.View\nimport android.view.ViewConfiguration\n')
-    expect(source).toContain('import kotlin.math.abs\n')
-    expect(source).toContain('private class MathScrollView(')
-    expect(source).toContain('parent?.requestDisallowInterceptTouchEvent(true)')
-    expect(source).toContain('if (dy > dx) parent?.requestDisallowInterceptTouchEvent(false)')
+    expect(source).toContain('import kotlin.math.abs\nimport kotlin.math.ceil\n')
+    const scrollView = source.slice(source.indexOf('private class MathScrollView('))
+    const down = scrollView.slice(scrollView.indexOf('MotionEvent.ACTION_DOWN ->'), scrollView.indexOf('MotionEvent.ACTION_MOVE ->'))
+    expect(down).not.toContain('requestDisallowInterceptTouchEvent')
+    expect(scrollView).toContain('if (dx > touchSlop || dy > touchSlop) {')
+    expect(scrollView).toContain('claimed = dx > dy\n          if (claimed) parent?.requestDisallowInterceptTouchEvent(true)')
+    expect(scrollView).not.toContain('requestDisallowInterceptTouchEvent(false)')
     expect(claimMathScrollGestures(source)).toBe(source)
+  })
+
+  it('replaces the touch-down claim an earlier prebuild left in place', () => {
+    const earlier = `${mathContainer.replace('import android.view.View\n', 'import android.view.MotionEvent\nimport android.view.View\nimport android.view.ViewConfiguration\n')
+      .replace('import kotlin.math.ceil\n', 'import kotlin.math.abs\nimport kotlin.math.ceil\n')
+      .replace('  private val scrollView = HorizontalScrollView(context)\n', '  private val scrollView: HorizontalScrollView = MathScrollView(context)\n')}
+private class MathScrollView(
+  context: Context,
+) : HorizontalScrollView(context) {
+  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    if (claimed) parent?.requestDisallowInterceptTouchEvent(true)
+    return super.dispatchTouchEvent(event)
+  }
+}
+`
+    expect(claimMathScrollGestures(earlier)).toBe(claimMathScrollGestures(mathContainer))
   })
 
   it('fails loudly when the math container changes', () => {
@@ -120,19 +140,70 @@ class TableContainerView(
 `
 
 describe('Android table scroll prebuild patch', () => {
-  it('lets a wide table claim horizontal drags, and keeps the claim when a cell hands touches back', () => {
+  it('lets a wide table claim a sideways drag past the touch slop, and keeps it when a cell hands touches back', () => {
     const source = claimTableScrollGestures(tableContainer)
     expect(source).toContain('private val scrollView: HorizontalScrollView =\n    TableScrollView(context).apply {\n')
-    expect(source).toContain('import android.view.View\nimport android.view.ViewConfiguration\n')
+    expect(source).toContain('import android.view.View\nimport android.view.ViewConfiguration\nimport android.widget.FrameLayout\n')
     expect(source).toContain('import kotlin.math.abs\nimport kotlin.math.ceil\n')
-    expect(source).toContain('private class TableScrollView(')
-    expect(source).toContain('val handled = super.dispatchTouchEvent(event)\n    if (claimed) parent?.requestDisallowInterceptTouchEvent(true)\n    return handled')
-    expect(source).toContain('parent?.requestDisallowInterceptTouchEvent(false)')
+    const scrollView = source.slice(source.indexOf('private class TableScrollView('))
+    const down = scrollView.slice(scrollView.indexOf('MotionEvent.ACTION_DOWN ->'), scrollView.indexOf('MotionEvent.ACTION_MOVE ->'))
+    expect(down).not.toContain('requestDisallowInterceptTouchEvent')
+    expect(scrollView).toContain('claimed = dx > dy')
+    expect(scrollView).toContain('val handled = super.dispatchTouchEvent(event)\n    if (claimed) parent?.requestDisallowInterceptTouchEvent(true)\n    return handled')
     expect(claimTableScrollGestures(source)).toBe(source)
+  })
+
+  it('replaces the table scroll view an earlier prebuild appended', () => {
+    const current = claimTableScrollGestures(tableContainer)
+    const earlier = current.replace(/\nprivate class TableScrollView\([\s\S]*$/, '\nprivate class TableScrollView(\n  context: Context,\n) : HorizontalScrollView(context)\n')
+    expect(claimTableScrollGestures(earlier)).toBe(current)
   })
 
   it('fails loudly when the table container changes', () => {
     expect(() => claimTableScrollGestures('class TableContainerView')).toThrow(/update withPulpoAndroid/)
+  })
+})
+
+// Excerpt of react-native-enriched-markdown 0.7's AccessibleMarkdownTextView.kt
+const markdownTextView = `import android.content.Context
+import android.graphics.Rect
+import android.util.AttributeSet
+import android.view.KeyEvent
+import android.view.MotionEvent
+import androidx.appcompat.widget.AppCompatTextView
+
+abstract class AccessibleMarkdownTextView
+  @JvmOverloads
+  constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0,
+  ) : AppCompatTextView(context, attrs, defStyleAttr) {
+    val accessibilityHelper = MarkdownAccessibilityHelper(this)
+
+    override fun onFocusChanged(
+      gainFocus: Boolean,
+      direction: Int,
+      previouslyFocusedRect: Rect?,
+    ) {
+      super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+    }
+  }
+`
+
+describe('Android markdown text tap focus prebuild patch', () => {
+  it('refuses focus while a tap without a selection ends, and only then', () => {
+    const source = keepTapsFromFocusingText(markdownTextView)
+    expect(source).toContain('tapEnding = event.actionMasked == MotionEvent.ACTION_UP && !hasSelection()')
+    expect(source).toContain('): Boolean = !tapEnding && super.requestFocus(direction, previouslyFocusedRect)')
+    expect(source).toContain('      } finally {\n        tapEnding = false\n      }')
+    expect(source.indexOf('override fun requestFocus(')).toBeLessThan(source.indexOf('override fun onFocusChanged('))
+    expect(keepTapsFromFocusingText(source)).toBe(source)
+  })
+
+  it('fails loudly when the text view changes', () => {
+    expect(() => keepTapsFromFocusingText('abstract class AccessibleMarkdownTextView')).toThrow(/update withPulpoAndroid/)
+    expect(() => keepTapsFromFocusingText(markdownTextView.replace('    override fun onFocusChanged(', '    override fun onTouchEvent(event: MotionEvent): Boolean = true\n\n    override fun onFocusChanged('))).toThrow(/update withPulpoAndroid/)
   })
 })
 

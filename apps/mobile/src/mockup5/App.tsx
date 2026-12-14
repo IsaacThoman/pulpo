@@ -34,7 +34,7 @@ import { responseMetaLabel } from '../features/chat/responseCost';
 import { markdownToPlainText } from '../features/chat/plainText';
 import { copyWithConfirmation, openMarkdownLink } from '../components/markdownActions';
 import { markdownLinkTarget } from '../components/markdownLinks';
-import { clearTextSelection, selectMessageTextInPlace, useSelectingMessageText } from '../features/chat/textSelection';
+import { clearTextSelection, endTextSelectionForTouch, selectMessageTextInPlace, useSelectingMessageText } from '../features/chat/textSelection';
 import { ToolImagePreview } from '../components/ToolImagePreview';
 import { localComposerDraftId, mergePendingAttachments } from '@pulpo/client-core';
 import { collapseIntermediateReplies, collapsedWorkDurationMs, initialActivityTiming } from '@pulpo/client-core';
@@ -46,6 +46,7 @@ import { chatPaneSideInsets } from '../platform/androidLayout';
 import { materialTypeScale } from '../platform/materialTypography';
 import { promptText, showActions, showAlert } from '../platform/materialActions';
 import { AppPressable, SCROLL_PRESS_DELAY } from '../platform/AppPressable';
+import { longPressDuration } from '../platform/longPress';
 import { announce, useAccessibilityAnnouncement } from '../platform/accessibilityAnnouncement';
 import { NativeMenuPicker } from '../platform/NativeMenuPicker';
 import { materialSelectionColors } from '../platform/selectionColors';
@@ -98,6 +99,7 @@ import {
   findNodeHandle,
   FlatList,
   type FlatListProps,
+  type GestureResponderEvent,
   I18nManager,
   Image,
   Keyboard,
@@ -268,10 +270,12 @@ import { ComposerExpandedEditor } from '../features/chat/ComposerExpandedEditor'
 import { COMPACT_CHAT_WINDOW_HEIGHT, composerInputMaxHeight } from '../features/chat/composerSizing';
 import { aiIconSource, useCatalogIconCacheRevision } from './src/production/AiIconAssets';
 import { SafeMarkdown } from '../components/SafeMarkdown';
+import { ChatColumnWidthContext } from '../components/chatColumnWidth';
 import { CalculatorSendContext } from '../features/calculator/send';
 import { citationKey, responseWebSources } from '@pulpo/contracts';
 import { AssistantMarkdown } from '../features/quiz/AssistantMarkdown';
 import { QuizComposerContext } from '../features/quiz/composer';
+import { ReplyComposerContext } from '../features/chat/replyQuote';
 import { isQuizFileName } from '@pulpo/client-core/quiz';
 import { ModelWarningBanner } from './src/components/ModelWarningBanner';
 import { LoadStateNotice } from './src/components/LoadStateNotice';
@@ -289,7 +293,7 @@ import { FileReferenceCard, type FileReferenceCardAppearance } from '../features
 import { sentMessageParts, sentMessageReadableText } from '../features/files/messageReferences';
 import { useFileReferencePicker } from '../features/files/scopePicker';
 import { addComposerReferences, composerMessageText, mediaMimeType, removeComposerReference } from '@pulpo/client-core/files';
-import { appendComposerText, composerTextEnd, draftPreviewText, draftReferenceNames, withComposerText } from '../features/files/composerDraft';
+import { appendComposerText, composerTextEnd, draftPreviewText, draftReferenceNames, quoteComposerText, withComposerText } from '../features/files/composerDraft';
 import { fileReferenceHref, type FileReference } from '@pulpo/contracts';
 import { openLocalFile, useOpenFileItem } from '../features/files/open';
 import { fileOpenTarget } from '../features/files/itemActions';
@@ -392,6 +396,7 @@ import {
   DRAWER_MAX_WIDTH,
   DRAWER_TRAILING_PEEK,
   responsiveHorizontalPadding,
+  transcriptColumnWidth,
   usesAssistantSideRail,
   usesPersistentSidebar,
 } from '../responsive';
@@ -399,6 +404,10 @@ import { persistentSidebarWidth } from '../displayGeometry';
 import { useVerticalBar, useVerticalFold } from '../providers/displayGeometryContext';
 
 const CHAT_COMPOSER_BOTTOM_PADDING = 156;
+/** A sent message takes at most this share of the chat's column, and its bubble this share of that. */
+const USER_MESSAGE_MAX_PERCENT = 88;
+const USER_BUBBLE_MAX_PERCENT = 85;
+const USER_BUBBLE_PADDING = 15;
 const CHAT_COMPOSER_MESSAGE_GAP = 12;
 const SCROLL_LANDING_BOTTOM_PADDING = 220;
 
@@ -3719,8 +3728,9 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
   const queryClient = useQueryClient();
   const instanceUrl = useSessionStore((state) => state.instanceUrl);
   const userId = useSessionStore((state) => state.user?.id);
-  // The open chat's composer, which Android's Reply quotes into; a chat that can't be continued has none.
-  const draftInComposer = useContext(QuizComposerContext);
+  // The open chat's draft, which Android's Reply quotes into; there is none to quote into in a chat
+  // that can't be continued, or while a sent message is being edited.
+  const quoteInComposer = useContext(ReplyComposerContext);
   const refresh = useCallback(() => {
     if (!message.chatId || !userId) return;
     const namespace = cacheNamespace(instanceUrl, userId);
@@ -3806,9 +3816,9 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
       return;
     }
     if (action === 'reply') {
-      if (Platform.OS === 'android' && draftInComposer) {
+      if (Platform.OS === 'android' && quoteInComposer) {
         const line = markdownToPlainText(readable).split('\n').find((text) => text.trim()) ?? '';
-        draftInComposer(`> ${line.trim()}\n\n`);
+        quoteInComposer(`> ${line.trim()}`);
         return;
       }
       void copyText(`> ${readable.split('\n')[0]}\n\n`, 'Reply quote copied');
@@ -3841,7 +3851,7 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
       regenerate: 'Regenerate response',
     } as const;
     showAlert(labels[action], readable.slice(0, 120));
-  }, [draftInComposer, instanceUrl, message, onEdit, onRegenerate, queryClient, refresh, userId]);
+  }, [instanceUrl, message, onEdit, onRegenerate, queryClient, quoteInComposer, refresh, userId]);
 }
 
 /** The long-press message actions' state, shared by the context menu and its screen reader actions. */
@@ -4057,13 +4067,18 @@ function MessageContextMenu({
 function UserMessageText({ message, model, menu, text }: { message: Message; model: Model; menu: MessageMenu; text: string }) {
   const { styles } = useChatStyles();
   const bubble = useRef<View>(null);
+  // Android sizes inline math by the widest the bubble can grow, not by the text it holds so far.
+  const columnWidth = useContext(ChatColumnWidthContext);
+  const bubbleTextWidth = columnWidth === null
+    ? undefined
+    : columnWidth * (USER_MESSAGE_MAX_PERCENT / 100) * (USER_BUBBLE_MAX_PERCENT / 100) - USER_BUBBLE_PADDING * 2;
   const selecting = useSelectingMessageText(message.id);
   const selectInPlace = useCallback(() => selectMessageTextInPlace(message.id, findNodeHandle(bubble.current)), [message.id]);
   return (
     <MessageContextMenu message={message} model={model} menu={menu} onSelectText={Platform.OS === 'android' ? selectInPlace : undefined} inert={selecting}>
       <View style={styles.userMessageContextContent}>
         <View ref={bubble} collapsable={false} style={styles.userBubble}>
-          <SafeMarkdown selectable={Platform.OS !== 'android' || selecting} containerStyle={styles.userMessageMarkdown}>{text}</SafeMarkdown>
+          <SafeMarkdown selectable={Platform.OS !== 'android' || selecting} containerStyle={styles.userMessageMarkdown} availableWidth={bubbleTextWidth}>{text}</SafeMarkdown>
         </View>
       </View>
     </MessageContextMenu>
@@ -6308,6 +6323,10 @@ const ChatTranscript = memo(function ChatTranscript({
       // Typing on a hardware keyboard carries on in the composer while the chat scrolls.
       keyboardDismissMode={Platform.OS === 'android' ? (hardwareKeyboard ? 'none' : 'on-drag') : 'interactive'}
       keyboardShouldPersistTaps="handled"
+      // Android scrolls a newly focused row into view. Message text takes focus to be selected, and
+      // must not move under the finger then; an inverted list's flip also throws the sums off. Tab
+      // from a hardware keyboard still brings a row into view.
+      scrollsChildToFocus={Platform.OS === 'android' ? hardwareKeyboard && !inverted : undefined}
       testID={`chat-transcript-${chatId ?? 'unsaved-chat'}`}
       keyExtractor={messageKeyExtractor}
       ListHeaderComponent={inverted ? pendingContent : null}
@@ -6463,6 +6482,7 @@ const ChatView = memo(function ChatView({
   // Android sizes the gutters to the chat pane, which the sidebar narrows; iOS to the window.
   const horizontalPadding = responsiveHorizontalPadding(Platform.OS === 'android' ? availableChatWidth : windowWidth);
   const assistantSideRail = usesAssistantSideRail(Math.max(0, availableChatWidth - horizontalPadding * 2));
+  const chatColumnWidth = Platform.OS === 'android' ? transcriptColumnWidth(availableChatWidth, horizontalPadding) : null;
   const accessibilityLayout = fontScale >= 1.6;
   const scrollLanding = accessibilityLayout || (Platform.OS === 'android' && windowHeight < 650);
   const listRef = useRef<FlatList<Message>>(null);
@@ -6689,6 +6709,13 @@ const ChatView = memo(function ChatView({
   // A quiz's "Send results" leaves its message in the draft for the user to edit and send.
   const appendToComposer = useCallback((text: string) => {
     const next = appendComposerText(inputStore.get(), text);
+    setComposerInput(next);
+    placeComposerCursorAtEnd(next);
+    requestAnimationFrame(() => composerInputRef.current?.focus());
+  }, [composerInputRef, inputStore, placeComposerCursorAtEnd, setComposerInput]);
+  // Android's Reply puts its quote above the draft, so the draft reads as the answer to it.
+  const quoteInComposer = useCallback((quote: string) => {
+    const next = quoteComposerText(inputStore.get(), quote);
     setComposerInput(next);
     placeComposerCursorAtEnd(next);
     requestAnimationFrame(() => composerInputRef.current?.focus());
@@ -7958,11 +7985,11 @@ const ChatView = memo(function ChatView({
   // Scroll events begin only once a finger moves, so a resting finger would
   // otherwise watch the reply keep scrolling beneath it. Android keeps the keyboard
   // until a drag or a tap away from the message, as its chat apps do.
-  const beginReaderTouch = useCallback(() => {
-    // Android ends a text selection whenever the chat is touched, so its toolbar never lingers;
-    // the touch then selects, opens or scrolls as usual.
+  const beginReaderTouch = useCallback((event: GestureResponderEvent) => {
+    // Android ends a text selection whenever the chat is touched away from it, so its toolbar never
+    // lingers; the touch then selects, opens or scrolls as usual.
     if (Platform.OS !== 'android') dismissOnScreenKeyboard();
-    else clearTextSelection();
+    else endTextSelectionForTouch(event.nativeEvent.pageX, event.nativeEvent.pageY);
     wheelScrollStartOffset.current = null;
     readerTouching.current = true;
     cancelPendingFollow();
@@ -8033,6 +8060,8 @@ const ChatView = memo(function ChatView({
     <View ref={item.id === latestMessageId ? latestRowRef : undefined} testID={`chat-message-${item.id}`} style={styles.transcriptColumn}>
       <CalculatorSendContext.Provider value={sendCalculation}>
       <QuizComposerContext.Provider value={expired ? null : appendToComposer}>
+      <ReplyComposerContext.Provider value={expired || messageEdit ? null : quoteInComposer}>
+      <ChatColumnWidthContext.Provider value={chatColumnWidth}>
         <MessageReportsContext.Provider value={!expired}>
         <MessageRow
           message={item}
@@ -8048,10 +8077,12 @@ const ChatView = memo(function ChatView({
           editingLocked={Boolean(messageEdit) || dictationBusy}
         />
         </MessageReportsContext.Provider>
+      </ChatColumnWidthContext.Provider>
+      </ReplyComposerContext.Provider>
       </QuizComposerContext.Provider>
       </CalculatorSendContext.Provider>
     </View>
-  ), [sendCalculation, appendToComposer, assistantSideRail, expired, handleMessageEditAction, latestMessageId, messageEdit, dictationBusy, model, models, onActivateBranch, onOpenChat, onRegenerate, onStop, openFilePreview, openImageViewer, styles.transcriptColumn]);
+  ), [sendCalculation, appendToComposer, quoteInComposer, chatColumnWidth, assistantSideRail, expired, handleMessageEditAction, latestMessageId, messageEdit, dictationBusy, model, models, onActivateBranch, onOpenChat, onRegenerate, onStop, openFilePreview, openImageViewer, styles.transcriptColumn]);
 
   const empty = isEmptyConversation && assistantStatus === 'idle';
   const headerAction = resolveChatHeaderAction(chatId, messageCount, temporary);
@@ -9015,7 +9046,7 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
       accessibilityHint="Opens the chat"
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
-      delayLongPress={350 - (SCROLL_PRESS_DELAY ?? 0)}
+      delayLongPress={longPressDuration(350) - (SCROLL_PRESS_DELAY ?? 0)}
       unstable_pressDelay={SCROLL_PRESS_DELAY}
       onLongPress={(event) => onOpenActions(chat, { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })}
       onPress={() => onSelectChat(chat)}
@@ -9691,16 +9722,16 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   emptyProviderLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 7 },
   emptyProvider: { color: COLORS.muted, fontSize: 13.5 },
   userRow: { width: '100%', minWidth: 0, alignItems: 'flex-end', marginBottom: 30 },
-  userMessageContent: { alignItems: 'flex-end', maxWidth: '88%', minWidth: 0, gap: 7 },
+  userMessageContent: { alignItems: 'flex-end', maxWidth: `${USER_MESSAGE_MAX_PERCENT}%`, minWidth: 0, gap: 7 },
   // Invisible, and just above the message so screen readers reach it first.
   userMessageHeader: { position: 'absolute', top: -2, left: 0, width: 1, height: 1 },
   // Read first (top left), but not drawn.
   // (Zero opacity would hide it from VoiceOver too.)
   chatTitleHeading: { position: 'absolute', top: 0, left: 0, width: 1, height: 1, overflow: 'hidden', color: 'transparent' },
-  userMessageContextHost: { maxWidth: '85%', minWidth: 0, alignSelf: 'flex-end' },
+  userMessageContextHost: { maxWidth: `${USER_BUBBLE_MAX_PERCENT}%`, minWidth: 0, alignSelf: 'flex-end' },
   userMessageContextContent: { width: '100%', minWidth: 0, alignItems: 'flex-end' },
   assistantMessageContextHost: { width: '100%', minWidth: 0 },
-  userBubble: { maxWidth: '100%', minWidth: 0, backgroundColor: COLORS.secondary, borderRadius: 20, paddingHorizontal: 15, paddingVertical: 11 },
+  userBubble: { maxWidth: '100%', minWidth: 0, backgroundColor: COLORS.secondary, borderRadius: 20, paddingHorizontal: USER_BUBBLE_PADDING, paddingVertical: 11 },
   userMessageMarkdown: { alignSelf: 'flex-start' },
   sentAttachments: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 },
   assistantAttachments: { justifyContent: 'flex-start', marginTop: 8 },

@@ -3,6 +3,7 @@ import { memo } from 'react'
 import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native'
 import { ItemContextMenuView, itemContextMenuAvailable, type ContextMenuAction } from '../../../native/ItemContextMenuView'
 import { AppPressable } from '../../../platform/AppPressable'
+import { longPressDuration } from '../../../platform/longPress'
 import { MaterialMenu } from '../../../platform/MaterialUI'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
@@ -96,7 +97,7 @@ export const FileRow = memo(function FileRow({ node, actions, selecting, selecte
       accessibilityLabel={label}
       accessibilityRole={android && selecting ? 'checkbox' : 'button'}
       accessibilityState={android && selecting ? { checked: Boolean(selected) } : { selected: selecting ? selected : undefined }}
-      delayLongPress={350}
+      delayLongPress={longPressDuration(350)}
       onLongPress={() => onLongPress?.(node)}
       onPress={() => onPress(node)}
       style={({ pressed }) => [android && styles.flex, pressed && !android && { opacity: 0.6 }]}

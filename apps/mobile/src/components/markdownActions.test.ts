@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   platform: { OS: 'android', Version: 33 as number | string },
   setStringAsync: vi.fn(async (_text: string) => true),
   openInCustomTab: vi.fn(async (_url: string) => undefined),
+  openInHandlingApp: vi.fn(async (_url: string) => false),
   openURL: vi.fn(async (_url: string) => true),
   share: vi.fn(async (_content: object) => ({})),
   showSnackbar: vi.fn((_options: { message: string }) => () => undefined),
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('react-native', () => ({ Platform: mocks.platform, Linking: { openURL: mocks.openURL }, Share: { share: mocks.share } }))
 vi.mock('expo-clipboard', () => ({ setStringAsync: mocks.setStringAsync }))
-vi.mock('../native/customTab', () => ({ openInCustomTab: mocks.openInCustomTab }))
+vi.mock('../native/customTab', () => ({ openInCustomTab: mocks.openInCustomTab, openInHandlingApp: mocks.openInHandlingApp }))
 vi.mock('../platform/snackbar', () => ({ showSnackbar: mocks.showSnackbar }))
 vi.mock('../platform/materialActions', () => ({ showActions: mocks.showActions }))
 vi.mock('../platform/haptics', () => ({ Haptics: { performAndroidHapticsAsync: mocks.haptic, AndroidHaptics: { Long_Press: 'long-press' } } }))
@@ -46,11 +47,27 @@ describe('copying from a reply', () => {
 })
 
 describe('opening links from a reply', () => {
-  it('opens web pages in a Custom Tab', async () => {
+  it('opens web pages in a Custom Tab when no app handles their site', async () => {
+    openMarkdownLink({ kind: 'web', url: 'https://a.test' })
+    await flush()
+    expect(mocks.openInHandlingApp).toHaveBeenCalledWith('https://a.test')
+    expect(mocks.openInCustomTab).toHaveBeenCalledWith('https://a.test')
+    expect(mocks.openURL).not.toHaveBeenCalled()
+  })
+
+  it('leaves a web link to the app that handles its site', async () => {
+    mocks.openInHandlingApp.mockResolvedValueOnce(true)
+    openMarkdownLink({ kind: 'web', url: 'https://www.youtube.com/watch?v=x' })
+    await flush()
+    expect(mocks.openInCustomTab).not.toHaveBeenCalled()
+    expect(mocks.openURL).not.toHaveBeenCalled()
+  })
+
+  it('still opens the Custom Tab when asking for a handling app fails', async () => {
+    mocks.openInHandlingApp.mockRejectedValueOnce(new Error('No activity'))
     openMarkdownLink({ kind: 'web', url: 'https://a.test' })
     await flush()
     expect(mocks.openInCustomTab).toHaveBeenCalledWith('https://a.test')
-    expect(mocks.openURL).not.toHaveBeenCalled()
   })
 
   it('falls back to the default browser without Custom Tabs', async () => {
@@ -65,6 +82,7 @@ describe('opening links from a reply', () => {
     openMarkdownLink({ kind: 'app', url: 'mailto:a@b.com', scheme: 'mailto' })
     await flush()
     expect(mocks.openInCustomTab).not.toHaveBeenCalled()
+    expect(mocks.openInHandlingApp).not.toHaveBeenCalled()
     expect(mocks.openURL).toHaveBeenCalledWith('mailto:a@b.com')
     expect(mocks.showSnackbar).toHaveBeenCalledWith({ message: 'No app can open this link' })
   })
