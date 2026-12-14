@@ -1245,7 +1245,7 @@ function SentAttachmentPreview({ attachment, group, onPreviewFile, onPreviewImag
         {...menuAccessibilityActions}
         onPress={previewImage}
         ref={imageRef}
-        style={({ pressed }) => pressed && styles.attachmentPressed}
+        style={({ pressed }) => [styles.sentImageTarget, pressed && styles.attachmentPressed]}
       >
         <View>
           <ResolvedAttachmentImage
@@ -8951,7 +8951,7 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
       accessibilityHint="Opens the chat"
       accessibilityRole="button"
       accessibilityState={{ selected: active }}
-      delayLongPress={350}
+      delayLongPress={350 - (SCROLL_PRESS_DELAY ?? 0)}
       unstable_pressDelay={SCROLL_PRESS_DELAY}
       onLongPress={(event) => onOpenActions(chat, { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })}
       onPress={() => onSelectChat(chat)}
@@ -9643,6 +9643,8 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   sentImageContextHost: { width: 112, height: 112 },
   sentFileContextHost: { width: 286, maxWidth: '100%', minHeight: 62 },
   sentAttachmentImage: { width: 112, height: 112, borderRadius: 16, backgroundColor: COLORS.fill },
+  // Android: clips the image's ripple to its rounded corners.
+  sentImageTarget: Platform.OS === 'android' ? { borderRadius: 16 } : {},
   sentAttachmentStatusOverlay: { position: 'absolute', left: 6, right: 6, bottom: 6, minHeight: 30, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: 'rgba(28,28,30,0.76)', paddingHorizontal: 8 },
   sentAttachmentFailureOverlay: { backgroundColor: 'rgba(196,43,37,0.88)' },
   sentAttachmentStatusText: { flexShrink: 1, color: '#ffffff', fontSize: 10.5, fontWeight: '700' },

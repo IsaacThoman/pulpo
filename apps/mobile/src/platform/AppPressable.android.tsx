@@ -58,6 +58,7 @@ const styles = StyleSheet.create({
 /**
  * `unstable_pressDelay` for a row in a scrolling list: Android's tap timeout. The ripple waits this
  * long, as native list items do, so starting a fling on a row does not flash it. A quicker tap
- * still ripples and presses.
+ * still ripples and presses. Pressable starts counting `delayLongPress` only after this delay, so
+ * subtract it to keep a row's long-press time.
  */
 export const SCROLL_PRESS_DELAY: number | undefined = 100

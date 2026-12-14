@@ -1,7 +1,6 @@
 import { MaterialCard, MaterialButton, MaterialField, MaterialIconButton, MaterialLoading, MaterialRow, MaterialSegmented, MaterialSwitch } from '../../../platform/MaterialUI';
 import { AppPressable } from '../../../platform/AppPressable';
 import { promptText } from '../../../platform/materialActions';
-import { materialTypeScale } from '../../../platform/materialTypography';
 import { Children, createContext, isValidElement, useContext, useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Animated, KeyboardAvoidingView, Platform, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent, type TextInputProps, type ViewStyle } from 'react-native';
 import { KeyboardAvoidingView as FrameSyncedKeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -309,7 +308,7 @@ export function EmptyState({ icon, title, detail, action }: { icon: string; titl
   return <View style={styles.empty}><View style={[styles.emptyIcon, Platform.OS !== 'ios' && { backgroundColor: theme.fillStrong }]}><SymbolView name={icon as never} size={28} tintColor={theme.secondary} /></View><Text style={[styles.emptyTitle, { color: theme.text }]}>{title}</Text><Text style={[styles.emptyDetail, { color: theme.secondary }]}>{detail}</Text>{action}</View>;
 }
 
-const styles = StyleSheet.create(materialTypeScale({
+const styles = StyleSheet.create({
   flex: { flex: 1 }, screenContent: { width: '100%', maxWidth: SETTINGS_CONTENT_MAX, alignSelf: 'center', paddingHorizontal: 18, paddingBottom: 32 }, header: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 14 }, iconButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' }, iconButtonPlaceholder: { width: 44 }, headerCenter: { flex: 1, alignItems: Platform.OS === 'android' ? 'flex-start' : 'center' }, headerTitle: Platform.OS === 'android' ? { fontSize: 22, lineHeight: 28, fontWeight: '400' } : { fontSize: 18, fontWeight: '700', letterSpacing: -0.35 }, headerSubtitle: Platform.OS === 'android' ? { fontSize: 12, lineHeight: 16, marginTop: 2, textAlign: 'left' } : { fontSize: 11, marginTop: 1, textAlign: 'center' }, headerRight: { minWidth: 48, alignItems: 'flex-end' },
   // Material 3 small top app bar: 64dp, the navigation icon 4dp from the edge and the title at 56dp (16dp without one).
   appBar: { paddingHorizontal: 4, zIndex: 1 }, pinnedHeader: { gap: 4, marginBottom: 0 }, pinnedTitleInset: { width: 8 }, pinnedTitleEnd: { paddingEnd: 12 }, pinnedContent: { paddingTop: 8 },
@@ -323,4 +322,4 @@ const styles = StyleSheet.create(materialTypeScale({
   fieldWrap: { gap: 6 }, fieldLabel: { marginLeft: 3, fontSize: 12, fontWeight: '600' }, field: { minHeight: 50, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, fontSize: 16 }, nativeField: { width: '100%', minHeight: 50 }, nativePasswordField: { width: '100%', minHeight: 52 }, passwordEye: { position: 'absolute', right: 6, top: 3, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }, fieldError: { fontSize: 12, marginLeft: 3 }, nativeButton: { width: '100%', minHeight: 50 }, button: { minHeight: 48, borderRadius: 15, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18, gap: 8 }, buttonText: { fontSize: 15, fontWeight: '700' },
   nativeSegmented: { width: '100%', minHeight: 38 }, nativeSwitch: { minWidth: 52, minHeight: 34 }, nativeColorPicker: { width: '100%', height: 48 }, colorFallback: { width: 44, height: 44, borderRadius: 22 }, segmented: { flexDirection: 'row', borderRadius: 11, padding: 3 }, segment: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 34, borderRadius: 8 }, segmentText: { fontSize: 12, fontWeight: '700' }, badge: { alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999 }, badgeText: { fontSize: 11, fontWeight: '700' },
   empty: { paddingVertical: 58, alignItems: 'center', paddingHorizontal: 24 }, emptyIcon: { width: 58, height: 58, borderRadius: 19, alignItems: 'center', justifyContent: 'center', marginBottom: 15 }, emptyTitle: { fontSize: 18, fontWeight: '700', textAlign: 'center' }, emptyDetail: { fontSize: 14, lineHeight: 20, textAlign: 'center', marginTop: 6, marginBottom: 18, maxWidth: 300 },
-}));
+});

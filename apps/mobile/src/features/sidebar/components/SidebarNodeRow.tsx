@@ -106,7 +106,7 @@ export const SidebarNodeRow = memo(function SidebarNodeRow({ node, depth, styles
       accessibilityRole="button"
       accessibilityHint={hint}
       accessibilityState={{ expanded: folder?.expanded, selected: active }}
-      delayLongPress={350}
+      delayLongPress={350 - (SCROLL_PRESS_DELAY ?? 0)}
       unstable_pressDelay={SCROLL_PRESS_DELAY}
       onLongPress={(event) => onLongPress(node, { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })}
       onPress={() => onPress(node)}
