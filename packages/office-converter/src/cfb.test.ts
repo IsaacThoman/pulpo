@@ -33,4 +33,21 @@ describe('compound file reader', () => {
     looping.set([0, 0, 0, 0], 0x30)
     expect(() => cfbStreamHead(looping, 'WordDocument', 4)).not.toThrow()
   })
+
+  it('caps DIFAT sector collection on self-looping 4 KiB DIFAT sectors', () => {
+    // Minimal 4096-byte-sector CFB header + one DIFAT sector (sector 0) pointing to itself.
+    const bytes = new Uint8Array(4096 * 2)
+    bytes.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1], 0)
+    const view = new DataView(bytes.buffer)
+    view.setUint16(0x1e, 12, true) // 4096-byte sectors
+    view.setUint16(0x20, 6, true)
+    view.setUint32(0x30, 0xfffffffe, true) // empty directory
+    view.setUint32(0x44, 0, true) // first DIFAT sector = 0
+    // Fill sector 0 (offset 4096) with valid FAT sector references (0) and next DIFAT = 0 (loop).
+    for (let i = 0; i < 4096; i += 4) view.setUint32(4096 + i, 0, true)
+
+    const started = performance.now()
+    expect(cfbStreamHead(bytes, 'WordDocument', 4)).toBeNull()
+    expect(performance.now() - started).toBeLessThan(200)
+  })
 })

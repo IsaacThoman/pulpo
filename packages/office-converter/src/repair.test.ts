@@ -68,4 +68,41 @@ describe('repairPptx', () => {
     new DataView(corrupt.buffer).setUint32(corrupt.length - 6, 0x7fffffff, true)
     expect(repairPptx(corrupt)).toBe(corrupt)
   })
+
+  it('handles root-relative OPC targets and marks rewritten zip headers UTF-8', () => {
+    const files: Record<string, string> = {
+      '[Content_Types].xml': '<Types><Override PartName="/ppt/presentation.xml" ContentType="p"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="m"/><Override PartName="/ppt/slideMasters/slideMaster2.xml" ContentType="m"/><Override PartName="/ppt/theme/theme1.xml" ContentType="t"/><Override PartName="/ppt/theme/theme2.xml" ContentType="t"/></Types>',
+      'ppt/presentation.xml': '<p:presentation><p:sldMasterIdLst><p:sldMasterId id="1" r:id="rId1"/><p:sldMasterId id="2" r:id="rId2"/></p:sldMasterIdLst></p:presentation>',
+      'ppt/_rels/presentation.xml.rels': rels(['rId1', 'slideMaster', '/ppt/slideMasters/slideMaster1.xml'], ['rId2', 'slideMaster', '/ppt/slideMasters/slideMaster2.xml']),
+      'ppt/slideMasters/slideMaster1.xml': master(['rId2']),
+      'ppt/slideMasters/_rels/slideMaster1.xml.rels': rels(['rId1', 'theme', '/ppt/theme/theme1.xml']),
+      'ppt/slideMasters/slideMaster2.xml': master([]),
+      'ppt/slideMasters/_rels/slideMaster2.xml.rels': rels(['rId1', 'theme', '/ppt/theme/theme2.xml']),
+      'ppt/theme/theme1.xml': '<a:theme name="one"/>',
+      'ppt/theme/theme2.xml': '<a:theme name="two"/>',
+      'ppt/media/résumé.txt': 'utf8 entry',
+    }
+    const input = zipSync(Object.fromEntries(Object.entries(files).map(([name, text]) => [name, strToU8(text)])))
+    const repaired = repairPptx(input)
+    const out = read(repaired)
+    expect(Object.keys(out)).not.toContain('ppt/slideMasters/slideMaster2.xml')
+    expect(Object.keys(out)).not.toContain('ppt/theme/theme2.xml')
+    expect(out['ppt/theme/theme1.xml']).toBe('<a:theme name="one"/>')
+    expect(out['ppt/media/résumé.txt']).toBe('utf8 entry')
+
+    // Verify UTF-8 flag (0x0800) is set on both local and central directory headers.
+    const view = new DataView(repaired.buffer, repaired.byteOffset, repaired.byteLength)
+    const eocd = repaired.length - 22
+    expect(view.getUint32(eocd, true)).toBe(0x06054b50)
+    const count = view.getUint16(eocd + 10, true)
+    let offset = view.getUint32(eocd + 16, true)
+    for (let i = 0; i < count; i += 1) {
+      expect(view.getUint32(offset, true)).toBe(0x02014b50)
+      expect(view.getUint16(offset + 8, true) & 0x0800).toBe(0x0800)
+      const local = view.getUint32(offset + 42, true)
+      expect(view.getUint32(local, true)).toBe(0x04034b50)
+      expect(view.getUint16(local + 6, true) & 0x0800).toBe(0x0800)
+      offset += 46 + view.getUint16(offset + 28, true) + view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true)
+    }
+  })
 })

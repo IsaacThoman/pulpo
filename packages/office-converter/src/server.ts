@@ -59,24 +59,48 @@ function authorized(request: IncomingMessage, token: string | null): boolean {
   return actual.length === expected.length && timingSafeEqual(actual, expected)
 }
 
-/** Reads the body, refusing it as soon as it is longer than allowed. */
-function readBody(request: IncomingMessage, maxBytes: number): Promise<Buffer> {
+/** Reads the body, refusing it as soon as it is longer than allowed or the client disconnects. */
+function readBody(request: IncomingMessage, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
   const declared = Number(request.headers['content-length'])
   if (Number.isFinite(declared) && declared > maxBytes) return Promise.reject(new RequestError('input_too_large', 'The file is too large to convert'))
+  if (signal?.aborted || request.destroyed || request.errored) return Promise.reject(new ConversionError('aborted', 'The request was cancelled'))
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let size = 0
-    request.on('data', (chunk: Buffer) => {
+    let settled = false
+    const settle = (done: () => void) => {
+      if (settled) return
+      settled = true
+      request.off('data', onData)
+      request.off('end', onEnd)
+      request.off('error', onError)
+      request.off('close', onClose)
+      signal?.removeEventListener('abort', onAbort)
+      done()
+    }
+    const onData = (chunk: Buffer) => {
       size += chunk.byteLength
       if (size > maxBytes) {
         request.pause()
-        reject(new RequestError('input_too_large', 'The file is too large to convert'))
+        settle(() => reject(new RequestError('input_too_large', 'The file is too large to convert')))
         return
       }
       chunks.push(chunk)
-    })
-    request.once('end', () => resolve(Buffer.concat(chunks)))
-    request.once('error', reject)
+    }
+    const onEnd = () => settle(() => resolve(Buffer.concat(chunks)))
+    const onError = (error: Error) => settle(() => reject(error))
+    const onClose = () => {
+      if (!request.complete) settle(() => reject(new ConversionError('aborted', 'The request was cancelled')))
+    }
+    const onAbort = () => {
+      request.pause()
+      settle(() => reject(new ConversionError('aborted', 'The request was cancelled')))
+    }
+    request.on('data', onData)
+    request.once('end', onEnd)
+    request.once('error', onError)
+    request.once('close', onClose)
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
 
@@ -116,7 +140,7 @@ export function createConverterServer(config: Pick<ConverterConfig, 'token' | 'm
   let ready = false
   let health: ConverterHealth = {}
 
-  const handle = async (request: IncomingMessage, response: ServerResponse) => {
+  const handle = async (request: IncomingMessage, response: ServerResponse, controller: AbortController) => {
     const url = new URL(request.url ?? '/', 'http://converter.invalid')
     if (url.pathname === '/healthz') {
       if (request.method !== 'GET' && request.method !== 'HEAD') throw new RequestError('method_not_allowed', 'Use GET')
@@ -140,12 +164,13 @@ export function createConverterServer(config: Pick<ConverterConfig, 'token' | 'm
     const declared = Number(request.headers['content-length'])
     if (Number.isFinite(declared) && declared > config.maxInputBytes) throw new RequestError('input_too_large', 'The file is too large to convert')
     // A client that disconnects cancels its job, queued or running.
-    const controller = new AbortController()
-    response.once('close', () => { if (!response.writableFinished) controller.abort() })
+    const abort = () => { if (!response.writableFinished) controller.abort() }
+    response.once('close', abort)
+    request.once('close', () => { if (!request.complete) abort() })
     // The body is read only once the job has a slot, so queued uploads wait in the socket
     // instead of in memory: at most `concurrency` inputs are held at once.
     const result = await limiter.run(async () => {
-      const input = await readBody(request, config.maxInputBytes)
+      const input = await readBody(request, config.maxInputBytes, controller.signal)
       if (!input.byteLength) throw new RequestError('unexpected_content', 'The file is empty')
       return convert({ input, from, to, signal: controller.signal, ...maxPages ? { maxPages } : {}, maxPixels })
     }, controller.signal)
@@ -166,7 +191,7 @@ export function createConverterServer(config: Pick<ConverterConfig, 'token' | 'm
    * the client receives the answer instead of a broken pipe. An oversized body is not read.
    */
   const drain = (request: IncomingMessage, code: ErrorCode) => new Promise<void>((resolve) => {
-    if (request.complete || request.destroyed || code === 'input_too_large') return resolve()
+    if (request.complete || request.destroyed || code === 'input_too_large' || code === 'aborted') return resolve()
     // Callers without the token get less: enough for an answer, not a way to make it read 100 MB.
     const limit = code === 'unauthorized' ? Math.min(config.maxInputBytes, 16 * 1024 * 1024) : config.maxInputBytes
     let size = 0
@@ -180,10 +205,12 @@ export function createConverterServer(config: Pick<ConverterConfig, 'token' | 'm
     request.resume()
   })
 
-  const fail = async (request: IncomingMessage, response: ServerResponse, error: unknown) => {
+  const fail = async (request: IncomingMessage, response: ServerResponse, error: unknown, signal: AbortSignal) => {
+    const aborted = signal.aborted || (error instanceof Error && error.name === 'AbortError')
     const known = error instanceof RequestError || error instanceof ConversionError
       ? { code: error.code, message: error.message }
-      : error instanceof BusyError ? { code: 'busy' as const, message: 'The converter is busy; try again shortly' } : null
+      : error instanceof BusyError ? { code: 'busy' as const, message: 'The converter is busy; try again shortly' }
+        : aborted ? { code: 'aborted' as const, message: 'The request was cancelled' } : null
     if (!known && !response.destroyed) console.error('office-converter: request failed', error)
     const { code, message } = known ?? { code: 'internal_error' as const, message: 'The conversion failed' }
     await drain(request, code)
@@ -191,7 +218,8 @@ export function createConverterServer(config: Pick<ConverterConfig, 'token' | 'm
   }
 
   const server = createServer((request, response) => {
-    handle(request, response).catch((error: unknown) => fail(request, response, error)).finally(() => {
+    const controller = new AbortController()
+    handle(request, response, controller).catch((error: unknown) => fail(request, response, error, controller.signal)).finally(() => {
       // An oversized upload is answered before it was read; stop reading once the answer is out.
       if (request.complete) return
       if (response.writableFinished) request.destroy()

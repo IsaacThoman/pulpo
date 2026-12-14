@@ -1,6 +1,6 @@
 import { request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createConverterServer, type Convert, type ConverterServer } from './server.js'
 import { ConversionError, type ConversionJob } from './soffice.js'
 
@@ -166,6 +166,61 @@ describe('converter HTTP API', () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(signal?.aborted).toBe(true)
     expect(current!.limiter.stats).toEqual({ running: 0, queued: 0 })
+  })
+
+  it('releases the limiter slot without error-logging when a queued or streaming client disconnects', async () => {
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve })
+    let calls = 0
+    const base = await start(async () => {
+      calls += 1
+      if (calls === 1) await firstGate
+      return { bytes: new Uint8Array([calls]) }
+    }, { concurrency: 1, maxQueued: 1 })
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const first = post(base, 'from=doc&to=docx', DOC)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(current!.limiter.stats).toEqual({ running: 1, queued: 0 })
+
+      // Queue a chunked request whose body is incomplete, then abruptly destroy its socket.
+      const queuedReq = httpRequest(`${base}/v1/convert?from=doc&to=docx`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${TOKEN}`, 'transfer-encoding': 'chunked' },
+      })
+      queuedReq.on('error', () => undefined)
+      queuedReq.write(DOC.subarray(0, 4))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(current!.limiter.stats).toEqual({ running: 1, queued: 1 })
+
+      // Client disconnects mid-queue before finishing its body.
+      queuedReq.destroy()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      releaseFirst()
+      expect((await first).status).toBe(200)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(current!.limiter.stats).toEqual({ running: 0, queued: 0 })
+
+      // Client disconnects mid-body while holding the active slot.
+      const streamingReq = httpRequest(`${base}/v1/convert?from=doc&to=docx`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${TOKEN}`, 'transfer-encoding': 'chunked' },
+      })
+      streamingReq.on('error', () => undefined)
+      streamingReq.write(DOC.subarray(0, 4))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(current!.limiter.stats).toEqual({ running: 1, queued: 0 })
+      streamingReq.destroy()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(current!.limiter.stats).toEqual({ running: 0, queued: 0 })
+
+      // Subsequent conversion succeeds because no slot was leaked.
+      const next = await post(base, 'from=doc&to=docx', DOC)
+      expect(next.status).toBe(200)
+      expect(consoleError).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
   })
 
   it('allows requests without a token when none is configured', async () => {

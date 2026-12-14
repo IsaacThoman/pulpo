@@ -103,6 +103,8 @@ function writeEntries(entries: Entry[]): Uint8Array {
     offsets.push(offset)
     data.setUint32(offset, 0x04034b50, true)
     data.setUint16(offset + 4, 20, true)
+    // Names are UTF-8 encoded with TextEncoder (language encoding flag EFS).
+    data.setUint16(offset + 6, 0x0800, true)
     data.setUint16(offset + 8, entry.method, true)
     data.setUint32(offset + 14, entry.crc, true)
     data.setUint32(offset + 18, entry.compressedSize, true)
@@ -118,6 +120,7 @@ function writeEntries(entries: Entry[]): Uint8Array {
     data.setUint32(offset, 0x02014b50, true)
     data.setUint16(offset + 4, 20, true)
     data.setUint16(offset + 6, 20, true)
+    data.setUint16(offset + 8, 0x0800, true)
     data.setUint16(offset + 10, entry.method, true)
     data.setUint32(offset + 16, entry.crc, true)
     data.setUint32(offset + 20, entry.compressedSize, true)
@@ -148,9 +151,9 @@ function relationships(xml: string): Map<string, string> {
   return result
 }
 
-/** A part path from a target relative to `ppt/` (where presentation.xml and the masters' folder live). */
+/** A part path from a target (root-relative `/...` or relative to `from`). */
 function pptPart(target: string, from: string): string {
-  const parts = `${from}/${target}`.split('/')
+  const parts = (target.startsWith('/') ? target : `${from}/${target}`).split('/')
   const resolved: string[] = []
   for (const part of parts) {
     if (part === '..') resolved.pop()

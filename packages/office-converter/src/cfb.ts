@@ -35,8 +35,8 @@ function readFat(bytes: Uint8Array, sectorSize: number): Uint32Array | null {
   }
   let difat = u32(bytes, 0x44)
   const perDifatSector = sectorSize / 4 - 1
-  for (let hops = 0; difat !== null && difat <= MAX_SECTOR && hops < MAX_CHAIN; hops += 1) {
-    for (let index = 0; index < perDifatSector; index += 1) {
+  for (let hops = 0; difat !== null && difat <= MAX_SECTOR && hops < MAX_CHAIN && fatSectors.length < MAX_CHAIN; hops += 1) {
+    for (let index = 0; index < perDifatSector && fatSectors.length < MAX_CHAIN; index += 1) {
       const sector = u32(bytes, offsetOf(difat) + index * 4)
       if (sector !== null && sector <= MAX_SECTOR) fatSectors.push(sector)
     }
