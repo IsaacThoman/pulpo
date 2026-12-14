@@ -7,13 +7,17 @@ import { PdfViewer } from '../../src/features/office/preview/PdfViewer'
 
 // The PDF viewer with a generated document. ?width= sets its width (the side panel is 320 px),
 // ?dark turns on the dark theme, ?desktop makes the app think it runs in the desktop app (no
-// WebAssembly there), ?broken loads bytes that aren't a PDF.
+// WebAssembly there), ?broken loads bytes that aren't a PDF, ?landscape makes 16:9 pages (slides).
 const params = new URLSearchParams(location.search)
 if (params.has('dark')) document.documentElement.classList.add('dark')
 if (params.has('desktop')) (window as { pulpoDesktop?: unknown }).pulpoDesktop = {}
 const pages = Number(params.get('pages') ?? 30)
+const landscape = params.has('landscape')
+const mediaBox = landscape ? '0 0 960 540' : '0 0 612 792'
+/** How far the content sits below where it is on a Letter page. */
+const drop = landscape ? 792 - 540 : 0
 
-/** A PDF of `count` US Letter pages, each with a heading, a line of text, and a blue block. */
+/** A PDF of `count` US Letter (or 16:9) pages, each with a heading, a line of text, and a blue block. */
 function buildPdf(count: number): Uint8Array {
   const objects: string[] = []
   const add = (body: string) => objects.push(body)
@@ -23,11 +27,11 @@ function buildPdf(count: number): Uint8Array {
   add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
   for (let index = 0; index < count; index++) {
     const content = [
-      'BT /F1 28 Tf 72 700 Td', `(Hello Pulpo page ${index + 1}) Tj`, 'ET',
-      'BT /F1 14 Tf 72 660 Td', `(The quick brown fox jumps over the lazy dog ${index + 1}.) Tj`, 'ET',
-      '0.1 0.4 0.9 rg 72 420 300 160 re f',
+      `BT /F1 28 Tf 72 ${700 - drop} Td`, `(Hello Pulpo page ${index + 1}) Tj`, 'ET',
+      `BT /F1 14 Tf 72 ${660 - drop} Td`, `(The quick brown fox jumps over the lazy dog ${index + 1}.) Tj`, 'ET',
+      `0.1 0.4 0.9 rg 72 ${420 - drop} 300 160 re f`,
     ].join('\n')
-    add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageIds[index]! + 1} 0 R >>`)
+    add(`<< /Type /Page /Parent 2 0 R /MediaBox [${mediaBox}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageIds[index]! + 1} 0 R >>`)
     add(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`)
   }
   let pdf = '%PDF-1.4\n'

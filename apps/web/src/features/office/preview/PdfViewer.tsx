@@ -29,7 +29,10 @@ import './pdf-viewer.css'
 const MAX_CANVAS_PIXELS = 2 ** 24
 const MIN_SCALE = 0.1
 const MAX_SCALE = 8
-/** "Automatic" zoom fits the page's width, up to this, as pdf.js's own viewer does. */
+/**
+ * "Automatic" zoom fits a portrait page's width, up to this, and a landscape page (a slide) whole,
+ * as pdf.js's own viewer does.
+ */
 const AUTO_MAX_SCALE = 1.25
 const ZOOM_LEVELS = [25, 50, 75, 100, 125, 150, 200, 300, 400]
 /** Space around and between pages, in CSS pixels. */
@@ -281,7 +284,8 @@ function PdfDocumentView({ pdfjs, doc, first, name }: { pdfjs: PdfJs; doc: PDFDo
     const pageHeight = turned ? first.width : first.height
     const width = Math.max(1, viewport.width - 2 * PAGE_GAP) / pageWidth
     const height = Math.max(1, viewport.height - 2 * PAGE_GAP) / pageHeight
-    const fitted = zoom === 'page-fit' ? Math.min(width, height) : zoom === 'auto' ? Math.min(width, AUTO_MAX_SCALE) : width
+    const landscape = pageWidth > pageHeight
+    const fitted = zoom === 'page-fit' || (zoom === 'auto' && landscape) ? Math.min(width, height) : zoom === 'auto' ? Math.min(width, AUTO_MAX_SCALE) : width
     return Math.min(MAX_SCALE, Math.max(MIN_SCALE, fitted))
   }, [zoom, rotation, first, viewport])
 

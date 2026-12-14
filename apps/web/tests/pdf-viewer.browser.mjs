@@ -160,6 +160,23 @@ try {
     assert.deepEqual(violations, [])
   }
 
+  // Slides (landscape pages) open whole, as Office and pdf.js's own viewer show them, even in a
+  // short wide view where fitting the width would cut the slide off.
+  {
+    const { page, errors } = await open('landscape&pages=4', { viewport: { width: 1280, height: 600 } })
+    const first = pageBox(page, 0)
+    await first.locator('.textLayer').getByText('Hello Pulpo page 1').waitFor()
+    const box = await first.boundingBox()
+    const view = await page.locator('[data-page-index="0"]').evaluate((element) => {
+      let scroller = element.parentElement
+      while (scroller && getComputedStyle(scroller).overflowY !== 'auto' && getComputedStyle(scroller).overflowY !== 'scroll') scroller = scroller.parentElement
+      return scroller.getBoundingClientRect().toJSON()
+    })
+    assert.ok(box.y >= view.y && box.y + box.height <= view.y + view.height + 1, `the whole slide is in view (${box.height} of ${view.height} px)`)
+    assert.notEqual(await page.getByRole('button', { name: /^Zoom,/ }).textContent(), '125%')
+    assert.deepEqual(errors, [])
+  }
+
   // Files that aren't PDFs say so.
   {
     const { page, errors } = await open('broken')
