@@ -3,6 +3,8 @@ package expo.modules.pulpoassistant.panel
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -100,6 +102,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -126,6 +129,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.Image
 import expo.modules.pulpoassistant.R
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -164,6 +168,9 @@ internal fun AssistantPanelRoot(model: PanelUiModel, actions: AssistantPanelActi
   }
 }
 
+/** How much narrower the sheet gets at the end of a predictive back swipe (Material 3 sheets). */
+private val PREDICTIVE_BACK_SHRINK = 48.dp
+
 @Composable
 private fun AssistantPanelSheet(model: PanelUiModel, actions: AssistantPanelActions) {
   val colors = MaterialTheme.colorScheme
@@ -173,6 +180,8 @@ private fun AssistantPanelSheet(model: PanelUiModel, actions: AssistantPanelActi
   val hidden = remember { Animatable(if (inPreview) 0f else 1f) }
   var dragOffset by remember { mutableFloatStateOf(0f) }
   var dismissing by remember { mutableStateOf(false) }
+  // Predictive back gesture progress, 0f..1f; the sheet shrinks toward its bottom edge.
+  val backProgress = remember { Animatable(0f) }
   val density = LocalDensity.current
   val dismissDistancePx = with(density) { 120.dp.toPx() }
 
@@ -186,6 +195,18 @@ private fun AssistantPanelSheet(model: PanelUiModel, actions: AssistantPanelActi
       scope.launch {
         hidden.animateTo(1f, tween(durationMillis = 180))
         actions.dismiss()
+      }
+    }
+  }
+
+  if (LocalOnBackPressedDispatcherOwner.current != null) {
+    PredictiveBackHandler(enabled = !dismissing) { progress ->
+      try {
+        progress.collect { event -> backProgress.snapTo(event.progress) }
+        requestDismiss()
+      } catch (cancelled: CancellationException) {
+        scope.launch { backProgress.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
+        throw cancelled
       }
     }
   }
@@ -239,6 +260,12 @@ private fun AssistantPanelSheet(model: PanelUiModel, actions: AssistantPanelActi
           .fillMaxWidth()
           .graphicsLayer {
             translationY = hidden.value * size.height + dragOffset
+            if (size.width > 0f) {
+              val scale = 1f - (PREDICTIVE_BACK_SHRINK.toPx() / size.width).coerceAtMost(1f) * backProgress.value
+              scaleX = scale
+              scaleY = scale
+              transformOrigin = TransformOrigin(0.5f, 1f)
+            }
           },
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         color = colors.surfaceContainerLow,

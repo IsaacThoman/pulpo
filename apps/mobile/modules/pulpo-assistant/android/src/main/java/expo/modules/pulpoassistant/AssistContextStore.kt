@@ -41,6 +41,7 @@ object AssistContextStore {
   private const val MAX_TEXT_CHARS = 6_000
   private const val MAX_SCREENSHOT_EDGE_PX = 1280
   private const val SCREENSHOT_FILENAME = "pulpo-assist-screen.jpg"
+  private val WHITESPACE = Regex("\\s+")
 
   private val lock = Any()
   private var current: PendingAssistContext? = null
@@ -147,7 +148,7 @@ object AssistContextStore {
 
     fun appendLine(raw: CharSequence?) {
       if (builder.length >= MAX_TEXT_CHARS) return
-      val cleaned = raw?.toString()?.trim()?.replace(Regex("\\s+"), " ")
+      val cleaned = raw?.toString()?.trim()?.replace(WHITESPACE, " ")
       if (cleaned.isNullOrEmpty()) return
       if (!seen.add(cleaned)) return
       if (builder.isNotEmpty()) builder.append('\n')

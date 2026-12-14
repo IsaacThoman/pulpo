@@ -10,12 +10,14 @@ import { Card, ListRow, SectionTitle } from '../../mockup5/src/components/Protot
 import { NativeSettingsLink, NativeToggleRow } from '../../mockup5/src/components/NativeSettingsRows'
 import { MaterialButton, MaterialToggleRow } from '../../platform/MaterialUI'
 import { NativeChoiceRow } from '../../platform/NativeChoiceRow'
-import { showActions } from '../../platform/materialActions'
+import { showActions, showAlert } from '../../platform/materialActions'
+import { showSnackbar } from '../../platform/snackbar'
 import { SpeechPicker as ModelPicker } from '../speech/SpeechPicker'
 import { getPulpoDeviceToolsBridge, PHONE_EXTRA_PERMISSIONS, type CapabilityStatus, type PhoneExtraPermission, type PhonePermissionKey } from '../phone-tools/nativeBridge'
 import { OPT_IN_CAPABILITIES, PHONE_CAPABILITY_META, PHONE_EXTRA_PERMISSION_META, resolveAssistantChatOptions } from '../phone-tools/settings'
 import { usePhoneToolsStore } from '../phone-tools/store'
 import { PHONE_CAPABILITY_SYMBOLS, PHONE_EXTRA_PERMISSION_SYMBOLS } from '../phone-tools/icons'
+import { capabilitiesNeedingAccess, requestAccessInTurn, type AccessChoice } from './recommendedAccess'
 
 const POLICY_OPTIONS: readonly { value: PhoneCapabilityPolicy; label: string; detail: string }[] = [
   { value: 'off', label: 'Off', detail: 'Pulpo can’t use it.' },
@@ -113,6 +115,17 @@ function extraPermissionPress(permission: PhoneExtraPermission, status: Capabili
 
 const extraPermissionValue = (status: CapabilityStatus | undefined) => status?.permission === 'granted' ? 'Allowed' : 'Off'
 
+/** The in-app explainer shown before a tool's system permission prompt. Back or outside stops the run. */
+function explainAccess(capability: PhoneCapability): Promise<AccessChoice> {
+  const meta = PHONE_CAPABILITY_META[capability]
+  return new Promise((resolve) => {
+    showAlert(`Give Pulpo access to ${meta.label}?`, `${meta.description} Android asks you to confirm next.`, [
+      { text: 'Not now', style: 'cancel', onPress: () => resolve('skip') },
+      { text: 'Continue', onPress: () => resolve('allow') },
+    ], { cancelable: true, onDismiss: () => resolve('stop') })
+  })
+}
+
 /**
  * Settings → Assistant & Phone: the Android system assistant and the phone tools Pulpo can use.
  * Disabled on iOS for now pending App Store review work.
@@ -160,13 +173,15 @@ function AssistantSettingsContent({ onOpenDataControls, onEditShortcut, onConfig
   }
   const applyRecommended = async () => {
     await store().enableCoreAssistant(platform)
-    const { capabilities: policies } = store().settings
-    for (const capability of capabilities) {
-      if (policies[capability] !== 'off' && statuses[capability]?.permission === 'undetermined') {
-        await getPulpoDeviceToolsBridge().requestCapabilityPermission(capability).catch(() => undefined)
-      }
+    const pending = capabilitiesNeedingAccess(capabilities, store().settings.capabilities, statuses)
+    if (pending.length === 0) {
+      showSnackbar({ message: 'Recommended settings are on' })
+      return
     }
-    await refresh()
+    await requestAccessInTurn(pending, explainAccess, async (capability) => {
+      await getPulpoDeviceToolsBridge().requestCapabilityPermission(capability).catch(() => undefined)
+      await refresh()
+    })
   }
   const defaultAssistantTitle = defaultAssistant ? 'Pulpo is your default assistant' : 'Set Pulpo as your default assistant'
   const defaultAssistantDetail = defaultAssistant

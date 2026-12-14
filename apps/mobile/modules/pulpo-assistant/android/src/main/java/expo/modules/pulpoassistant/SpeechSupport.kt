@@ -1,12 +1,16 @@
 package expo.modules.pulpoassistant
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
@@ -21,9 +25,19 @@ internal object SpeechSupport {
   fun hasMicPermission(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
+  /** Packages whose recognizers are preferred when the configured default is Pulpo itself. */
+  private val PREFERRED_RECOGNIZER_PACKAGES = listOf(
+    "com.google.android.googlequicksearchbox",
+    "com.google.android.as",
+    "com.google.android.tts",
+  )
+
+  /** Hidden but `@Readable` Settings.Secure key holding the device's default recognizer. */
+  private const val VOICE_RECOGNITION_SERVICE_SETTING = "voice_recognition_service"
+
   /**
    * Creates the best available recognizer: on-device (private, fast) on API 31+ when available,
-   * otherwise the system default recognition service. Must be called on the main thread.
+   * otherwise the device's real recognition service. Must be called on the main thread.
    * Returns the recognizer and whether it is the on-device one.
    */
   fun createBest(context: Context, preferOnDevice: Boolean = true): Pair<SpeechRecognizer, Boolean>? {
@@ -34,11 +48,35 @@ internal object SpeechSupport {
       val onDevice = runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }.getOrNull()
       if (onDevice != null) return onDevice to true
     }
-    if (SpeechRecognizer.isRecognitionAvailable(context)) {
-      val standard = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
-      if (standard != null) return standard to false
+    val component = systemRecognizerComponent(context) ?: return null
+    val standard = runCatching { SpeechRecognizer.createSpeechRecognizer(context, component) }.getOrNull()
+    return standard?.let { it to false }
+  }
+
+  /**
+   * The installed recognition service to use instead of the implicit default, which becomes
+   * [PulpoRecognitionService] once Pulpo is the default assistant on some devices. Prefers the
+   * configured default when it isn't Pulpo, then Google's recognizers, then system apps.
+   */
+  fun systemRecognizerComponent(context: Context): ComponentName? {
+    val services = runCatching {
+      context.packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
+    }.getOrNull().orEmpty()
+      .mapNotNull { it.serviceInfo }
+      .filter { it.packageName != context.packageName && it.exported }
+    if (services.isEmpty()) return null
+    val components = services.map { ComponentName(it.packageName, it.name) }
+    val configured = runCatching {
+      Settings.Secure.getString(context.contentResolver, VOICE_RECOGNITION_SERVICE_SETTING)
+    }.getOrNull()?.let(ComponentName::unflattenFromString)
+    if (configured != null && configured in components) return configured
+    PREFERRED_RECOGNIZER_PACKAGES.forEach { pkg ->
+      components.firstOrNull { it.packageName == pkg }?.let { return it }
     }
-    return null
+    val systemService = services.firstOrNull {
+      (it.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+    }
+    return systemService?.let { ComponentName(it.packageName, it.name) } ?: components.first()
   }
 
   fun recognizerIntent(context: Context, locale: String?): Intent {
@@ -140,7 +178,7 @@ internal class PanelSpeechRecognizer(
       override fun onError(error: Int) {
         if (!current()) return
         if (onDevice && SpeechSupport.isLanguageError(error)) {
-          // The on-device model doesn't have this language; fall back to the default service.
+          // The on-device model doesn't have this language; fall back to the system recognizer.
           if (start(locale, preferOnDevice = false)) return
         }
         val partial = lastPartial
