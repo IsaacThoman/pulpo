@@ -1,3 +1,5 @@
+import type { DocKind } from '@pulpo/contracts/doc-kinds'
+import { useNewDocumentTypes } from '../../files/availability'
 import { Button as SwiftUIButton, Divider as SwiftUIDivider, Host as SwiftUIHost, Image as SwiftUIImage, Menu as SwiftUIMenu, Picker, Section, Text as SwiftUIText } from '@expo/ui/swift-ui'
 import { accessibilityLabel, frame, pickerStyle, tag } from '@expo/ui/swift-ui/modifiers'
 import * as Haptics from 'expo-haptics'
@@ -18,7 +20,7 @@ interface Props {
   /** Until the sidebar loads (or on servers without it) there is nowhere to create things yet. */
   canCreate: boolean
   onNewFolder: () => void
-  onNewDocument: () => void
+  onNewDocument: (kind: DocKind) => void
   onUpload: (source: UploadSource) => void
   /** Saves a web page as a document; omitted while the instance can't fetch pages. */
   onImportUrl?: () => void
@@ -37,6 +39,7 @@ const ORDERS: ReadonlyArray<{ value: SidebarOrder; label: string }> = [
  */
 export function SidebarHeading({ title, titleStyle, order, filesEnabled, canCreate, onNewFolder, onNewDocument, onUpload, onImportUrl, onOrderChange, onOpenInFiles }: Props) {
   const theme = useAppTheme()
+  const types = useNewDocumentTypes()
   const creates = canCreate && filesEnabled
   const setOrder = (next: string) => {
     if (next !== 'default' && next !== 'recent') return
@@ -66,7 +69,8 @@ export function SidebarHeading({ title, titleStyle, order, filesEnabled, canCrea
             label={<SwiftUIImage systemName="ellipsis.circle" size={16} color={theme.secondary} modifiers={[frame({ width: 44, height: 44 })]} />}
             modifiers={[accessibilityLabel('Chat list options')]}
           >
-            {creates ? <SwiftUIButton label="New Document" systemImage="doc.badge.plus" onPress={onNewDocument} /> : null}
+            {creates ? <SwiftUIButton label="Folder" systemImage="folder.badge.plus" onPress={onNewFolder} /> : null}
+            {creates ? types.map(({ kind, label, icon }) => <SwiftUIButton key={kind} label={label} systemImage={icon} onPress={() => onNewDocument(kind)} />) : null}
             {creates ? (
               <SwiftUIMenu label="Upload" systemImage="square.and.arrow.up">
                 <SwiftUIButton label="Photo Library" systemImage="photo.on.rectangle" onPress={() => onUpload('photos')} />
@@ -91,7 +95,8 @@ export function SidebarHeading({ title, titleStyle, order, filesEnabled, canCrea
   const sections: Array<{ id: string; title?: string; actions: Action[] }> = []
   if (creates) {
     sections.push({ id: 'create', actions: [
-      { label: 'New document', icon: 'doc.badge.plus', onPress: onNewDocument },
+      { label: 'Folder', icon: 'folder.badge.plus', onPress: onNewFolder },
+      ...types.map(({ kind, label, icon }) => ({ label, icon, onPress: () => onNewDocument(kind) })),
       { label: 'Upload', icon: 'square.and.arrow.up', onPress: () => undefined, submenu: { title: 'Upload', actions: [
         { label: 'Photo library', icon: 'photo.on.rectangle', onPress: () => onUpload('photos') },
         { label: 'Take photo or video', icon: 'camera', onPress: () => onUpload('camera') },

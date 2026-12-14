@@ -1,5 +1,5 @@
 import type { FileListing, FileNode } from '@pulpo/contracts'
-import { File } from 'expo-file-system'
+import { Directory, File, Paths } from 'expo-file-system'
 import { attachmentEvictionPlan } from '../../data/schema'
 import { getValue, setValue, withMobileDatabase } from '../../data/database'
 import { usePreferencesStore } from '../../store/preferences'
@@ -83,8 +83,17 @@ export async function recordCachedFile(namespace: string, nodeId: string, versio
   })
   for (const uri of evicted) {
     try {
+      if (uri === file.uri) continue
       const cached = new File(uri)
-      if (cached.exists && uri !== file.uri) cached.delete()
+      if (cached.exists) cached.delete()
+      // Office downloads have a unique directory under the item. Stop at the shared cache root.
+      const root = new Directory(Paths.cache, 'files').uri.replace(/\/$/, '') + '/'
+      let parent = cached.parentDirectory
+      while (parent.uri.startsWith(root) && parent.uri !== root && parent.exists && !parent.list().length) {
+        const next = parent.parentDirectory
+        parent.delete()
+        parent = next
+      }
     } catch {
       // Already gone; the table is authoritative.
     }

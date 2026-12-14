@@ -3,7 +3,7 @@
   "compilerOptions": {
     "strict": true,
     "types": ["node"],
-    "paths": { "@/*": ["./src/*"] }
+    "paths": { "@/i18n/ui": ["./editor/ui.ts"], "@/*": ["./src/*"] }
   },
   "include": ["**/*.ts", "**/*.tsx", ".expo/types/**/*.ts", "expo-env.d.ts"]
 }

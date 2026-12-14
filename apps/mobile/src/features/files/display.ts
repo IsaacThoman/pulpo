@@ -1,3 +1,4 @@
+import { importKindForName } from '@pulpo/contracts/doc-kinds'
 import type { FileColor, FileIcon, FileNameError, FileNode } from '@pulpo/contracts'
 import { isMarkdownName } from '@pulpo/contracts'
 import { ARCHIVE_EXTENSIONS, CODE_EXTENSIONS, fileExtension, SHEET_EXTENSIONS } from '@pulpo/client-core/files'
@@ -51,7 +52,7 @@ export const FILE_ICON_SYMBOLS: Record<FileIcon, string> = {
   coffee: 'cup.and.saucer.fill',
 }
 
-type IconSubject = Pick<FileNode, 'kind' | 'name' | 'mimeType'> & Partial<Pick<FileNode, 'id' | 'systemRole' | 'color' | 'icon' | 'target'>>
+type IconSubject = Pick<FileNode, 'kind' | 'name' | 'mimeType'> & Partial<Pick<FileNode, 'docKind' | 'id' | 'systemRole' | 'color' | 'icon' | 'target'>>
 
 /** The kind an item opens as: a shortcut takes its target's. */
 export function openedKind(node: Pick<FileNode, 'kind' | 'target'>): FileNode['kind'] {
@@ -77,13 +78,17 @@ export function fileIcon(node: IconSubject, fallbackTint = SYSTEM_BLUE): { symbo
   if (source.icon) return { symbol: FILE_ICON_SYMBOLS[source.icon], tint: tint ?? fallbackTint }
   if (kind === 'folder') return { symbol: 'folder.fill', tint: tint ?? fallbackTint }
   if (kind === 'chat') return { symbol: 'bubble.left.fill', tint: tint ?? '#8E8E93' }
-  if (kind === 'doc') return { symbol: 'doc.text.fill', tint: tint ?? SYSTEM_BLUE }
+  const office = source.docKind ?? importKindForName(source.name)
+  if (office === 'spreadsheet') return { symbol: 'tablecells.fill', tint: tint ?? '#059669' }
+  if (office === 'presentation') return { symbol: 'rectangle.on.rectangle.angled', tint: tint ?? '#EA580C' }
+  if (office === 'document') return { symbol: 'doc.text.fill', tint: tint ?? SYSTEM_BLUE }
+  if (kind === 'doc' && !office && !isMarkdownName(source.name)) return { symbol: 'doc.text.fill', tint: tint ?? SYSTEM_BLUE }
   const mime = (source.mimeType ?? '').toLowerCase()
   const extension = fileExtension(source.name)
   if (mime.startsWith('image/')) return { symbol: 'photo.fill', tint: tint ?? '#34C759' }
   if (mime.startsWith('video/')) return { symbol: 'film.fill', tint: tint ?? '#AF52DE' }
   if (mime.startsWith('audio/')) return { symbol: 'waveform', tint: tint ?? '#FF2D55' }
-  if (mime === 'application/pdf' || extension === 'pdf') return { symbol: 'doc.fill', tint: tint ?? '#FF3B30' }
+  if (mime === 'application/pdf' || extension === 'pdf') return { symbol: 'doc.richtext.fill', tint: tint ?? '#FF3B30' }
   if (isMarkdownName(source.name)) return { symbol: 'doc.plaintext.fill', tint: tint ?? '#8E8E93' }
   if (ARCHIVE_EXTENSIONS.has(extension)) return { symbol: 'doc.zipper', tint: tint ?? '#8E8E93' }
   if (SHEET_EXTENSIONS.has(extension)) return { symbol: 'tablecells.fill', tint: tint ?? '#34C759' }
@@ -91,11 +96,20 @@ export function fileIcon(node: IconSubject, fallbackTint = SYSTEM_BLUE): { symbo
   return { symbol: 'doc.fill', tint: tint ?? '#8E8E93' }
 }
 
-export function fileKindLabel(node: Pick<FileNode, 'kind' | 'name' | 'target'>): string {
+const UPLOAD_LABELS: Record<string, string> = {
+  pdf: 'PDF', odt: 'OpenDocument text', ods: 'OpenDocument spreadsheet', odp: 'OpenDocument presentation',
+  rtf: 'Rich text', wpd: 'WordPerfect document', csv: 'CSV', tsv: 'TSV',
+}
+
+export function fileKindLabel(node: Pick<FileNode, 'kind' | 'name' | 'target' | 'docKind'>): string {
   if (node.kind === 'folder') return 'Folder'
   if (node.kind === 'chat') return 'Chat'
   if (node.kind === 'shortcut') return `Shortcut to ${node.target?.name ?? 'an item'}`
-  if (node.kind === 'doc') return 'Document'
+  if (node.kind === 'doc') return ({ markdown: 'Markdown', document: 'Document', spreadsheet: 'Spreadsheet', presentation: 'Presentation' })[node.docKind ?? 'markdown']
+  const kind = importKindForName(node.name)
+  const label = UPLOAD_LABELS[fileExtension(node.name)]
+  if (label) return label
+  if (kind) return { document: 'Word document', spreadsheet: 'Excel workbook', presentation: 'PowerPoint presentation' }[kind]
   if (isMarkdownName(node.name)) return 'Markdown'
   const extension = fileExtension(node.name)
   return extension ? `${extension.toUpperCase()} file` : 'File'
@@ -172,7 +186,10 @@ export function filesErrorMessage(error: unknown, name?: string): string {
       case 'files_disabled': return 'Files are turned off by your administrator.'
       case 'file_too_large_to_edit': return 'This file is too large to edit.'
       case 'file_not_text': return 'This file isn’t plain text, so it can’t be edited.'
-      case 'file_not_markdown': return 'Only .md and .markdown files can be edited.'
+      case 'file_not_markdown': return 'Choose a Markdown file to convert.'
+      case 'file_doc_extension': return 'Keep the original document extension.'
+      case 'office_converter_unavailable': return 'Office conversion is unavailable on this server.'
+      case 'office_file_encrypted': return 'Remove the password from the file before importing it.'
       case 'not_found': return 'This item no longer exists.'
       case 'file_system_folder': return 'Built-in folders can’t be renamed, moved, or trashed.'
       case 'file_chat_copy': return 'Chats can’t be copied here. Duplicate them from the chat menu.'

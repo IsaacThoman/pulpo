@@ -3,6 +3,7 @@ import * as SQLite from 'expo-sqlite'
 import {
   MOBILE_DATABASE_VERSION,
   MOBILE_SCHEMA,
+  migrateFileDocKinds,
   MIGRATE_CHAT_DETAILS_V4,
   attachmentEvictionPlan,
   cacheNamespace,
@@ -36,7 +37,12 @@ export async function mobileDatabase(): Promise<SQLite.SQLiteDatabase> {
     )
     if (!current) {
       await database.withTransactionAsync(async () => {
-        await database.execAsync(MIGRATE_CHAT_DETAILS_V4)
+        const migrated = await database.getFirstAsync('SELECT version FROM migrations WHERE version = 4')
+        if (!migrated) {
+          await database.execAsync(MIGRATE_CHAT_DETAILS_V4)
+          await database.runAsync('INSERT INTO migrations(version, applied_at) VALUES (?, ?)', 4, Date.now())
+        }
+        await migrateFileDocKinds(database)
         await database.runAsync('INSERT INTO migrations(version, applied_at) VALUES (?, ?)', MOBILE_DATABASE_VERSION, Date.now())
       })
       const namespaces = await database.getAllAsync<{ namespace: string }>('SELECT DISTINCT namespace FROM chat_details')

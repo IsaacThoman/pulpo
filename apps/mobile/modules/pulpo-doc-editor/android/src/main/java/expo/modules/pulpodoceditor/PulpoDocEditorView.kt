@@ -9,6 +9,10 @@ import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceResponse
+import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebStorageCompat
+import java.io.ByteArrayInputStream
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -22,13 +26,14 @@ import org.json.JSONObject
 import org.json.JSONTokener
 
 /*
- * Hosts the document editor page (built from apps/mobile/editor). The page is loaded from memory under
+ * Hosts the document editor page (built from apps/mobile/editor). The page is loaded from APK assets under
  * an origin of its own, with a CSP that loads nothing from anywhere, and talks to the app only through
  * the `pulpoEditorAndroid` channel. The app owns the document; the page is a replica, so this view can
  * rebuild it whenever the renderer process goes away.
  */
 private const val EDITOR_ORIGIN = "https://pulpo-editor.local"
-private const val EDITOR_URL = "$EDITOR_ORIGIN/editor/index.html"
+private val pages = setOf("markdown", "document", "spreadsheet", "presentation")
+private const val EDITOR_PROFILE = "pulpo-editor"
 private const val CHANNEL = "pulpoEditorAndroid"
 
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
@@ -38,8 +43,11 @@ class PulpoDocEditorView(context: Context, appContext: AppContext) : ExpoView(co
   @Suppress("unused") private val onToolbarAction by EventDispatcher()
 
   var instanceId = ""
-  private var html: String? = null
-  private var loadedHtml: String? = null
+  @Volatile private var editorUrl: String? = null
+  private val loader = WebViewAssetLoader.Builder()
+    .setDomain("pulpo-editor.local")
+    .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(context))
+    .build()
   private var background = Color.TRANSPARENT
   private var webView: WebView = makeWebView()
   private var finalStateSent = false
@@ -53,9 +61,20 @@ class PulpoDocEditorView(context: Context, appContext: AppContext) : ExpoView(co
 
   private fun makeWebView(): WebView {
     val view = WebView(context)
+    // Use an editor-only profile where available. No cookies, form data, DOM storage
+    // or HTTP cache. Never clear browsing data belonging to other app WebViews.
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+      WebViewCompat.setProfile(view, EDITOR_PROFILE)
+      val profile = WebViewCompat.getProfile(view)
+      profile.cookieManager.setAcceptCookie(false)
+      clearEditorStorage(view)
+    }
     view.settings.apply {
       javaScriptEnabled = true
       domStorageEnabled = false
+      blockNetworkLoads = true
+      setGeolocationEnabled(false)
+      saveFormData = false
       databaseEnabled = false
       allowFileAccess = false
       allowContentAccess = false
@@ -74,6 +93,18 @@ class PulpoDocEditorView(context: Context, appContext: AppContext) : ExpoView(co
       // The page itself only; links are opened by the app (the editor reports taps on them).
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
 
+      override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+        // Compare the complete encoded URL before handing a path to AssetManager.
+        if (request.isForMainFrame && request.method == "GET" && request.url.toString() == editorUrl) {
+          loader.shouldInterceptRequest(request.url)?.let { response ->
+            response.responseHeaders = mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff", "Referrer-Policy" to "no-referrer")
+            return response
+          }
+        }
+        return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden",
+          mapOf("Cache-Control" to "no-store", "Referrer-Policy" to "no-referrer"), ByteArrayInputStream(ByteArray(0)))
+      }
+
       override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
         main.post { replaceWebView() }
         return true
@@ -89,11 +120,26 @@ class PulpoDocEditorView(context: Context, appContext: AppContext) : ExpoView(co
       view.addJavascriptInterface(object {
         @JavascriptInterface
         fun postMessage(data: String) {
-          main.post { onMessage(mapOf("data" to data)) }
+          main.post {
+            if (!destroyed && view === webView && editorUrl != null && webView.url == editorUrl) {
+              onMessage(mapOf("data" to data))
+            }
+          }
         }
       }, CHANNEL)
     }
     return view
+  }
+
+  private fun clearEditorStorage(view: WebView) {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
+    val profile = WebViewCompat.getProfile(view)
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
+      WebStorageCompat.deleteBrowsingData(profile.webStorage) {}
+    } else {
+      profile.webStorage.deleteAllData()
+      profile.cookieManager.removeAllCookies(null)
+    }
   }
 
   /** The renderer process ended: the old web view cannot be used again, so a new one loads the page. */
@@ -114,15 +160,21 @@ class PulpoDocEditorView(context: Context, appContext: AppContext) : ExpoView(co
     // React Native lays out this view's children only once; the new one is sized here, or it stays empty.
     measureAndLayout()
     onTerminate(mapOf<String, Any>())
-    loadedHtml = null
-    html?.let { load(it) }
+    editorUrl?.let { webView.loadUrl(it) }
   }
 
   fun load(value: String) {
-    html = value
-    if (value == loadedHtml) return
-    loadedHtml = value
-    webView.loadDataWithBaseURL(EDITOR_URL, value, "text/html", "utf-8", null)
+    if (value !in pages) return
+    val url = "$EDITOR_ORIGIN/pulpo-editors/$value/index.html"
+    if (editorUrl == url) return
+    editorUrl = url
+    webView.loadUrl(url)
+  }
+
+  override fun onWindowVisibilityChanged(visibility: Int) {
+    super.onWindowVisibilityChanged(visibility)
+    if (visibility == VISIBLE) finalStateSent = false
+    else if (editorUrl != null) sendFinalState()
   }
 
   fun setPageBackground(hex: String) {
@@ -157,7 +209,7 @@ class PulpoDocEditorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   private fun sendFinalState() {
-    if (finalStateSent || loadedHtml == null || destroyed) return
+    if (finalStateSent || editorUrl == null || destroyed) return
     finalStateSent = true
     finalStatePending = true
     val id = instanceId
@@ -176,6 +228,7 @@ class PulpoDocEditorView(context: Context, appContext: AppContext) : ExpoView(co
     if (destroyed) return
     sendFinalState()
     destroyed = true
+    clearEditorStorage(webView)
     if (!finalStatePending) webView.destroy()
   }
 }

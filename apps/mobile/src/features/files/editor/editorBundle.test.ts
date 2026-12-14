@@ -6,32 +6,29 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { buildDocEditorPage } from '../../../../scripts/build-doc-editor.mjs'
 import { docEditorInputHash } from '../../../../scripts/doc-editor-inputs.mjs'
-import { EDITOR_BUNDLE } from './editorBundle.generated'
+import { EDITOR_INPUT_HASH, EDITOR_PAGES } from './editorPages.generated'
+import { DOC_KINDS, OFFICE_SCHEMA_VERSIONS } from '@pulpo/contracts/doc-kinds'
 import { EDITOR_PROTOCOL_VERSION } from './protocol'
 
-describe('the bundled document editor', () => {
-  it('was built from the current editor, schema, and dependencies', () => {
-    // If this fails, run `npm run build:editor -w @pulpo/mobile` and commit the result.
-    expect(EDITOR_BUNDLE.inputHash).toBe(docEditorInputHash())
-    expect(EDITOR_BUNDLE.schemaVersion).toBe(DOC_SCHEMA_VERSION)
-    expect(EDITOR_BUNDLE.protocolVersion).toBe(EDITOR_PROTOCOL_VERSION)
+describe('native editor resources', () => {
+  it('records the current sources and dependencies', () => {
+    expect(EDITOR_INPUT_HASH).toBe(docEditorInputHash())
   })
 
-  it('is exactly the page those sources build', async () => {
-    // The page is hidden from diffs, so an edit that kept the recorded hash would go unseen.
-    const built = await buildDocEditorPage()
-    const digest = (html: string) => createHash('sha256').update(html).digest('hex')
-    expect(digest(EDITOR_BUNDLE.html)).toBe(digest(built.html))
-    expect(EDITOR_BUNDLE.schemaVersion).toBe(built.schemaVersion)
-    expect(EDITOR_BUNDLE.protocolVersion).toBe(built.protocolVersion)
-  }, 60_000)
-
-  it('loads nothing from outside the page', () => {
-    const csp = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(EDITOR_BUNDLE.html)?.[1]
+  it.each(DOC_KINDS)('rebuilds the exact ASCII-only %s page with a pinned script and no network', async (kind) => {
+    const { html, page } = await buildDocEditorPage(kind)
+    expect(page).toEqual(EDITOR_PAGES[kind])
+    expect(page.schemaVersion).toBe(kind === 'markdown' ? DOC_SCHEMA_VERSION : OFFICE_SCHEMA_VERSIONS[kind])
+    expect(page.protocolVersion).toBe(EDITOR_PROTOCOL_VERSION)
+    expect(Buffer.byteLength(html)).toBe(html.length)
+    const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1]
+    const csp = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)?.[1]
     expect(csp).toContain("default-src 'none'")
-    expect(csp).toMatch(/script-src 'sha256-[A-Za-z0-9+/=]+'(;|$)/)
-    expect(EDITOR_BUNDLE.html).not.toMatch(/<script[^>]+src=/)
-  })
+    expect(csp).toContain("connect-src 'none'")
+    expect(csp).toContain("script-src 'sha256-" + createHash('sha256').update(script!).digest('base64') + "';")
+    expect(csp).not.toContain('unsafe-eval')
+    expect(html.includes('<script src=')).toBe(false)
+  }, 60_000)
 })
 
 describe('the app bundle', () => {
@@ -44,7 +41,9 @@ describe('the app bundle', () => {
       if (statSync(path).isDirectory()) return sources(path)
       return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) ? [path] : []
     })
-    const heavyImport = /^(import|export) (?!type )[^;]*from '(@pulpo\/client-core\/(doc-editor|doc-schema)|@pulpo\/office(?!\/kinds')[^']*|@tiptap\/[^']+|prosemirror-[^']+|@univerjs\/[^']+|pdfjs-dist[^']*|docx[^']*|fflate|fast-xml-parser|@xmldom\/[^']+)'/m
+    const heavyImport = /(?:^\s*(?:import|export)\s+(?!type\s)(?:[^;'"]*?\sfrom\s*)?|\b(?:import|require)\s*\(\s*)['"](@pulpo\/client-core\/(doc-editor|doc-schema)|@pulpo\/office(?!\/kinds['"])[^'"]*|@tiptap\/[^'"]+|prosemirror-[^'"]+|@(?:univerjs|fortune-sheet)\/[^'"]+|(?:pdfjs-dist|docx|exceljs|pptxgenjs|echarts|fflate|fast-xml-parser|@xmldom)[^'"]*)['"]/m
+    expect(heavyImport.test('const chart = await import("echarts/core")')).toBe(true)
+    expect(heavyImport.test("require('exceljs')")).toBe(true)
     expect(heavyImport.test("import { readZip } from '@pulpo/office/ooxml'")).toBe(true)
     expect(heavyImport.test("export * from '@pulpo/office/spreadsheet'")).toBe(true)
     expect(heavyImport.test("import { OFFICE_LAYOUTS } from '@pulpo/office/kinds'")).toBe(false)

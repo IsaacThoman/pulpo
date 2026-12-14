@@ -51,10 +51,10 @@ const config: ExpoConfig = {
       }],
       LSSupportsOpeningDocumentsInPlace: false,
       ITSAppUsesNonExemptEncryption: false,
-      NSCameraUsageDescription: 'Allow Pulpo to take photos to attach to your chats.',
-      NSPhotoLibraryUsageDescription: 'Allow Pulpo to attach photos to your chats.',
+      NSCameraUsageDescription: 'Allow Pulpo to take photos for your chats, documents and presentations.',
+      NSPhotoLibraryUsageDescription: 'Allow Pulpo to add photos to your chats, documents and presentations.',
       NSPhotoLibraryAddUsageDescription: 'Allow Pulpo to save images from your chats to Photos.',
-      UISupportedInterfaceOrientations: ['UIInterfaceOrientationPortrait'],
+      UISupportedInterfaceOrientations: ['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'],
       'UISupportedInterfaceOrientations~ipad': [
         'UIInterfaceOrientationPortrait',
         'UIInterfaceOrientationPortraitUpsideDown',
@@ -124,6 +124,7 @@ const config: ExpoConfig = {
     './plugins/with-pulpo-android',
     './plugins/with-pulpo-assistant',
     './plugins/with-pulpo-markdown-cache',
+    './plugins/with-pulpo-editors',
     'expo-router',
     'expo-secure-store',
     ['expo-audio', {
@@ -142,8 +143,8 @@ const config: ExpoConfig = {
     [
       'expo-image-picker',
       {
-        photosPermission: 'Allow Pulpo to attach photos to your chats.',
-        cameraPermission: 'Allow Pulpo to take photos to attach to your chats.',
+        photosPermission: 'Allow Pulpo to add photos to your chats, documents and presentations.',
+        cameraPermission: 'Allow Pulpo to take photos for your chats, documents and presentations.',
         microphonePermission: 'Allow Pulpo to use the microphone for dictation.',
       },
     ],

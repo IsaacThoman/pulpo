@@ -1,3 +1,5 @@
+import type { DocKind } from '@pulpo/contracts/doc-kinds';
+import { officeSuffix, renameBase } from '../features/files/docKinds';
 import { imageBatchNeedsWorkspace, DEFAULT_FILE_ACCESS_MODE, DEFAULT_MAX_INLINE_IMAGES } from '@pulpo/contracts';
 import { speechPlayback, readAloud } from '../features/speech/playback';
 import { saveSpeechToFiles, shareSpeechAudio } from '../features/speech/save';
@@ -1826,6 +1828,7 @@ const getFriendProfileScreen = () => (require('../features/friends/FriendProfile
 const getFilesFolderScreen = () => (require('../features/files/screens/FilesFolderScreen') as typeof import('../features/files/screens/FilesFolderScreen')).FilesFolderScreen;
 const getFileDocumentScreen = () => (require('../features/files/screens/FileDocumentScreen') as typeof import('../features/files/screens/FileDocumentScreen')).FileDocumentScreen;
 const getFileMarkdownScreen = () => (require('../features/files/screens/FileMarkdownScreen') as typeof import('../features/files/screens/FileMarkdownScreen')).FileMarkdownScreen;
+const getFileOfficePreviewScreen = () => (require('../features/files/screens/FileOfficePreviewScreen') as typeof import('../features/files/screens/FileOfficePreviewScreen')).FileOfficePreviewScreen;
 const getAudioPreviewScreen = () => (require('../features/files/screens/AudioPreviewScreen') as typeof import('../features/files/screens/AudioPreviewScreen')).AudioPreviewScreen;
 const getFileQuizScreen = () => (require('../features/files/screens/FileQuizScreen') as typeof import('../features/files/screens/FileQuizScreen')).FileQuizScreen;
 
@@ -1944,7 +1947,7 @@ function PrototypeRoot() {
     <NavigationContainer key={productionUser?.id} theme={navigationTheme} onStateChange={() => speechPlayback.stop()}>
       <RootStack.Navigator
         initialRouteName="Chat"
-        screenOptions={{ animation: 'default', contentStyle: { backgroundColor: isDark ? '#000000' : '#F5F5F7' }, headerShown: false, headerShadowVisible: false }}
+        screenOptions={{ orientation: 'default', animation: 'default', contentStyle: { backgroundColor: isDark ? '#000000' : '#F5F5F7' }, headerShown: false, headerShadowVisible: false }}
       >
         <RootStack.Screen name="Chat" component={AppContent} />
         <RootStack.Screen name="Settings" getComponent={getMemberSettingsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Settings' }} />
@@ -1964,6 +1967,7 @@ function PrototypeRoot() {
         <RootStack.Screen name="FilesFolder" getComponent={getFilesFolderScreen} options={{ headerShown: Platform.OS === 'ios', headerLargeTitle: true, title: 'My files' }} />
         <RootStack.Screen name="FileDocument" getComponent={getFileDocumentScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Document' }} />
         <RootStack.Screen name="FileMarkdown" getComponent={getFileMarkdownScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Markdown' }} />
+        <RootStack.Screen name="FileOfficePreview" getComponent={getFileOfficePreviewScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Preview' }} />
         <RootStack.Screen name="AudioPreview" getComponent={getAudioPreviewScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Audio preview' }} />
         <RootStack.Screen name="FileQuiz" getComponent={getFileQuizScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Quiz' }} />
       </RootStack.Navigator>
@@ -8504,10 +8508,10 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
       else usePrototypeStore.getState().addFolder(name);
     });
   }, [promptName, sidebar, sidebarOperations]);
-  const newDocument = useCallback(async () => {
+  const newDocument = useCallback(async (kind: DocKind) => {
     if (!sidebar) return;
     dismissSearch();
-    const created = await fileOperations.createDocument(sidebar.chatsFolderId, listings.get(sidebar.chatsFolderId) ?? []);
+    const created = await fileOperations.createDocument(sidebar.chatsFolderId, listings.get(sidebar.chatsFolderId) ?? [], kind);
     if (created) onOpenNewDocument(created);
   }, [dismissSearch, fileOperations, listings, onOpenNewDocument, sidebar]);
   const upload = useCallback(async (source: 'photos' | 'camera' | 'files') => {
@@ -8555,10 +8559,11 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     } else if (action === 'pin' || action === 'unpin') {
       void sidebarOperations.setPinned({ kind: 'node', node }, action === 'pin');
     } else if (action === 'rename') {
-      promptName(row.type === 'folder' ? 'Rename folder' : 'Rename', (name) => {
+      promptName(row.type === 'folder' ? 'Rename folder' : officeSuffix(node) ? 'Rename · ' + officeSuffix(node) : 'Rename', (name) => {
         if (legacy) usePrototypeStore.getState().renameFolder(node.id, name);
+        else if (officeSuffix(node)) void fileOperations.rename(node, name);
         else void sidebarOperations.rename(node, name);
-      }, node.name);
+      }, renameBase(node));
     } else if (action === 'move') {
       setMoveTarget({ kind: 'node', node });
     } else if (action === 'appearance') {
@@ -8575,7 +8580,7 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
         { text: 'Delete', style: 'destructive', onPress: () => usePrototypeStore.getState().deleteFolder(node.id) },
       ]);
     }
-  }, [newFolder, openSidebarItem, promptName, sidebarOperations]);
+  }, [fileOperations, newFolder, openSidebarItem, promptName, sidebarOperations]);
   const pressSidebarRow = useCallback((row: NodeRow) => {
     // A folder opens and closes in place, as on the web; Open in Files is in its menu.
     if (row.type === 'folder') {
@@ -8644,7 +8649,7 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     filesEnabled={filesEnabled && Boolean(sidebar)}
     canCreate={sidebar !== undefined}
     onNewFolder={() => newFolder(null)}
-    onNewDocument={() => { void newDocument(); }}
+    onNewDocument={(kind) => { void newDocument(kind); }}
     onUpload={(source) => { void upload(source); }}
     onImportUrl={urlImportEnabled ? importUrl : undefined}
     onOrderChange={(order) => usePrototypeStore.getState().setPreference('chatSortMode', order)}

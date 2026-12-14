@@ -1,3 +1,5 @@
+import { exportFormatsForKind, type FileExportFormat } from '@pulpo/contracts/doc-kinds'
+import * as Sharing from 'expo-sharing'
 import type { FileNode } from '@pulpo/contracts'
 import { describeHunkSummary } from '@pulpo/client-core/doc-editor/summary'
 import { sessionColor, type DocSessionSnapshot, type DocSyncStatus } from '@pulpo/client-core/doc-sync'
@@ -5,8 +7,8 @@ import type { NativeStackHeaderItem, NativeStackScreenProps } from '@react-navig
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import * as Haptics from 'expo-haptics'
 import * as WebBrowser from 'expo-web-browser'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ActivityIndicator, Alert, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { ActionSheetIOS, ActivityIndicator, Alert, BackHandler, useWindowDimensions, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { SafeMarkdown } from '../../../components/SafeMarkdown'
@@ -18,7 +20,7 @@ import { promptText } from '../../../platform/materialActions'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useSessionStore } from '../../../store/session'
 import { useAppTheme } from '../../../theme'
-import { useDocSchemaSupported, useFilesEnabled } from '../availability'
+import { useDocSchemaSupported, useFilesEnabled, useOfficeConversion } from '../availability'
 import { FilesToastHost } from '../components/FilesToastHost'
 import { FilesTurnedOff } from '../components/FilesTurnedOff'
 import { FORMATTING_BAR_HEIGHT, FormattingBar } from '../components/FormattingBar'
@@ -28,7 +30,11 @@ import type { DocHandle } from '../doc/sessions'
 import type { EditorBridgeState } from '../editor/bridge'
 import { docEditorAvailable, DocEditorView, type DocEditorHandle } from '../editor/DocEditorView'
 import { deviceSessionLabel } from '../editor/presentation'
-import { fetchDocMarkdown } from '../api'
+import { OfficeTop, OfficeBottom, OfficePanel } from '../components/OfficeChrome'
+import { toolbarPanel, type Panel } from '../editor/toolbar'
+import { officeSuffix, renameBase } from '../docKinds'
+import type { NamedItem } from '../editor/protocol'
+import { downloadOfficeExport, fetchDocMarkdown, fetchOriginal, restoreOriginal } from '../api'
 import { filesErrorMessage } from '../display'
 import { openFilesLinkInApp } from '../links'
 import { shareFileItem } from '../open'
@@ -52,7 +58,7 @@ function documentProblem(status: DocSyncStatus, node: FileNode | undefined, sche
     return { title: 'This document is in the trash', detail: 'Restore it to edit it again.', action: 'restore' }
   }
   if (status.state === 'closed' && status.reason === 'deleted') return { title: 'This document was deleted', detail: 'It’s no longer in Files.', action: 'back' }
-  if (status.state === 'closed' && status.reason === 'converted') return { title: 'This is now an ordinary file', detail: 'It was renamed without a Markdown extension.', action: 'back' }
+  if (status.state === 'closed' && status.reason === 'converted') return { title: 'This is now an ordinary file', detail: 'Reopen it in Files to preview it.', action: 'back' }
   if (status.state === 'error') {
     switch (status.error) {
       case 'unauthorized': return { title: 'You can’t edit this document', detail: 'Files may have been turned off.', action: 'back' }
@@ -88,11 +94,23 @@ export function FileDocumentScreen({ navigation, route }: Props) {
   const queryClient = useQueryClient()
   const namespace = useFilesNamespace()
   const filesEnabled = useFilesEnabled()
-  const schemaSupported = useDocSchemaSupported()
+  const conversion = useOfficeConversion()
+  const { width } = useWindowDimensions()
+  const [reading, setReading] = useState(!route.params.created && width < 600)
+  const [panel, setPanel] = useState<{ panel: Panel; target?: NamedItem }>()
   const operations = useFileOperations(namespace)
   const fileId = route.params.fileId
   const nodeQuery = useQuery({ ...fileNodeQuery(namespace, fileId), enabled: Boolean(namespace) && filesEnabled })
   const node = nodeQuery.data?.node
+  const kind = node?.docKind ?? 'markdown'
+  const schemaSupported = useDocSchemaSupported(kind)
+  const original = useQuery({
+    queryKey: [...filesQueryKeys.node(namespace, fileId), 'original'],
+    queryFn: () => fetchOriginal(fileId),
+    enabled: Boolean(namespace) && filesEnabled && node?.kind === 'doc' && kind !== 'markdown',
+    staleTime: 60_000,
+    retry: false,
+  }).data
   const editor = useRef<DocEditorHandle>(null)
   const [handle, setHandle] = useState<DocHandle | null>(null)
   const [editorState, setEditorState] = useState<EditorBridgeState | null>(null)
@@ -104,14 +122,16 @@ export function FileDocumentScreen({ navigation, route }: Props) {
   // `generation` starts a fresh session (after a restore, or to retry a failed one).
   const [generation, setGeneration] = useState(0)
   useEffect(() => {
-    if (!namespace || !filesEnabled) return
-    const held = accountDocSessions(namespace).acquire(fileId)
+    setEditorState(null)
+    setPanel(undefined)
+    if (!namespace || !filesEnabled || node?.kind !== 'doc' || !schemaSupported || !docEditorAvailable) return
+    const held = accountDocSessions(namespace).acquire(fileId, { kind })
     setHandle(held)
     return () => {
       held.release()
       setHandle(null)
     }
-  }, [fileId, filesEnabled, generation, namespace])
+  }, [fileId, filesEnabled, generation, namespace, kind, node?.kind, schemaSupported])
   const restartSession = useCallback(() => {
     accountDocSessions(namespace).restart(fileId)
     setEditorState(null)
@@ -156,14 +176,30 @@ export function FileDocumentScreen({ navigation, route }: Props) {
     if (session && (status.state === 'synced' || status.state === 'syncing' || session.hasCachedContent)) setLoadedOnce(true)
   }, [session, status.state])
   useEffect(() => { setLoadedOnce(false) }, [handle])
-  const problem = documentProblem(status, node, schemaSupported)
+  const compatible = docEditorAvailable && schemaSupported && !editorState?.incompatible && !(handle && session && !handle.persistence.ready)
+  const problem: Problem | null = documentProblem(status, node, compatible || status.state === 'closed')
+    ?? (node && node.kind !== 'doc' ? { title: 'This file has changed', detail: 'Reopen it in Files.', action: 'back' } : null)
+    ?? (editorState?.error ? { title: 'Couldn’t load the editor', detail: editorState.error, action: 'retry' } : null)
   // A session still in memory from earlier (e.g. lingering after closing) holds the document too.
-  const inMemory = Boolean(handle && handle.controller.doc.getXmlFragment('default').length > 0)
-  const usable = Boolean(session) && (loadedOnce || inMemory || status.state === 'synced' || status.state === 'syncing' || session?.hasCachedContent === true)
-  const editable = filesEnabled && !problem && usable && node?.kind === 'doc' && docEditorAvailable
+  const inMemory = Boolean(handle && handle.controller.layout.hasContent(handle.controller.doc))
+  const usable = handle?.controller.layout.kind === kind && handle.docId === fileId.toLowerCase() && Boolean(session) && (loadedOnce || inMemory || status.state === 'synced' || status.state === 'syncing' || session?.hasCachedContent === true)
+  const canEdit = filesEnabled && !problem && usable && node?.kind === 'doc' && docEditorAvailable
+  const editable = canEdit && !(kind === 'document' && reading)
+  const state = !editorState?.error && compatible && editorState?.formatting?.kind === kind && editorState.loaded ? editorState.formatting : null
+  const presenting = state?.kind === 'presentation' && state.presenting
+  const openPanel = (panel: Panel, target?: NamedItem) => {
+    if (panel === 'slides' && target) editor.current?.command('slide', { id: target.id })
+    editor.current?.dismissKeyboard()
+    setPanel({ panel, target })
+  }
+  useEffect(() => {
+    if (!presenting) return
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => { editor.current?.presentEnd(); return true })
+    return () => subscription.remove()
+  }, [presenting])
   const title = node?.name ?? route.params.name ?? 'Document'
   // Without a usable copy (an outdated app, or offline before the first sync) the server's Markdown is shown.
-  const readOnlyFallback = !docEditorAvailable || (!usable && (problem?.action === 'update' || status.state === 'offline'))
+  const readOnlyFallback = !docEditorAvailable || problem?.action === 'update' || Boolean(editorState?.error) || (!usable && (Boolean(problem) || status.state === 'offline'))
   const fallback = useQuery({
     queryKey: [...filesQueryKeys.node(namespace, fileId), 'markdown'],
     queryFn: () => fetchDocMarkdown(fileId),
@@ -173,27 +209,71 @@ export function FileDocumentScreen({ navigation, route }: Props) {
 
   const rename = useCallback(() => {
     if (!node) return
-    const submit = (name: string) => { void operations.rename(node, name.endsWith('.md') || name.endsWith('.markdown') ? name : `${name}.md`) }
-    const base = node.name.replace(/\.(md|markdown)$/i, '')
-    if (Platform.OS === 'ios') {
-      Alert.prompt('Rename', 'Documents keep their .md extension.', [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Rename', isPreferred: true, onPress: (value?: string) => { if (value?.trim()) submit(value.trim()) } },
-      ], 'plain-text', base)
-    } else {
-      promptText({ title: 'Rename', value: base, confirmLabel: 'Rename', onSubmit: (value) => { if (value.trim()) submit(value.trim()) } })
-    }
-  }, [node, operations])
-  const exportDocument = useCallback(async () => {
+    const suffix = officeSuffix(node) || node.name.match(/\.(md|markdown)$/i)?.[0] || '.md'
+    promptText({
+      title: 'Rename', message: `The ${suffix} extension will be kept.`, confirmLabel: 'Rename',
+      value: kind === 'markdown' ? node.name.replace(/\.(md|markdown)$/i, '') : renameBase(node),
+      onSubmit: (value) => {
+        const name = value.trim()
+        if (name) void operations.rename(node, kind === 'markdown' && !/\.(md|markdown)$/i.test(name) ? name + suffix : name)
+      },
+    })
+  }, [kind, node, operations])
+  const share = async (format: FileExportFormat) => {
     if (!node) return
     try {
-      // An open editor exports its own copy, which includes edits not yet synced.
-      const markdown = editorState?.loaded ? await editor.current?.exportMarkdown() : undefined
-      await shareFileItem(node, markdown)
-    } catch (error) {
-      operations.fail(error, node.name)
-    }
-  }, [editorState?.loaded, node, operations])
+      if (kind === 'markdown') {
+        await shareFileItem(node, editorState?.loaded ? await editor.current?.exportMarkdown() : undefined)
+        return
+      }
+      // Binary exports are generated on the server. Never silently share an older revision.
+      if (editable) await editor.current?.flush()
+      if (handle && handle.controller.getSnapshot().status.state !== 'synced') {
+        Alert.alert('Waiting for changes to sync', 'Export again once the cloud shows a checkmark.')
+        return
+      }
+      const sheet = state?.kind === 'spreadsheet' ? state.sheets.find((item) => item.id === state.sheetId)?.name : undefined
+      await shareFileItem(node, undefined, format, sheet)
+    } catch (error) { operations.fail(error, node.name) }
+  }
+  const exportDocument = () => {
+    if (kind === 'markdown') return void share('md')
+    const formats = exportFormatsForKind(kind).filter((format) => format !== 'native' && (conversion || format !== 'pdf'))
+    const actions = formats.map((format) => ({ label: format === 'csv' ? 'CSV (current sheet)' : format.toUpperCase(), onPress: () => { void share(format) } }))
+    if (Platform.OS === 'ios') ActionSheetIOS.showActionSheetWithOptions({
+      title: 'Export as', options: [...actions.map((action) => action.label), 'Cancel'], cancelButtonIndex: actions.length,
+    }, (index) => actions[index]?.onPress())
+    else showActions('Export as', actions)
+  }
+  const officeActions = [
+    ...(state?.kind === 'spreadsheet' ? [
+      { label: 'Find and replace', onPress: () => openPanel('find') },
+      ...(editable ? [
+        { label: 'Freeze or unfreeze top row', onPress: () => editor.current?.command('freeze') },
+        { label: 'Toggle filter', onPress: () => editor.current?.command('filter') },
+        { label: 'Sort sheet A to Z', onPress: () => editor.current?.command('sortAsc') },
+        { label: 'Sort sheet Z to A', onPress: () => editor.current?.command('sortDesc') },
+      ] : []),
+    ] : []),
+    ...(state?.kind === 'document' ? [
+      { label: state.print ? 'Mobile layout' : 'Print layout', onPress: () => editor.current?.command('print') },
+      { label: 'Word count', onPress: () => Alert.alert('Word count', state.wordCount.toLocaleString()) },
+      ...(editable ? [{ label: 'Reading mode', onPress: async () => {
+        const view = editor.current
+        view?.dismissKeyboard()
+        await view?.flush().catch(() => undefined)
+        if (editor.current === view) setReading(true)
+      } }] : []),
+    ] : []),
+    ...(original ? [{ label: 'Original file…', onPress: () => Alert.alert(original.name, `Available until ${new Date(original.expiresAt).toLocaleDateString()}.`, [
+      { text: 'Share', onPress: () => { void downloadOfficeExport(fileId, original.name, 'original').then((file) => Sharing.shareAsync(file.uri)).catch((error) => operations.fail(error, original.name)) } },
+      { text: 'Restore a copy', onPress: () => { void restoreOriginal(fileId).then((copy) => {
+        void operations.refresh()
+        Alert.alert('Original restored', `“${copy.name}” was saved in Files.`)
+      }).catch((error) => operations.fail(error, original.name)) } },
+      { text: 'Cancel', style: 'cancel' },
+    ]) }] : []),
+  ]
   const trash = useCallback(() => {
     if (!node) return
     Alert.alert(`Move “${node.name}” to the trash?`, undefined, [
@@ -208,14 +288,15 @@ export function FileDocumentScreen({ navigation, route }: Props) {
     ])
   }, [navigation, operations, node])
 
-  const menu: NativeStackHeaderItem = useMemo(() => ({
+  const menu: NativeStackHeaderItem = {
     type: 'menu',
     label: 'Document',
     icon: { type: 'sfSymbol', name: 'ellipsis' },
     identifier: 'doc-menu',
     menu: {
       items: [
-        { type: 'action', label: 'Find in Document', icon: { type: 'sfSymbol', name: 'magnifyingglass' }, disabled: !editorState?.loaded, onPress: () => editor.current?.showFind() },
+        ...(kind === 'markdown' ? [{ type: 'action' as const, label: 'Find in Document', disabled: !editorState?.loaded, onPress: () => editor.current?.showFind() }] : []),
+        ...officeActions.map((action) => ({ ...action, type: 'action' as const })),
         { type: 'action', label: 'Export…', icon: { type: 'sfSymbol', name: 'square.and.arrow.up' }, disabled: !node, onPress: () => { void exportDocument() } },
         {
           type: 'submenu',
@@ -232,12 +313,15 @@ export function FileDocumentScreen({ navigation, route }: Props) {
         { type: 'action', label: 'Move to Trash', icon: { type: 'sfSymbol', name: 'trash' }, destructive: true, disabled: !node || Boolean(node.trashedAt), onPress: trash },
       ],
     },
-  }), [editorState?.loaded, exportDocument, navigation, node, nodeQuery.data?.ancestors, operations, rename, trash])
+  }
 
   useLayoutEffect(() => {
     navigation.setOptions({
-      title: title.replace(/\.(md|markdown)$/i, ''),
-      headerShown: Platform.OS === 'ios',
+      title: title.replace(/\.(md|markdown|docx|xlsx|pptx)$/i, ''),
+      headerShown: Platform.OS === 'ios' && !presenting,
+      statusBarHidden: presenting,
+      orientation: 'default',
+      gestureEnabled: !presenting,
       headerLargeTitle: false,
       headerBackTitle: 'Back',
       unstable_headerRightItems: Platform.OS === 'ios' && filesEnabled ? () => [
@@ -261,9 +345,10 @@ export function FileDocumentScreen({ navigation, route }: Props) {
   const reviewVisible = Boolean(suggestions?.count) && !keyboardVisible && editorState?.loaded
   const reviewBarHeight = reviewVisible ? 116 : 0
   // Android draws its formatting bar above the keyboard; the editor keeps the caret clear of it.
-  const formattingBarVisible = Platform.OS === 'android' && keyboardVisible && editable && Boolean(editorState?.loaded)
+  const formattingBarVisible = Platform.OS === 'android' && keyboardVisible && editable && !panel && Boolean(editorState?.loaded && editorState.focused)
   const editorBottomPadding = reviewBarHeight + (formattingBarVisible ? FORMATTING_BAR_HEIGHT : 0)
   const showAndroidMenu = () => showActions(title, [
+    ...officeActions,
     { label: 'Export', icon: 'square.and.arrow.up', onPress: () => { void exportDocument() } },
     { label: 'Rename', icon: 'pencil', onPress: rename },
     { label: 'Move', icon: 'folder', onPress: () => setMoving(true) },
@@ -303,7 +388,12 @@ export function FileDocumentScreen({ navigation, route }: Props) {
     return null
   })()
 
-  const body = readOnlyFallback ? (
+  const body = nodeQuery.isError && !node ? (
+    <View style={styles.center}>
+      <Text style={[styles.centerBody, { color: theme.secondary }]}>{filesErrorMessage(nodeQuery.error)}</Text>
+      <Pressable accessibilityRole="button" onPress={() => { void nodeQuery.refetch() }}><Text style={{ color: theme.blue }}>Retry</Text></Pressable>
+    </View>
+  ) : readOnlyFallback ? (
     fallback.data ? (
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={[styles.fallback, { paddingBottom: insets.bottom + 24 }]}>
         <SafeMarkdown>{fallback.data.markdown}</SafeMarkdown>
@@ -315,11 +405,11 @@ export function FileDocumentScreen({ navigation, route }: Props) {
         <Text style={[styles.centerBody, { color: theme.secondary }]}>Open this document once while connected to keep a copy on this device.</Text>
       </View>
     ) : <View style={styles.center}><ActivityIndicator color={theme.secondary} /></View>
-  ) : handle && session ? (
+  ) : handle && session && usable ? (
     <DocEditorView
-      key={generation}
+      key={`${namespace}:${fileId}:${kind}:${generation}`}
       ref={editor}
-      acquire={() => accountDocSessions(namespace).acquire(fileId)}
+      acquire={() => accountDocSessions(namespace).acquire(fileId, { kind })}
       editable={editable}
       placeholder="Start writing…"
       sessionLabel={deviceSessionLabel()}
@@ -328,6 +418,12 @@ export function FileDocumentScreen({ navigation, route }: Props) {
       style={styles.flex}
       onStateChange={setEditorState}
       onResolved={onResolved}
+      onToolbar={(command) => {
+        const next = toolbarPanel(kind, command)
+        if (!next) return false
+        openPanel(next)
+        return true
+      }}
       onLink={(href) => {
         // Files links on this instance open here, as on the web.
         if (openFilesLinkInApp(href, useSessionStore.getState().instanceUrl)) return
@@ -376,17 +472,17 @@ export function FileDocumentScreen({ navigation, route }: Props) {
   if (!filesEnabled) {
     return (
       <View style={[styles.flex, { backgroundColor: theme.background, paddingTop: Platform.OS === 'android' ? insets.top : 0 }]}>
-        {Platform.OS === 'android' ? <PageHeader title={title.replace(/\.(md|markdown)$/i, '')} onBack={() => navigation.goBack()} /> : null}
+        {Platform.OS === 'android' ? <PageHeader title={title.replace(/\.(md|markdown|docx|xlsx|pptx)$/i, '')} onBack={() => navigation.goBack()} /> : null}
         <FilesTurnedOff />
       </View>
     )
   }
 
   return (
-    <View style={[styles.flex, { backgroundColor: theme.isDark ? theme.background : theme.elevated, paddingTop: Platform.OS === 'android' ? insets.top : 0 }]}>
-      {Platform.OS === 'android' ? (
+    <View style={[styles.flex, { backgroundColor: theme.isDark ? theme.background : theme.elevated, paddingTop: Platform.OS === 'android' && !presenting ? insets.top : 0 }]}>
+      {Platform.OS === 'android' && !presenting ? (
         <PageHeader
-          title={title.replace(/\.(md|markdown)$/i, '')}
+          title={title.replace(/\.(md|markdown|docx|xlsx|pptx)$/i, '')}
           onBack={() => navigation.goBack()}
           right={<View style={styles.androidActions}>
             <SyncIndicator status={status} />
@@ -394,7 +490,8 @@ export function FileDocumentScreen({ navigation, route }: Props) {
           </View>}
         />
       ) : null}
-      {banner}
+      {!presenting && banner}
+      {state && !readOnlyFallback && <OfficeTop state={state} editor={editor} open={openPanel} />}
       {Platform.OS === 'android' ? <KeyboardAvoidingView behavior="padding" style={styles.flex}>{body}</KeyboardAvoidingView> : body}
       <FormattingBar
         formatting={editorState?.formatting ?? null}
@@ -402,6 +499,16 @@ export function FileDocumentScreen({ navigation, route }: Props) {
         onCommand={(command) => editor.current?.toolbar(command)}
         onDismissKeyboard={() => editor.current?.dismissKeyboard()}
       />
+      {state && !readOnlyFallback && !keyboardVisible && <OfficeBottom state={state} editor={editor} thumbnails={editorState?.thumbnails} open={openPanel} />}
+      {state && panel && !readOnlyFallback && <OfficePanel {...panel} fileId={fileId} state={state} editor={editor} close={() => setPanel(undefined)} />}
+      {state?.kind === 'document' && canEdit && reading && <Pressable accessibilityLabel="Edit document" accessibilityRole="button"
+        onPress={() => setReading(false)} style={[styles.floating, { backgroundColor: theme.blue, bottom: insets.bottom + reviewBarHeight + 16, right: 18 }]}>
+        <SymbolView name="pencil" size={20} tintColor="#fff" /><Text style={styles.edit}>Edit</Text>
+      </Pressable>}
+      {presenting && <Pressable accessibilityRole="button" accessibilityLabel="End presentation" onPress={() => editor.current?.presentEnd()}
+        style={[styles.floating, { backgroundColor: '#0009', top: insets.top + 8, left: insets.left + 12 }]}>
+        <SymbolView name="xmark" size={18} tintColor="#fff" />
+      </Pressable>}
       {reviewBar}
       <FilesToastHost bottomOffset={reviewBarHeight} />
       {moving && node ? (
@@ -420,13 +527,14 @@ export function FileDocumentScreen({ navigation, route }: Props) {
           }}
         />
       ) : null}
-      {nodeQuery.isError && !node ? <Text style={[styles.error, { color: theme.secondary }]}>{filesErrorMessage(nodeQuery.error)}</Text> : null}
     </View>
   )
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  floating: { position: 'absolute', borderRadius: 24, minHeight: 46, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 6, elevation: 5, shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 8, shadowOffset: { width: 0, height: 4 } },
+  edit: { fontSize: 16, fontWeight: '600', color: '#fff' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 10 },
   centerTitle: { fontSize: 20, fontWeight: '600', textAlign: 'center' },
   centerBody: { fontSize: 15, lineHeight: 21, textAlign: 'center' },
@@ -448,5 +556,4 @@ const styles = StyleSheet.create({
   reviewActions: { flexDirection: 'row', gap: 8 },
   reviewButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderRadius: 14, paddingVertical: 9 },
   reviewButtonLabel: { fontSize: 15, fontWeight: '600' },
-  error: { textAlign: 'center', padding: 16 },
 })

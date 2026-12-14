@@ -1,0 +1,8 @@
+html, body { margin: 0; background: var(--muted); -webkit-text-size-adjust: 100%; }
+#editor { margin: 8px auto calc(32px + var(--bottom-padding)); --pulpo-doc-accent: var(--primary); --pulpo-suggestion-focus: var(--primary); }
+#editor[data-pageless] { box-sizing: border-box; margin: 0 auto; padding: 20px 18px calc(64px + var(--bottom-padding)); background: white; min-height: 100vh; max-width: 850px; }
+#editor[data-pageless] .pulpo-document-body { min-height: 85vh; }
+#editor[data-pageless] .pulpo-document-body p:not([data-style-id]) { font-size: var(--font-size); line-height: 1.55; }
+.pulpo-document-body img { max-width: 100%; height: auto; }
+.pulpo-document-body .tableWrapper { overflow-x: auto; }
+.pulpo-document-body .is-editor-empty:first-child::before { content: attr(data-placeholder); pointer-events: none; color: #86868b; float: left; height: 0; }

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   upload: vi.fn(),
+  request: vi.fn(),
   exists: true,
   requests: [] as string[],
 }))
@@ -18,7 +19,8 @@ vi.mock('expo-file-system', () => {
 })
 vi.mock('../../api/client', () => ({
   ApiError: class extends Error {},
-  apiRequest: async (path: string) => {
+  apiRequest: async (path: string, options: unknown) => {
+    mocks.request(path, options)
     mocks.requests.push(path)
     return { node: { id: 'placeholder' }, uploadUrl: '/upload/placeholder', uploadHeaders: {} }
   },
@@ -29,7 +31,7 @@ vi.mock('../../data/database', () => ({ cacheNamespace: () => 'namespace' }))
 vi.mock('../../store/session', () => ({ useSessionStore: { getState: () => ({ config: null }) } }))
 vi.mock('./cache', () => ({ cachedFileUri: async () => null, recordCachedFile: async () => undefined }))
 
-const { uploadFile } = await import('./api')
+const { uploadFile, createDoc, fetchOfficeImportPreview, importOfficeFile, fetchOriginal, restoreOriginal } = await import('./api')
 
 const upload = { uri: 'documents/pending-uploads/a/photo.jpg', name: 'photo.jpg', mimeType: 'image/jpeg', sizeBytes: 10 }
 
@@ -53,5 +55,22 @@ describe('uploadFile', () => {
     const error = await uploadFile(null, upload).catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(Error)
     expect((error as { retry?: boolean }).retry).toBeUndefined()
+  })
+})
+
+describe('Office requests', () => {
+  it('creates the requested kind and preserves the legacy Markdown shape', async () => {
+    await createDoc('folder', 'Book.xlsx', undefined, 'spreadsheet')
+    expect(mocks.request).toHaveBeenLastCalledWith('/api/files/docs', { method: 'POST', body: { parentId: 'folder', name: 'Book.xlsx', docKind: 'spreadsheet' } })
+    await createDoc(null, 'Note.md', 'Text')
+    expect(mocks.request.mock.lastCall?.[1].body).not.toHaveProperty('docKind')
+  })
+  it('previews before importing the reviewed revision and supports original recovery', async () => {
+    await fetchOfficeImportPreview('abc')
+    await importOfficeFile('abc', 'reviewed')
+    expect(mocks.request).toHaveBeenLastCalledWith('/api/files/abc/import', expect.objectContaining({ method: 'POST', body: { expectedChecksum: 'reviewed' } }))
+    await fetchOriginal('abc')
+    await restoreOriginal('abc')
+    expect(mocks.requests).toEqual(['/api/files/abc/import-preview', '/api/files/abc/import', '/api/files/abc/original', '/api/files/abc/original/restore'])
   })
 })

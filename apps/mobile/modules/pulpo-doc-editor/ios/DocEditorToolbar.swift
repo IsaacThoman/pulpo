@@ -3,6 +3,7 @@ import UIKit
 
 /** What the formatting bar shows; JavaScript sets it from what the editor reports. */
 final class DocEditorToolbarModel: ObservableObject {
+  @Published var items: [DocToolbarItem] = []
   @Published var active: Set<String> = []
   @Published var disabled: Set<String> = []
   @Published var tint: Color = .accentColor
@@ -103,33 +104,17 @@ struct DocEditorToolbar: View {
     HStack(spacing: 0) {
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 2) {
-          ToolbarButton(command: "undo", label: "Undo", systemImage: "arrow.uturn.backward", model: model, action: action)
-          ToolbarButton(command: "redo", label: "Redo", systemImage: "arrow.uturn.forward", model: model, action: action)
-          ToolbarSeparator()
-          ToolbarMenu(label: "Text style", systemImage: "textformat.size", identifier: "text-style", options: [
-            MenuOption(command: "paragraph", label: "Body", systemImage: "text.alignleft"),
-            MenuOption(command: "heading1", label: "Heading 1", systemImage: "textformat.size.larger"),
-            MenuOption(command: "heading2", label: "Heading 2", systemImage: "textformat.size"),
-            MenuOption(command: "heading3", label: "Heading 3", systemImage: "textformat.size.smaller"),
-          ], model: model, action: action)
-          ToolbarButton(command: "bold", label: "Bold", systemImage: "bold", model: model, action: action)
-          ToolbarButton(command: "italic", label: "Italic", systemImage: "italic", model: model, action: action)
-          ToolbarButton(command: "strike", label: "Strikethrough", systemImage: "strikethrough", model: model, action: action)
-          ToolbarButton(command: "code", label: "Inline code", systemImage: "chevron.left.forwardslash.chevron.right", model: model, action: action)
-          ToolbarButton(command: "link", label: "Link", systemImage: "link", model: model, action: action)
-          ToolbarSeparator()
-          ToolbarMenu(label: "Lists", systemImage: "list.bullet", identifier: "lists", options: [
-            MenuOption(command: "bulletList", label: "Bulleted list", systemImage: "list.bullet"),
-            MenuOption(command: "orderedList", label: "Numbered list", systemImage: "list.number"),
-            MenuOption(command: "taskList", label: "Checklist", systemImage: "checklist"),
-          ], model: model, action: action)
-          ToolbarButton(command: "outdent", label: "Outdent", systemImage: "decrease.indent", model: model, action: action)
-          ToolbarButton(command: "indent", label: "Indent", systemImage: "increase.indent", model: model, action: action)
-          ToolbarSeparator()
-          ToolbarButton(command: "blockquote", label: "Quote", systemImage: "text.quote", model: model, action: action)
-          ToolbarButton(command: "codeBlock", label: "Code block", systemImage: "curlybraces.square", model: model, action: action)
-          ToolbarButton(command: "table", label: "Table", systemImage: "tablecells", model: model, action: action)
-          ToolbarButton(command: "divider", label: "Divider", systemImage: "minus", model: model, action: action)
+          ForEach(Array(model.items.enumerated()), id: \.offset) { _, item in
+            if item.separator {
+              ToolbarSeparator()
+            } else if !item.options.isEmpty {
+              ToolbarMenu(label: item.label, systemImage: item.symbol, identifier: item.menu, options: item.options.map {
+                MenuOption(command: $0.command, label: $0.label, systemImage: $0.symbol ?? item.symbol)
+              }, model: model, action: action)
+            } else {
+              ToolbarButton(command: item.command, label: item.label, systemImage: item.symbol, model: model, action: action)
+            }
+          }
         }
         .padding(.horizontal, 8)
       }

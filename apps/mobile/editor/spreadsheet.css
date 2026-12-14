@@ -1,0 +1,6 @@
+:root { --font-sans: -apple-system, system-ui, sans-serif; --radius: 10px; --popover: var(--background); --popover-foreground: var(--foreground); --accent: var(--muted); --accent-foreground: var(--foreground); --ring: var(--primary); }
+html, body, #editor, .size-full { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+body { background: var(--background); font-family: var(--font-sans); overscroll-behavior: none; }
+.relative { position: relative; }
+.pulpo-univer [data-u-comp='formula-bar'], .pulpo-univer footer, .pulpo-univer [data-u-comp='workbench-skeleton-footer'], .pulpo-univer div:has(> div > [data-u-comp='sheet-bar-append-button']) { display: none !important; }
+.pulpo-univer canvas { touch-action: none; }

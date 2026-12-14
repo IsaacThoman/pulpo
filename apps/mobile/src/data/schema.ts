@@ -1,4 +1,15 @@
-export const MOBILE_DATABASE_VERSION = 4
+export const MOBILE_DATABASE_VERSION = 5
+
+/** Also safe after a fresh CREATE or an interrupted migration. */
+export async function migrateFileDocKinds(database: {
+  getAllAsync<T>(sql: string): Promise<T[]>
+  execAsync(sql: string): Promise<void>
+}): Promise<void> {
+  const columns = await database.getAllAsync<{ name: string }>('PRAGMA table_info(file_docs)')
+  if (!columns.some(({ name }) => name === 'doc_kind')) {
+    await database.execAsync("ALTER TABLE file_docs ADD COLUMN doc_kind TEXT NOT NULL DEFAULT 'markdown'")
+  }
+}
 
 export const MOBILE_SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -85,6 +96,7 @@ CREATE TABLE IF NOT EXISTS file_docs (
   namespace TEXT NOT NULL,
   doc_id TEXT NOT NULL,
   state BLOB NOT NULL,
+  doc_kind TEXT NOT NULL DEFAULT 'markdown',
   schema_version INTEGER NOT NULL,
   dirty INTEGER NOT NULL DEFAULT 0,
   size_bytes INTEGER NOT NULL,

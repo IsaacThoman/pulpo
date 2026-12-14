@@ -1,0 +1,7 @@
+html, body, #editor { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+#editor { display: flex; align-items: center; justify-content: center; background: var(--muted); touch-action: pan-y; -webkit-tap-highlight-color: transparent; }
+#editor > div { box-shadow: 0 2px 8px #0002; color-scheme: light; color: #111; }
+#editor.present { background: black; user-select: none; -webkit-user-select: none; }
+.selected { outline: 4px solid var(--primary); }
+.pulpo-slide-text { width: 100%; min-height: 1em; outline: none; white-space: pre-wrap; }
+.pulpo-slide-text p { margin: 0; }
