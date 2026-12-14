@@ -14,6 +14,7 @@ import { useAppTheme } from '../../../theme'
 import { convertToDoc, downloadFile, fetchConversionPreview } from '../api'
 import { useFilesEnabled } from '../availability'
 import { forgetStaleDocCopies } from '../cache'
+import { FilesSheetPage } from '../components/FilesSheetPage'
 import { FilesTurnedOff } from '../components/FilesTurnedOff'
 import { filesErrorMessage } from '../display'
 import { shareFileItem } from '../open'
@@ -35,6 +36,33 @@ function ConversionSheet({ preview, converting, onConfirm, onCancel }: {
     const diff = lineDiff(preview.original, preview.converted)
     return diff ? diffRows(diff) : null
   }, [preview])
+  const content = (
+    <ScrollView contentContainerStyle={styles.sheetContent}>
+      <Text style={[styles.sheetIntro, { color: theme.secondary }]}>
+        Editing turns this file into a document. Some of its Markdown will be written differently:
+      </Text>
+      {rows ? rows.map((row, index) => row.kind === 'gap' ? (
+        <Text key={index} style={[styles.gap, { color: theme.secondary }]}>{row.count} unchanged {row.count === 1 ? 'line' : 'lines'}</Text>
+      ) : (
+        <Text
+          key={index}
+          style={[styles.diffLine, {
+            color: row.kind === 'same' ? theme.secondary : theme.text,
+            backgroundColor: row.kind === 'added' ? 'rgba(52,199,89,0.16)' : row.kind === 'removed' ? 'rgba(255,59,48,0.14)' : 'transparent',
+          }]}
+        >
+          {row.kind === 'added' ? '+ ' : row.kind === 'removed' ? '− ' : '  '}{row.text || ' '}
+        </Text>
+      )) : <Text style={[styles.sheetIntro, { color: theme.secondary }]}>The file is too large to compare line by line.</Text>}
+    </ScrollView>
+  )
+  if (Platform.OS === 'android') {
+    return (
+      <FilesSheetPage title="Make editable" onClose={onCancel} action={{ label: 'Convert', onPress: onConfirm, loading: converting, testID: 'conversion-confirm' }}>
+        {content}
+      </FilesSheetPage>
+    )
+  }
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onCancel}>
       <SafeAreaView onAccessibilityEscape={onCancel} edges={['bottom']} style={[styles.flex, { backgroundColor: theme.isDark ? theme.elevated : theme.background }]}>
@@ -45,24 +73,7 @@ function ConversionSheet({ preview, converting, onConfirm, onCancel }: {
             {converting ? <ActivityIndicator color={theme.blue} /> : <Text style={[styles.sheetButton, styles.sheetConfirm, { color: theme.blue }]}>Convert</Text>}
           </Pressable>
         </View>
-        <ScrollView contentContainerStyle={styles.sheetContent}>
-          <Text style={[styles.sheetIntro, { color: theme.secondary }]}>
-            Editing turns this file into a document. Some of its Markdown will be written differently:
-          </Text>
-          {rows ? rows.map((row, index) => row.kind === 'gap' ? (
-            <Text key={index} style={[styles.gap, { color: theme.secondary }]}>{row.count} unchanged {row.count === 1 ? 'line' : 'lines'}</Text>
-          ) : (
-            <Text
-              key={index}
-              style={[styles.diffLine, {
-                color: row.kind === 'same' ? theme.secondary : theme.text,
-                backgroundColor: row.kind === 'added' ? 'rgba(52,199,89,0.16)' : row.kind === 'removed' ? 'rgba(255,59,48,0.14)' : 'transparent',
-              }]}
-            >
-              {row.kind === 'added' ? '+ ' : row.kind === 'removed' ? '− ' : '  '}{row.text || ' '}
-            </Text>
-          )) : <Text style={[styles.sheetIntro, { color: theme.secondary }]}>The file is too large to compare line by line.</Text>}
-        </ScrollView>
+        {content}
       </SafeAreaView>
     </Modal>
   )

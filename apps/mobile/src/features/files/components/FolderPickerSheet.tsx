@@ -5,12 +5,17 @@ import { Haptics } from '../../../platform/haptics'
 import { useMemo, useState } from 'react'
 import { ActivityIndicator, Alert, FlatList, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
-import { promptText } from '../../../platform/materialActions'
+import { AppPressable } from '../../../platform/AppPressable'
+import { promptText, showAlert } from '../../../platform/materialActions'
+import { MaterialButton, MaterialIconButton, MaterialLoading } from '../../../platform/MaterialUI'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
 import { fileIcon, filesErrorMessage, fileSubtitle } from '../display'
+import { sentenceCase } from '../materialFiles'
 import { useFileOperations } from '../operations'
 import { folderQuery } from '../queries'
+import { FilesSheetPage } from './FilesSheetPage'
+import { SelectionCheckbox } from './SelectionCheckbox'
 
 interface Crumb {
   id: string | null
@@ -91,11 +96,15 @@ export function FolderPickerSheet(props: Props) {
   const togglePick = (node: FileNode) => {
     if (props.mode !== 'items' || alreadyPicked.has(node.id)) return
     Haptics.selectionAsync()
+    // Raised here rather than in the state update, which React may run twice.
+    if (!picked.has(node.id) && picked.size + alreadyPicked.size >= props.limit) {
+      showAlert('That’s the limit', props.limitMessage ?? `You can pick up to ${props.limit} items.`)
+      return
+    }
     setPicked((current) => {
       const next = new Map(current)
       if (next.has(node.id)) next.delete(node.id)
       else if (next.size + alreadyPicked.size < props.limit) next.set(node.id, { id: node.id, name: node.name, kind: node.kind })
-      else Alert.alert('That’s the limit', props.limitMessage ?? `You can pick up to ${props.limit} items.`)
       return next
     })
   }
@@ -117,6 +126,86 @@ export function FolderPickerSheet(props: Props) {
   // Nothing picked adds the open folder; My files as a whole is not offered.
   ) : picked.size === 0 && current.id === null
   const confirmLabel = props.mode === 'items' && picked.size === 0 && current.id !== null ? 'Add This Folder' : props.confirmLabel
+  const up = () => setPath((existing) => existing.slice(0, -1))
+  const emptyLabel = props.mode === 'destination' ? 'No folders here' : 'This folder is empty'
+
+  if (Platform.OS === 'android') {
+    const parent = path.length > 1 ? path[path.length - 2]! : null
+    return (
+      <FilesSheetPage
+        title={props.title}
+        onClose={props.onCancel}
+        onBack={parent ? up : undefined}
+        action={{ label: sentenceCase(confirmLabel), onPress: confirm, disabled: destinationBlocked, testID: 'folder-picker-confirm' }}
+      >
+        <View style={styles.androidLocation}>
+          {parent ? <MaterialIconButton icon="arrow.left" label={`Back to ${parent.name}`} onPress={up} /> : null}
+          <View style={[styles.flex, !parent && styles.androidLocationRoot]}>
+            <Text accessibilityRole="header" numberOfLines={1} style={[styles.androidFolderName, { color: theme.text }]}>{current.name}</Text>
+            {props.mode === 'items' && picked.size ? <Text style={[styles.androidPickedCount, { color: theme.secondary }]}>{picked.size} selected</Text> : null}
+          </View>
+        </View>
+        {listing.isPending ? <View style={styles.androidCenter}><MaterialLoading /></View> : listing.isError ? (
+          <Text style={[styles.empty, { color: theme.secondary }]}>{filesErrorMessage(listing.error)}</Text>
+        ) : (
+          <FlatList
+            data={items}
+            keyExtractor={(node) => node.id}
+            contentContainerStyle={styles.androidList}
+            ListEmptyComponent={<Text style={[styles.empty, { color: theme.secondary }]}>{emptyLabel}</Text>}
+            renderItem={({ item }) => {
+              const folder = item.kind === 'folder' || item.target?.kind === 'folder'
+              const blocked = excluded.has(item.id)
+              const attached = alreadyPicked.has(item.id)
+              const isPicked = picked.has(item.id) || attached
+              const icon = fileIcon(item)
+              const name = item.kind === 'shortcut' ? item.target?.name ?? item.name : item.name
+              // Folders open on a tap and are picked with their checkbox; anything else is picked with a tap.
+              const pickable = props.mode === 'items' && !folder
+              return (
+                <View style={[styles.androidRow, { opacity: blocked ? 0.38 : 1 }]}>
+                  {props.mode === 'items' && folder ? (
+                    <AppPressable
+                      accessibilityLabel={item.name}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: isPicked, disabled: attached }}
+                      android_ripple={{ borderless: true }}
+                      disabled={attached}
+                      onPress={() => togglePick(item)}
+                      style={styles.androidCheck}
+                    >
+                      <SelectionCheckbox checked={isPicked} disabled={attached} />
+                    </AppPressable>
+                  ) : null}
+                  <AppPressable
+                    accessibilityRole={pickable ? 'checkbox' : 'button'}
+                    accessibilityLabel={folder ? `Open ${name}` : name}
+                    accessibilityState={pickable ? { checked: isPicked, disabled: attached } : { disabled: blocked }}
+                    disabled={blocked || (!folder && (props.mode === 'destination' || attached))}
+                    onPress={() => folder ? open(item) : togglePick(item)}
+                    style={[styles.androidRowMain, props.mode === 'items' && (folder ? styles.androidRowMainAfterCheck : styles.androidRowMainWithCheck)]}
+                  >
+                    {pickable ? <SelectionCheckbox checked={isPicked} disabled={attached} /> : null}
+                    <SymbolView name={icon.symbol as never} size={24} tintColor={icon.tint} />
+                    <View style={styles.flex}>
+                      <Text numberOfLines={1} style={[styles.androidRowName, { color: theme.text }]}>{name}</Text>
+                      <Text numberOfLines={1} style={[styles.androidRowSubtitle, { color: theme.secondary }]}>{fileSubtitle(item)}</Text>
+                    </View>
+                    {folder ? <SymbolView name="chevron.right" size={24} tintColor={theme.secondary} /> : null}
+                  </AppPressable>
+                </View>
+              )
+            }}
+          />
+        )}
+        {props.mode === 'destination' ? (
+          <View style={styles.androidFooter}>
+            <MaterialButton variant="secondary" icon="folder.badge.plus" label="New folder" onPress={newFolder} />
+          </View>
+        ) : null}
+      </FilesSheetPage>
+    )
+  }
 
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={props.onCancel}>
@@ -132,7 +221,7 @@ export function FolderPickerSheet(props: Props) {
         </View>
         <View style={styles.pathBar}>
           {path.length > 1 ? (
-            <Pressable accessibilityLabel={`Back to ${path[path.length - 2]!.name}`} accessibilityRole="button" hitSlop={8} onPress={() => setPath((existing) => existing.slice(0, -1))} style={styles.back}>
+            <Pressable accessibilityLabel={`Back to ${path[path.length - 2]!.name}`} accessibilityRole="button" hitSlop={8} onPress={up} style={styles.back}>
               <SymbolView name={Platform.OS === 'ios' ? 'chevron.left' : 'arrow.left'} size={15} tintColor={theme.blue} />
               <Text numberOfLines={1} style={[styles.backLabel, { color: theme.blue }]}>{path[path.length - 2]!.name}</Text>
             </Pressable>
@@ -147,7 +236,7 @@ export function FolderPickerSheet(props: Props) {
             data={items}
             keyExtractor={(node) => node.id}
             contentContainerStyle={styles.list}
-            ListEmptyComponent={<Text style={[styles.empty, { color: theme.secondary }]}>{props.mode === 'destination' ? 'No folders here' : 'This folder is empty'}</Text>}
+            ListEmptyComponent={<Text style={[styles.empty, { color: theme.secondary }]}>{emptyLabel}</Text>}
             renderItem={({ item }) => {
               const folder = item.kind === 'folder' || item.target?.kind === 'folder'
               const blocked = excluded.has(item.id)
@@ -217,4 +306,18 @@ const styles = StyleSheet.create({
   footer: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingVertical: 10 },
   footerButton: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 },
   footerLabel: { fontSize: 17 },
+  androidLocation: { flexDirection: 'row', alignItems: 'center', minHeight: 56, paddingHorizontal: 4, gap: 4 },
+  androidLocationRoot: { paddingLeft: 12 },
+  androidFolderName: { fontSize: 16, lineHeight: 24, fontWeight: '500' },
+  androidPickedCount: { fontSize: 14, lineHeight: 20 },
+  androidCenter: { alignItems: 'center', paddingTop: 40 },
+  androidList: { paddingBottom: 16 },
+  androidRow: { flexDirection: 'row', alignItems: 'center', paddingLeft: 4 },
+  androidCheck: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
+  androidRowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 16, minHeight: 72, paddingLeft: 12, paddingRight: 16, paddingVertical: 8 },
+  androidRowMainAfterCheck: { paddingLeft: 16 },
+  androidRowMainWithCheck: { paddingLeft: 0 },
+  androidRowName: { fontSize: 16, lineHeight: 24 },
+  androidRowSubtitle: { fontSize: 14, lineHeight: 20 },
+  androidFooter: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 8 },
 })
