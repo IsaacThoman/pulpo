@@ -130,7 +130,7 @@ class PulpoVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
 
   override fun onCreateContentView(): View {
     window?.window?.decorView?.let(composeOwner::install)
-    return composeOwner.createComposeView(context, AssistantPanelController)
+    return composeOwner.createComposeView(context, AssistantPanelController, window?.window)
   }
 
   override fun onShow(args: Bundle?, showFlags: Int) {

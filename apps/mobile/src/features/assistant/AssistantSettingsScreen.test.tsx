@@ -52,6 +52,7 @@ vi.mock('../phone-tools/nativeBridge', () => ({
     openSystemPermissionSettings: mocks.openPermissionSettings,
   }),
 }))
+vi.mock('./restrictedSettings', () => ({ confirmRestrictedSetting: async () => true }))
 vi.mock('../../data/database', () => ({ getValue: vi.fn(), setValue: vi.fn() }))
 vi.mock('../../mockup5/src/store/prototypeStore', () => ({ usePrototypeStore: (selector: (state: unknown) => unknown) => selector(mocks.prototype) }))
 vi.mock('../../mockup5/src/theme', () => ({ useAppTheme: () => ({ secondary: 'gray' }) }))

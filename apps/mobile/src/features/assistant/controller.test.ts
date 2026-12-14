@@ -112,6 +112,7 @@ function createHarness(setup: {
       detach: vi.fn(),
       openAppUrl: vi.fn(async () => undefined),
       dismiss: vi.fn(async () => undefined),
+      endSession: vi.fn(async () => false),
       onIntent: vi.fn((listener: (event: { json: string }) => void) => {
         intentListener = listener
         return intentSubscription
@@ -1056,6 +1057,23 @@ describe('answering confirmations by voice', () => {
     expect(harness.env.speech.readAloud).not.toHaveBeenCalled()
     expect(harness.latest().replyRequest).toBeUndefined()
   })
+
+  it.each([
+    ['Yes, continue', 'continue'],
+    ['no, stop', 'cancel'],
+  ] as const)('asks about a spending pause out loud and answers “%s” with %s', async (text, action) => {
+    const harness = createHarness()
+    await harness.start()
+    await harness.send('Plan my week', true)
+    await harness.respond(snap(uuid(1), 'in_progress', [costLimitItem()]))
+    expect(harness.env.speech.readAloud).toHaveBeenCalledWith('assistant-confirm:cost-1', 'This reply paused at its $0.10 spending limit. Continue? Say yes or no.')
+    await harness.settle()
+    expect(harness.latest().replyRequest).toMatchObject({ mode: 'voice' })
+    await harness.send(text, true)
+    if (action === 'continue') expect(harness.env.api.continuePastCostLimit).toHaveBeenCalledWith(uuid(1))
+    else expect(harness.env.api.cancelResponse).toHaveBeenCalledWith(uuid(1))
+    expect(harness.env.api.createResponse).not.toHaveBeenCalled()
+  })
 })
 
 describe('photos', () => {
@@ -1223,6 +1241,30 @@ describe('ending', () => {
     await harness.controller.released
     expect(harness.env.panel.detach).toHaveBeenCalledOnce()
     expect(harness.releaseRealtime).toHaveBeenCalledOnce()
+  })
+
+  it('closes a panel that is still showing when idle, and finishes with its session end', async () => {
+    const harness = createHarness()
+    harness.env.panel.endSession.mockResolvedValueOnce(true)
+    await harness.start({ idleTimeoutMs: 60_000 })
+    await harness.settle(61_000)
+    expect(harness.env.panel.endSession).toHaveBeenCalledOnce()
+    // Detaching first would make native start a new controller into the open panel.
+    expect(harness.env.panel.detach).not.toHaveBeenCalled()
+    harness.intent({ type: 'session_end' })
+    await harness.controller.released
+    expect(harness.env.panel.detach).toHaveBeenCalledOnce()
+  })
+
+  it('counts reading and typing in the panel as activity', async () => {
+    const harness = createHarness()
+    await harness.start({ idleTimeoutMs: 60_000 })
+    await harness.settle(50_000)
+    harness.intent({ type: 'keep_alive' })
+    await harness.settle(50_000)
+    expect(harness.env.panel.endSession).not.toHaveBeenCalled()
+    await harness.settle(11_000)
+    expect(harness.env.panel.endSession).toHaveBeenCalledOnce()
   })
 
   it('can end while still starting without attaching', async () => {

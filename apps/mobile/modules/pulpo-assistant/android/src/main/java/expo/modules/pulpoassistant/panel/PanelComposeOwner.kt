@@ -2,6 +2,7 @@ package expo.modules.pulpoassistant.panel
 
 import android.content.Context
 import android.view.View
+import android.view.Window
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
@@ -72,10 +73,10 @@ internal class PanelComposeOwner(
     view.setViewTreeOnBackPressedDispatcherOwner(this)
   }
 
-  fun createComposeView(context: Context, actions: AssistantPanelActions): ComposeView =
+  fun createComposeView(context: Context, actions: AssistantPanelActions, window: Window?): ComposeView =
     ComposeView(context).apply {
       install(this)
       setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnLifecycleDestroyed(this@PanelComposeOwner))
-      setContent { AssistantPanelRoot(AssistantPanelController.model, actions) }
+      setContent { AssistantPanelRoot(AssistantPanelController.model, actions, window) }
     }
 }

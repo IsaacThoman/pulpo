@@ -273,6 +273,7 @@ object PanelIntents {
   fun openInApp() = json("open_in_app")
   fun openSettings() = json("open_settings")
   fun openApp() = json("open_app")
+  fun keepAlive() = json("keep_alive")
 
   fun typeOf(json: String): String? = runCatching { JSONObject(json).optString("type") }.getOrNull()
 

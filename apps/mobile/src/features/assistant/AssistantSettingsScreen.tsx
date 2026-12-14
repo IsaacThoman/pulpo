@@ -18,6 +18,7 @@ import { OPT_IN_CAPABILITIES, PHONE_CAPABILITY_META, PHONE_EXTRA_PERMISSION_META
 import { usePhoneToolsStore } from '../phone-tools/store'
 import { PHONE_CAPABILITY_SYMBOLS, PHONE_EXTRA_PERMISSION_SYMBOLS } from '../phone-tools/icons'
 import { capabilitiesNeedingAccess, requestAccessInTurn, type AccessChoice } from './recommendedAccess'
+import { confirmRestrictedSetting } from './restrictedSettings'
 
 const POLICY_OPTIONS: readonly { value: PhoneCapabilityPolicy; label: string; detail: string }[] = [
   { value: 'off', label: 'Off', detail: 'Pulpo can’t use it.' },
@@ -86,7 +87,11 @@ function requestAccess(key: PhonePermissionKey, status: CapabilityStatus | undef
     void bridge.openSystemPermissionSettings(key)
     return
   }
-  void bridge.requestCapabilityPermission(key).catch(() => undefined).then(refresh)
+  void confirmRestrictedSetting(key).then(async (proceed) => {
+    if (!proceed) return
+    await bridge.requestCapabilityPermission(key).catch(() => undefined)
+    await refresh()
+  })
 }
 
 /** The permission action a capability row offers, when it is on but the OS hasn’t granted access. */
@@ -168,6 +173,7 @@ function AssistantSettingsContent({ onOpenDataControls, onEditShortcut, onConfig
     // Access granted on a system screen is never "undetermined", so turning the pack on opens that screen.
     const opensSettings = wasOff && permission === 'denied' && SETTINGS_SCREEN_PERMISSIONS.has(capability)
     if (permission !== 'undetermined' && !opensSettings) return
+    if (!await confirmRestrictedSetting(capability)) return
     await getPulpoDeviceToolsBridge().requestCapabilityPermission(capability).catch(() => undefined)
     await refresh()
   }
@@ -179,6 +185,7 @@ function AssistantSettingsContent({ onOpenDataControls, onEditShortcut, onConfig
       return
     }
     await requestAccessInTurn(pending, explainAccess, async (capability) => {
+      if (!await confirmRestrictedSetting(capability)) return
       await getPulpoDeviceToolsBridge().requestCapabilityPermission(capability).catch(() => undefined)
       await refresh()
     })
