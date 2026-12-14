@@ -7,13 +7,17 @@ import type { Mark, Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Transform } from '@tiptap/pm/transform'
 import { mergeDoc, resolveSuggestions, type SuggestionAction } from '@pulpo/client-core/doc-schema'
 import {
+  DOCUMENT_ROOTS,
+  HEADER_FOOTER_SLOTS,
   SUGGESTION_BLOCK_ATTR,
   SUGGESTION_FORMAT_MARK,
   canonicalDocumentJson,
+  collectDocumentReferences,
   documentModelHash,
   documentSchema,
   exportedParaId,
   normalizeTargetDocumentModel,
+  readDocumentModel,
   sectionSetup,
   ydocToDocumentNode,
   type DocumentJSON,
@@ -99,12 +103,14 @@ function docsResolvePairedAttrs(old: ProseMirrorNode, fresh: ProseMirrorNode, mo
   const oldNorm = normalizeAttrsForKey(old.type.name, old.attrs)
   const freshNorm = normalizeAttrsForKey(fresh.type.name, fresh.attrs)
   if (canonicalDocumentJson(oldNorm) === canonicalDocumentJson(freshNorm)) return old.attrs
-  // In suggest mode, paragraph-level formatting changes (styleId, alignment, list, spacing)
-  // become whole-block delete + insert hunks so they are clearly reviewable in SuggestionReview UI.
+  // In suggest mode, block-level formatting/structural attribute changes (styleId, alignment,
+  // list, spacing, table/cell shading or borders) become whole-block delete + insert hunks so
+  // they are clearly reviewable in SuggestionReview UI.
   if (mode === 'suggest') return null
   return {
     ...fresh.attrs,
     ...(old.attrs.blockId ? { blockId: old.attrs.blockId } : {}),
+    ...(old.attrs[SUGGESTION_BLOCK_ATTR] ? { [SUGGESTION_BLOCK_ATTR]: old.attrs[SUGGESTION_BLOCK_ATTR] } : {}),
   }
 }
 
@@ -123,6 +129,7 @@ export interface MergeDocumentResult {
   model: DocumentModel
   changed: boolean
   hunks: number
+  notes: string[]
 }
 
 function normalizeStyleForCompare(style: DocumentStyle): unknown {
@@ -168,34 +175,13 @@ export function mergeDocumentModels(
     ignoreMark: ignoreCommentMark,
   })
 
-  // Merge newly introduced styles and list definitions so new content renders accurately.
-  const styles = { ...current.styles }
+  const mergedBodyJson = mergedBody.doc.toJSON() as DocumentJSON
+  const resultNotes: string[] = []
   let sideChanged = false
-  for (const [id, style] of Object.entries(target.styles)) {
-    if (!styles[id]) {
-      styles[id] = style
-      sideChanged = true
-    } else if (
-      options.mode === 'write'
-      && !styles[id]!.builtin
-      && canonicalDocumentJson(normalizeStyleForCompare(styles[id]!)) !== canonicalDocumentJson(normalizeStyleForCompare(style))
-    ) {
-      styles[id] = style
-      sideChanged = true
-    }
-  }
-  const lists = { ...current.lists }
-  for (const [id, def] of Object.entries(target.lists)) {
-    if (!lists[id]) {
-      lists[id] = def
-      sideChanged = true
-    }
-  }
 
+  // Stage newly referenced note bodies even in suggest mode so suggested footnotes/endnotes
+  // render and export cleanly (rejecting the suggestion cleans up unreferenced notes).
   let notes = current.notes
-  let headers = current.headers
-  let sections = current.sections
-  let settings = current.settings
   if (options.mode === 'write') {
     notes = { ...current.notes }
     for (const [id, story] of Object.entries(target.notes)) {
@@ -204,6 +190,21 @@ export function mergeDocumentModels(
         sideChanged = true
       }
     }
+  } else {
+    const bodyRefs = collectDocumentReferences([mergedBodyJson])
+    for (const noteId of bodyRefs.noteIds) {
+      if (!(noteId in notes) && target.notes[noteId]) {
+        if (notes === current.notes) notes = { ...current.notes }
+        notes[noteId] = target.notes[noteId]!
+        sideChanged = true
+      }
+    }
+  }
+
+  let headers = current.headers
+  let sections = current.sections
+  let settings = current.settings
+  if (options.mode === 'write') {
     headers = { ...current.headers }
     for (const [id, story] of Object.entries(target.headers)) {
       if (!headers[id] || canonicalDocumentJson(normalizeNodeForKey(headers[id]!)) !== canonicalDocumentJson(normalizeNodeForKey(story))) {
@@ -223,11 +224,70 @@ export function mergeDocumentModels(
       settings = { ...current.settings, ...target.settings }
       sideChanged = true
     }
+  } else {
+    // Report unsupported header/footer edits clearly in Suggest mode.
+    const headerIds = new Set([...Object.keys(current.headers), ...Object.keys(target.headers)])
+    let headerFooterChanged = false
+    for (const id of headerIds) {
+      const cur = current.headers[id]
+      const tgt = target.headers[id]
+      if (!cur && !tgt) continue
+      if (!cur || !tgt || canonicalDocumentJson(normalizeNodeForKey(cur)) !== canonicalDocumentJson(normalizeNodeForKey(tgt))) {
+        headerFooterChanged = true
+        break
+      }
+    }
+    if (!headerFooterChanged) {
+      const secIds = new Set([...Object.keys(current.sections), ...Object.keys(target.sections)])
+      for (const id of secIds) {
+        const cur = current.sections[id]
+        const tgt = target.sections[id]
+        for (const slot of HEADER_FOOTER_SLOTS) {
+          if ((cur?.[slot] ?? null) !== (tgt?.[slot] ?? null)) {
+            headerFooterChanged = true
+            break
+          }
+        }
+        if (headerFooterChanged) break
+      }
+    }
+    if (headerFooterChanged) {
+      resultNotes.push('Header and footer changes cannot be suggested inline in Word documents; switch this document to Write mode or edit headers/footers in the editor')
+    }
+  }
+
+  // Merge newly introduced styles and list definitions. In suggest mode, only copy definitions
+  // actually referenced by the merged content so unreferenced Word defaults never pollute side state.
+  const referenced = options.mode === 'suggest'
+    ? collectDocumentReferences([mergedBodyJson, ...Object.values(notes), ...Object.values(headers)], target.styles)
+    : null
+  const styles = { ...current.styles }
+  for (const [id, style] of Object.entries(target.styles)) {
+    if (!styles[id]) {
+      if (!referenced || referenced.styleIds.has(id)) {
+        styles[id] = style
+        sideChanged = true
+      }
+    } else if (
+      options.mode === 'write'
+      && !styles[id]!.builtin
+      && canonicalDocumentJson(normalizeStyleForCompare(styles[id]!)) !== canonicalDocumentJson(normalizeStyleForCompare(style))
+    ) {
+      styles[id] = style
+      sideChanged = true
+    }
+  }
+  const lists = { ...current.lists }
+  for (const [id, def] of Object.entries(target.lists)) {
+    if (!lists[id] && (!referenced || referenced.listIds.has(id))) {
+      lists[id] = def
+      sideChanged = true
+    }
   }
 
   const nextModel: DocumentModel = {
     ...current,
-    body: mergedBody.doc.toJSON() as DocumentJSON,
+    body: mergedBodyJson,
     styles,
     lists,
     notes,
@@ -236,13 +296,33 @@ export function mergeDocumentModels(
     settings,
   }
 
+  if (options.mode === 'suggest' && documentModelHash(nextModel, 'base') !== documentModelHash(current, 'base')) {
+    throw new Error('Suggest-mode document merge mutated the accepted base view')
+  }
+
   // If neither the body nor side maps changed in a meaningful way, report unchanged.
   const changed = mergedBody.changed || (sideChanged && documentModelHash(current, 'full') !== documentModelHash(nextModel, 'full'))
   return {
     model: changed ? nextModel : current,
     changed,
     hunks: mergedBody.hunks,
+    notes: resultNotes,
   }
+}
+
+/** Deletes note bodies in `docNotes` that are no longer referenced by any `noteRef` in body or headers. */
+export function pruneUnreferencedNotes(doc: Y.Doc): boolean {
+  const model = readDocumentModel(doc)
+  const refs = collectDocumentReferences([model.body, ...Object.values(model.headers)])
+  const notesMap = doc.getMap<unknown>(DOCUMENT_ROOTS.notes)
+  let deleted = false
+  for (const id of [...notesMap.keys()]) {
+    if (!refs.noteIds.has(id)) {
+      notesMap.delete(id)
+      deleted = true
+    }
+  }
+  return deleted
 }
 
 /**

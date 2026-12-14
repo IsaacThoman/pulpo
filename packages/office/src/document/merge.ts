@@ -19,7 +19,7 @@ import {
   SUGGESTION_INSERT_MARK,
   documentSchema,
 } from './schema.js'
-import { readSectionRecords, updateSection } from './sections.js'
+import { HEADER_FOOTER_SLOTS, readSectionRecords, updateSection, type SectionPatch } from './sections.js'
 import {
   BUILTIN_DOCUMENT_DEFAULTS,
   STYLE_DEFAULTS_KEY,
@@ -227,10 +227,52 @@ function normalizeDocumentJSONForHash(node: DocumentJSON, stripIds: boolean): Do
   return out
 }
 
+/** Collects styleIds, listIds, and noteIds referenced by a set of DocumentJSON trees. */
+export function collectDocumentReferences(
+  roots: readonly DocumentJSON[],
+  styles?: Readonly<Record<string, { basedOn?: string | null; next?: string | null }>>,
+): { styleIds: Set<string>; listIds: Set<string>; noteIds: Set<string> } {
+  const styleIds = new Set<string>()
+  const listIds = new Set<string>()
+  const noteIds = new Set<string>()
+  const visit = (node: DocumentJSON) => {
+    if (node.attrs) {
+      if (typeof node.attrs.styleId === 'string' && node.attrs.styleId) styleIds.add(node.attrs.styleId)
+      if (typeof node.attrs.listId === 'string' && node.attrs.listId) listIds.add(node.attrs.listId)
+      if (node.type === 'noteRef' && typeof node.attrs.noteId === 'string' && node.attrs.noteId) noteIds.add(node.attrs.noteId)
+    }
+    if (node.marks) {
+      for (const mark of node.marks) {
+        if (mark.type === 'textStyle' && typeof mark.attrs?.styleId === 'string' && mark.attrs.styleId) {
+          styleIds.add(mark.attrs.styleId)
+        }
+      }
+    }
+    node.content?.forEach(visit)
+  }
+  roots.forEach(visit)
+  if (styles) {
+    const queue = [...styleIds]
+    while (queue.length) {
+      const id = queue.pop()!
+      const def = styles[id]
+      if (!def) continue
+      for (const linked of [def.basedOn, def.next]) {
+        if (typeof linked === 'string' && linked && !styleIds.has(linked)) {
+          styleIds.add(linked)
+          queue.push(linked)
+        }
+      }
+    }
+  }
+  return { styleIds, listIds, noteIds }
+}
+
 /**
  * Canonical SHA-256 hash of a `DocumentModel`.
  * - `'proposed'` (default): version token for agent pull/push (suggestions accepted, `blockId` ignored).
- * - `'base'`: base document hash (used to settle suggestions resolved in the editor).
+ * - `'base'`: base document hash (used to settle suggestions resolved in the editor; ignores
+ *   side-state entries only referenced by pending suggestions).
  * - `'full'`: exact state hash including all suggestions (used for undo/redo conflict checks).
  */
 export function documentModelHash(model: DocumentModel, view: 'full' | 'proposed' | 'base' = 'proposed'): string {
@@ -239,20 +281,37 @@ export function documentModelHash(model: DocumentModel, view: 'full' | 'proposed
     view === 'full' ? fragment : resolveDocumentJSONView(fragment, view),
     stripIds,
   )
-  const resolveMap = (stories: Record<string, DocumentJSON>) => {
+  const resolveMap = (stories: Record<string, DocumentJSON>, allowed?: ReadonlySet<string>) => {
     const out: Record<string, DocumentJSON> = {}
-    for (const id of Object.keys(stories).sort()) out[id] = resolve(stories[id]!)
+    for (const id of Object.keys(stories).sort()) {
+      if (allowed && !allowed.has(id)) continue
+      out[id] = resolve(stories[id]!)
+    }
     return out
+  }
+  const resolvedBody = resolve(model.body)
+  const resolvedHeaders = resolveMap(model.headers)
+  let notes: Record<string, DocumentJSON>
+  let styles = model.styles
+  let lists = model.lists
+  if (view === 'base') {
+    const initialRefs = collectDocumentReferences([resolvedBody, ...Object.values(resolvedHeaders)])
+    notes = resolveMap(model.notes, initialRefs.noteIds)
+    const allRefs = collectDocumentReferences([resolvedBody, ...Object.values(resolvedHeaders), ...Object.values(notes)], model.styles)
+    styles = Object.fromEntries(Object.entries(model.styles).filter(([id]) => allRefs.styleIds.has(id)))
+    lists = Object.fromEntries(Object.entries(model.lists).filter(([id]) => allRefs.listIds.has(id)))
+  } else {
+    notes = resolveMap(model.notes)
   }
   const payload = {
     v: 1,
     view,
-    body: resolve(model.body),
-    notes: resolveMap(model.notes),
-    headers: resolveMap(model.headers),
+    body: resolvedBody,
+    notes,
+    headers: resolvedHeaders,
     defaults: model.defaults,
-    styles: model.styles,
-    lists: model.lists,
+    styles,
+    lists,
     sections: model.sections,
     comments: [...model.comments].sort((a, b) => a.id.localeCompare(b.id)),
     settings: model.settings,
@@ -260,65 +319,231 @@ export function documentModelHash(model: DocumentModel, view: 'full' | 'proposed
   return sha256Hex(`pulpo-document:1\n${canonicalDocumentJson(payload)}`)
 }
 
-/** Rewrites `listId` attributes across a DocumentJSON tree according to `remap`. */
-function remapListIdsInJSON(node: DocumentJSON, remap: ReadonlyMap<string, string>): DocumentJSON {
-  if (!remap.size) return node
-  const attrs = node.attrs && typeof node.attrs.listId === 'string' && remap.has(node.attrs.listId)
-    ? { ...node.attrs, listId: remap.get(node.attrs.listId)! }
-    : node.attrs
-  const content = node.content?.map((child) => remapListIdsInJSON(child, remap))
-  if (attrs === node.attrs && (!content || content.every((item, i) => item === node.content![i]))) return node
-  return { ...node, ...(attrs ? { attrs } : {}), ...(content ? { content } : {}) }
+interface StoryRemaps {
+  lists: ReadonlyMap<string, string>
+  notes: ReadonlyMap<string, string>
+  comments: ReadonlyMap<string, string>
+}
+
+/** Rewrites `listId`, `noteRef.noteId`, and `comment` mark `threadId` across a DocumentJSON tree. */
+function remapIdsInJSON(node: DocumentJSON, remaps: StoryRemaps): DocumentJSON {
+  if (!remaps.lists.size && !remaps.notes.size && !remaps.comments.size) return node
+  let attrs = node.attrs
+  if (attrs) {
+    let nextAttrs: Record<string, unknown> | null = null
+    if (typeof attrs.listId === 'string' && remaps.lists.has(attrs.listId)) {
+      nextAttrs = { ...attrs, listId: remaps.lists.get(attrs.listId)! }
+    }
+    if (node.type === 'noteRef' && typeof attrs.noteId === 'string' && remaps.notes.has(attrs.noteId)) {
+      nextAttrs = { ...(nextAttrs ?? attrs), noteId: remaps.notes.get(attrs.noteId)! }
+    }
+    if (nextAttrs) attrs = nextAttrs
+  }
+  let marks = node.marks
+  if (marks?.length && remaps.comments.size) {
+    let changedMarks = false
+    const nextMarks = marks.map((mark) => {
+      if (mark.type === 'comment' && typeof mark.attrs?.threadId === 'string' && remaps.comments.has(mark.attrs.threadId)) {
+        changedMarks = true
+        return { ...mark, attrs: { ...mark.attrs, threadId: remaps.comments.get(mark.attrs.threadId)! } }
+      }
+      return mark
+    })
+    if (changedMarks) marks = nextMarks
+  }
+  const content = node.content?.map((child) => remapIdsInJSON(child, remaps))
+  if (attrs === node.attrs && marks === node.marks && (!content || content.every((item, i) => item === node.content![i]))) return node
+  return { ...node, ...(attrs ? { attrs } : {}), ...(marks ? { marks } : {}), ...(content ? { content } : {}) }
 }
 
 function listSignature(def: ListDefinition): string {
   return canonicalDocumentJson(def)
 }
 
+function storyContentSignature(story: DocumentJSON): string {
+  return canonicalDocumentJson(normalizeDocumentJSONForHash(resolveDocumentJSONView(story, 'proposed'), true))
+}
+
+function collectNoteRefsInOrder(root: DocumentJSON): Array<{ noteId: string; kind: 'footnote' | 'endnote' }> {
+  const out: Array<{ noteId: string; kind: 'footnote' | 'endnote' }> = []
+  const seen = new Set<string>()
+  const visit = (node: DocumentJSON) => {
+    if (node.type === 'noteRef' && typeof node.attrs?.noteId === 'string' && node.attrs.noteId && !seen.has(node.attrs.noteId)) {
+      seen.add(node.attrs.noteId)
+      out.push({ noteId: node.attrs.noteId, kind: node.attrs.kind === 'endnote' ? 'endnote' : 'footnote' })
+    }
+    node.content?.forEach(visit)
+  }
+  visit(root)
+  return out
+}
+
 /**
  * Prepares an imported target `DocumentModel` for diffing against `current`:
  * - accepts any OOXML tracked changes in the pushed file so they become clean target content;
- * - remaps list definitions whose canonical shape matches `current.lists` back to `current`'s ids
- *   so untouched list items match cleanly without spurious diffs.
+ * - remaps list definitions whose canonical shape matches `current.lists` back to `current`'s ids;
+ * - remaps imported comment thread ids, footnote/endnote ids, and header/footer story ids back to
+ *   `current`'s live ids so round-tripped comments, notes, and headers stay anchored and diff cleanly.
  */
 export function normalizeTargetDocumentModel(current: DocumentModel, target: DocumentModel): DocumentModel {
   const proposed = documentProposedModel(target)
-  const currentBySig = new Map<string, string>()
+
+  // 1. Remap list definitions by canonical shape.
+  const currentListBySig = new Map<string, string>()
   for (const [id, def] of Object.entries(current.lists)) {
     const sig = listSignature(def)
-    if (!currentBySig.has(sig)) currentBySig.set(sig, id)
+    if (!currentListBySig.has(sig)) currentListBySig.set(sig, id)
   }
-  const remap = new Map<string, string>()
+  const listRemap = new Map<string, string>()
   const lists: Record<string, ListDefinition> = {}
-  const usedIds = new Set<string>(Object.keys(current.lists))
+  const usedListIds = new Set<string>(Object.keys(current.lists))
   for (const [id, def] of Object.entries(proposed.lists)) {
-    const matched = currentBySig.get(listSignature(def))
+    const matched = currentListBySig.get(listSignature(def))
     if (matched) {
-      if (matched !== id) remap.set(id, matched)
+      if (matched !== id) listRemap.set(id, matched)
       lists[matched] = current.lists[matched]!
-    } else if (usedIds.has(id) && current.lists[id] && listSignature(current.lists[id]!) !== listSignature(def)) {
+    } else if (usedListIds.has(id) && current.lists[id] && listSignature(current.lists[id]!) !== listSignature(def)) {
       let nextId = `${id}-new`
       let n = 2
-      while (usedIds.has(nextId)) nextId = `${id}-new-${n++}`
-      usedIds.add(nextId)
-      remap.set(id, nextId)
+      while (usedListIds.has(nextId)) nextId = `${id}-new-${n++}`
+      usedListIds.add(nextId)
+      listRemap.set(id, nextId)
       lists[nextId] = def
     } else {
-      usedIds.add(id)
+      usedListIds.add(id)
       lists[id] = def
     }
   }
+
+  // 2. Remap comment thread ids onto live root comment ids so formatting changes never orphan comments.
+  const commentRemap = new Map<string, string>()
+  const currentRoots = current.comments.filter((c) => !c.parentId)
+  const proposedRoots = proposed.comments.filter((c) => !c.parentId)
+  const usedLiveRoots = new Set<string>()
+  const matchComment = (
+    prop: typeof proposedRoots[number],
+    predicate: (curr: typeof currentRoots[number]) => boolean,
+  ) => {
+    const found = currentRoots.find((curr) => !usedLiveRoots.has(curr.id) && predicate(curr))
+    if (found) {
+      usedLiveRoots.add(found.id)
+      if (found.id !== prop.id) commentRemap.set(prop.id, found.id)
+      return true
+    }
+    return false
+  }
+  for (const prop of proposedRoots) {
+    if (matchComment(prop, (curr) => curr.id === prop.id)) continue
+    if (matchComment(prop, (curr) => curr.author === prop.author && curr.text === prop.text && curr.createdAt === prop.createdAt)) continue
+    matchComment(prop, (curr) => curr.author === prop.author && curr.text === prop.text)
+  }
+
+  // 3. Remap footnote/endnote ids onto live note ids.
+  const noteRemap = new Map<string, string>()
+  const notes: Record<string, DocumentJSON> = {}
+  const usedLiveNotes = new Set<string>()
+  const currentNoteSigs = new Map<string, string[]>()
+  for (const [id, story] of Object.entries(current.notes)) {
+    const sig = storyContentSignature(story)
+    const list = currentNoteSigs.get(sig) ?? []
+    list.push(id)
+    currentNoteSigs.set(sig, list)
+  }
+  // Predict exportDocx's numeric note id mapping (`footnote-<n>` / `endnote-<n>`).
+  const exportedNoteMap = new Map<string, string>()
+  const takenNoteNums: Record<'footnote' | 'endnote', Set<number>> = { footnote: new Set(), endnote: new Set() }
+  for (const ref of collectNoteRefsInOrder(resolveDocumentJSONView(current.body, 'proposed'))) {
+    if (!(ref.noteId in current.notes)) continue
+    const taken = takenNoteNums[ref.kind]
+    const own = /-(\d{1,6})$/.exec(ref.noteId)
+    let num = own ? Number(own[1]) : 1
+    let maxNum = 0
+    for (const v of taken) if (v > maxNum) maxNum = v
+    if (!(num >= 1) || taken.has(num)) num = maxNum + 1
+    taken.add(num)
+    exportedNoteMap.set(`${ref.kind}-${num}`, ref.noteId)
+  }
+  const usedNoteIds = new Set<string>(Object.keys(current.notes))
+  for (const [id, story] of Object.entries(proposed.notes)) {
+    let targetId: string | undefined
+    if (id in current.notes && !usedLiveNotes.has(id)) {
+      targetId = id
+    } else {
+      const byExport = exportedNoteMap.get(id)
+      if (byExport && !usedLiveNotes.has(byExport)) {
+        targetId = byExport
+      } else {
+        const candidates = currentNoteSigs.get(storyContentSignature(story))
+        const bySig = candidates?.find((cand) => !usedLiveNotes.has(cand))
+        if (bySig) targetId = bySig
+      }
+    }
+    if (targetId) {
+      usedLiveNotes.add(targetId)
+      if (targetId !== id) noteRemap.set(id, targetId)
+      notes[targetId] = story
+    } else if (usedNoteIds.has(id)) {
+      let nextId = `${id}-new`
+      let n = 2
+      while (usedNoteIds.has(nextId)) nextId = `${id}-new-${n++}`
+      usedNoteIds.add(nextId)
+      noteRemap.set(id, nextId)
+      notes[nextId] = story
+    } else {
+      usedNoteIds.add(id)
+      notes[id] = story
+    }
+  }
+
+  // 4. Remap header/footer story ids onto live section slot ids so untouched headers match.
+  const headerRemap = new Map<string, string>()
+  const usedLiveHeaders = new Set<string>()
+  for (const [secId, propSec] of Object.entries(proposed.sections)) {
+    const currSec = current.sections[secId]
+    if (!currSec) continue
+    for (const slot of HEADER_FOOTER_SLOTS) {
+      const currStoryId = currSec[slot]
+      const propStoryId = propSec[slot]
+      if (typeof currStoryId === 'string' && typeof propStoryId === 'string' && !headerRemap.has(propStoryId) && !usedLiveHeaders.has(currStoryId)) {
+        if (propStoryId !== currStoryId) headerRemap.set(propStoryId, currStoryId)
+        usedLiveHeaders.add(currStoryId)
+      }
+    }
+  }
+  const headers: Record<string, DocumentJSON> = {}
+  for (const [id, story] of Object.entries(proposed.headers)) {
+    const mapped = headerRemap.get(id) ?? id
+    headers[mapped] = story
+  }
+  const sections: Record<string, SectionPatch> = {}
+  for (const [secId, patch] of Object.entries(proposed.sections)) {
+    const nextPatch: Record<string, unknown> = { ...patch }
+    for (const slot of HEADER_FOOTER_SLOTS) {
+      const val = nextPatch[slot]
+      if (typeof val === 'string' && headerRemap.has(val)) nextPatch[slot] = headerRemap.get(val)!
+    }
+    sections[secId] = nextPatch as SectionPatch
+  }
+
+  const remaps: StoryRemaps = { lists: listRemap, notes: noteRemap, comments: commentRemap }
   const remapRecord = (stories: Record<string, DocumentJSON>) => {
     const out: Record<string, DocumentJSON> = {}
-    for (const [id, story] of Object.entries(stories)) out[id] = remapListIdsInJSON(story, remap)
+    for (const [id, story] of Object.entries(stories)) out[id] = remapIdsInJSON(story, remaps)
     return out
   }
+  const remappedComments = proposed.comments.map((comment) => ({
+    ...comment,
+    id: commentRemap.get(comment.id) ?? comment.id,
+    parentId: comment.parentId ? (commentRemap.get(comment.parentId) ?? comment.parentId) : null,
+  }))
   return {
     ...proposed,
-    body: remapListIdsInJSON(proposed.body, remap),
-    notes: remapRecord(proposed.notes),
-    headers: remapRecord(proposed.headers),
+    body: remapIdsInJSON(proposed.body, remaps),
+    notes: remapRecord(notes),
+    headers: remapRecord(headers),
     lists,
+    sections,
+    comments: remappedComments,
   }
 }
 
@@ -438,8 +663,17 @@ export function applyDocumentModelDiff(
     const currentSections = readSectionRecords(doc)
     const sectionsMap = doc.getMap<unknown>(DOCUMENT_ROOTS.sections)
     for (const [id, patch] of Object.entries(target.sections)) {
-      if (!currentSections[id] || canonicalDocumentJson(currentSections[id]) !== canonicalDocumentJson(patch)) {
-        updateSection(doc, id, patch)
+      const existing = currentSections[id]
+      if (!existing || canonicalDocumentJson(existing) !== canonicalDocumentJson(patch)) {
+        if (mode === 'restore' && existing) {
+          const fullPatch: Record<string, unknown> = { ...patch }
+          for (const key of Object.keys(existing)) {
+            if (!(key in patch)) fullPatch[key] = null
+          }
+          updateSection(doc, id, fullPatch as SectionPatch)
+        } else {
+          updateSection(doc, id, patch)
+        }
         changed = true
       }
     }

@@ -117,4 +117,77 @@ describe('document merge helpers', () => {
     expect(diffUpdate.byteLength).toBeLessThan(1024)
     expect(applyDocumentModelDiff(doc, updated, { origin: 'agent' })).toBe(false)
   })
+
+  it('deletes removed section keys in restore mode so undo restores exact hash', () => {
+    const doc = docFromState(createInitialDocumentState())
+    const before = readDocumentModel(doc)
+    const beforeHash = documentModelHash(before, 'full')
+
+    const withHeader: DocumentModel = {
+      ...before,
+      headers: { ...before.headers, 'hdr-1': { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Header text' }] }] } },
+      sections: { ...before.sections, default: { ...before.sections.default, headerDefault: 'hdr-1', marginTop: 108 } },
+    }
+    expect(applyDocumentModelDiff(doc, withHeader, { origin: 'agent', mode: 'merge' })).toBe(true)
+    expect(readDocumentModel(doc).sections.default?.headerDefault).toBe('hdr-1')
+
+    expect(applyDocumentModelDiff(doc, before, { origin: 'restore', mode: 'restore' })).toBe(true)
+    const restored = readDocumentModel(doc)
+    expect(restored.sections.default?.headerDefault).toBeUndefined()
+    expect(documentModelHash(restored, 'full')).toBe(beforeHash)
+  })
+
+  it('remaps imported comment, footnote, and header story IDs back onto live IDs', async () => {
+    const doc = docFromState(createInitialDocumentState())
+    const model = readDocumentModel(doc)
+    model.body = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          attrs: { blockId: '10000001' },
+          content: [
+            { type: 'text', text: 'Commented', marks: [{ type: 'comment', attrs: { threadId: 'live-thread-1' } }] },
+            { type: 'text', text: ' text' },
+            { type: 'noteRef', attrs: { noteId: 'live-fn-1', kind: 'footnote' } },
+          ],
+        },
+      ],
+    }
+    model.comments = [{
+      id: 'live-thread-1',
+      parentId: null,
+      author: 'Alice',
+      authorId: null,
+      initials: 'A',
+      text: 'Check this',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      editedAt: null,
+      resolved: false,
+      resolvedBy: null,
+      resolvedAt: null,
+      quote: 'Commented',
+    }]
+    model.notes = {
+      'live-fn-1': { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Footnote body' }] }] },
+    }
+    model.headers = {
+      'live-hdr-1': { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Doc header' }] }] },
+    }
+    model.sections = { default: { ...model.sections.default, headerDefault: 'live-hdr-1' } }
+
+    const { bytes } = await exportDocx(documentProposedModel(model), { readAsset: () => null })
+    const reimported = await importDocx(bytes)
+    const reimportedDoc = docFromState(reimported.update)
+    const normalized = normalizeTargetDocumentModel(model, readDocumentModel(reimportedDoc))
+
+    const para = normalized.body.content![0]!
+    const commentMark = para.content![0]!.marks?.find((m) => m.type === 'comment')
+    expect(commentMark?.attrs?.threadId).toBe('live-thread-1')
+    const noteRef = para.content!.find((n) => n.type === 'noteRef')
+    expect(noteRef?.attrs?.noteId).toBe('live-fn-1')
+    expect(normalized.notes['live-fn-1']).toBeDefined()
+    expect(normalized.sections.default?.headerDefault).toBe('live-hdr-1')
+    expect(normalized.headers['live-hdr-1']).toBeDefined()
+  })
 })

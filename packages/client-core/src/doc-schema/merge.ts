@@ -112,6 +112,15 @@ export function mergeDoc(
   const merge = new Merge(current, options)
   const children = merge.children(current, target, (child) => current.type.create(current.attrs, child), options.mode)
   const doc = current.type.create(current.attrs, Fragment.fromArray(children), current.marks)
+  if (options.mode === 'suggest') {
+    const beforeBase = docView(current, 'base')
+    const afterBase = docView(doc, 'base')
+    const normalizedBefore = beforeBase.childCount === 0 ? (beforeBase.type.createAndFill() ?? beforeBase) : beforeBase
+    const normalizedAfter = afterBase.childCount === 0 ? (afterBase.type.createAndFill() ?? afterBase) : afterBase
+    if (!normalizedBefore.eq(normalizedAfter)) {
+      throw new Error('Suggest-mode merge mutated the accepted base document')
+    }
+  }
   return { doc, changed: !doc.eq(current), hunks: merge.hunks }
 }
 
@@ -645,15 +654,20 @@ class Merge {
    */
   private node(old: ProseMirrorNode, fresh: ProseMirrorNode, wrap: Wrap, mode: Mode): ProseMirrorNode | null {
     // A block that is itself a pending insertion is edited in place: its whole content is
-    // already a suggestion.
+    // already a suggestion. Its block suggestion attribute MUST be preserved so repeated edits
+    // cannot strip the pending marker and bypass Suggest review.
     const inner: Mode = blockSuggestion(old) === 'insert' ? 'write' : mode
+    const rawAttrs = this.resolvePairedAttrsFn ? this.resolvePairedAttrsFn(old, fresh, inner) : old.attrs
+    if (rawAttrs === null) return null
+    const existingSuggestion = old.attrs[SUGGESTION_BLOCK_ATTR]
+    const attrs = existingSuggestion && rawAttrs[SUGGESTION_BLOCK_ATTR] !== existingSuggestion
+      ? { ...rawAttrs, [SUGGESTION_BLOCK_ATTR]: existingSuggestion }
+      : rawAttrs
     if (old.isTextblock) {
-      const attrs = this.resolvePairedAttrsFn ? this.resolvePairedAttrsFn(old, fresh, inner) : old.attrs
-      if (attrs === null) return null
       const content = this.inline(old, fresh, inner)
       return content && old.type.create(attrs, content, old.marks)
     }
-    const childWrap: Wrap = (child) => wrap(old.type.create(old.attrs, child))
+    const childWrap: Wrap = (child) => wrap(old.type.create(attrs, child))
     if (old.type.name === 'tableRow' && old.childCount === fresh.childCount) {
       // Cells pair up by column: a table row cannot insert or delete a single cell.
       const cells: ProseMirrorNode[] = []
@@ -665,9 +679,9 @@ class Merge {
         if (!merged) return null
         cells.push(merged)
       }
-      return old.type.create(old.attrs, cells, old.marks)
+      return old.type.create(attrs, cells, old.marks)
     }
-    return old.type.create(old.attrs, Fragment.fromArray(this.children(old, fresh, childWrap, inner)), old.marks)
+    return old.type.create(attrs, Fragment.fromArray(this.children(old, fresh, childWrap, inner)), old.marks)
   }
 
   /**
