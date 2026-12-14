@@ -1,6 +1,7 @@
 import {
   exportFileName,
   type DocKind,
+  type FileChangeProposalDiff,
   type FileChangesResponse,
   type FileConversionPreview,
   type FileExportFormat,
@@ -265,6 +266,21 @@ export function updateFileChanges(responseId: string, action: 'undo' | 'redo' | 
 /** Accepts or rejects one suggested change (for a document, all of its suggestions from that reply). */
 export function resolveFileChange(changeId: string, action: 'accept' | 'reject'): Promise<FileChangesResponse> {
   return apiRequest<FileChangesResponse>(`/api/file-changes/${changeId}/${action}`, { method: 'POST' })
+}
+
+export const fileChangeDiffQueryKey = (userId: string | undefined, changeId: string) =>
+  [...allFileChangesQueryKey(userId), 'diff', changeId] as const
+
+/** Fetches a bounded, paginated structured diff for a spreadsheet or presentation proposal. */
+export function fetchFileChangeDiff(
+  changeId: string,
+  options: { offset?: number; limit?: number } = {},
+): Promise<FileChangeProposalDiff> {
+  const query = new URLSearchParams()
+  if (options.offset) query.set('offset', String(options.offset))
+  if (options.limit) query.set('limit', String(options.limit))
+  const suffix = query.toString() ? `?${query}` : ''
+  return apiRequest<FileChangeProposalDiff>(`/api/file-changes/${changeId}/diff${suffix}`)
 }
 
 /** Accepts or rejects an item an agent suggested creating; rejecting deletes it (`node` is then null). */

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { FileChangeConflict, FileChangeSummary, FileChangesResponse } from '@pulpo/contracts'
-import { Check, FilePenLine, Loader2, Redo2, Undo2, X } from 'lucide-react'
+import { Check, Eye, FilePenLine, Loader2, Redo2, Undo2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -10,10 +10,11 @@ import { ui, uit } from '@/i18n/ui'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/stores/auth'
 import { fetchFileChanges, fileChangesQueryKey, filesQueryKey, resolveFileChange, updateFileChanges } from './api'
-import { fileChangeConflicts, fileChangeDescription, fileChangeLabel, fileConflictReason, pendingSuggestion } from './file-changes'
+import { fileChangeConflicts, fileChangeDescription, fileChangeLabel, fileConflictReason, isOfficeProposal, pendingSuggestion } from './file-changes'
 import { filesErrorMessage } from './file-display'
 import { FileNodeIcon } from './FileNodeIcon'
 import { MarkdownDiff } from './MarkdownDiff'
+import { ProposalDiffDialog } from './ProposalDiffDialog'
 
 /** Items listed before "Show more"; one more is listed rather than hidden behind it. */
 const COLLAPSED_ITEMS = 4
@@ -57,9 +58,15 @@ function IconAction({ label, busy, disabled, onClick, children }: { label: strin
   )
 }
 
-function ChangeRow({ change, busy, onResolve }: { change: FileChangeSummary; busy: string | null; onResolve: (action: 'accept' | 'reject') => void }) {
+function ChangeRow({ change, busy, onResolve, onReviewDiff }: {
+  change: FileChangeSummary
+  busy: string | null
+  onResolve: (action: 'accept' | 'reject') => void
+  onReviewDiff: () => void
+}) {
   const openBeside = useOpenBeside()
   const pending = pendingSuggestion(change)
+  const canReviewDiff = pending && change.available && isOfficeProposal(change)
   const struck = change.status === 'rejected' || change.status === 'undone'
   const status = statusWord(change)
   return (
@@ -83,6 +90,11 @@ function ChangeRow({ change, busy, onResolve }: { change: FileChangeSummary; bus
       {status && <span className="shrink-0 text-[11px] text-muted-foreground">{status}</span>}
       {pending && change.available && (
         <span className="flex shrink-0 items-center">
+          {canReviewDiff && (
+            <IconAction label={uit`Review changes to ${change.name}`} disabled={Boolean(busy)} onClick={onReviewDiff}>
+              <Eye className="size-3.5 text-sky-600 dark:text-sky-400" />
+            </IconAction>
+          )}
           <IconAction label={uit`Accept the change to ${change.name}`} busy={busy === `accept:${change.id}`} disabled={Boolean(busy)} onClick={() => onResolve('accept')}>
             <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
           </IconAction>
@@ -164,8 +176,10 @@ export function FileChangesBar({ responseId }: { responseId: string }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [conflict, setConflict] = useState<{ action: 'undo' | 'redo'; conflicts: FileChangeConflict[] } | null>(null)
+  const [reviewingChangeId, setReviewingChangeId] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
   const changes = query.data?.changes ?? []
+  const reviewingChange = reviewingChangeId ? changes.find((item) => item.id === reviewingChangeId) ?? null : null
   if (!changes.length) return null
 
   const run = async (key: string, request: () => Promise<FileChangesResponse>, action: Action) => {
@@ -211,6 +225,7 @@ export function FileChangesBar({ responseId }: { responseId: string }) {
             change={change}
             busy={busy}
             onResolve={(action) => void run(`${action}:${change.id}`, () => resolveFileChange(change.id, action), action)}
+            onReviewDiff={() => setReviewingChangeId(change.id)}
           />
         ))}
       </ul>
@@ -221,6 +236,14 @@ export function FileChangesBar({ responseId }: { responseId: string }) {
       )}
       {error && <p role="alert" className="mt-1 text-destructive">{error}</p>}
       {conflict && <ConflictDialog action={conflict.action} conflicts={conflict.conflicts} changes={changes} onClose={() => setConflict(null)} />}
+      {reviewingChange && (
+        <ProposalDiffDialog
+          change={reviewingChange}
+          busy={busy}
+          onResolve={(action) => run(`${action}:${reviewingChange.id}`, () => resolveFileChange(reviewingChange.id, action), action)}
+          onClose={() => setReviewingChangeId(null)}
+        />
+      )}
     </div>
   )
 }
