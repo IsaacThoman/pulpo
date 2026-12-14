@@ -308,7 +308,7 @@ describe.skipIf(!enabled)('live Office documents in Files', () => {
       const update = await editDoc(doc.id, (replica) => {
         for (const asset of [used, back]) {
           const image = new Y.XmlElement('image')
-          image.setAttribute('src', asset.sha256)
+          image.setAttribute('asset', asset.sha256)
           replica.getXmlFragment('body').push([image])
         }
       })

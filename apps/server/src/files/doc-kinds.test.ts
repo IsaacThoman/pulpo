@@ -74,7 +74,7 @@ describe('document kind adapters', () => {
     expect(updateRootNames(DOC_KIND_ADAPTERS.presentation.initialState()).size).toBe(0)
   })
 
-  it('projects a document body to its paragraphs, with nested blocks as lines', () => {
+  it('splits a fragment into its blocks, with nested blocks as lines', () => {
     const doc = new Y.Doc()
     const list = new Y.XmlElement('bulletList')
     const item = new Y.XmlElement('listItem')
@@ -83,7 +83,8 @@ describe('document kind adapters', () => {
     body.insert(0, [paragraph('Title'), new Y.XmlElement('paragraph'), list, paragraph('End  ')])
     item.insert(0, [paragraph('one'), paragraph('two')])
     expect(xmlFragmentBlocks(body)).toEqual(['Title', '', 'one\ntwo', 'End  '])
-    expect(DOC_KIND_ADAPTERS.document.deriveText(doc)).toBe('Title\n\none\ntwo\n\nEnd')
+    // The document codec's projection keeps the text of blocks it does not know.
+    expect(DOC_KIND_ADAPTERS.document.deriveText(doc)).toBe('Title\n\none\n\ntwo\n\nEnd')
   })
 
   it('projects a presentation to its slides in order with their text', () => {
@@ -204,8 +205,15 @@ describe('referenced assets', () => {
     doc.getXmlFragment('body').insert(0, [image])
     doc.getMap('docMeta').set('thumbnail', digest('b'))
     doc.getMap('stray').set('ignored', digest('c'))
-    expect(referencedAssetDigests('document', doc, [digest('a'), digest('b'), digest('c'), digest('d')]))
-      .toEqual(new Set([digest('a'), digest('b')]))
+    // The fallback, for kinds without their own listing (documents have one).
+    const own = DOC_KIND_ADAPTERS.document.referencedAssets
+    delete DOC_KIND_ADAPTERS.document.referencedAssets
+    try {
+      expect(referencedAssetDigests('document', doc, [digest('a'), digest('b'), digest('c'), digest('d')]))
+        .toEqual(new Set([digest('a'), digest('b')]))
+    } finally {
+      DOC_KIND_ADAPTERS.document.referencedAssets = own
+    }
   })
 
   it('uses a kind’s own listing when it has one', () => {

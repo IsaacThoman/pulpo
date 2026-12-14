@@ -81,10 +81,18 @@ export async function registerOfficeRoutes(app: FastifyInstance): Promise<void> 
   })
 
   // Edit: the upload becomes a live document in place; the upload is kept as its original.
-  app.post('/api/files/:id/import', { config: officeRateLimit }, async (request) => {
+  app.post('/api/files/:id/import', { config: officeRateLimit }, async (request, reply) => {
     const user = await requireFilesUser(request)
     const { id } = idParams.parse(request.params)
-    return importOfficeFile(user.id, id, importOfficeFileSchema.parse(request.body ?? {}))
+    const { signal, cleanup } = requestAbortSignal(reply)
+    try {
+      return await importOfficeFile(user.id, id, importOfficeFileSchema.parse(request.body ?? {}), signal)
+    } catch (error) {
+      if (signal.aborted) return reply.hijack()
+      throw error
+    } finally {
+      cleanup()
+    }
   })
 
   // Asking queues a missing rendition; clients poll until it is ready, failed, or unavailable.

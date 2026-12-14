@@ -97,9 +97,9 @@ describe('Office routes', () => {
     mocks.importOfficeFile.mockRejectedValue(new AppError(503, 'office_converter_unavailable', 'No converter'))
     const response = await app.inject({ method: 'POST', url: `/api/files/${id}/import`, payload: { expectedChecksum: 'abc' } })
     expect(response.statusCode).toBe(503)
-    expect(mocks.importOfficeFile).toHaveBeenCalledWith('owner', id, { expectedChecksum: 'abc' })
+    expect(mocks.importOfficeFile).toHaveBeenCalledWith('owner', id, { expectedChecksum: 'abc' }, expect.any(AbortSignal))
     await app.inject({ method: 'POST', url: `/api/files/${id}/import` })
-    expect(mocks.importOfficeFile).toHaveBeenLastCalledWith('owner', id, {})
+    expect(mocks.importOfficeFile).toHaveBeenLastCalledWith('owner', id, {}, expect.any(AbortSignal))
   })
 
   it('aborts import-preview and export signals when the client disconnects', async () => {
