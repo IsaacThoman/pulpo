@@ -98,6 +98,7 @@ beforeEach(() => {
     ...createInitialState(),
     productionNamespace: null, productionScopeReady: false, modelPickerScopeReady: false,
     modelCatalogReady: false, agentAvailable: false, workspaceScreen: false,
+    modelCatalogStatus: 'loading', chatListStatus: 'loading', chatLoadIssue: null,
   })
 })
 
@@ -146,7 +147,7 @@ describe('production scope hydration', () => {
 
     await vi.waitFor(() => expect(usePrototypeStore.getState()).toMatchObject({
       productionNamespace: 'instance|user-a', productionScopeReady: false,
-      modelPickerScopeReady: true, modelCatalogReady: true,
+      modelPickerScopeReady: true, modelCatalogReady: true, modelCatalogStatus: 'ready',
     }))
     expect(usePrototypeStore.getState().models.map((item) => item.id)).toEqual(['cached'])
 
@@ -183,6 +184,19 @@ describe('production scope hydration', () => {
     expect(usePrototypeStore.getState().models.map((item) => item.id)).toEqual(['model-b'])
   })
 
+  it('starts each account without the previous one\'s load failures', async () => {
+    usePrototypeStore.setState({
+      productionNamespace: 'instance|user-a', modelCatalogStatus: 'error', chatListStatus: 'error',
+      chatLoadIssue: { chatId: 'chat-a', kind: 'error' },
+    })
+
+    await hydrateProductionScope('instance|user-b')
+
+    expect(usePrototypeStore.getState()).toMatchObject({
+      productionNamespace: 'instance|user-b', modelCatalogStatus: 'loading', chatListStatus: 'loading', chatLoadIssue: null,
+    })
+  })
+
   it('marks an empty scope ready after local database failures so networking can continue', async () => {
     mocks.cachedChatSummaries.mockRejectedValue(new Error('database unavailable'))
     mocks.getValue.mockRejectedValue(new Error('database unavailable'))
@@ -191,7 +205,7 @@ describe('production scope hydration', () => {
 
     expect(usePrototypeStore.getState()).toMatchObject({
       productionNamespace: 'instance|user-a', productionScopeReady: true,
-      modelPickerScopeReady: true, modelCatalogReady: false, chats: [], folders: [], models: [],
+      modelPickerScopeReady: true, modelCatalogReady: false, modelCatalogStatus: 'loading', chats: [], folders: [], models: [],
     })
   })
 

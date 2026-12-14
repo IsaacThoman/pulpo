@@ -12,12 +12,19 @@ import { productionActions, runProductionAction } from '../production/production
 import { useRealtimeStore } from '../../../providers/realtimeStore';
 import { usePreferencesStore } from '../../../store/preferences';
 import { topChatSortOrder, visibleHistoryChats } from '../../../features/chat/history';
+import type { ChatLoadIssue, ModelCatalogStatus, ServerLoadStatus } from '../production/loadStatus';
 
 type PrototypeActions = {
   productionNamespace: string | null;
   productionScopeReady: boolean;
   modelPickerScopeReady: boolean;
   modelCatalogReady: boolean;
+  /** Tells a catalog that failed to load apart from one with no models. */
+  modelCatalogStatus: ModelCatalogStatus;
+  /** The server chat list, for the history's empty state. */
+  chatListStatus: ServerLoadStatus;
+  /** Why the open chat's transcript is not loading, if it is failing or waiting for a connection. */
+  chatLoadIssue: ChatLoadIssue | null;
   agentAvailable: boolean;
   phoneToolsAccess: boolean;
   workspaceScreen: boolean;
@@ -169,6 +176,7 @@ function omitChatKeys<T>(record: Record<string, T>, ids: ReadonlySet<string>): R
 export const usePrototypeStore = create<PrototypeStore>()((set, get) => ({
   ...createInitialState(),
   productionNamespace: null, productionScopeReady: false, modelPickerScopeReady: false, modelCatalogReady: false, agentAvailable: false, phoneToolsAccess: false, workspaceScreen: false,
+  modelCatalogStatus: 'loading', chatListStatus: 'loading', chatLoadIssue: null,
   messagesByChatId: {},
   detailLoadedByChatId: {},
   queuedMessagesByChatId: {},

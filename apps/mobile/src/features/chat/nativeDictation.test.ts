@@ -77,6 +77,13 @@ describe('SDK 57 native dictation adapter', () => {
     controller.cancel(); await run
     expect(native.request).not.toHaveBeenCalled()
   })
+  it('reports whether Android can still ask for the microphone after a denial', async () => {
+    native.getPermission.mockResolvedValueOnce({ granted: false })
+    native.requestPermission.mockResolvedValueOnce({ granted: false, canAskAgain: false } as never)
+    const controller = createNativeDictation(); await controller.start(vi.fn())
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'idle', permissionBlocked: true })
+    expect(native.prepare).not.toHaveBeenCalled()
+  })
   it('does not start recording if the app stays backgrounded after permission', async () => {
     vi.useFakeTimers(); native.currentState = 'background'
     const controller = createNativeDictation(); const run = controller.start(vi.fn()); await settle()

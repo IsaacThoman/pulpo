@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DictationController } from './dictation'
+import { DictationController, type DictationPermission } from './dictation'
 import { setComposerSelection } from './composerSelection'
 
 const appState = vi.hoisted(() => ({ change: (_state: string) => {} }))
@@ -23,7 +23,7 @@ async function fixture() {
   const recorder = { prepare: vi.fn(async () => {}), record: vi.fn(), stop: vi.fn(async () => {}), release: vi.fn(), uri: 'file:///audio.m4a', isRecording: true }
   let respond!: (value: string) => void
   const deps = {
-    permission: vi.fn(async () => true), audioMode: vi.fn(async () => {}), recorder: () => recorder,
+    permission: vi.fn(async (): Promise<DictationPermission> => ({ granted: true, canAskAgain: true })), audioMode: vi.fn(async () => {}), recorder: () => recorder,
     size: () => 123, remove: vi.fn(), transcribe: vi.fn(() => new Promise<string>((resolve) => { respond = resolve })),
   }
   const controller = new DictationController(deps)
@@ -73,12 +73,12 @@ describe('dictation composer ownership', () => {
   })
   it.each([true, false])('handles Android permission activity backgrounding (granted=%s)', async (granted) => {
     const f = await fixture()
-    let resolve!: (value: boolean) => void
+    let resolve!: (value: DictationPermission) => void
     f.deps.permission.mockImplementationOnce(() => new Promise((done) => { resolve = done }))
     await f.start()
     await act(async () => appState.change('background'))
     expect(f.view.phase).toBe('preparing')
-    await act(async () => { appState.change('active'); resolve(granted) })
+    await act(async () => { appState.change('active'); resolve({ granted, canAskAgain: true }) })
     expect(f.view.phase).toBe(granted ? 'recording' : 'idle')
     if (!granted) expect(f.view.error).toContain('Settings')
   })

@@ -4,7 +4,7 @@ import { listenForAssistantLinks } from '../features/assistant/links'
 import { MaterialOverlays } from '../platform/MaterialUI'
 import { SnackbarHost } from '../platform/SnackbarHost'
 import { setNavigationBarTheme } from '../../modules/pulpo-device-tools'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { AppState, Keyboard, Linking, Platform, View } from 'react-native'
 import { QueryClientProvider, focusManager } from '@tanstack/react-query'
 import * as SplashScreen from 'expo-splash-screen'
@@ -24,6 +24,7 @@ import { edgeToEdgeKeyboardHeight, startKeyboardStateReconciliation } from './ke
 import { runWhenAppActive } from './runWhenAppActive'
 import { hydrateAppStores } from './appStoreHydration'
 import { getAppQueryClient } from './queryClient'
+import { LAUNCH_CONTENT_WAIT_MS, launchContentReady, launchSplashStep, subscribeLaunchContent } from './launchSplash'
 
 void SplashScreen.preventAutoHideAsync()
 
@@ -65,6 +66,7 @@ function Bootstrap({ children }: { children: React.ReactNode }) {
   useEffect(() => listenForAssistantLinks(Linking), [])
   const sessionStatus = useSessionStore((state) => state.status)
   const preferencesHydrated = usePreferencesStore((state) => state.hydrated)
+  const contentReady = useSyncExternalStore(subscribeLaunchContent, launchContentReady)
   const theme = useAppTheme()
 
   useEffect(() => runWhenAppActive(AppState, () => { void hydrateAppStores() }), [])
@@ -96,10 +98,11 @@ function Bootstrap({ children }: { children: React.ReactNode }) {
   }, [theme.background])
 
   useEffect(() => {
-    if (sessionStatus !== 'hydrating' && preferencesHydrated) void SplashScreen.hideAsync()
-    const failsafe = setTimeout(() => { void SplashScreen.hideAsync() }, 20_000)
+    const step = launchSplashStep({ platform: Platform.OS, sessionStatus, preferencesHydrated, contentReady })
+    if (step === 'hide') void SplashScreen.hideAsync()
+    const failsafe = setTimeout(() => { void SplashScreen.hideAsync() }, step === 'hold' ? LAUNCH_CONTENT_WAIT_MS : 20_000)
     return () => clearTimeout(failsafe)
-  }, [preferencesHydrated, sessionStatus])
+  }, [contentReady, preferencesHydrated, sessionStatus])
 
   return <View style={{ flex: 1, backgroundColor: theme.background }}>
     <StatusBar style={theme.isDark ? 'light' : 'dark'} />
