@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
-import { ActivityIndicator, Button, Modal, ScrollView, Share, StyleSheet, Switch, Text, View } from 'react-native'
+import { ActivityIndicator, Button, Modal, Platform, ScrollView, Share, StyleSheet, Switch, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { closeSharePreview as close, useShareTarget as useTarget, type ShareTarget as Target } from './shareTarget'
 import { activeShares, prepareShare, type SharePreview, type ShareRecord, type SharedChat } from '@pulpo/contracts'
 import { apiRequest } from '../../api/client'
 import { useAppTheme } from '../../theme'
 import { CHAT_CONTENT_MAX } from '../../responsive'
+import { MaterialButton, MaterialDialog, MaterialIconButton, MaterialLoading, MaterialRow, MaterialToggleRow } from '../../platform/MaterialUI'
+import { showAlert } from '../../platform/materialActions'
 import { useSessionStore } from '../../store/session'
 import { shareChat } from './api'
 import { SharedTranscript } from './SharedTranscript'
@@ -71,6 +73,51 @@ function Preview({ chatId, responseId }: Target) {
     if (useTarget.getState().target === target) close()
   }
 
+  const linkLabel = (link: ShareRecord) => `${link.mode === 'live' ? 'Live link' : 'Snapshot'} · ${new Date(link.createdAt).toLocaleString()}`
+  const reviewLink = (link: ShareRecord) => void run(async () => {
+    setReview(await apiRequest<SharedChat>(`/api/chat-shares/${link.id}`))
+  })
+  const revokeLink = (link: ShareRecord) => void run(async () => {
+    await apiRequest(`/api/chat-shares/${link.id}`, { method: 'DELETE' })
+    setLinks((current) => current.filter(({ id }) => id !== link.id))
+  })
+
+  if (Platform.OS === 'android') return <MaterialDialog visible fullScreen title={review ? 'Shared link' : 'Share chat'} onClose={review ? () => setReview(undefined) : close}>
+    <View style={styles.androidContent}>
+      {!review && <>
+        <Text style={[styles.androidBody, { color: theme.secondary }]}>Anyone with the link can read this text. Check for personal details before sharing. Files and tool activity stay private.</Text>
+        <MaterialToggleRow title="Live link" detail="Also shows future replies, edits and branch changes" value={live} onChange={(value) => { if (!busy) setLive(value) }} />
+        {!live && replies.length > 0 && <View style={styles.row}>
+          <MaterialButton dense variant="plain" label="Earlier" disabled={busy || count <= 1} onPress={() => setThrough(replies[count - 2]?.id)} />
+          <Text style={[styles.androidRange, { color: theme.text }]}>Through reply {count} of {replies.length}</Text>
+          <MaterialButton dense variant="plain" label={count ? 'Later' : 'Select first'} disabled={busy || count >= replies.length} onPress={() => setThrough(replies[count]?.id)} />
+        </View>}
+      </>}
+      {error ? <Text accessibilityRole="alert" style={[styles.androidBody, { color: theme.red }]}>{error}</Text> : null}
+      <ScrollView style={[styles.transcript, styles.androidTranscript, { borderColor: theme.separator }]}>
+        {transcript ? <SharedTranscript data={transcript} /> : preview ? <Text style={[styles.androidBody, styles.androidEmpty, { color: theme.secondary }]}>Reply unavailable</Text> : !error && <View style={styles.androidEmpty}><MaterialLoading /></View>}
+      </ScrollView>
+      {!review && <>
+        <View style={[styles.row, styles.androidActions]}>
+          <MaterialButton dense variant="plain" icon="arrow.clockwise" label="Refresh" disabled={busy} onPress={() => setRefresh(refresh + 1)} />
+          <MaterialButton dense icon="link" label={live ? 'Create live link' : 'Create snapshot'} disabled={!draft || busy} onPress={() => void run(publish)} />
+        </View>
+        {links.length > 0 && <ScrollView style={styles.androidLinks}>
+          <Text accessibilityRole="header" style={[styles.androidSubheader, { color: theme.secondary }]}>Active links</Text>
+          {links.map((link) => <View key={link.id} style={styles.androidLinkRow}>
+            <View style={styles.androidLinkTitle}>
+              <MaterialRow title={link.mode === 'live' ? 'Live link' : 'Snapshot'} detail={new Date(link.createdAt).toLocaleString()} icon="link" onPress={busy ? undefined : () => reviewLink(link)} />
+            </View>
+            <MaterialIconButton label={`Revoke ${linkLabel(link)}`} icon="trash" color={theme.red} disabled={busy} onPress={() => showAlert('Revoke link?', 'People with this link will no longer be able to open it.', [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Revoke', style: 'destructive', onPress: () => revokeLink(link) },
+            ], { cancelable: true })} />
+          </View>)}
+        </ScrollView>}
+      </>}
+    </View>
+  </MaterialDialog>
+
   return <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={close}>
     <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
       <View style={styles.container}>
@@ -103,14 +150,9 @@ function Preview({ chatId, responseId }: Target) {
           {links.length > 0 && <ScrollView style={styles.links}>
             <Text style={{ color: theme.secondary }}>Active links</Text>
             {links.map((link) => <View key={link.id} style={styles.row}>
-              <Text style={{ flex: 1, color: theme.text }}>{link.mode === 'live' ? 'Live link' : 'Snapshot'} · {new Date(link.createdAt).toLocaleString()}</Text>
-              <Button title="Review" disabled={busy} onPress={() => void run(async () => {
-                setReview(await apiRequest<SharedChat>(`/api/chat-shares/${link.id}`))
-              })} />
-              <Button title="Revoke" color={theme.red} disabled={busy} onPress={() => void run(async () => {
-                await apiRequest(`/api/chat-shares/${link.id}`, { method: 'DELETE' })
-                setLinks(links.filter(({ id }) => id !== link.id))
-              })} />
+              <Text style={{ flex: 1, color: theme.text }}>{linkLabel(link)}</Text>
+              <Button title="Review" disabled={busy} onPress={() => reviewLink(link)} />
+              <Button title="Revoke" color={theme.red} disabled={busy} onPress={() => revokeLink(link)} />
             </View>)}
           </ScrollView>}
         </>}
@@ -125,4 +167,14 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   transcript: { flex: 1, borderWidth: 1, borderRadius: 16, paddingHorizontal: 12 },
   links: { maxHeight: 140, flexGrow: 0 },
+  androidContent: { flex: 1, width: '100%', maxWidth: CHAT_CONTENT_MAX, alignSelf: 'center', gap: 12 },
+  androidBody: { fontSize: 14, lineHeight: 20 },
+  androidRange: { flex: 1, fontSize: 14, textAlign: 'center' },
+  androidTranscript: { borderRadius: 12 },
+  androidEmpty: { alignItems: 'center', paddingVertical: 24, textAlign: 'center' },
+  androidActions: { justifyContent: 'flex-end' },
+  androidLinks: { maxHeight: 200, flexGrow: 0 },
+  androidSubheader: { fontSize: 14, fontWeight: '500', paddingHorizontal: 16, paddingVertical: 8 },
+  androidLinkRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  androidLinkTitle: { flex: 1, minWidth: 0 },
 })

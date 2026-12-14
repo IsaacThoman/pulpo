@@ -10,7 +10,7 @@ import {
   SegmentedButton, Shape, SingleChoiceSegmentedButtonRow, Switch, Text, TextButton, TextField, type TextFieldRef,
   useMaterialColors, useNativeState,
 } from '@expo/ui/jetpack-compose';
-import { clickable, defaultMinSize, fillMaxWidth, height, padding, selectable, selectableGroup, semantics, size, toggleable, verticalScroll, weight, width, wrapContentWidth } from '@expo/ui/jetpack-compose/modifiers';
+import { clickable, defaultMinSize, fillMaxWidth, padding, selectable, selectableGroup, semantics, size, toggleable, verticalScroll, weight, width, wrapContentWidth } from '@expo/ui/jetpack-compose/modifiers';
 import { closeAlert, getMaterialAlert, getMaterialOverlay, showActions, subscribe, update, type MaterialAlert } from './materialActions.android';
 import { androidDialogBodyHeight, clampMenuAnchor } from './androidLayout';
 import { Haptics } from './haptics';
@@ -159,9 +159,14 @@ export function MaterialMenu({ label, icon, actions = EMPTY_ACTIONS, sections = 
   // stretch short labels, while an unweighted Row could push the chevron out.
   // Let compact labels shrink to the actual row space as composer actions
   // appear (for example, Shelve), keeping every icon button at its full size.
-  const triggerWidth = text ? compact ? 200 : 230 : 48;
-  return <Host style={{ width: triggerWidth, maxWidth: '100%', height: 48, flexShrink: text && compact ? 1 : 0 }} ignoreSafeAreaKeyboardInsets><DropdownMenu expanded={expanded && !disabled} onDismissRequest={dismiss} modifiers={text ? [wrapContentWidth(centered ? 'centerHorizontally' : 'start')] : undefined}>
-    <DropdownMenu.Trigger>{text ? <TextButton enabled={!disabled} onClick={() => setExpanded(true)} modifiers={[height(48)]}>
+  // Larger text grows the button past its 48 dp minimum rather than clipping the line. A centered
+  // or compact trigger also widens its label's slot (still bounded by the parent); one beside a row
+  // title keeps its width, so the title keeps its room.
+  const { fontScale } = useWindowDimensions();
+  const widthScale = centered || compact ? Math.min(Math.max(fontScale, 1), 1.5) : 1;
+  const triggerWidth = text ? Math.round((compact ? 200 : 230) * widthScale) : 48;
+  return <Host matchContents={text ? { vertical: true } : undefined} style={{ width: triggerWidth, maxWidth: '100%', ...(text ? { minHeight: 48 } : { height: 48 }), flexShrink: text && compact ? 1 : 0 }} ignoreSafeAreaKeyboardInsets><DropdownMenu expanded={expanded && !disabled} onDismissRequest={dismiss} modifiers={text ? [wrapContentWidth(centered ? 'centerHorizontally' : 'start')] : undefined}>
+    <DropdownMenu.Trigger>{text ? <TextButton enabled={!disabled} onClick={() => setExpanded(true)} modifiers={[defaultMinSize({ minHeight: 48 })]}>
       {image ? <><Icon source={image} tint={null} size={24} /><Spacer modifiers={[width(8)]} /></> : null}
       <Box contentAlignment="centerEnd">
         <Text style={{ typography: 'titleMedium' }} maxLines={1} overflow="ellipsis" modifiers={[padding(0, 0, 26, 0)]}>{text}</Text>
