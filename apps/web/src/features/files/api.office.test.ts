@@ -66,7 +66,10 @@ describe('Office file API', () => {
   it('previews and runs imports', async () => {
     lib.apiRequest.mockResolvedValue({})
     await fetchImportPreview('upload')
-    expect(lib.apiRequest).toHaveBeenLastCalledWith('/api/files/upload/import-preview')
+    expect(lib.apiRequest).toHaveBeenLastCalledWith('/api/files/upload/import-preview', undefined)
+    const signal = new AbortController().signal
+    await fetchImportPreview('upload', signal)
+    expect(lib.apiRequest).toHaveBeenLastCalledWith('/api/files/upload/import-preview', { signal })
     await importOfficeFile('upload', { expectedChecksum: 'abc' })
     expect(lib.apiRequest).toHaveBeenLastCalledWith('/api/files/upload/import', { method: 'POST', body: { expectedChecksum: 'abc' } })
   })

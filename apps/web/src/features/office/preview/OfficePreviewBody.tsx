@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { fileExtension, type FileNode, type OfficeDocKind } from '@pulpo/contracts'
 import { Download, Info, Loader2, RotateCcw } from 'lucide-react'
@@ -25,13 +25,30 @@ interface StageFailure {
   retryable: boolean
   /** The rendition's failure code, when the failure is one. */
   code?: string | null
+  /** Seconds before another explicit retry is accepted, when throttled. */
+  retryAfterSeconds?: number
 }
 
 /** A rendition that can't be had, as a stage failure. */
 function failureOf(state: RenditionState | null): StageFailure | null {
-  if (state?.status === 'failed') return { message: state.message, retryable: state.retryable, code: state.code }
+  if (state?.status === 'failed') return { message: state.message, retryable: state.retryable, code: state.code, retryAfterSeconds: state.retryAfterSeconds }
   if (state?.status === 'unavailable') return { message: state.message, retryable: false, code: state.code }
   return null
+}
+
+/** Keeps the same node reference while its bytes haven't changed, so background refetches don't reset viewers. */
+function useStableNode(node: FileNode): FileNode {
+  const [stable, setStable] = useState(node)
+  if (stable.id !== node.id || stable.contentChecksum !== node.contentChecksum || stable.revision !== node.revision) {
+    setStable(node)
+    return node
+  }
+  return stable
+}
+
+/** Whether a preview stage depends on the Office conversion service. */
+function isConverterStage(stage: OfficePreviewStage): boolean {
+  return stage.type === 'pdf' || (stage.type === 'client' && stage.source === 'converted')
 }
 
 function Spinner() {
@@ -64,19 +81,23 @@ function RenditionProgress({ kind, node }: { kind: OfficeDocKind; node: FileNode
 }
 
 /** The PDF the conversion service made of the file, in the PDF viewer; spreadsheets' may be cut short. */
-function PdfRenditionStage({ node, kind, onFailed }: { node: FileNode; kind: OfficeDocKind; onFailed: (failure: StageFailure) => void }) {
+function PdfRenditionStage({ node, kind, retry, onFailed }: { node: FileNode; kind: OfficeDocKind; retry: boolean; onFailed: (failure: StageFailure) => void }) {
   const queryClient = useQueryClient()
   const userId = useAuth((state) => state.user?.id)
-  const { state } = useRendition(node, 'pdf')
+  const stableNode = useStableNode(node)
+  const { state } = useRendition(stableNode, 'pdf', true, { retry })
   const failure = failureOf(state)
   const failureMessage = failure?.message
   const failureRetryable = failure?.retryable
   const failureCode = failure?.code
+  const failureRetryAfter = failure?.retryAfterSeconds
   // The stage is replaced by the next one once it reports, so this runs once per failure.
   useEffect(() => {
-    if (failureMessage !== undefined) onFailed({ message: failureMessage, retryable: failureRetryable === true, code: failureCode })
-  }, [failureMessage, failureRetryable, failureCode, onFailed])
-  const load = useCallback((signal: AbortSignal) => fetchRenditionBlob(queryClient, userId, node, 'pdf', signal), [queryClient, userId, node])
+    if (failureMessage !== undefined) {
+      onFailed({ message: failureMessage, retryable: failureRetryable === true, code: failureCode, retryAfterSeconds: failureRetryAfter })
+    }
+  }, [failureMessage, failureRetryable, failureCode, failureRetryAfter, onFailed])
+  const load = useCallback((signal: AbortSignal) => fetchRenditionBlob(queryClient, userId, stableNode, 'pdf', signal), [queryClient, userId, stableNode])
   if (!state || state.status === 'pending') return <RenditionProgress kind={kind} node={node} />
   if (state.status !== 'ready') return null
   return (
@@ -97,29 +118,34 @@ function PdfRenditionStage({ node, kind, onFailed }: { node: FileNode; kind: Off
 }
 
 /** The kind's own renderer, fed the upload or (legacy spreadsheets) the conversion service's .xlsx copy. */
-function ClientStage({ node, kind, source, onFailed }: {
+function ClientStage({ node, kind, source, retry, onFailed }: {
   node: FileNode
   kind: OfficeDocKind
   source: 'original' | 'converted'
+  retry: boolean
   onFailed: (failure: StageFailure) => void
 }) {
   const queryClient = useQueryClient()
   const userId = useAuth((state) => state.user?.id)
+  const stableNode = useStableNode(node)
   // Only spreadsheets are fed a converted copy (see officePreviewPlan).
-  const { state } = useRendition(node, 'xlsx', source === 'converted')
+  const { state } = useRendition(stableNode, 'xlsx', source === 'converted', { retry })
   const failure = source === 'converted' ? failureOf(state) : null
   const failureMessage = failure?.message
   const failureRetryable = failure?.retryable
   const failureCode = failure?.code
+  const failureRetryAfter = failure?.retryAfterSeconds
   useEffect(() => {
-    if (failureMessage !== undefined) onFailed({ message: failureMessage, retryable: failureRetryable === true, code: failureCode })
-  }, [failureMessage, failureRetryable, failureCode, onFailed])
+    if (failureMessage !== undefined) {
+      onFailed({ message: failureMessage, retryable: failureRetryable === true, code: failureCode, retryAfterSeconds: failureRetryAfter })
+    }
+  }, [failureMessage, failureRetryable, failureCode, failureRetryAfter, onFailed])
   const loadFile = useCallback(async (signal?: AbortSignal) => {
     const blob = source === 'converted'
-      ? await fetchRenditionBlob(queryClient, userId, node, 'xlsx', signal)
-      : await fetchFileBlob(node, signal)
+      ? await fetchRenditionBlob(queryClient, userId, stableNode, 'xlsx', signal)
+      : await fetchFileBlob(stableNode, signal)
     return new Uint8Array(await blob.arrayBuffer())
-  }, [queryClient, userId, node, source])
+  }, [queryClient, userId, stableNode, source])
   const unsupported = useCallback(() => onFailed({ message: '', retryable: false }), [onFailed])
   if (source === 'converted' && (!state || state.status === 'pending')) return <RenditionProgress kind={kind} node={node} />
   if (failure) return null
@@ -128,34 +154,45 @@ function ClientStage({ node, kind, source, onFailed }: {
 
 /** A .csv or .tsv upload as a table, when the spreadsheet renderer can't show it. */
 function TableStage({ node, onFailed }: { node: FileNode; onFailed: (failure: StageFailure) => void }) {
+  const stableNode = useStableNode(node)
   const [text, setText] = useState<string | null>(null)
   useEffect(() => {
     const controller = new AbortController()
-    void fetchFileBlob(node, controller.signal).then((blob) => blob.text()).then((loaded) => {
+    void fetchFileBlob(stableNode, controller.signal).then((blob) => blob.text()).then((loaded) => {
       if (controller.signal.aborted) return
       // A single column isn't much of a table; the download card says so instead.
-      if (createDelimitedReader(node.name, node.mimeType ?? '', loaded)) setText(loaded)
+      if (createDelimitedReader(stableNode.name, stableNode.mimeType ?? '', loaded)) setText(loaded)
       else onFailed({ message: '', retryable: false })
     }).catch((cause: unknown) => {
       if (!controller.signal.aborted) onFailed({ message: filesErrorMessage(cause), retryable: true })
     })
     return () => controller.abort()
-  }, [node, onFailed])
+  }, [stableNode, onFailed])
   if (text === null) return <Spinner />
   return <Suspense fallback={<Spinner />}><TablePreview attachment={{ name: node.name, mimeType: node.mimeType ?? '' }} text={text} /></Suspense>
 }
 
 /** Why nothing could show the file, with Download (and Edit, and Retry when it might help). */
-export function PreviewUnavailable({ node, kind, message, onDownload, onRetry, actions }: {
+export function PreviewUnavailable({ node, kind, message, onDownload, onRetry, retryAfterSeconds, actions }: {
   node: FileNode
   kind: OfficeDocKind
   message: string
   onDownload: () => void
   onRetry?: () => void
+  retryAfterSeconds?: number
   actions?: ReactNode
 }) {
   const glyph = DOC_KIND_GLYPHS[kind]
   const Icon = glyph.icon
+  const [cooldown, setCooldown] = useState(retryAfterSeconds ?? 0)
+  useEffect(() => {
+    setCooldown(retryAfterSeconds ?? 0)
+  }, [retryAfterSeconds])
+  useEffect(() => {
+    if (cooldown <= 0) return
+    const timer = window.setTimeout(() => setCooldown((seconds) => Math.max(0, seconds - 1)), 1_000)
+    return () => window.clearTimeout(timer)
+  }, [cooldown])
   return (
     <div className="grid h-full min-h-64 place-items-center overflow-auto bg-muted/20 p-6" data-preview-state="unavailable">
       <div className="flex max-w-sm flex-col items-center gap-3 text-center">
@@ -166,7 +203,11 @@ export function PreviewUnavailable({ node, kind, message, onDownload, onRetry, a
         </div>
         <p className="text-sm text-muted-foreground">{message}</p>
         <div className="flex flex-wrap justify-center gap-2">
-          {onRetry && <Button size="sm" variant="outline" onClick={onRetry}><RotateCcw /> {ui("Try again")}</Button>}
+          {onRetry && (
+            <Button size="sm" variant="outline" disabled={cooldown > 0} onClick={onRetry}>
+              <RotateCcw /> {cooldown > 0 ? uit`Try again in ${cooldown} s` : ui("Try again")}
+            </Button>
+          )}
           <Button size="sm" variant="outline" onClick={onDownload}><Download /> {ui("Download")}</Button>
           {actions}
         </div>
@@ -196,32 +237,65 @@ export function OfficePreviewBody({ node, kind, onDownload, actions }: {
   const queryClient = useQueryClient()
   const userId = useAuth((state) => state.user?.id)
   const conversionEnabled = useAuth((state) => state.officeConversionEnabled)
-  const plan = officePreviewPlan(node.name, kind, { conversionEnabled, sizeBytes: node.sizeBytes })
-  const [attempt, setAttempt] = useState({ stage: 0, failures: [] as StageFailure[], round: 0 })
-  const stage: OfficePreviewStage | undefined = plan.stages[attempt.stage]
+  const extension = fileExtension(node.name)
+  const planKey = `${extension}:${conversionEnabled}`
+  const plan = useMemo(
+    () => officePreviewPlan(`file${extension}`, kind, { conversionEnabled, sizeBytes: node.sizeBytes }),
+    [extension, kind, conversionEnabled, node.sizeBytes],
+  )
+  const [attempt, setAttempt] = useState({ planKey, stage: 0, failures: [] as StageFailure[], round: 0 })
+  if (attempt.planKey !== planKey) {
+    setAttempt({ planKey, stage: 0, failures: [], round: 0 })
+  }
+  const activeAttempt = attempt.planKey === planKey ? attempt : { planKey, stage: 0, failures: [] as StageFailure[], round: 0 }
+  const stage: OfficePreviewStage | undefined = plan.stages[activeAttempt.stage]
   const fail = useCallback((failure: StageFailure) => {
-    setAttempt((current) => ({ ...current, stage: current.stage + 1, failures: [...current.failures, failure] }))
-  }, [])
+    setAttempt((current) => {
+      const failures = [...current.failures, failure]
+      // Password-protected or damaged files cannot be read by any fallback stage either.
+      if (failure.code && UNREADABLE_FILE_CODES.has(failure.code)) {
+        return { ...current, stage: plan.stages.length, failures }
+      }
+      let next = current.stage + 1
+      // When the conversion service itself is down, skip remaining converter-backed stages.
+      if (failure.code === 'office_converter_unavailable') {
+        while (next < plan.stages.length && isConverterStage(plan.stages[next]!)) next += 1
+      }
+      return { ...current, stage: next, failures }
+    })
+  }, [plan.stages])
 
   const retry = () => {
     // Ask again from the start; the server remakes renditions that failed for a passing reason.
     for (const format of ['pdf', 'xlsx'] as const) void queryClient.resetQueries({ queryKey: renditionQueryKey(userId, node, format), exact: true })
-    setAttempt((current) => ({ stage: 0, failures: [], round: current.round + 1 }))
+    setAttempt((current) => ({ ...current, stage: 0, failures: [], round: current.round + 1 }))
   }
 
   if (!stage) {
-    const failure = attempt.failures.find((candidate) => candidate.message)
-    const retryable = attempt.failures.some((candidate) => candidate.retryable)
+    const failure = activeAttempt.failures.find((candidate) => candidate.message)
+    const retryable = activeAttempt.failures.some((candidate) => candidate.retryable)
+    const retryAfterSeconds = activeAttempt.failures.reduce((max, candidate) => Math.max(max, candidate.retryAfterSeconds ?? 0), 0) || undefined
     // Edit can't read a password-protected or damaged file either, so the card doesn't offer it.
-    const unreadable = attempt.failures.some((candidate) => candidate.code && UNREADABLE_FILE_CODES.has(candidate.code))
+    const unreadable = activeAttempt.failures.some((candidate) => candidate.code && UNREADABLE_FILE_CODES.has(candidate.code))
     const message = failure
       ? `${failure.message} ${ui("Download the file to open it.")}`
       : blockedMessage(plan.blocked, node.name)
-    return <PreviewUnavailable node={node} kind={kind} message={message} onDownload={onDownload} onRetry={retryable ? retry : undefined} actions={unreadable ? undefined : actions} />
+    return (
+      <PreviewUnavailable
+        node={node}
+        kind={kind}
+        message={message}
+        onDownload={onDownload}
+        onRetry={retryable ? retry : undefined}
+        retryAfterSeconds={retryAfterSeconds}
+        actions={unreadable ? undefined : actions}
+      />
+    )
   }
-  const key = `${attempt.round}:${attempt.stage}`
-  if (stage.type === 'pdf') return <PdfRenditionStage key={key} node={node} kind={kind} onFailed={fail} />
+  const key = `${activeAttempt.planKey}:${activeAttempt.round}:${activeAttempt.stage}`
+  const isRetry = activeAttempt.round > 0
+  if (stage.type === 'pdf') return <PdfRenditionStage key={key} node={node} kind={kind} retry={isRetry} onFailed={fail} />
   if (stage.type === 'table') return <TableStage key={key} node={node} onFailed={fail} />
-  return <ClientStage key={key} node={node} kind={kind} source={stage.source} onFailed={fail} />
+  return <ClientStage key={key} node={node} kind={kind} source={stage.source} retry={isRetry} onFailed={fail} />
 }
 

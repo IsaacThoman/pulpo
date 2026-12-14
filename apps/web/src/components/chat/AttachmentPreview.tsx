@@ -225,7 +225,7 @@ export function PreviewBody({
     const blob = content.blob
     return (
       <Suspense fallback={<div className="grid size-full place-items-center"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>}>
-        <OfficeAttachmentPreview file={{ id: attachment.id, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.size }} blob={blob} />
+        <OfficeAttachmentPreview key={attachment.id} file={{ id: attachment.id, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.size }} blob={blob} />
       </Suspense>
     )
   }

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { needsConverter, type FileImportPreview, type FileImportResult, type FileNode } from '@pulpo/contracts'
 import { ui, uit } from '@/i18n/ui'
@@ -50,9 +50,17 @@ export function useOfficeImport(node: FileNode) {
   const [state, setState] = useState<OfficeImportPhase>({ phase: 'idle' })
   // A dry run or import the reader has walked away from (cancelled) doesn't reopen the dialog.
   const run = useRef(0)
+  // In-flight dry run (`GET /import-preview`), aborted on cancel or unmount so LibreOffice stops too.
+  const checkController = useRef<AbortController | null>(null)
   // A background refresh must never swap in different bytes after the report was shown.
   const checkedChecksum = useRef(node.contentChecksum)
   const converted = needsConverter(node.name)
+
+  useEffect(() => () => {
+    checkController.current?.abort()
+    checkController.current = null
+    run.current++
+  }, [])
 
   const finish = async (result: FileImportResult) => {
     const renamed = result.node.name !== node.name
@@ -96,15 +104,20 @@ export function useOfficeImport(node: FileNode) {
   }
 
   const start = async () => {
+    checkController.current?.abort()
+    const controller = new AbortController()
+    checkController.current = controller
     const current = ++run.current
     checkedChecksum.current = node.contentChecksum
     setState({ phase: 'checking', startedAt: Date.now() })
     try {
-      const preview = await fetchImportPreview(node.id)
+      const preview = await fetchImportPreview(node.id, controller.signal)
       if (current !== run.current) return
+      if (checkController.current === controller) checkController.current = null
       if (importChanges(preview, node.name)) setState({ phase: 'review', preview })
       else await confirm(preview)
     } catch (cause) {
+      if (checkController.current === controller) checkController.current = null
       if (current === run.current) setState({ phase: 'failed', step: canRetryImport(cause) ? 'check' : null, message: filesErrorMessage(cause), preview: null })
     }
   }
@@ -118,6 +131,8 @@ export function useOfficeImport(node: FileNode) {
   /** Closes the dialog. An import already sent may still finish; the route follows it if it does. */
   const cancel = () => {
     if (state.phase === 'importing') return
+    checkController.current?.abort()
+    checkController.current = null
     run.current++
     setState({ phase: 'idle' })
   }

@@ -54,9 +54,13 @@ vi.mock('@/lib/api', async (original) => {
   }
 })
 // The PDF viewer draws with pdf.js, which jsdom can't run; this one shows what it was given.
+const pdfViewer = vi.hoisted(() => ({ loads: 0 }))
 vi.mock('./PdfViewer', () => ({
   PdfViewer: ({ load, name }: { load: (signal: AbortSignal) => Promise<Blob>; name: string }) => {
-    useEffect(() => { void load(new AbortController().signal) }, [load])
+    useEffect(() => {
+      pdfViewer.loads += 1
+      void load(new AbortController().signal)
+    }, [load])
     return <div data-testid="pdf-viewer">{name}</div>
   },
 }))
@@ -100,6 +104,7 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   auth.officeDocKinds = { ...OFFICE_SCHEMA_VERSIONS }
   auth.officeConversionEnabled = false
+  pdfViewer.loads = 0
   renderers.supported = true
   renderers.loaded = []
   server.renditions = {}
@@ -155,18 +160,82 @@ describe('OfficePreview body', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText('Preparing preview…')).toBeTruthy()
     await waitFor(() => expect(server.requests.length).toBeGreaterThan(before))
+    expect(server.requests[before]).toBe('/api/files/upload/rendition?format=pdf&retry=1')
   })
 
-  it('says a damaged file can’t be previewed, without Try again', async () => {
+  it('shows retry cooldown feedback when the server throttles an explicit retry', async () => {
     auth.officeConversionEnabled = true
     renderers.supported = false
-    server.renditions.pdf = [{ status: 'failed', code: 'office_file_encrypted', error: 'locked' }]
+    server.renditions.pdf = [{ status: 'failed', code: 'office_converter_busy', error: 'busy', retryAfterSeconds: 4 }]
     mount(upload('Report.docx'))
-    // Said once: what's wrong, then what to do.
+    const button = await screen.findByRole('button', { name: 'Try again in 4 s' })
+    expect(button.hasAttribute('disabled')).toBe(true)
+  })
+
+  it('keeps PdfViewer and client renderers stable across background node refetches', async () => {
+    auth.officeConversionEnabled = true
+    server.renditions.pdf = [{ status: 'ready', url: '/api/files/upload/rendition/pdf/content' }]
+    const pdfView = mount(upload('Report.doc'))
+    expect(await screen.findByTestId('pdf-viewer')).toBeTruthy()
+    expect(pdfViewer.loads).toBe(1)
+    pdfView.refresh(upload('Report.doc'))
+    expect(pdfViewer.loads).toBe(1)
+    pdfView.unmount()
+
+    const clientView = mount(upload('Deck.pptx'), 'presentation')
+    expect(await screen.findByTestId('client-preview')).toBeTruthy()
+    await waitFor(() => expect(renderers.loaded).toEqual(['upload Deck.pptx']))
+    clientView.refresh(upload('Deck.pptx'))
+    await waitFor(() => expect(renderers.loaded).toEqual(['upload Deck.pptx']))
+    expect(api.fetchFileBlob).toHaveBeenCalledTimes(1)
+  })
+
+  it('short-circuits unreadable files without trying fallback stages, and skips remaining converter stages when converter is down', async () => {
+    auth.officeConversionEnabled = true
+    // Even with a working client renderer, an encrypted .docx stops immediately instead of trying the client stage.
+    renderers.supported = true
+    server.renditions.pdf = [{ status: 'failed', code: 'office_file_encrypted', error: 'locked' }]
+    const encrypted = mount(upload('Report.docx'))
     expect(await screen.findByText("This file is password-protected, so Pulpo can't show a preview. Download the file to open it.")).toBeTruthy()
+    expect(screen.queryByTestId('client-preview')).toBeNull()
+    expect(api.fetchFileBlob).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
-    // Edit couldn't read it either: only the header keeps it, for trying anyway.
     expect(screen.getAllByRole('button', { name: 'Edit' })).toHaveLength(1)
+    encrypted.unmount()
+
+    // Legacy spreadsheet: when xlsx rendition fails with office_converter_unavailable, pdf stage is skipped too.
+    server.requests = []
+    server.renditions = {
+      xlsx: [{ status: 'failed', code: 'office_converter_unavailable', error: 'down' }],
+      pdf: [{ status: 'ready', url: '/should-not-be-called' }],
+    }
+    const legacy = mount(upload('Budget.xls'), 'spreadsheet')
+    expect(await screen.findByText("The converter isn't available right now. Download the file to open it.")).toBeTruthy()
+    expect(server.requests.filter((path) => path.includes('format=pdf'))).toEqual([])
+    legacy.unmount()
+
+    // Modern .docx: when converter is unavailable, it still falls back to the client renderer.
+    server.requests = []
+    server.renditions = { pdf: [{ status: 'failed', code: 'office_converter_unavailable', error: 'down' }] }
+    mount(upload('Report.docx'))
+    expect(await screen.findByTestId('client-preview')).toBeTruthy()
+  })
+
+  it('resets preview stages when conversionEnabled or file extension changes', async () => {
+    auth.officeConversionEnabled = false
+    const view = mount(upload('Report.doc'))
+    expect(await screen.findByText(/Previews of DOC files need the conversion service/)).toBeTruthy()
+
+    // Turning on conversion resets attempt so the PDF stage runs instead of staying stuck on unavailable.
+    auth.officeConversionEnabled = true
+    server.renditions.pdf = [{ status: 'ready', url: '/api/files/upload/rendition/pdf/content' }]
+    view.refresh(upload('Report.doc'))
+    expect(await screen.findByTestId('pdf-viewer')).toBeTruthy()
+
+    // Renaming extension from .doc to .docx while keeping the same checksum resets attempt to the new plan.
+    auth.officeConversionEnabled = false
+    view.refresh(upload('Report.docx'))
+    expect(await screen.findByTestId('client-preview')).toBeTruthy()
   })
 
   it('explains that legacy files need the conversion service when the server has none', async () => {
@@ -209,7 +278,7 @@ describe('OfficePreview Edit', () => {
     mount(upload('Report.docx'))
     const invalidate = vi.spyOn(client, 'invalidateQueries')
     await act(async () => { fireEvent.click(editButton()) })
-    expect(api.fetchImportPreview).toHaveBeenCalledWith('upload')
+    expect(api.fetchImportPreview).toHaveBeenCalledWith('upload', expect.any(AbortSignal))
     expect(api.importOfficeFile).toHaveBeenCalledWith('upload', { expectedChecksum: 'sha-1' })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['files', 'owner'] })
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -303,7 +372,32 @@ describe('OfficePreview Edit', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
-  it('cancels from the dialog without importing', async () => {
+  it('cancels from the dialog without importing and aborts an in-flight dry run on cancel or unmount', async () => {
+    let firstSignal: AbortSignal | undefined
+    api.fetchImportPreview.mockImplementationOnce((_id: string, signal?: AbortSignal) => {
+      firstSignal = signal
+      return new Promise(() => undefined)
+    })
+    auth.officeConversionEnabled = true
+    const firstView = mount(upload('Report.doc'))
+    await act(async () => { fireEvent.click(editButton()) })
+    expect(firstSignal?.aborted).toBe(false)
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    expect(firstSignal?.aborted).toBe(true)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    firstView.unmount()
+
+    let unmountSignal: AbortSignal | undefined
+    api.fetchImportPreview.mockImplementationOnce((_id: string, signal?: AbortSignal) => {
+      unmountSignal = signal
+      return new Promise(() => undefined)
+    })
+    const secondView = mount(upload('Report.doc'))
+    await act(async () => { fireEvent.click(editButton()) })
+    expect(unmountSignal?.aborted).toBe(false)
+    secondView.unmount()
+    expect(unmountSignal?.aborted).toBe(true)
+
     api.fetchImportPreview.mockResolvedValue(preview({ targetName: 'Report (2).docx' }))
     mount(upload('Report.docx'))
     await act(async () => { fireEvent.click(editButton()) })
@@ -348,8 +442,8 @@ describe('OfficePreview Edit', () => {
     expect(editButton().hasAttribute('disabled')).toBe(true)
   })
 
-  it('moves to Edit with E, except while typing', () => {
-    mount(upload('Report.docx'))
+  it('moves to Edit with E, focuses the tooltip wrapper when blocked, and ignores E while typing', () => {
+    const view = mount(upload('Report.docx'))
     const root = document.querySelector('[data-office-preview]')!
     fireEvent.keyDown(root, { key: 'e' })
     expect(document.activeElement).toBe(editButton())
@@ -358,6 +452,16 @@ describe('OfficePreview Edit', () => {
     field.focus()
     fireEvent.keyDown(field, { key: 'e' })
     expect(document.activeElement).toBe(field)
+    view.unmount()
+
+    // When Edit is blocked, the disabled button can't take focus; E focuses its tabbable tooltip wrapper.
+    auth.officeDocKinds = null
+    mount(upload('Report.docx'))
+    const blockedRoot = document.querySelector('[data-office-preview]')!
+    fireEvent.keyDown(blockedRoot, { key: 'e' })
+    expect(document.activeElement?.tagName).toBe('SPAN')
+    expect(document.activeElement?.getAttribute('tabindex')).toBe('0')
+    expect(document.activeElement?.contains(editButton())).toBe(true)
   })
 })
 

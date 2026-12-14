@@ -23,6 +23,7 @@ const strings: Record<string, string> = {
   "Pulpo can't make a preview of this kind of file.": "Pulpo no puede crear vistas previas de este tipo de archivo.",
   "Making the preview is taking longer than usual.": "La vista previa está tardando más de lo habitual.",
   "Pulpo couldn't make a preview of this file.": "Pulpo no ha podido crear una vista previa de este archivo.",
+  "Try again in {{0}} s": "Vuelve a intentarlo en {{0}} s",
   "Pulpo can't show this file here. Download it to open it, or save it to Files and edit it there.": "Pulpo no puede mostrar este archivo aquí. Descárgalo para abrirlo, o guárdalo en Archivos y edítalo allí.",
 
   // Downloads of uploads and live documents.

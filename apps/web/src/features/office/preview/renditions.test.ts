@@ -73,13 +73,22 @@ describe('waitForRendition', () => {
     expect(((await slow) as RenditionError).code).toBe('rendition_wait')
   })
 
-  it('stops when aborted', async () => {
+  it('stops when aborted and detaches abort listeners after each poll timer resolves', async () => {
     vi.useFakeTimers()
-    network.answers = [{ status: 'pending' }]
+    network.answers = [{ status: 'pending' }, { status: 'pending' }, { status: 'ready', url: '/x' }]
     const controller = new AbortController()
-    const waiting = waitForRendition(new QueryClient(), 'owner', source, 'pdf', { signal: controller.signal }).catch((error: unknown) => error)
+    const addSpy = vi.spyOn(controller.signal, 'addEventListener')
+    const removeSpy = vi.spyOn(controller.signal, 'removeEventListener')
+    const completed = waitForRendition(new QueryClient(), 'owner', source, 'pdf', { signal: controller.signal })
+    await vi.advanceTimersByTimeAsync(2_000)
+    await completed
+    expect(removeSpy).toHaveBeenCalledTimes(addSpy.mock.calls.length)
+
+    network.answers = [{ status: 'pending' }]
+    const abortController = new AbortController()
+    const waiting = waitForRendition(new QueryClient(), 'owner', source, 'pdf', { signal: abortController.signal }).catch((error: unknown) => error)
     await vi.advanceTimersByTimeAsync(100)
-    controller.abort(new DOMException('stop', 'AbortError'))
+    abortController.abort(new DOMException('stop', 'AbortError'))
     expect(((await waiting) as Error).name).toBe('AbortError')
   })
 })

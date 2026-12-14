@@ -248,7 +248,9 @@ try {
     assert.match(await pdf.textContent(), /Not available on this server/)
     await page.keyboard.press('Escape')
     // Nothing changes: Edit imports straight away, without a dialog.
+    const imported = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/import'))
     await card.getByRole('button', { name: 'Edit' }).click()
+    await imported
     await page.waitForFunction(() => !document.querySelector('[role="dialog"]'))
     assert.ok(calls.includes('POST /import'))
     assert.deepEqual(errors, [])
@@ -284,14 +286,17 @@ try {
 
     // A busy service is worth another go.
     let recovered = false
+    const busyHandler = () => ({ json: recovered ? { status: 'ready', url: '/api/files/upload/rendition/pdf/content' } : { status: 'failed', code: 'office_converter_busy', error: 'Busy' } })
     const busy = await open('name=Deck.ppt&converter', {
-      'GET /rendition?format=pdf': () => ({ json: recovered ? { status: 'ready', url: '/api/files/upload/rendition/pdf/content' } : { status: 'failed', code: 'office_converter_busy', error: 'Busy' } }),
+      'GET /rendition?format=pdf': busyHandler,
+      'GET /rendition?format=pdf&retry=1': busyHandler,
       'GET /rendition/pdf/content': pdfContent,
     })
     await busy.page.getByText('The converter is busy right now. Download the file to open it.').waitFor()
     recovered = true
     await busy.page.getByRole('button', { name: 'Try again' }).click()
     await busy.page.locator('[data-page-index="0"] canvas').waitFor()
+    assert.ok(busy.calls.includes('GET /rendition?format=pdf&retry=1'))
     await busy.context.close()
   }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import type { FileNode, FileRenditionFormat, FileRenditionStatus } from '@pulpo/contracts'
 import { apiRequest, ApiError, fetchApiBlob } from '@/lib/api'
@@ -16,8 +16,9 @@ const MAX_POLL_INTERVAL_MS = 3_000
 export const RENDITION_WAIT_LIMIT_MS = 3 * 60_000
 
 /** `GET /api/files/:id/rendition?format=`: asking queues a missing rendition. */
-export function fetchRenditionStatus(id: string, format: FileRenditionFormat, signal?: AbortSignal): Promise<FileRenditionStatus> {
-  return apiRequest<FileRenditionStatus>(`/api/files/${id}/rendition?format=${format}`, { signal })
+export function fetchRenditionStatus(id: string, format: FileRenditionFormat, signal?: AbortSignal, options: { retry?: boolean } = {}): Promise<FileRenditionStatus> {
+  const query = options.retry ? `format=${format}&retry=1` : `format=${format}`
+  return apiRequest<FileRenditionStatus>(`/api/files/${id}/rendition?${query}`, { signal })
 }
 
 /** The content route of a node's rendition (its status's `url` points here too). */
@@ -41,7 +42,7 @@ export function renditionPollInterval(polls: number): number {
 export type RenditionState =
   | { status: 'pending'; since: number }
   | { status: 'ready'; truncated: boolean }
-  | { status: 'failed'; code: string | null; message: string; retryable: boolean }
+  | { status: 'failed'; code: string | null; message: string; retryable: boolean; retryAfterSeconds?: number }
   | { status: 'unavailable'; code: string | null; message: string }
 
 /** Failures that may pass if the reader tries again in a while: the service was busy, slow, or down. */
@@ -89,7 +90,13 @@ function stateOf(status: FileRenditionStatus, since: number): RenditionState {
   switch (status.status) {
     case 'ready': return { status: 'ready', truncated: status.truncated === true }
     case 'pending': return { status: 'pending', since }
-    case 'failed': return { status: 'failed', code: status.code ?? null, message: renditionFailureMessage(status.code), retryable: !status.code || PASSING_CODES.has(status.code) }
+    case 'failed': return {
+      status: 'failed',
+      code: status.code ?? null,
+      message: renditionFailureMessage(status.code),
+      retryable: !status.code || PASSING_CODES.has(status.code),
+      ...status.retryAfterSeconds ? { retryAfterSeconds: status.retryAfterSeconds } : {},
+    }
     case 'unavailable': return { status: 'unavailable', code: status.code ?? null, message: renditionFailureMessage(status.code) }
   }
 }
@@ -99,15 +106,20 @@ function stateOf(status: FileRenditionStatus, since: number): RenditionState {
  * unavailable. Answers are cached per content, so reopening a file shows its preview at once.
  * `retry` asks again: the server makes renditions that failed for a passing reason again.
  */
-export function useRendition(source: RenditionSource, format: FileRenditionFormat, enabled = true): { state: RenditionState | null; retry: () => void } {
+export function useRendition(source: RenditionSource, format: FileRenditionFormat, enabled = true, options: { retry?: boolean } = {}): { state: RenditionState | null; retry: () => void } {
   const userId = useAuth((state) => state.user?.id)
   const queryClient = useQueryClient()
   const key = renditionQueryKey(userId, source, format)
   const [since, setSince] = useState(() => Date.now())
   const [now, setNow] = useState(() => Date.now())
+  const retryPending = useRef(options.retry === true)
   const query = useQuery({
     queryKey: key,
-    queryFn: ({ signal }) => fetchRenditionStatus(source.id, format, signal),
+    queryFn: ({ signal }) => {
+      const shouldRetry = retryPending.current
+      retryPending.current = false
+      return fetchRenditionStatus(source.id, format, signal, { retry: shouldRetry })
+    },
     enabled,
     staleTime: (current) => current.state.data?.status === 'ready' ? Infinity : 0,
     gcTime: 10 * 60_000,
@@ -128,6 +140,7 @@ export function useRendition(source: RenditionSource, format: FileRenditionForma
   }, [pending, since])
 
   const retry = () => {
+    retryPending.current = true
     setSince(Date.now())
     setNow(Date.now())
     void queryClient.resetQueries({ queryKey: key, exact: true })
@@ -159,8 +172,12 @@ export function fetchRenditionBlob(queryClient: QueryClient, userId: string | un
       reject(signal.reason)
       return
     }
-    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-    shared.then(resolve, reject)
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    shared.then(
+      (blob) => { signal.removeEventListener('abort', onAbort); resolve(blob) },
+      (error) => { signal.removeEventListener('abort', onAbort); reject(error) },
+    )
   })
 }
 
@@ -181,11 +198,15 @@ export async function waitForRendition(queryClient: QueryClient, userId: string 
     if (status.status !== 'pending') throw new RenditionError(status.code ?? null, status.status)
     if (Date.now() - started > limit) throw new RenditionError('rendition_wait', 'failed')
     await new Promise<void>((resolve, reject) => {
-      const timer = window.setTimeout(resolve, renditionPollInterval(polls + 1))
-      options.signal?.addEventListener('abort', () => {
+      const onAbort = () => {
         window.clearTimeout(timer)
         reject(options.signal!.reason)
-      }, { once: true })
+      }
+      const timer = window.setTimeout(() => {
+        options.signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }, renditionPollInterval(polls + 1))
+      options.signal?.addEventListener('abort', onAbort, { once: true })
     })
   }
 }

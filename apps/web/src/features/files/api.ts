@@ -140,8 +140,8 @@ export function restoreOriginalVersion(id: string): Promise<FileNode> {
 }
 
 /** Dry run of Edit on an uploaded Office file: what it becomes and what the import changes. */
-export function fetchImportPreview(id: string): Promise<FileImportPreview> {
-  return apiRequest<FileImportPreview>(`/api/files/${id}/import-preview`)
+export function fetchImportPreview(id: string, signal?: AbortSignal): Promise<FileImportPreview> {
+  return apiRequest<FileImportPreview>(`/api/files/${id}/import-preview`, signal ? { signal } : undefined)
 }
 
 /** Turns an uploaded Office file into a live document in place (same id), keeping the upload as a version. */

@@ -26,24 +26,31 @@ function useEditBlocker(node: FileNode, kind: OfficeDocKind): string | null {
   return null
 }
 
-function EditButton({ blocker, busy, onEdit, buttonRef, size = 'sm', variant }: {
+function EditButton({ blocker, busy, onEdit, focusRef, size = 'sm', variant }: {
   blocker: string | null
   busy: boolean
   onEdit: () => void
-  buttonRef?: RefObject<HTMLButtonElement | null>
+  focusRef?: RefObject<HTMLElement | null>
   size?: 'sm' | 'default'
   variant?: 'outline'
 }) {
   const button = (
-    <Button ref={buttonRef} size={size} variant={variant} disabled={busy || blocker !== null} aria-keyshortcuts="E" onClick={onEdit}>
+    <Button
+      ref={blocker ? undefined : (focusRef as RefObject<HTMLButtonElement | null>)}
+      size={size}
+      variant={variant}
+      disabled={busy || blocker !== null}
+      aria-keyshortcuts="E"
+      onClick={onEdit}
+    >
       {busy ? <Loader2 className="animate-spin" /> : <Pencil />} {ui("Edit")}
     </Button>
   )
   if (!blocker) return button
-  // A disabled button gets no pointer events; its wrapper shows why.
+  // A disabled button gets no pointer events or keyboard focus; its wrapper shows why.
   return (
     <Tooltip>
-      <TooltipTrigger asChild><span tabIndex={0} className="rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">{button}</span></TooltipTrigger>
+      <TooltipTrigger asChild><span ref={focusRef} tabIndex={0} className="rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">{button}</span></TooltipTrigger>
       <TooltipContent side="bottom" className="max-w-64">{blocker}</TooltipContent>
     </Tooltip>
   )
@@ -69,7 +76,7 @@ export function OfficePreview({ node, ancestors, view, kind }: {
   const blocker = useEditBlocker(node, kind)
   const [notice, setNotice] = useState<DownloadNotice | null>(null)
   const root = useRef<HTMLDivElement>(null)
-  const editButton = useRef<HTMLButtonElement>(null)
+  const editTarget = useRef<HTMLElement>(null)
   const download = () => {
     setNotice(null)
     void downloadFile(node).catch((cause: unknown) => setNotice({ tone: 'error', message: filesErrorMessage(cause) }))
@@ -86,7 +93,7 @@ export function OfficePreview({ node, ancestors, view, kind }: {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.key.toLowerCase() !== 'e' || event.metaKey || event.ctrlKey || event.altKey || typingTarget(event.target)) return
       event.preventDefault()
-      editButton.current?.focus()
+      editTarget.current?.focus()
     }
     element.addEventListener('keydown', onKey)
     return () => element.removeEventListener('keydown', onKey)
@@ -97,7 +104,7 @@ export function OfficePreview({ node, ancestors, view, kind }: {
     <div ref={root} data-office-preview={kind} className="flex h-full min-h-0 flex-col">
       <FileHeader node={node} ancestors={ancestors} view={view} download={<UploadDownloadMenu node={node} onNotice={setNotice} />}>
         <span className={cn('text-xs text-muted-foreground', view.layout === 'panel' ? 'hidden' : 'hidden @[30rem]/header:inline')}>{ui("Read-only")}</span>
-        <EditButton blocker={blocker} busy={edit.busy} onEdit={startEdit} buttonRef={editButton} />
+        <EditButton blocker={blocker} busy={edit.busy} onEdit={startEdit} focusRef={editTarget} />
       </FileHeader>
       <SuggestionBanner node={node} ancestors={ancestors} view={view} />
       {message && (
