@@ -1,9 +1,9 @@
 import type { FileNode } from '@pulpo/contracts'
-import { memo } from 'react'
+import { memo, useRef } from 'react'
 import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native'
 import { ItemContextMenuView, itemContextMenuAvailable, type ContextMenuAction } from '../../../native/ItemContextMenuView'
-import { AppPressable } from '../../../platform/AppPressable'
-import { MaterialMenu } from '../../../platform/MaterialUI'
+import { AppPressable, SCROLL_PRESS_DELAY } from '../../../platform/AppPressable'
+import { showActions } from '../../../platform/materialActions'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
 import { fileIcon, fileSubtitle, openedKind } from '../display'
@@ -96,7 +96,9 @@ export const FileRow = memo(function FileRow({ node, actions, selecting, selecte
       accessibilityLabel={label}
       accessibilityRole={android && selecting ? 'checkbox' : 'button'}
       accessibilityState={android && selecting ? { checked: Boolean(selected) } : { selected: selecting ? selected : undefined }}
-      delayLongPress={350}
+      // Android ripples only once a touch is not the start of a fling.
+      delayLongPress={350 - (SCROLL_PRESS_DELAY ?? 0)}
+      unstable_pressDelay={SCROLL_PRESS_DELAY}
       onLongPress={() => onLongPress?.(node)}
       onPress={() => onPress(node)}
       style={({ pressed }) => [android && styles.flex, pressed && !android && { opacity: 0.6 }]}
@@ -109,14 +111,43 @@ export const FileRow = memo(function FileRow({ node, actions, selecting, selecte
   return (
     <View style={styles.androidRow}>
       {row}
-      {selecting ? null : (
-        <View style={styles.androidMenu}>
-          <MaterialMenu label={`More options for ${node.name}`} icon="ellipsis" sections={fileMenuSections(actions, (id) => onAction(node, id))} />
-        </View>
-      )}
+      {selecting ? null : <RowMenuButton node={node} actions={actions} onAction={onAction} />}
     </View>
   )
 })
+
+/**
+ * Android: the row's overflow button, drawn in React Native; it opens the one shared menu at the
+ * button, so a long list doesn't mount a Compose menu per row.
+ */
+function RowMenuButton({ node, actions, onAction }: Pick<Props, 'node' | 'actions' | 'onAction'>) {
+  const theme = useAppTheme()
+  const button = useRef<View>(null)
+  const open = () => {
+    const menu = fileMenuSections(actions, (id) => onAction(node, id)).flatMap((section) => section.actions)
+    const target = button.current
+    if (!target) {
+      showActions(node.name, menu)
+      return
+    }
+    target.measureInWindow((x, y, width, height) => {
+      showActions(node.name, menu, width > 0 ? { x: x + width / 2, y: y + height / 2 } : undefined)
+    })
+  }
+  return (
+    <AppPressable
+      accessibilityLabel={`More options for ${node.name}`}
+      accessibilityRole="button"
+      android_ripple={{ borderless: true }}
+      onPress={open}
+      ref={button}
+      style={styles.androidMenu}
+      unstable_pressDelay={SCROLL_PRESS_DELAY}
+    >
+      <SymbolView name="ellipsis" size={24} tintColor={theme.text} />
+    </AppPressable>
+  )
+}
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', paddingLeft: 16 },
@@ -135,5 +166,5 @@ const styles = StyleSheet.create({
   androidRow: { flexDirection: 'row', alignItems: 'center' },
   // The checkbox's touch area is wider than its box, which lines up with the row's content edge.
   androidCheck: { marginLeft: -12 },
-  androidMenu: { paddingRight: 4 },
+  androidMenu: { width: 48, height: 48, marginRight: 4, alignItems: 'center', justifyContent: 'center' },
 })

@@ -57,7 +57,7 @@ export function FileQuizScreen({ navigation, route }: Props) {
   })
 
   return (
-    <View style={[styles.flex, { backgroundColor: theme.isDark ? theme.background : theme.elevated, paddingTop: Platform.OS === 'android' ? insets.top : 0 }]}>
+    <View style={[styles.flex, { backgroundColor: theme.isDark ? theme.background : theme.elevated, paddingTop: Platform.OS === 'android' ? insets.top : 0, paddingLeft: Platform.OS === 'android' ? insets.left : 0, paddingRight: Platform.OS === 'android' ? insets.right : 0 }]}>
       {Platform.OS === 'android' ? (
         <PageHeader title={name} onBack={() => navigation.goBack()} right={share ? <MaterialIconButton icon="square.and.arrow.up" label="Share" onPress={share} /> : null} />
       ) : null}

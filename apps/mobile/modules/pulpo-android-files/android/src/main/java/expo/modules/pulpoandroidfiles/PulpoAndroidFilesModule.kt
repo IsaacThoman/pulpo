@@ -57,6 +57,11 @@ class PulpoAndroidFilesModule : Module() {
       FileHandoff.share(activity, Uri.parse(uri), name, mimeType)
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("shareMany") { uris: List<String>, names: List<String>, mimeTypes: List<String>, title: String ->
+      val activity = appContext.currentActivity ?: throw Exceptions.MissingActivity()
+      FileHandoff.shareMany(activity, uris.map(Uri::parse), names, mimeTypes, title)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("copyToClipboard") { uri: String, name: String ->
       FileHandoff.copy(context, Uri.parse(uri), name)
     }.runOnQueue(Queues.MAIN)

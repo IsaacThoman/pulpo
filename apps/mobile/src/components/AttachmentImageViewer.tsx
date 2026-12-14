@@ -35,11 +35,14 @@ import { MaterialIconButton } from '../platform/MaterialUI'
 import { StatusBar } from 'expo-status-bar'
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler'
 import Reanimated, {
+  cancelAnimation,
+  Easing,
   Extrapolation,
   interpolate,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
+  withDecay,
   withSpring,
   withTiming,
   type SharedValue,
@@ -48,6 +51,7 @@ import { RefreshCw } from 'lucide-react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { GlassIconButton } from './GlassIconButton'
 import { fittedFullscreenImageFrame, type AttachmentPreviewFrame } from '../features/chat/attachmentPreviewPolicy'
+import { mountedPages, originTransform, pagerDragOffset, settledPage } from '../features/chat/imagePager'
 import { clampTransform, DOUBLE_TAP_ZOOM, pinchTransform, type Point, type ViewTransform } from '../features/workspace-screen/geometry'
 import { animateImageTransition, supportsNativeImageTransition } from '../native/attachmentPreview'
 
@@ -55,6 +59,7 @@ export interface AttachmentImagePreviewItem {
   id: string
   name: string
   uri?: string
+  mimeType?: string
 }
 
 export interface AttachmentImageTransitionOrigin extends AttachmentPreviewFrame {
@@ -77,9 +82,19 @@ interface AttachmentImageViewerProps {
   reduceMotion?: boolean
   reduceTransparency?: boolean
   resolveUri: (item: AttachmentImagePreviewItem) => Promise<string>
+  /**
+   * Android: a small preview already on the device (`cached`) or fetched (`load`), shown at once
+   * while the full-resolution image downloads.
+   */
+  thumbnail?: AttachmentImageThumbnailSource
   /** What the save button does, such as "Save to gallery". */
   saveLabel?: string
   visible: boolean
+}
+
+export interface AttachmentImageThumbnailSource {
+  cached: (item: AttachmentImagePreviewItem) => string | undefined
+  load: (item: AttachmentImagePreviewItem) => Promise<string | undefined>
 }
 
 function GalleryMetadata({ count, name, onPress, reduceTransparency }: {
@@ -136,6 +151,28 @@ function GalleryMetadata({ count, name, onPress, reduceTransparency }: {
 
 /** Android fades the viewer as the image is dragged away and flings it off on release; iOS keeps its dismissal as it was. */
 const DRAG_DISMISS_FEEDBACK = Platform.OS === 'android'
+/**
+ * Android pages with its own gestures, so a pinch is never taken by the pager and a zoomed image
+ * at its edge carries on to the next one; a zoomed image glides on after a flick. It opens from
+ * the thumbnail and closes quickly, with Material's emphasized easing.
+ */
+const ANDROID_GALLERY = Platform.OS === 'android'
+const EMPHASIZED_DECELERATE = Easing.bezier(0.05, 0.7, 0.1, 1)
+const EMPHASIZED_ACCELERATE = Easing.bezier(0.3, 0, 0.8, 0.15)
+const ANDROID_OPEN_MS = 300
+const ANDROID_CLOSE_MS = 200
+const FULL_IMAGE_FADE_MS = 150
+
+/** The Android pager's handlers for one image: worklets that move and settle the pages. */
+interface ImagePagerControls {
+  /** Whether this is the image on screen. */
+  active: boolean
+  drag: (dx: number) => void
+  release: (dx: number, velocity: number) => void
+  /** For screen readers, which cannot swipe between images. */
+  next?: () => void
+  previous?: () => void
+}
 
 function ZoomableImage({
   chromeVisible,
@@ -146,8 +183,11 @@ function ZoomableImage({
   onDismiss,
   onResolved,
   onZoomChange,
+  pager,
   reduceMotion,
   resolveUri,
+  thumbnail,
+  thumbnailUri,
   width,
 }: {
   chromeVisible: boolean
@@ -159,11 +199,19 @@ function ZoomableImage({
   onDismiss: () => void
   onResolved: (itemId: string, uri: string) => void
   onZoomChange: (zoomed: boolean) => void
+  pager?: ImagePagerControls
   reduceMotion: boolean
   resolveUri: (item: AttachmentImagePreviewItem) => Promise<string>
+  thumbnail?: AttachmentImageThumbnailSource
+  /** The thumbnail the viewer was opened from, when it shows this image. */
+  thumbnailUri?: string
   width: number
 }) {
   const [uri, setUri] = useState(item.uri ?? '')
+  const [placeholder, setPlaceholder] = useState(() => item.uri ? undefined : thumbnailUri ?? thumbnail?.cached(item))
+  const [fullImageShown, setFullImageShown] = useState(false)
+  const fullImageShownRef = useRef(false)
+  const fullImageOpacity = useSharedValue(placeholder ? 0 : 1)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [retryRevision, setRetryRevision] = useState(0)
@@ -177,6 +225,21 @@ function ZoomableImage({
   const fittedHeight = useSharedValue(height)
   const pinchStart = useSharedValue<ViewTransform>({ scale: 1, x: 0, y: 0 })
   const pinchFocus = useSharedValue<Point>({ x: 0, y: 0 })
+  /** How far a zoomed image is dragged past its side edge, which moves the pager instead. */
+  const pageOverflow = useSharedValue(0)
+  const pinching = useSharedValue(false)
+
+  useEffect(() => {
+    if (item.uri || placeholder || !thumbnail) return
+    let cancelled = false
+    void thumbnail.load(item).then((found) => {
+      // Too late once the full image is on screen.
+      if (cancelled || !found || fullImageShownRef.current) return
+      fullImageOpacity.value = 0
+      setPlaceholder(found)
+    })
+    return () => { cancelled = true }
+  }, [fullImageOpacity, item, placeholder, thumbnail])
 
   useEffect(() => {
     let cancelled = false
@@ -195,7 +258,12 @@ function ZoomableImage({
     return () => { cancelled = true }
   }, [item, resolveUri, retryRevision])
 
+  const pagerActive = pager?.active
   useEffect(() => {
+    // An image paged away from keeps its zoom while it slides off, and is unzoomed when it is back.
+    if (pagerActive === false) return
+    cancelAnimation(translateX)
+    cancelAnimation(translateY)
     scale.value = 1
     translateX.value = 0
     translateY.value = 0
@@ -203,7 +271,7 @@ function ZoomableImage({
     savedY.value = 0
     setZoomMode(false)
     onZoomChange(false)
-  }, [item.id, onZoomChange, savedX, savedY, scale, translateX, translateY])
+  }, [item.id, onZoomChange, pagerActive, savedX, savedY, scale, translateX, translateY])
 
   const updateZoomMode = useCallback((nextZoomMode: boolean) => {
     setZoomMode(nextZoomMode)
@@ -217,11 +285,30 @@ function ZoomableImage({
       { scale: scale.value },
     ],
   }))
+  const fullImageStyle = useAnimatedStyle(() => ({ opacity: fullImageOpacity.value }))
+  const showFullImage = useCallback(() => {
+    fullImageShownRef.current = true
+    setFullImageShown(true)
+  }, [])
+  // Worklets of the Android pager, taken out so the gestures capture only what they call.
+  const hasPager = Boolean(pager)
+  const pagerDrag = pager?.drag
+  const pagerRelease = pager?.release
 
   const pinch = Gesture.Pinch()
     .onStart((event) => {
+      if (ANDROID_GALLERY) {
+        cancelAnimation(translateX)
+        cancelAnimation(translateY)
+        pinching.value = true
+        // Two fingers zoom: a page turn the first finger began goes back.
+        if (pagerRelease) pagerRelease(0, 0)
+      }
       pinchStart.value = { scale: scale.value, x: translateX.value, y: translateY.value }
       pinchFocus.value = { x: event.focalX, y: event.focalY }
+    })
+    .onFinalize(() => {
+      pinching.value = false
     })
     .onUpdate((event) => {
       // The point of the image between the fingers stays between them as they spread and move.
@@ -254,19 +341,48 @@ function ZoomableImage({
     // Two fingers move the image through the pinch.
     .maxPointers(1)
     .onBegin(() => {
+      if (ANDROID_GALLERY) {
+        cancelAnimation(translateX)
+        cancelAnimation(translateY)
+        pageOverflow.value = 0
+      }
       savedX.value = translateX.value
       savedY.value = translateY.value
     })
     .onUpdate((event) => {
+      if (pinching.value) return
+      const rawX = savedX.value + event.translationX
       const next = clampTransform(
-        { scale: scale.value, x: savedX.value + event.translationX, y: savedY.value + event.translationY },
+        { scale: scale.value, x: rawX, y: savedY.value + event.translationY },
         { width, height },
         { width: fittedWidth.value, height: fittedHeight.value },
       )
       translateX.value = next.x
       translateY.value = next.y
+      // Past the image's side edge, the drag moves on to the neighbouring image.
+      if (pagerDrag) {
+        pageOverflow.value = rawX - next.x
+        pagerDrag(pageOverflow.value)
+      }
     })
-    .onEnd(() => {
+    .onEnd((event) => {
+      if (pagerRelease && pageOverflow.value !== 0) {
+        pagerRelease(pageOverflow.value, event.velocityX)
+        pageOverflow.value = 0
+        savedX.value = translateX.value
+        savedY.value = translateY.value
+        return
+      }
+      if (ANDROID_GALLERY && !pinching.value) {
+        // The image glides on after a flick, stopping at its edges.
+        const bounds = clampTransform(
+          { scale: scale.value, x: Number.MAX_VALUE, y: Number.MAX_VALUE },
+          { width, height },
+          { width: fittedWidth.value, height: fittedHeight.value },
+        )
+        translateX.value = withDecay({ velocity: event.velocityX, clamp: [-bounds.x, bounds.x] })
+        translateY.value = withDecay({ velocity: event.velocityY, clamp: [-bounds.y, bounds.y] })
+      }
       savedX.value = translateX.value
       savedY.value = translateY.value
     })
@@ -291,7 +407,26 @@ function ZoomableImage({
       if (DRAG_DISMISS_FEEDBACK) dismissOffset.value = reduceMotion ? 0 : withSpring(0, { damping: 18, stiffness: 220 })
     })
 
+  // Android: at 1x, a sideways drag turns the page.
+  const pagePan = Gesture.Pan()
+    .enabled(hasPager && !zoomMode)
+    .maxPointers(1)
+    .activeOffsetX([-10, 10])
+    .failOffsetY([-14, 14])
+    .onUpdate((event) => {
+      if (!pagerDrag || pinching.value) return
+      pagerDrag(event.translationX)
+    })
+    .onEnd((event) => {
+      if (!pagerRelease || pinching.value) return
+      pagerRelease(event.translationX, event.velocityX)
+    })
+
   const doubleTap = Gesture.Tap().numberOfTaps(2).onEnd((event) => {
+    if (ANDROID_GALLERY) {
+      cancelAnimation(translateX)
+      cancelAnimation(translateY)
+    }
     const zooming = scale.value <= 1.01
     const current = { scale: scale.value, x: translateX.value, y: translateY.value }
     // Zooming in keeps the tapped point under the finger; zooming out recentres the image.
@@ -307,22 +442,54 @@ function ZoomableImage({
   })
   const singleTap = Gesture.Tap().numberOfTaps(1).onEnd(() => runOnJS(onChromeToggle)())
   const taps = Gesture.Exclusive(doubleTap, singleTap)
-  const gestures = Gesture.Simultaneous(pinch, zoomPan, dismissPan, taps)
+  const gestures = hasPager
+    ? Gesture.Simultaneous(pinch, zoomPan, dismissPan, pagePan, taps)
+    : Gesture.Simultaneous(pinch, zoomPan, dismissPan, taps)
+  const pageActions = pager ? [
+    ...(pager.previous ? [{ name: 'previous', label: 'Previous image' }] : []),
+    ...(pager.next ? [{ name: 'next', label: 'Next image' }] : []),
+  ] : undefined
+  const thumbnailShown = Boolean(placeholder) && !error && !fullImageShown
 
   return (
     <GestureDetector gesture={gestures}>
       <View
         accessible
+        accessibilityActions={pageActions}
         accessibilityHint={chromeVisible ? 'Hides the preview controls' : 'Shows the preview controls'}
         accessibilityLabel={`Fullscreen preview of ${item.name}`}
         accessibilityRole="image"
+        onAccessibilityAction={pager ? (event) => {
+          if (event.nativeEvent.actionName === 'next') pager.next?.()
+          else if (event.nativeEvent.actionName === 'previous') pager.previous?.()
+        } : undefined}
         // A screen reader's activation is the single tap that shows or hides the controls.
         onAccessibilityTap={onChromeToggle}
         style={{ width, height }}
       >
-        {uri ? (
+        {uri || thumbnailShown ? (
           <Reanimated.View style={[styles.imageCanvas, imageStyle]}>
-            <Image
+            {thumbnailShown ? (
+              <Image
+                accessibilityIgnoresInvertColors
+                onLoad={(event) => {
+                  if (uri && !loading) return
+                  const sourceRatio = event.nativeEvent.source.width / Math.max(1, event.nativeEvent.source.height)
+                  if (sourceRatio > width / Math.max(1, height)) {
+                    fittedWidth.value = width
+                    fittedHeight.value = width / sourceRatio
+                  } else {
+                    fittedHeight.value = height
+                    fittedWidth.value = height * sourceRatio
+                  }
+                }}
+                resizeMode="contain"
+                source={{ uri: placeholder }}
+                style={styles.thumbnailImage}
+              />
+            ) : null}
+            {uri ? (
+            <Reanimated.Image
               accessibilityIgnoresInvertColors
               onError={() => {
                 setError('The full-resolution image could not be loaded.')
@@ -343,12 +510,22 @@ function ZoomableImage({
                 }
                 onResolved(item.id, uri)
                 setLoading(false)
+                // The sharper image fades in over the thumbnail, which then goes.
+                if (!placeholder || reduceMotion) {
+                  fullImageOpacity.value = 1
+                  showFullImage()
+                } else {
+                  fullImageOpacity.value = withTiming(1, { duration: FULL_IMAGE_FADE_MS }, (finished) => {
+                    if (finished) runOnJS(showFullImage)()
+                  })
+                }
               }}
               source={{ uri }}
               resizeMode="contain"
-              style={styles.fullImage}
+              style={[styles.fullImage, fullImageStyle]}
             />
-            {loading ? <View style={styles.imageLoadingOverlay}><ActivityIndicator color="#ffffff" size="large" /></View> : null}
+            ) : null}
+            {loading && !placeholder ? <View style={styles.imageLoadingOverlay}><ActivityIndicator color="#ffffff" size="large" /></View> : null}
           </Reanimated.View>
         ) : (
           <View style={styles.imageState}>
@@ -364,6 +541,11 @@ function ZoomableImage({
             )}
           </View>
         )}
+        {loading && thumbnailShown ? (
+          <View pointerEvents="none" style={styles.cornerProgress}>
+            <ActivityIndicator color="#ffffff" size="small" />
+          </View>
+        ) : null}
       </View>
     </GestureDetector>
   )
@@ -380,6 +562,7 @@ export function AttachmentImageViewer({
   reduceTransparency = false,
   resolveUri,
   saveLabel = 'Save',
+  thumbnail,
   visible,
 }: AttachmentImageViewerProps) {
   const { height, width } = useWindowDimensions()
@@ -396,6 +579,11 @@ export function AttachmentImageViewer({
   const chromeProgress = useSharedValue(1)
   const presentationProgress = useSharedValue(reduceMotion ? 1 : 0)
   const dismissOffset = useSharedValue(0)
+  /** Android: 1 while the image grows from (or shrinks back to) the thumbnail it was opened from. */
+  const fromOrigin = useSharedValue(1)
+  /** Android: the pager's page, and its position (left edge of the first page), both on the UI thread. */
+  const pageIndex = useSharedValue(index)
+  const pagerOffset = useSharedValue(-index * width)
   const destinationFrame = useMemo(() => fittedFullscreenImageFrame(
     width,
     height,
@@ -414,6 +602,10 @@ export function AttachmentImageViewer({
     ...destinationFrame,
     cornerRadius: 0,
   }), [destinationFrame])
+  const openingTransform = useMemo(
+    () => ANDROID_GALLERY && origin ? originTransform(origin, { width, height }, destinationFrame) : null,
+    [destinationFrame, height, origin, width],
+  )
 
   useEffect(() => {
     if (!visible) return
@@ -430,6 +622,13 @@ export function AttachmentImageViewer({
     if (!visible) return
     presentationProgress.value = reduceMotion ? 1 : 0
     if (reduceMotion) return
+    if (ANDROID_GALLERY) {
+      // Shown and usable from the first frame, growing out of the thumbnail.
+      fromOrigin.value = 1
+      presentationProgress.value = withTiming(1, { duration: ANDROID_OPEN_MS, easing: EMPHASIZED_DECELERATE })
+      setPresentationReady(true)
+      return
+    }
     presentationProgress.value = withTiming(1, { duration: 420 })
     if (!supportsNativeImageTransition || !origin?.uri || !nativeFromFrame) {
       const readyTimer = setTimeout(() => setPresentationReady(true), 420)
@@ -447,7 +646,20 @@ export function AttachmentImageViewer({
       cancelled = true
       cancelAnimationFrame(frame)
     }
-  }, [nativeFromFrame, nativeToFrame, origin?.uri, presentationProgress, reduceMotion, visible])
+  }, [fromOrigin, nativeFromFrame, nativeToFrame, origin?.uri, presentationProgress, reduceMotion, visible])
+
+  // Android: the pager follows a page chosen in JS (opening, screen readers) and a new width; a
+  // page turned by a gesture is already where it belongs.
+  const pagerWidthRef = useRef(width)
+  useEffect(() => {
+    if (!ANDROID_GALLERY) return
+    const resized = pagerWidthRef.current !== width
+    pagerWidthRef.current = width
+    if (pageIndex.value === index && !resized) return
+    cancelAnimation(pagerOffset)
+    pageIndex.value = index
+    pagerOffset.value = -index * width
+  }, [index, pageIndex, pagerOffset, width])
 
   useEffect(() => {
     if (!visible) return
@@ -493,6 +705,13 @@ export function AttachmentImageViewer({
       onClose()
       return
     }
+    if (ANDROID_GALLERY) {
+      // Back into the thumbnail when it is the image opened and nothing moved it; otherwise it fades.
+      fromOrigin.value = current?.id === origin?.itemId && !zoomed && dismissOffset.value === 0 ? 1 : 0
+      presentationProgress.value = withTiming(0, { duration: ANDROID_CLOSE_MS, easing: EMPHASIZED_ACCELERATE })
+      setTimeout(onClose, ANDROID_CLOSE_MS)
+      return
+    }
     presentationProgress.value = withTiming(0, { duration: 420 })
     const transitionUri = current?.id === origin?.itemId
       ? resolvedUrisRef.current.get(current.id) ?? origin.uri
@@ -506,7 +725,7 @@ export function AttachmentImageViewer({
       return
     }
     setTimeout(onClose, 420)
-  }, [current?.id, nativeFromFrame, nativeToFrame, onClose, origin?.itemId, origin?.uri, presentationProgress, reduceMotion])
+  }, [current?.id, dismissOffset, fromOrigin, nativeFromFrame, nativeToFrame, onClose, origin?.itemId, origin?.uri, presentationProgress, reduceMotion, zoomed])
   const save = useCallback((item: AttachmentImagePreviewItem) => {
     if (!onSave || savingId) return
     setSavingId(item.id)
@@ -514,6 +733,47 @@ export function AttachmentImageViewer({
       if (saved) setSavedIds((ids) => new Set(ids).add(item.id))
     }).finally(() => setSavingId(null))
   }, [onSave, savingId])
+  const itemCount = items.length
+  const dragPage = useCallback((dx: number) => {
+    'worklet'
+    cancelAnimation(pagerOffset)
+    pagerOffset.value = pagerDragOffset(pageIndex.value, itemCount, width, dx)
+  }, [itemCount, pageIndex, pagerOffset, width])
+  const releasePage = useCallback((dx: number, velocity: number) => {
+    'worklet'
+    const next = settledPage(pageIndex.value, itemCount, width, dx, velocity)
+    const turned = next !== pageIndex.value
+    pageIndex.value = next
+    pagerOffset.value = withTiming(-next * width, { duration: 250, easing: EMPHASIZED_DECELERATE })
+    if (turned) runOnJS(setIndex)(next)
+  }, [itemCount, pageIndex, pagerOffset, width])
+  const renderPage = (item: AttachmentImagePreviewItem, page: number) => (
+    <View key={item.id} style={[styles.page, { left: page * width, width, height }]}>
+      <ZoomableImage
+        chromeVisible={chromeVisible}
+        dismissOffset={dismissOffset}
+        height={height}
+        item={item}
+        onChromeToggle={() => setChromeVisible((value) => !value)}
+        onDismiss={requestClose}
+        onResolved={(itemId, uri) => resolvedUrisRef.current.set(itemId, uri)}
+        onZoomChange={setZoomed}
+        pager={{
+          active: page === index,
+          drag: dragPage,
+          release: releasePage,
+          next: page < itemCount - 1 ? () => setIndex(page + 1) : undefined,
+          previous: page > 0 ? () => setIndex(page - 1) : undefined,
+        }}
+        reduceMotion={reduceMotion}
+        resolveUri={resolveUri}
+        thumbnail={thumbnail}
+        thumbnailUri={item.id === origin?.itemId ? origin.uri : undefined}
+        width={width}
+      />
+    </View>
+  )
+  const pagerStyle = useAnimatedStyle(() => ({ transform: [{ translateX: pagerOffset.value }] }))
   const renderItem = useCallback(({ item }: { item: AttachmentImagePreviewItem }) => (
     <ZoomableImage
       chromeVisible={chromeVisible}
@@ -539,10 +799,24 @@ export function AttachmentImageViewer({
   const backdropStyle = useAnimatedStyle(() => ({
     opacity: presentationProgress.value * interpolate(Math.abs(dismissOffset.value), [0, height / 2], [1, 0.2], Extrapolation.CLAMP),
   }))
-  const galleryStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(presentationProgress.value, [0, 0.76, 1], [0, 0, 1]),
-    transform: [{ scale: interpolate(presentationProgress.value, [0, 1], [0.985, 1]) }],
-  }))
+  const galleryStyle = useAnimatedStyle(() => {
+    if (!ANDROID_GALLERY) {
+      return {
+        opacity: interpolate(presentationProgress.value, [0, 0.76, 1], [0, 0, 1]),
+        transform: [{ scale: interpolate(presentationProgress.value, [0, 1], [0.985, 1]) }],
+      }
+    }
+    const progress = presentationProgress.value
+    const growing = openingTransform && fromOrigin.value === 1 ? openingTransform : null
+    return {
+      opacity: interpolate(progress, [0, 0.2, 1], [0, 1, 1], Extrapolation.CLAMP),
+      transform: [
+        { translateX: growing ? growing.x * (1 - progress) : 0 },
+        { translateY: growing ? growing.y * (1 - progress) : 0 },
+        { scale: interpolate(progress, [0, 1], [growing ? growing.scale : 0.92, 1]) },
+      ],
+    }
+  })
   const chromeTop = Math.max(insets.top, 16)
 
   if (!items.length) return null
@@ -564,6 +838,11 @@ export function AttachmentImageViewer({
           <StatusBar hidden style="light" />
           <Reanimated.View pointerEvents="none" style={[styles.backdrop, backdropStyle]} />
           <Reanimated.View pointerEvents={presentationReady ? 'auto' : 'none'} style={[styles.gallery, galleryStyle]}>
+            {ANDROID_GALLERY ? (
+              <Reanimated.View style={[styles.pager, { width: width * itemCount, height }, pagerStyle]}>
+                {mountedPages(index, itemCount).map((page) => renderPage(items[page]!, page))}
+              </Reanimated.View>
+            ) : (
             <FlatList
               key={`${Math.round(width)}x${Math.round(height)}`}
               data={items}
@@ -583,6 +862,7 @@ export function AttachmentImageViewer({
               windowSize={3}
               ref={listRef}
             />
+            )}
           </Reanimated.View>
           <Reanimated.View
             // Faded-out controls cannot be used, so screen readers skip them too.
@@ -640,6 +920,10 @@ const styles = StyleSheet.create({
   gallery: { flex: 1 },
   imageCanvas: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   fullImage: { width: '100%', height: '100%' },
+  thumbnailImage: { ...StyleSheet.absoluteFill },
+  cornerProgress: { position: 'absolute', right: 20, bottom: 32 },
+  pager: { flexDirection: 'row' },
+  page: { position: 'absolute', top: 0 },
   imageState: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 10 },
   imageLoadingOverlay: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: '#000000' },
   imageErrorTitle: { color: '#ffffff', fontSize: 17, fontWeight: '700' },

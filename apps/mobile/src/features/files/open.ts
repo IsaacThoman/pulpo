@@ -9,11 +9,14 @@ import { Platform } from 'react-native'
 import { create } from 'zustand'
 import type { RootStackParamList } from '../../mockup5/src/navigation'
 import { AttachmentPreviewError } from '../../native/attachmentPreview'
+import { saveFileToDevice, saveImageToPhotos } from '../../native/fileSaving'
 import { openAttachmentFile } from '../../native/openFile'
-import { shareLocalFile } from '../../native/shareFile'
+import { shareLocalFile, shareLocalFiles } from '../../native/shareFile'
 import { showAlert } from '../../platform/materialActions'
+import { showSnackbar } from '../../platform/snackbar'
 import { downloadFile, fetchDocMarkdown, fetchFileNode, markdownExportFile } from './api'
 import { filesErrorMessage } from './display'
+import { openFileImagePreview, viewableImageType } from './imagePreview'
 import { fileOpenTarget } from './itemActions'
 import { textPreviewKind } from './textPreview'
 
@@ -46,8 +49,8 @@ function localFileSize(uri: string): number {
 }
 
 /**
- * Opens a file already on the device: audio in Pulpo, and on Android text, code and Markdown too;
- * everything else in the system's preview (iOS) or another app (Android).
+ * Opens a file already on the device: audio in Pulpo, and on Android images, text, code and
+ * Markdown too; everything else in the system's preview (iOS) or another app (Android).
  */
 export async function openLocalFile(
   navigation: NativeStackNavigationProp<RootStackParamList>,
@@ -56,7 +59,9 @@ export async function openLocalFile(
   mimeType?: string,
 ): Promise<void> {
   const media = mediaMimeType(name, mimeType)
+  const image = Platform.OS === 'android' ? viewableImageType(name, mimeType) : null
   if (media?.startsWith('audio/')) navigation.push('AudioPreview', { uri, name, mimeType: media })
+  else if (image) openFileImagePreview(uri, name, image)
   else if (Platform.OS === 'android' && textPreviewKind(name, mimeType, localFileSize(uri))) navigation.push('TextPreview', { uri, name, mimeType })
   else await openAttachmentFile(uri, name, mimeType)
 }
@@ -79,6 +84,50 @@ export async function shareFileItem(node: FileNode, markdown?: string): Promise<
   }
   const file = await withDownload(node.id, () => downloadFile(node))
   await shareLocalFile(file.uri, node.name, node.mimeType ?? undefined)
+}
+
+/** Android: one share sheet for several uploaded files. */
+export async function shareFileItems(nodes: readonly FileNode[]): Promise<void> {
+  const files = await Promise.all(nodes.map((node) => withDownload(node.id, () => downloadFile(node))))
+  await shareLocalFiles(files.map((file, index) => ({ uri: file.uri, name: nodes[index]!.name, mimeType: nodes[index]!.mimeType ?? undefined })), `Share ${nodes.length} files`)
+}
+
+/**
+ * Android: keeps copies of uploaded files on the phone, in the gallery or in Downloads (or, before
+ * Android 10, where the user picks), and says where with a snackbar.
+ */
+export async function saveFileItems(nodes: readonly FileNode[], place: 'gallery' | 'device'): Promise<void> {
+  let saved = 0
+  let opened: { uri: string; node: FileNode } | null = null
+  for (const node of nodes) {
+    const file = await withDownload(node.id, () => downloadFile(node))
+    const mimeType = node.mimeType ?? undefined
+    if (place === 'gallery') {
+      await saveImageToPhotos(file.uri, node.name, mimeType)
+      saved += 1
+      continue
+    }
+    const copy = await saveFileToDevice(file.uri, node.name, mimeType)
+    if (!copy) continue
+    saved += 1
+    if (copy.place === 'downloads') opened = { uri: copy.uri, node }
+  }
+  if (!saved) return
+  const what = saved === 1 ? '' : ` ${saved} files`
+  if (place === 'gallery') showSnackbar({ message: `Saved${what} to gallery` })
+  else if (!opened) showSnackbar({ message: saved === 1 ? 'File saved' : `Saved ${saved} files` })
+  else if (saved > 1) showSnackbar({ message: `Saved${what} to Downloads` })
+  else {
+    const { uri, node } = opened
+    showSnackbar({
+      message: 'Saved to Downloads',
+      actionLabel: 'Open',
+      onAction: () => {
+        void openAttachmentFile(uri, node.name, node.mimeType ?? undefined)
+          .catch((error) => showAlert('Can’t open file', error instanceof Error ? error.message : undefined))
+      },
+    })
+  }
 }
 
 /** Opens any Files item the way the web does: folders and documents in their screens, files in a viewer. */

@@ -117,7 +117,7 @@ export function AudioPreviewScreen({ navigation, route }: Props) {
   }, [name, navigation, share])
 
   return (
-    <View style={[styles.flex, { backgroundColor: theme.background, paddingTop: Platform.OS === 'android' ? insets.top : 0 }]}>
+    <View style={[styles.flex, { backgroundColor: theme.background, paddingTop: Platform.OS === 'android' ? insets.top : 0, paddingLeft: Platform.OS === 'android' ? insets.left : 0, paddingRight: Platform.OS === 'android' ? insets.right : 0 }]}>
       {Platform.OS === 'android' && <PageHeader title={name} onBack={() => navigation.goBack()}
         right={<MaterialIconButton icon="square.and.arrow.up" label="Share" onPress={share} />} />}
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}>

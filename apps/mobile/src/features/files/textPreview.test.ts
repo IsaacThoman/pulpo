@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { displayText, looksBinary, textChunks, textPreviewKind } from './textPreview'
+import { displayText, looksBinary, textChunks, textPreviewKind, wrapsLinesByDefault } from './textPreview'
 
 describe('Android text previews', () => {
   it('shows code, text, CSV, JSON and Markdown in Pulpo', () => {
@@ -23,6 +23,16 @@ describe('Android text previews', () => {
     expect(textPreviewKind('meeting.ics', 'text/calendar', 120)).toBeNull()
     expect(textPreviewKind('contact', 'text/vcard', 120)).toBeNull()
     expect(textPreviewKind('huge.log', 'text/plain', 3 * 1024 * 1024)).toBeNull()
+  })
+
+  it('wraps prose and keeps the lines of code, CSV and JSON', () => {
+    expect(wrapsLinesByDefault('notes.txt', 'text/plain')).toBe(true)
+    expect(wrapsLinesByDefault('server.log', undefined)).toBe(true)
+    expect(wrapsLinesByDefault('notes', 'text/plain')).toBe(true)
+    expect(wrapsLinesByDefault('data.csv', 'text/csv')).toBe(false)
+    expect(wrapsLinesByDefault('data.json', 'application/json')).toBe(false)
+    expect(wrapsLinesByDefault('App.tsx', 'application/octet-stream')).toBe(false)
+    expect(wrapsLinesByDefault('export', 'text/csv')).toBe(false)
   })
 
   it('indents minified JSON and leaves other text as it is', () => {

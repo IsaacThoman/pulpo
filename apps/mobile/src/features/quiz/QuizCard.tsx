@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Haptics } from '../../platform/haptics'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { AccessibilityInfo, ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native'
-import { AppPressable } from '../../platform/AppPressable'
+import { AppPressable, SCROLL_PRESS_DELAY } from '../../platform/AppPressable'
 import Reanimated, { Easing, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated'
 import { SafeMarkdown } from '../../components/SafeMarkdown'
 import { PrimaryButton, Segmented } from '../../mockup5/src/components/PrototypeUI'
@@ -140,6 +140,8 @@ function OptionRow({ text, answered, chosen, correct, multiple, onPress }: { tex
       accessibilityLabel={[text, answered && correct ? 'correct answer' : null, missed ? 'not selected' : null, answered && chosen && !correct ? 'incorrect' : null].filter(Boolean).join(', ')}
       disabled={answered}
       onPress={onPress}
+      // Options sit in a scrolling chat: Android ripples only once a touch is not the start of a fling.
+      unstable_pressDelay={SCROLL_PRESS_DELAY}
       style={({ pressed }) => [
         styles.option,
         { borderColor: tone ?? (ticked ? theme.accent : theme.separator), backgroundColor: tone ? `${tone}1A` : theme.elevated },

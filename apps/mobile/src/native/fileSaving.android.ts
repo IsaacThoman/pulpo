@@ -11,6 +11,8 @@ export const supportsSaveToPhotos = mediaStore
 export const supportsSaveToDevice = PulpoAndroidFiles !== null
 /** One tap saves into Downloads; before Android 10 the system's save dialog asks where. */
 export const saveFileToDeviceLabel = mediaStore ? 'Save to Downloads' : 'Download…'
+/** Whether files go straight into Downloads, so several can be saved at once without a dialog each. */
+export const savesStraightToDownloads = mediaStore
 
 /** Adds a local photo or video to the gallery, in a Pulpo album. */
 export async function saveImageToPhotos(uri: string, name: string, mimeType?: string): Promise<void> {

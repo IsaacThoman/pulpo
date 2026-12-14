@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, Fragment, memo, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Keyboard, Modal, StyleSheet, Text as RNText, View, useWindowDimensions, type AlertButton } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { KeyboardAvoidingView as FrameSyncedKeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-controller';
@@ -114,16 +114,24 @@ export function MaterialSegmented<T extends string>({ options, value, onChange }
   </SingleChoiceSegmentedButtonRow></Host>;
 }
 
+/**
+ * Rows take the surface they sit on: settings cards are surfaceContainerLow, while rows in a dialog
+ * draw no container of their own, so they don't band against the dialog behind them.
+ */
+const InDialogContext = createContext(false);
+const TRANSPARENT = '#00000000';
+
 export function MaterialRow({ title, detail, detailLines, value, image, icon, destructive, selected, disabled, onPress }: RowProps) {
   const colors = useMaterialColors();
+  const rowContainer = useContext(InDialogContext) ? TRANSPARENT : colors.surfaceContainerLow;
   const { fontScale, width: windowWidth } = useWindowDimensions();
   const stackedValue = Boolean(value && (value.length > 20 || fontScale >= 1.5 || windowWidth < 360));
   // Material 3 disabled content: onSurface at 38%.
   const disabledColor = `${colors.onSurface.slice(0, 7)}61`;
   const row = <Host matchContents={{ vertical: true }} style={{ width: '100%' }}><ListItem modifiers={!onPress || disabled ? [] : selected === undefined ? [clickable(onPress)] : [selectable(selected, onPress, 'radioButton')]}
     colors={disabled
-      ? { containerColor: colors.surfaceContainerLow, contentColor: disabledColor, leadingContentColor: disabledColor, supportingContentColor: disabledColor, trailingContentColor: disabledColor }
-      : { containerColor: selected ? colors.secondaryContainer : colors.surfaceContainerLow, contentColor: destructive ? colors.error : colors.onSurface }}>
+      ? { containerColor: rowContainer, contentColor: disabledColor, leadingContentColor: disabledColor, supportingContentColor: disabledColor, trailingContentColor: disabledColor }
+      : { containerColor: selected ? colors.secondaryContainer : rowContainer, contentColor: destructive ? colors.error : colors.onSurface }}>
     <ListItem.HeadlineContent><Text style={{ typography: 'bodyLarge' }}>{title}</Text></ListItem.HeadlineContent>
     {detail || stackedValue ? <ListItem.SupportingContent><Text maxLines={detailLines} overflow="ellipsis">{[detail, stackedValue ? value : undefined].filter(Boolean).join('\n')}</Text></ListItem.SupportingContent> : null}
     {image || icon ? <ListItem.LeadingContent><Icon source={image ?? materialIcon(icon!)} tint={image ? null : undefined} size={24} /></ListItem.LeadingContent> : null}
@@ -195,19 +203,19 @@ export function MaterialDialog({ visible, title, onClose, children, contentHeigh
   if (!visible) return null;
   // Inside the safe area, the keyboard-controller view's frame already ends at the navigation bar.
   if (fullScreen) return <Modal visible animationType="fade" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
-    <SafeAreaView edges={['top', 'bottom']} style={{ flex: 1, backgroundColor: colors.surface }}><FrameSyncedKeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+    <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={{ flex: 1, backgroundColor: colors.surface }}><FrameSyncedKeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: 64, paddingHorizontal: 8, gap: 8 }}>
         <MaterialIconButton label={`Close ${title.toLowerCase()}`} icon="arrow.left" onPress={onClose} />
         <RNText accessibilityRole="header" style={{ flex: 1, color: colors.onSurface, fontSize: 24, paddingVertical: 12 }}>{title}</RNText>
         {action ? <MaterialButton variant="plain" dense label={action.label} disabled={action.disabled} onPress={action.onPress} /> : null}
       </View>
-      <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 16, paddingBottom: 8 }}>{children}</View>
+      <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 16, paddingBottom: 8 }}><InDialogContext.Provider value>{children}</InDialogContext.Provider></View>
     </FrameSyncedKeyboardAvoidingView></SafeAreaView>
   </Modal>;
   const dialogWidth = Math.min(screenWidth - 48, 560);
   return <Host style={{ position: 'absolute', width: 1, height: 1 }}><AlertDialog onDismissRequest={onClose} properties={{ ...KEYBOARD_AWARE_DIALOG, usePlatformDefaultWidth: false }} modifiers={[width(dialogWidth), imePadding()]}>
     <AlertDialog.Title><Text style={{ typography: 'headlineSmall' }}>{title}</Text></AlertDialog.Title>
-    <AlertDialog.Text><RNHostView matchContents><View style={{ width: dialogWidth - 48, height: androidDialogBodyHeight(screenHeight - keyboardHeight, contentHeight * Math.min(fontScale, 1.5), fontScale) }}>{children}</View></RNHostView></AlertDialog.Text>
+    <AlertDialog.Text><RNHostView matchContents><View style={{ width: dialogWidth - 48, height: androidDialogBodyHeight(screenHeight - keyboardHeight, contentHeight * Math.min(fontScale, 1.5), fontScale) }}><InDialogContext.Provider value>{children}</InDialogContext.Provider></View></RNHostView></AlertDialog.Text>
     <AlertDialog.ConfirmButton><TextButton onClick={onClose}><Text>Done</Text></TextButton></AlertDialog.ConfirmButton>
   </AlertDialog></Host>;
 }
@@ -449,12 +457,13 @@ export function MaterialNavigationRow({ title, icon, value, expanded, onPress }:
 
 export function MaterialToggleRow({ title, detail, value, onChange }: { title: string; detail?: string; value: boolean; onChange: (value: boolean) => void }) {
   const colors = useMaterialColors();
+  const inDialog = useContext(InDialogContext);
   // The row and its Switch are separate Compose toggles, which TalkBack would
   // visit one after the other; this view stands in for both as one switch.
   return <View accessible accessibilityRole="switch" accessibilityLabel={detail ? `${title}, ${detail}` : title} accessibilityState={{ checked: value }}
     accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={() => onChange(!value)} onAccessibilityTap={() => onChange(!value)}>
     <View importantForAccessibility="no-hide-descendants"><Host matchContents={{ vertical: true }} style={{ width: '100%' }} ignoreSafeAreaKeyboardInsets>
-      <ListItem colors={{ containerColor: colors.surfaceContainerLow }} modifiers={[toggleable(value, () => onChange(!value), { role: 'switch' })]}>
+      <ListItem colors={{ containerColor: inDialog ? TRANSPARENT : colors.surfaceContainerLow }} modifiers={[toggleable(value, () => onChange(!value), { role: 'switch' })]}>
         <ListItem.HeadlineContent><Text style={{ typography: 'bodyLarge' }}>{title}</Text></ListItem.HeadlineContent>
         {detail ? <ListItem.SupportingContent><Text color={colors.onSurfaceVariant} style={{ typography: 'bodyMedium' }}>{detail}</Text></ListItem.SupportingContent> : null}
         <ListItem.TrailingContent><Switch value={value} onCheckedChange={onChange} /></ListItem.TrailingContent>

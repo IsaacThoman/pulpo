@@ -3,6 +3,7 @@ import { AppPressable } from '../../../platform/AppPressable'
 import { Haptics } from '../../../platform/haptics'
 import { Platform, ScrollView, StyleSheet, View } from 'react-native'
 import { KeyboardStickyView } from 'react-native-keyboard-controller'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { showActions } from '../../../platform/materialActions'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
@@ -56,6 +57,7 @@ export function FormattingBar({ formatting, visible, onCommand, onDismissKeyboar
   onDismissKeyboard: () => void
 }) {
   const theme = useAppTheme()
+  const insets = useSafeAreaInsets()
   if (Platform.OS !== 'android' || !visible || !formatting) return null
   const active = new Set(formatting.active)
   const disabled = new Set(formatting.disabled)
@@ -65,7 +67,8 @@ export function FormattingBar({ formatting, visible, onCommand, onDismissKeyboar
   }
   return (
     <KeyboardStickyView style={styles.sticky}>
-      <View style={[styles.bar, { backgroundColor: theme.elevated, borderTopColor: theme.separator }]} testID="formatting-bar">
+      {/* The bar spans the window; its buttons stay clear of a side navigation bar or cutout. */}
+      <View style={[styles.bar, { backgroundColor: theme.elevated, borderTopColor: theme.separator, paddingLeft: 4 + insets.left, paddingRight: 4 + insets.right }]} testID="formatting-bar">
         <ScrollView horizontal keyboardShouldPersistTaps="always" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.items}>
           {ITEMS.map((item, index) => {
             if ('separator' in item) return <View key={`separator-${index}`} style={[styles.separator, { backgroundColor: theme.separator }]} />

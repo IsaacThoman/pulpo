@@ -21,6 +21,14 @@ export function releaseImportedFile(uri: string) {
   } catch { /* Logout or another cleanup may already have released the copy. */ }
 }
 
+/**
+ * Android: copies a file picked with the system's document picker into the app's storage on a
+ * background thread. Null where the module is missing (an older build).
+ */
+export const importPickedFile = Platform.OS === 'android' && FileImport
+  ? (source: string) => FileImport!.importFile(source)
+  : null
+
 const STORAGE_KEY = 'pulpo:incoming-files:v1'
 export const incomingFiles = new IncomingFileQueue({
   uuid: () => Crypto.randomUUID(),

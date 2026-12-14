@@ -1,6 +1,6 @@
 import type { FileReference } from '@pulpo/contracts'
 import { Text, View, type ColorValue, type StyleProp, type TextStyle, type ViewStyle } from 'react-native'
-import { AppPressable } from '../../../platform/AppPressable'
+import { AppPressable, SCROLL_PRESS_DELAY } from '../../../platform/AppPressable'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useFileReferenceDetails } from '../referenceDetails'
 
@@ -43,6 +43,8 @@ export function FileReferenceCard({ namespace, reference, appearance, onOpen }: 
       disabled={details.missing}
       onPress={() => onOpen(reference)}
       style={({ pressed }) => [appearance.card, pressed && appearance.pressed]}
+      // Cards sit in scrolling lists: Android ripples only once a touch is not the start of a fling.
+      unstable_pressDelay={SCROLL_PRESS_DELAY}
     >
       <View style={appearance.tile}>
         <SymbolView name={details.icon.symbol as never} size={appearance.tileIconSize} tintColor={details.missing ? appearance.mutedColor : details.icon.tint} />

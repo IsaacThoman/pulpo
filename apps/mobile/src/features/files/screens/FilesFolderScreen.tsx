@@ -4,7 +4,7 @@ import type { NativeStackHeaderItem, NativeStackScreenProps } from '@react-navig
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Haptics } from '../../../platform/haptics'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
-import { ActivityIndicator, Alert, BackHandler, FlatList, Platform, RefreshControl, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Alert, BackHandler, FlatList, Linking, Platform, RefreshControl, StyleSheet, Text, View } from 'react-native'
 import { AppPressable } from '../../../platform/AppPressable'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { create } from 'zustand'
@@ -29,21 +29,36 @@ import { FilesToastHost } from '../components/FilesToastHost'
 import { FolderPickerSheet } from '../components/FolderPickerSheet'
 import { UrlImportRows } from '../components/UrlImportRows'
 import { filesErrorMessage, isBuiltIn } from '../display'
-import { fileItemActions, trashItemActions, type FileItemActionId, type TrashItemActionId } from '../itemActions'
+import { fileItemActions, isGalleryMedia, trashItemActions, type FileItemActionContext, type FileItemActionId, type TrashItemActionId } from '../itemActions'
+import type { ContextMenuAction } from '../../../native/ItemContextMenuView'
+import { saveFileToDeviceLabel, savesStraightToDownloads, supportsSaveToDevice, supportsSaveToPhotos } from '../../../native/fileSaving'
+import { supportsSharingFiles } from '../../../native/shareFile'
 import { nextFileSort, sentenceCase, sortDirectionLabel } from '../materialFiles'
-import { shareFileItem, useFileDownloads, useOpenFileItem } from '../open'
+import { saveFileItems, shareFileItem, shareFileItems, useFileDownloads, useOpenFileItem } from '../open'
 import { useFileOperations } from '../operations'
 import { useItemAppearance } from '../itemAppearance'
 import { folderQuery } from '../queries'
-import { cancelUpload, enqueueUploads, pickUploads, resumeUploads, retryUpload, useFileUploads, type QueuedUpload } from '../uploads'
+import { CameraPermissionError, cancelUpload, enqueueUploadsWithNotice, pickUploads, resumeUploads, retryUpload, useFileUploads, type QueuedUpload } from '../uploads'
 import { useFilesNamespace } from '../useFilesNamespace'
 import { promptUrlImport, usePendingUrlImports, useUrlImportEnabled } from '../urlImport'
 
 type Props = NativeStackScreenProps<RootStackParamList, 'FilesFolder'>
 
+/** Android's menus also keep copies of files on the phone. */
+const FILE_ACTION_CONTEXT: FileItemActionContext = {
+  agent: 'none',
+  selectable: true,
+  deviceSaving: Platform.OS === 'android' && supportsSaveToDevice ? { gallery: supportsSaveToPhotos, deviceLabel: saveFileToDeviceLabel } : undefined,
+}
+
+/** An uploaded file whose bytes can be fetched, to share or keep a copy of. */
+const readyFile = (node: FileNode) => node.kind === 'blob' && node.status === 'ready'
+
 interface SelectionAction {
   icon: string
   label: string
+  /** Offered only in Android's contextual app bar. */
+  androidOnly?: boolean
   /** Where Android words it or draws it differently, or keeps it in the overflow menu. */
   android?: { label: string; icon?: string; overflow?: boolean }
   destructive?: boolean
@@ -199,9 +214,15 @@ export function FilesFolderScreen({ navigation, route }: Props) {
   const importUrl = useCallback(() => promptUrlImport({ namespace, parentId: folderId, queryClient }), [folderId, namespace, queryClient])
   const upload = useCallback(async (source: 'photos' | 'camera' | 'files') => {
     try {
-      const picked = await pickUploads(source)
-      if (picked.length) await enqueueUploads(namespace, folderId, picked, queryClient)
+      const picked = await pickUploads(source, { namespace, folderId })
+      if (picked.length) await enqueueUploadsWithNotice(namespace, folderId, picked, queryClient)
     } catch (error) {
+      if (Platform.OS === 'android' && error instanceof CameraPermissionError) {
+        showAlert('Camera access is required', 'Allow Pulpo to use the camera to take photos.', error.canAskAgain
+          ? [{ text: 'OK' }]
+          : [{ text: 'Cancel', style: 'cancel' }, { text: 'Open settings', onPress: () => void Linking.openSettings() }])
+        return
+      }
       showAlert('Couldn’t add files', filesErrorMessage(error))
     }
   }, [folderId, namespace, queryClient])
@@ -332,6 +353,11 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       case 'pin': void operations.setPinned([node], true); return
       case 'unpin': void operations.setPinned([node], false); return
       case 'share': void shareFileItem(node).catch((error) => operations.fail(error, node.name)); return
+      case 'save-to-gallery':
+      case 'save-to-device':
+        void saveFileItems([node], id === 'save-to-gallery' ? 'gallery' : 'device')
+          .then(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success), (error) => operations.fail(error, node.name))
+        return
       case 'accept-suggestion': void operations.resolveSuggestion(node, 'accept'); return
       case 'reject-suggestion':
         showAlert(`Remove “${node.name}”?`, 'The agent suggested this item. Removing it deletes it, and anything you added inside moves up a level.', [
@@ -349,9 +375,18 @@ export function FilesFolderScreen({ navigation, route }: Props) {
 
   // Trashed items are restored into a chosen folder only while Files is on.
   const restoreTo = Boolean(trashView?.files && filesEnabled)
-  const actionsFor = useCallback((node: FileNode) => inTrash
-    ? trashItemActions(node, { files: restoreTo, selectable: true })
-    : fileItemActions(node, { agent: 'none', selectable: true }), [inTrash, restoreTo])
+  // Each item keeps its actions while it is unchanged, so rows the screen re-renders skip their work.
+  const actionsFor = useMemo(() => {
+    const cache = new WeakMap<FileNode, ContextMenuAction[]>()
+    return (node: FileNode) => {
+      let actions = cache.get(node)
+      if (!actions) {
+        actions = inTrash ? trashItemActions(node, { files: restoreTo, selectable: true }) : fileItemActions(node, FILE_ACTION_CONTEXT)
+        cache.set(node, actions)
+      }
+      return actions
+    }
+  }, [inTrash, restoreTo])
   const press = useCallback((node: FileNode) => {
     if (!selecting) {
       openNode(node)
@@ -512,6 +547,12 @@ export function FilesFolderScreen({ navigation, route }: Props) {
     </AppPressable>
   )
 
+  const saveSelection = (place: 'gallery' | 'device') => {
+    void saveFileItems(selectedNodes, place).then(() => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+      exitSelection()
+    }, (error) => operations.fail(error))
+  }
   // What can be done with the selection: iOS shows each in its bottom toolbar; Android's contextual
   // top app bar shows the icons and keeps the rest in its overflow menu.
   const selectionActions: SelectionAction[] = !selecting ? [] : inTrash ? [
@@ -522,9 +563,25 @@ export function FilesFolderScreen({ navigation, route }: Props) {
     { icon: 'folder', label: 'Move', disabled: !selectedNodes.length || selectedNodes.some(isBuiltIn), onPress: () => setMoving(selectedNodes) },
     { icon: 'paintpalette', label: appearanceShortTitle(styledSelection), android: { label: sentenceCase(appearanceActionTitle(styledSelection)), overflow: true }, disabled: !styledSelection.length, onPress: () => setStyling(styledSelection) },
     { icon: 'plus.square.on.square', label: 'Duplicate', android: { label: 'Duplicate', overflow: true }, disabled: !selectedNodes.some((node) => node.kind !== 'chat') || selectedNodes.some(isBuiltIn), onPress: () => { void operations.duplicate(selectedNodes, folderId).then(exitSelection) } },
+    ...(Platform.OS === 'android' && supportsSharingFiles ? [{
+      icon: 'square.and.arrow.up', label: 'Share', android: { label: 'Share', overflow: true }, androidOnly: true,
+      disabled: !selectedNodes.length || !selectedNodes.every(readyFile),
+      onPress: () => { void shareFileItems(selectedNodes).catch((error) => operations.fail(error)) },
+    }] : []),
+    ...(Platform.OS === 'android' && supportsSaveToPhotos ? [{
+      icon: 'photo.on.rectangle', label: 'Save to gallery', android: { label: 'Save to gallery', overflow: true }, androidOnly: true,
+      disabled: !selectedNodes.length || !selectedNodes.every((node) => readyFile(node) && isGalleryMedia(node)),
+      onPress: () => saveSelection('gallery'),
+    }] : []),
+    ...(Platform.OS === 'android' && savesStraightToDownloads ? [{
+      icon: 'square.and.arrow.down', label: saveFileToDeviceLabel, android: { label: saveFileToDeviceLabel, overflow: true }, androidOnly: true,
+      disabled: !selectedNodes.length || !selectedNodes.every(readyFile),
+      onPress: () => saveSelection('device'),
+    }] : []),
     { icon: 'trash', label: 'Trash', android: { label: 'Move to trash' }, destructive: true, disabled: !selectedNodes.length || selectedNodes.some(isBuiltIn), onPress: () => trashItems(selectedNodes, { confirm: true, then: exitSelection }) },
   ]
   const selectionTitle = selectedNodes.length ? `${selectedNodes.length} selected` : 'Select items'
+  const iosSelectionActions = selectionActions.filter((action) => !action.androidOnly)
   const showsSelectionBar = selecting && Platform.OS !== 'android'
   const sortActions: Action[] = (Object.keys(sortLabels) as FileSortKey[]).map((key) => ({
     id: key,
@@ -690,7 +747,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
     <View style={[styles.selectionBar, { paddingLeft: 16 + leftInset, paddingRight: 16 + rightInset, paddingBottom: bottomInset + 8, backgroundColor: theme.isDark ? theme.elevated : theme.elevated, borderTopColor: theme.separator }]}>
       <Text style={[styles.selectionCount, { color: theme.secondary }]}>{selectionTitle}</Text>
       <View style={styles.selectionActions}>
-        {selectionActions.map((action) => (
+        {iosSelectionActions.map((action) => (
           <AppPressable key={action.label} accessibilityLabel={action.label} accessibilityRole="button" accessibilityState={{ disabled: action.disabled }} disabled={action.disabled} onPress={action.onPress} style={({ pressed }) => [styles.selectionAction, pressed && { opacity: 0.6 }]} testID={`files-selection-${action.label.toLowerCase().replace(/ /g, '-')}`}>
             <SymbolView name={action.icon as never} size={22} tintColor={action.disabled ? theme.tertiary : action.destructive ? theme.red : theme.blue} />
             <Text style={[styles.selectionLabel, { color: action.disabled ? theme.tertiary : action.destructive ? theme.red : theme.blue }]}>{action.label}</Text>
