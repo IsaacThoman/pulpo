@@ -108,6 +108,12 @@ export interface DocKindAdapter {
   initialState(): Uint8Array
   /** The text projection kept in `file_docs.markdown` (previews, old clients' download, agents). Throws on unreadable state. */
   deriveText(doc: Y.Doc): string
+  /**
+   * The same projection with work that cannot run synchronously (a spreadsheet's formula values).
+   * When present, reads that can wait (agents' `cat`, text exports, `GET /markdown`) use it
+   * instead of the stored projection.
+   */
+  deriveTextAsync?(doc: Y.Doc): Promise<string>
   /** Turns an uploaded file of this kind into the document's state. Pure: stores nothing. */
   importFile?(bytes: Uint8Array, context: DocImportContext): Promise<DocImportResult>
   /** Writes the document as a file. */

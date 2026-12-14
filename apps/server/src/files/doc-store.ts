@@ -220,8 +220,17 @@ export async function readDocText(node: Pick<FileNodeRow, 'id' | 'kind' | 'docKi
   const [doc] = await db.select({ markdown: fileDocs.markdown, pendingUpdates: fileDocs.pendingUpdates })
     .from(fileDocs).where(eq(fileDocs.nodeId, node.id))
   if (!doc) throw notFound('Document')
+  const kind = docKindOf(node)!
+  const deriveAsync = docAdapter(kind).deriveTextAsync
+  if (deriveAsync) {
+    try {
+      return await deriveAsync(await loadYDoc(node.id))
+    } catch (error) {
+      console.error(JSON.stringify({ level: 'error', event: 'file_doc.text_failed', nodeId: node.id, error: error instanceof Error ? error.message : String(error) }))
+    }
+  }
   if (!doc.pendingUpdates) return doc.markdown
-  return deriveDocText(docKindOf(node)!, await loadYDoc(node.id), doc.markdown)
+  return deriveDocText(kind, await loadYDoc(node.id), doc.markdown)
 }
 
 /**
