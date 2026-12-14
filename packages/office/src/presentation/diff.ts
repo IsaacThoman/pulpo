@@ -321,16 +321,28 @@ function syncElementMap(map: Y.Map<unknown>, live: SlideElement, target: SlideEl
       }
       break
     }
-    case 'table':
-    case 'group':
-    case 'graphic': {
-      // Complex nested structures: compare canonical content and replace only when actually modified.
-      if (canonicalElement(live) !== canonicalElement(target)) {
-        const replacement = elementToYMap({ ...target, id: live.id, z: desiredZ })
-        for (const key of [...map.keys()]) if (!replacement.has(key)) map.delete(key)
-        for (const [key, value] of replacement.entries()) map.set(key, value)
+    case 'group': {
+      const liveGroup = live as typeof target
+      if (syncKey(map, 'childX', target.child.x)) changed = true
+      if (syncKey(map, 'childY', target.child.y)) changed = true
+      if (syncKey(map, 'childW', target.child.w)) changed = true
+      if (syncKey(map, 'childH', target.child.h)) changed = true
+      if (syncKey(map, 'fill', target.fill)) changed = true
+      if (syncKey(map, 'effects', target.effects)) changed = true
+      let childrenMap = map.get('children')
+      if (!(childrenMap instanceof Y.Map)) {
+        childrenMap = new Y.Map<Y.Map<unknown>>()
+        map.set('children', childrenMap)
         changed = true
       }
+      if (syncElementsMap(childrenMap as Y.Map<Y.Map<unknown>>, liveGroup.children, target.children, mode)) changed = true
+      break
+    }
+    case 'table':
+    case 'graphic': {
+      // Handled by caller (`syncElementsMap`) when content changes, by installing a fresh
+      // integrated `Y.Map` directly via `elementsMap.set(id, elementToYMap(...))` — never reading
+      // `.has()` / `.entries()` on an unintegrated `Y.Map`.
       break
     }
   }
@@ -367,7 +379,9 @@ function syncElementsMap(
   })()
 
   const zKeys: string[] = new Array(targetElements.length)
-  if (matchedOrderUnchanged) {
+  if (mode === 'restore' && targetElements.every((el) => Boolean(el.z))) {
+    for (let ti = 0; ti < targetElements.length; ti++) zKeys[ti] = targetElements[ti]!.z
+  } else if (matchedOrderUnchanged) {
     // Keep existing matched elements' z-keys and generate fractional keys only for inserted elements.
     for (let ti = 0; ti < targetElements.length; ti++) {
       const li = targetToLive.get(ti)
@@ -397,7 +411,22 @@ function syncElementsMap(
     if (li !== undefined) {
       const liveEl = liveElements[li]!
       const elMap = elementsMap.get(liveEl.id)
-      if (elMap instanceof Y.Map) {
+      if ((tEl.type === 'table' || tEl.type === 'graphic') && (
+        canonicalElement(liveEl) !== canonicalElement(tEl)
+        || (mode === 'restore' && (canonicalJson(liveEl.extra) !== canonicalJson(tEl.extra) || canonicalJson(liveEl.extraRels) !== canonicalJson(tEl.extraRels)))
+      )) {
+        const replacement: SlideElement = {
+          ...tEl,
+          id: liveEl.id,
+          z,
+          ...(mode === 'merge' ? {
+            ...(liveEl.extra !== undefined ? { extra: liveEl.extra } : {}),
+            ...(liveEl.extraRels !== undefined ? { extraRels: liveEl.extraRels } : {}),
+          } : {}),
+        }
+        elementsMap.set(liveEl.id, elementToYMap(replacement))
+        changed = true
+      } else if (elMap instanceof Y.Map) {
         if (syncElementMap(elMap, liveEl, tEl, z, mode)) changed = true
       }
     } else {
@@ -452,6 +481,7 @@ function syncSlideMap(
   if (syncKey(slideMap, 'clrMapOverride', targetSlide.clrMapOverride)) changed = true
   if (syncKey(slideMap, 'transition', targetSlide.transition)) changed = true
   if (mode === 'restore') {
+    if (syncKey(slideMap, 'sldId', targetSlide.sldId)) changed = true
     if (syncKey(slideMap, 'timing', targetSlide.timing)) changed = true
     if (syncKey(slideMap, 'extra', targetSlide.extra)) changed = true
     if (syncKey(slideMap, 'extraRels', targetSlide.extraRels)) changed = true
@@ -542,7 +572,9 @@ export function applyDeckDiff(
     })()
 
     const orderKeys: string[] = new Array(target.slides.length)
-    if (matchedOrderUnchanged) {
+    if (mode === 'restore' && target.slides.every((slide) => Boolean(slide.order))) {
+      for (let ti = 0; ti < target.slides.length; ti++) orderKeys[ti] = target.slides[ti]!.order
+    } else if (matchedOrderUnchanged) {
       for (let ti = 0; ti < target.slides.length; ti++) {
         const li = targetToLive.get(ti)
         if (li !== undefined) orderKeys[ti] = live.slides[li]!.order
@@ -640,59 +672,123 @@ export function diffDecks(base: Deck, proposed: Deck): DeckDiffSummary {
   return { changed, modifiedSlides, addedSlides, deletedSlides, reordered, summary }
 }
 
+function hasReorderedMatches(length: number, toBase: ReadonlyMap<number, number>): boolean {
+  let lastBase = -1
+  for (let i = 0; i < length; i++) {
+    const bi = toBase.get(i)
+    if (bi === undefined) continue
+    if (bi < lastBase) return true
+    lastBase = bi
+  }
+  return false
+}
+
 function mergeSlideThreeWay(base: Slide, proposed: Slide, current: Slide): Slide {
   const propToBase = matchElements(base.elements, proposed.elements)
   const currToBase = matchElements(base.elements, current.elements)
   const baseToProp = new Map<number, number>()
   for (const [pi, bi] of propToBase) baseToProp.set(bi, pi)
+  const baseToCurr = new Map<number, number>()
+  for (const [ci, bi] of currToBase) baseToCurr.set(bi, ci)
 
-  const mergedElements: SlideElement[] = []
   const usedIds = new Set<string>()
+  const uniqueId = (preferred: string): string => {
+    let id = preferred
+    let suffix = 2
+    while (usedIds.has(id)) id = `${preferred}_${suffix++}`
+    usedIds.add(id)
+    return id
+  }
+
+  // Group concurrently added user elements by the preceding surviving base index (or -1 if first).
+  const userAddedAfter = new Map<number, SlideElement[]>()
+  let lastSurvivingBase = -1
   for (let ci = 0; ci < current.elements.length; ci++) {
     const currEl = current.elements[ci]!
     const bi = currToBase.get(ci)
     if (bi === undefined) {
-      // Concurrently added by the user: keep it!
-      mergedElements.push(currEl)
-      usedIds.add(currEl.id)
-      continue
+      const bucket = userAddedAfter.get(lastSurvivingBase) ?? []
+      bucket.push(currEl)
+      userAddedAfter.set(lastSurvivingBase, bucket)
+    } else if (baseToProp.has(bi)) {
+      lastSurvivingBase = bi
     }
-    const pi = baseToProp.get(bi)
-    if (pi === undefined) {
-      // Deleted by the proposal: remove it.
-      continue
-    }
-    const baseEl = base.elements[bi]!
-    const propEl = proposed.elements[pi]!
-    const chosen = canonicalElement(baseEl) !== canonicalElement(propEl)
-      ? { ...propEl, id: currEl.id, z: currEl.z }
-      : currEl
-    mergedElements.push(chosen)
-    usedIds.add(chosen.id)
   }
 
-  // Elements newly added in proposed (not in base): append with unique ids & valid z keys.
-  let lastZ = mergedElements.at(-1)?.z ?? null
-  for (let pi = 0; pi < proposed.elements.length; pi++) {
-    if (propToBase.has(pi)) continue
-    const propEl = proposed.elements[pi]!
-    let id = propEl.id
-    let suffix = 2
-    while (usedIds.has(id)) id = `${propEl.id}_${suffix++}`
-    usedIds.add(id)
-    lastZ = orderKeyBetween(lastZ, null)
-    mergedElements.push({ ...propEl, id, z: lastZ })
+  const propReordered = hasReorderedMatches(proposed.elements.length, propToBase)
+  let mergedElements: SlideElement[] = []
+
+  if (propReordered) {
+    // Follow proposed element order while keeping concurrently added user elements anchored near their neighbors.
+    for (const added of userAddedAfter.get(-1) ?? []) {
+      mergedElements.push(added)
+      usedIds.add(added.id)
+    }
+    for (let pi = 0; pi < proposed.elements.length; pi++) {
+      const propEl = proposed.elements[pi]!
+      const bi = propToBase.get(pi)
+      if (bi === undefined) {
+        mergedElements.push({ ...propEl, id: uniqueId(propEl.id) })
+        continue
+      }
+      const ci = baseToCurr.get(bi)
+      if (ci === undefined) continue
+      const currEl = current.elements[ci]!
+      const baseEl = base.elements[bi]!
+      const chosen = canonicalElement(baseEl) !== canonicalElement(propEl)
+        ? { ...propEl, id: currEl.id, z: currEl.z }
+        : currEl
+      mergedElements.push(chosen)
+      usedIds.add(chosen.id)
+      for (const added of userAddedAfter.get(bi) ?? []) {
+        mergedElements.push(added)
+        usedIds.add(added.id)
+      }
+    }
+    const zKeys = orderKeysBetween(null, null, mergedElements.length)
+    mergedElements = mergedElements.map((el, index) => ({ ...el, z: zKeys[index]! }))
+  } else {
+    for (let ci = 0; ci < current.elements.length; ci++) {
+      const currEl = current.elements[ci]!
+      const bi = currToBase.get(ci)
+      if (bi === undefined) {
+        mergedElements.push(currEl)
+        usedIds.add(currEl.id)
+        continue
+      }
+      const pi = baseToProp.get(bi)
+      if (pi === undefined) continue
+      const baseEl = base.elements[bi]!
+      const propEl = proposed.elements[pi]!
+      const chosen = canonicalElement(baseEl) !== canonicalElement(propEl)
+        ? { ...propEl, id: currEl.id, z: currEl.z }
+        : currEl
+      mergedElements.push(chosen)
+      usedIds.add(chosen.id)
+    }
+    let lastZ = mergedElements.at(-1)?.z ?? null
+    for (let pi = 0; pi < proposed.elements.length; pi++) {
+      if (propToBase.has(pi)) continue
+      const propEl = proposed.elements[pi]!
+      const id = uniqueId(propEl.id)
+      lastZ = orderKeyBetween(lastZ, null)
+      mergedElements.push({ ...propEl, id, z: lastZ })
+    }
   }
 
   const notesChanged = canonicalParagraphs(base.notes?.paragraphs) !== canonicalParagraphs(proposed.notes?.paragraphs)
   const bgChanged = canonicalJson(base.background) !== canonicalJson(proposed.background)
   const hiddenChanged = Boolean(base.hidden) !== Boolean(proposed.hidden)
+  const showMasterChanged = (base.showMasterShapes ?? true) !== (proposed.showMasterShapes ?? true)
+  const clrMapChanged = canonicalJson(base.clrMapOverride) !== canonicalJson(proposed.clrMapOverride)
   const transitionChanged = canonicalJson(base.transition) !== canonicalJson(proposed.transition)
 
   return {
     ...current,
     hidden: hiddenChanged ? proposed.hidden : current.hidden,
+    showMasterShapes: showMasterChanged ? proposed.showMasterShapes : current.showMasterShapes,
     background: bgChanged ? proposed.background : current.background,
+    clrMapOverride: clrMapChanged ? proposed.clrMapOverride : current.clrMapOverride,
     transition: transitionChanged ? proposed.transition : current.transition,
     notes: notesChanged ? proposed.notes : current.notes,
     elements: mergedElements,
@@ -702,56 +798,114 @@ function mergeSlideThreeWay(base: Slide, proposed: Slide, current: Slide): Slide
 /**
  * 3-way slide- and shape-level merge for accepting a presentation suggestion: applies only what
  * changed between `base` and `proposed` onto `current`, preserving concurrent user edits to
- * unrelated slides and shapes.
+ * unrelated slides and shapes as well as proposed slide/element reordering.
  */
 export function mergeDecksThreeWay(base: Deck, proposed: Deck, current: Deck): Deck {
   const propToBase = matchSlides(base.slides, proposed.slides)
   const currToBase = matchSlides(base.slides, current.slides)
   const baseToProp = new Map<number, number>()
   for (const [pi, bi] of propToBase) baseToProp.set(bi, pi)
+  const baseToCurr = new Map<number, number>()
+  for (const [ci, bi] of currToBase) baseToCurr.set(bi, ci)
 
-  const mergedSlides: Slide[] = []
   const usedIds = new Set<string>()
+  const uniqueId = (preferred: string): string => {
+    let id = preferred
+    let suffix = 2
+    while (usedIds.has(id)) id = `${preferred}_${suffix++}`
+    usedIds.add(id)
+    return id
+  }
+
+  const userAddedAfter = new Map<number, Slide[]>()
+  let lastSurvivingBase = -1
   for (let ci = 0; ci < current.slides.length; ci++) {
     const currSlide = current.slides[ci]!
     const bi = currToBase.get(ci)
     if (bi === undefined) {
-      // Concurrently added slide by the user: keep it!
-      mergedSlides.push(currSlide)
-      usedIds.add(currSlide.id)
-      continue
+      const bucket = userAddedAfter.get(lastSurvivingBase) ?? []
+      bucket.push(currSlide)
+      userAddedAfter.set(lastSurvivingBase, bucket)
+    } else if (baseToProp.has(bi)) {
+      lastSurvivingBase = bi
     }
-    const pi = baseToProp.get(bi)
-    if (pi === undefined) {
-      // Deleted by the proposal: remove it.
-      continue
-    }
-    const baseSlide = base.slides[bi]!
-    const propSlide = proposed.slides[pi]!
-    if (slideContentSignature(baseSlide) !== slideContentSignature(propSlide)) {
-      mergedSlides.push(mergeSlideThreeWay(baseSlide, propSlide, currSlide))
-    } else {
-      mergedSlides.push(currSlide)
-    }
-    usedIds.add(currSlide.id)
   }
 
-  // Append slides newly added in proposed (not in base).
-  let lastOrder = mergedSlides.at(-1)?.order ?? null
-  for (let pi = 0; pi < proposed.slides.length; pi++) {
-    if (propToBase.has(pi)) continue
-    const propSlide = proposed.slides[pi]!
-    let id = propSlide.id
-    let suffix = 2
-    while (usedIds.has(id)) id = `${propSlide.id}_${suffix++}`
-    usedIds.add(id)
-    lastOrder = orderKeyBetween(lastOrder, null)
-    const layoutId = mapLayoutId(current, proposed, propSlide.layoutId, '')
-    mergedSlides.push({ ...propSlide, id, order: lastOrder, layoutId })
+  const propReordered = hasReorderedMatches(proposed.slides.length, propToBase)
+  let mergedSlides: Slide[] = []
+
+  if (propReordered) {
+    for (const added of userAddedAfter.get(-1) ?? []) {
+      mergedSlides.push(added)
+      usedIds.add(added.id)
+    }
+    for (let pi = 0; pi < proposed.slides.length; pi++) {
+      const propSlide = proposed.slides[pi]!
+      const bi = propToBase.get(pi)
+      if (bi === undefined) {
+        const id = uniqueId(propSlide.id)
+        const layoutId = mapLayoutId(current, proposed, propSlide.layoutId, '')
+        mergedSlides.push({ ...propSlide, id, layoutId })
+        continue
+      }
+      const ci = baseToCurr.get(bi)
+      if (ci === undefined) continue
+      const currSlide = current.slides[ci]!
+      const baseSlide = base.slides[bi]!
+      if (slideContentSignature(baseSlide) !== slideContentSignature(propSlide)) {
+        mergedSlides.push(mergeSlideThreeWay(baseSlide, propSlide, currSlide))
+      } else {
+        mergedSlides.push(currSlide)
+      }
+      usedIds.add(currSlide.id)
+      for (const added of userAddedAfter.get(bi) ?? []) {
+        mergedSlides.push(added)
+        usedIds.add(added.id)
+      }
+    }
+    const orderKeys = orderKeysBetween(null, null, mergedSlides.length)
+    mergedSlides = mergedSlides.map((slide, index) => ({ ...slide, order: orderKeys[index]! }))
+  } else {
+    for (let ci = 0; ci < current.slides.length; ci++) {
+      const currSlide = current.slides[ci]!
+      const bi = currToBase.get(ci)
+      if (bi === undefined) {
+        mergedSlides.push(currSlide)
+        usedIds.add(currSlide.id)
+        continue
+      }
+      const pi = baseToProp.get(bi)
+      if (pi === undefined) continue
+      const baseSlide = base.slides[bi]!
+      const propSlide = proposed.slides[pi]!
+      if (slideContentSignature(baseSlide) !== slideContentSignature(propSlide)) {
+        mergedSlides.push(mergeSlideThreeWay(baseSlide, propSlide, currSlide))
+      } else {
+        mergedSlides.push(currSlide)
+      }
+      usedIds.add(currSlide.id)
+    }
+
+    let lastOrder = mergedSlides.at(-1)?.order ?? null
+    for (let pi = 0; pi < proposed.slides.length; pi++) {
+      if (propToBase.has(pi)) continue
+      const propSlide = proposed.slides[pi]!
+      const id = uniqueId(propSlide.id)
+      lastOrder = orderKeyBetween(lastOrder, null)
+      const layoutId = mapLayoutId(current, proposed, propSlide.layoutId, '')
+      mergedSlides.push({ ...propSlide, id, order: lastOrder, layoutId })
+    }
   }
+
+  const sizeChanged = canonicalJson(base.size) !== canonicalJson(proposed.size)
+  const firstNumChanged = base.firstSlideNumber !== proposed.firstSlideNumber
+  const rtlChanged = base.rtl !== proposed.rtl
 
   return {
     ...current,
+    size: sizeChanged ? proposed.size : current.size,
+    firstSlideNumber: firstNumChanged ? proposed.firstSlideNumber : current.firstSlideNumber,
+    rtl: rtlChanged ? proposed.rtl : current.rtl,
     slides: mergedSlides,
   }
 }
