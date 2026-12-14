@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Keyboard, KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text as RNText, View, useWindowDimensions, type AlertButton } from 'react-native';
+import { Keyboard, Modal, ScrollView, StyleSheet, Text as RNText, View, useWindowDimensions, type AlertButton } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { KeyboardAvoidingView as FrameSyncedKeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   AlertDialog, Box, Button, Card, Column, DropdownMenu, DropdownMenuItem, FilledIconButton,
@@ -54,7 +55,7 @@ export function MaterialIconButton({ label, icon, onPress, disabled, selected, p
   </Host>;
 }
 
-export function MaterialField({ label, error, icon, trailingAction, fieldRef, ...props }: FieldProps) {
+export function MaterialField({ label, error, supportingText, icon, trailingAction, fieldRef, ...props }: FieldProps) {
   const nativeRef = useRef<TextFieldRef>(null);
   useImperativeHandle(fieldRef, () => ({
     focus: async () => {
@@ -93,7 +94,7 @@ export function MaterialField({ label, error, icon, trailingAction, fieldRef, ..
       {props.placeholder ? <OutlinedTextField.Placeholder><Text>{props.placeholder}</Text></OutlinedTextField.Placeholder> : null}
       {icon ? <OutlinedTextField.LeadingIcon><Icon source={materialIcon(icon)} size={24} /></OutlinedTextField.LeadingIcon> : null}
       {trailingAction ? <OutlinedTextField.TrailingIcon><IconButton onClick={trailingAction.onPress}><Icon source={materialIcon(trailingAction.icon)} size={24} contentDescription={trailingAction.label} /></IconButton></OutlinedTextField.TrailingIcon> : null}
-      {error ? <OutlinedTextField.SupportingText><Text>{error}</Text></OutlinedTextField.SupportingText> : null}
+      {error || supportingText ? <OutlinedTextField.SupportingText><Text>{error || supportingText}</Text></OutlinedTextField.SupportingText> : null}
     </OutlinedTextField>
   </Host>;
 }
@@ -113,17 +114,26 @@ export function MaterialSegmented<T extends string>({ options, value, onChange }
   </SingleChoiceSegmentedButtonRow></Host>;
 }
 
-export function MaterialRow({ title, detail, detailLines, value, image, icon, destructive, selected, onPress }: RowProps) {
+export function MaterialRow({ title, detail, detailLines, value, image, icon, destructive, selected, disabled, onPress }: RowProps) {
   const colors = useMaterialColors();
   const { fontScale, width: windowWidth } = useWindowDimensions();
   const stackedValue = Boolean(value && (value.length > 20 || fontScale >= 1.5 || windowWidth < 360));
-  return <Host matchContents={{ vertical: true }} style={{ width: '100%' }}><ListItem modifiers={!onPress ? [] : selected === undefined ? [clickable(onPress)] : [selectable(selected, onPress, 'radioButton')]}
-    colors={{ containerColor: selected ? colors.secondaryContainer : colors.surfaceContainerLow, contentColor: destructive ? colors.error : colors.onSurface }}>
+  // Material 3 disabled content: onSurface at 38%.
+  const disabledColor = `${colors.onSurface.slice(0, 7)}61`;
+  const row = <Host matchContents={{ vertical: true }} style={{ width: '100%' }}><ListItem modifiers={!onPress || disabled ? [] : selected === undefined ? [clickable(onPress)] : [selectable(selected, onPress, 'radioButton')]}
+    colors={disabled
+      ? { containerColor: colors.surfaceContainerLow, contentColor: disabledColor, leadingContentColor: disabledColor, supportingContentColor: disabledColor, trailingContentColor: disabledColor }
+      : { containerColor: selected ? colors.secondaryContainer : colors.surfaceContainerLow, contentColor: destructive ? colors.error : colors.onSurface }}>
     <ListItem.HeadlineContent><Text style={{ typography: 'bodyLarge' }}>{title}</Text></ListItem.HeadlineContent>
     {detail || stackedValue ? <ListItem.SupportingContent><Text maxLines={detailLines} overflow="ellipsis">{[detail, stackedValue ? value : undefined].filter(Boolean).join('\n')}</Text></ListItem.SupportingContent> : null}
     {image || icon ? <ListItem.LeadingContent><Icon source={image ?? materialIcon(icon!)} tint={image ? null : undefined} size={24} /></ListItem.LeadingContent> : null}
     {(value && !stackedValue) || selected ? <ListItem.TrailingContent>{selected ? <Icon source={materialIcon('checkmark')} size={24} contentDescription={onPress ? undefined : 'Selected'} /> : <Text>{value}</Text>}</ListItem.TrailingContent> : null}
   </ListItem></Host>;
+  if (!disabled) return row;
+  // A ListItem without a click action reads as plain text; say that the action is unavailable.
+  return <View accessible accessibilityRole={onPress ? 'button' : undefined} accessibilityLabel={[title, detail, value].filter(Boolean).join(', ')} accessibilityState={{ disabled: true }}>
+    <View importantForAccessibility="no-hide-descendants">{row}</View>
+  </View>;
 }
 
 const EMPTY_ACTIONS: Action[] = [];
@@ -178,14 +188,15 @@ export function MaterialDialog({ visible, title, onClose, children, contentHeigh
     return () => { show.remove(); hide.remove(); };
   }, []);
   if (!visible) return null;
+  // Inside the safe area, the keyboard-controller view's frame already ends at the navigation bar.
   if (fullScreen) return <Modal visible animationType="fade" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
-    <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}><SafeAreaView edges={['top', 'bottom']} style={{ flex: 1, backgroundColor: colors.surface }}>
+    <SafeAreaView edges={['top', 'bottom']} style={{ flex: 1, backgroundColor: colors.surface }}><FrameSyncedKeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: 64, paddingHorizontal: 8, gap: 8 }}>
         <MaterialIconButton label={`Close ${title.toLowerCase()}`} icon="arrow.left" onPress={onClose} />
         <RNText accessibilityRole="header" style={{ flex: 1, color: colors.onSurface, fontSize: 24, paddingVertical: 12 }}>{title}</RNText>
       </View>
       <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 16, paddingBottom: 8 }}>{children}</View>
-    </SafeAreaView></KeyboardAvoidingView>
+    </FrameSyncedKeyboardAvoidingView></SafeAreaView>
   </Modal>;
   const dialogWidth = Math.min(screenWidth - 48, 560);
   return <Host style={{ position: 'absolute', width: 1, height: 1 }}><AlertDialog onDismissRequest={onClose} properties={{ usePlatformDefaultWidth: false }} modifiers={[width(dialogWidth)]}>
@@ -331,7 +342,7 @@ export function MaterialSuggestionButton({ label, onPress, fullWidth, containerC
   </Host>;
 }
 
-export function MaterialSearchField({ value: query, onChange, onFocusChange, fieldRef, placeholder = 'Search chats' }: SearchFieldProps) {
+export function MaterialSearchField({ value: query, onChange, onFocusChange, fieldRef, placeholder = 'Search chats', loading, style }: SearchFieldProps) {
   const nativeRef = useRef<TextFieldRef>(null);
   const focused = useRef(false);
   const blur = async () => {
@@ -348,13 +359,16 @@ export function MaterialSearchField({ value: query, onChange, onFocusChange, fie
   }, [query, value]);
   const change = (text: string) => { lastNativeText.current = text; onChange(text); };
   const clear = () => { value.set(''); change(''); };
-  return <Host matchContents={{ vertical: true }} style={{ marginHorizontal: 10, marginTop: 6 }} ignoreSafeAreaKeyboardInsets>
-    <TextField ref={nativeRef} value={value} onValueChange={change} onFocusChanged={(next) => { focused.current = next; onFocusChange(next); }} singleLine
+  return <Host matchContents={{ vertical: true }} style={[{ marginHorizontal: 10, marginTop: 6 }, style]} ignoreSafeAreaKeyboardInsets>
+    <TextField ref={nativeRef} value={value} onValueChange={change} onFocusChanged={(next) => { focused.current = next; onFocusChange?.(next); }} singleLine
       keyboardOptions={{ capitalization: 'none', autoCorrectEnabled: false, imeAction: 'search' }}
       keyboardActions={{ onSearch: () => { Keyboard.dismiss(); void blur(); } }} modifiers={[fillMaxWidth()]}>
       <TextField.Placeholder><Text>{placeholder}</Text></TextField.Placeholder>
       <TextField.LeadingIcon><Icon source={materialIcon('magnifyingglass')} size={24} /></TextField.LeadingIcon>
-      {query.length > 0 ? <TextField.TrailingIcon><IconButton onClick={clear}><Icon source={materialIcon('xmark')} size={24} contentDescription="Clear search" /></IconButton></TextField.TrailingIcon> : null}
+      {loading || query.length > 0 ? <TextField.TrailingIcon><Row verticalAlignment="center">
+        {loading ? <LoadingIndicator modifiers={[size(24, 24)]} /> : null}
+        {query.length > 0 ? <IconButton onClick={clear}><Icon source={materialIcon('xmark')} size={24} contentDescription="Clear search" /></IconButton> : null}
+      </Row></TextField.TrailingIcon> : null}
     </TextField>
   </Host>;
 }

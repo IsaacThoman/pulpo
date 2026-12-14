@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   pickAvatar: vi.fn(),
   showActions: vi.fn(),
   alert: vi.fn(),
+  preventRemove: { prevent: false, callback: (_options: { data: { action: { type: string } } }) => {} },
 }))
 const { passthrough } = vi.hoisted(() => ({ passthrough: ({ children }: { children?: unknown }) => children }))
 vi.mock('react-native', () => ({
@@ -51,16 +52,33 @@ vi.mock('../../store/session', () => {
   const state = () => ({ user: mocks.user, setUser: mocks.setUser, instanceUrl: 'https://pulpo.test', config: { capabilities: { usageLimits: mocks.billingEnabled }, auth: { inviteCodesEnabled: false } } })
   return { useSessionStore: Object.assign((selector: (value: unknown) => unknown) => selector(state()), { getState: state }) }
 })
-vi.mock('../../platform/materialActions', () => ({ showActions: mocks.showActions }))
+vi.mock('../../platform/materialActions', () => ({ showActions: mocks.showActions, showAlert: mocks.alert }))
+vi.mock('@react-navigation/native', () => ({
+  usePreventRemove: (prevent: boolean, callback: typeof mocks.preventRemove.callback) => { mocks.preventRemove = { prevent, callback } },
+}))
+vi.mock('../../platform/MaterialUI', () => ({
+  MaterialButton: ({ label, onPress, disabled, loading }: { label: string; onPress: () => void; disabled?: boolean; loading?: boolean }) => createElement('button', { onClick: onPress, disabled: disabled || loading }, label),
+}))
+vi.mock('../../platform/AppPressable', () => ({
+  AppPressable: ({ children, onPress, disabled, accessibilityLabel }: { children?: ReactNode; onPress: () => void; disabled?: boolean; accessibilityLabel?: string }) => createElement('button', { onClick: onPress, disabled, 'aria-label': accessibilityLabel }, children),
+}))
+// The bottom sheet slides away, then runs the action.
+vi.mock('./PhotoActionsSheet', () => ({
+  PhotoActionsSheet: ({ visible, title, actions, onClose }: { visible: boolean; title: string; actions: { label: string; onPress: () => void }[]; onClose: () => void }) => visible
+    ? createElement('div', { role: 'dialog', 'aria-label': title }, actions.map((action) => createElement('button', { key: action.label, onClick: () => { onClose(); action.onPress() } }, action.label)))
+    : null,
+}))
 vi.mock('../../mockup5/src/store/prototypeStore', () => ({ usePrototypeStore: (selector: (state: unknown) => unknown) => selector({ updateProfile: vi.fn() }) }))
 vi.mock('../../mockup5/src/theme', () => ({ useAppTheme: () => ({ blue: 'blue', red: 'red', secondary: 'gray' }) }))
 vi.mock('../../mockup5/src/components/ProfileAvatar', () => ({ ProfileAvatar: () => createElement('img', { alt: 'avatar' }) }))
 vi.mock('../../mockup5/src/components/PrototypeUI', () => ({
-  Screen: passthrough, Card: passthrough, PageHeader: ({ title }: { title: string }) => createElement('h1', null, title),
+  Screen: passthrough, Card: passthrough,
+  PageHeader: ({ title, onBack, backLabel, right }: { title: string; onBack?: () => void; backLabel?: string; right?: ReactNode }) => createElement('header', null,
+    onBack ? createElement('button', { onClick: onBack, 'aria-label': backLabel ?? 'Back' }) : null, createElement('h1', null, title), right),
   ListRow: ({ title, detail, value, onPress }: { title: string; detail?: string; value?: string; onPress?: () => void }) => onPress
     ? createElement('button', { onClick: onPress }, title, detail, value)
     : createElement('div', null, title, value),
-  Field: ({ label, value, onChangeText, error }: { label: string; value: string; onChangeText: (value: string) => void; error?: string }) => createElement('label', null, label, createElement('input', { 'aria-label': label, value, onChange: (event: { target: { value: string } }) => onChangeText(event.target.value) }), error),
+  Field: ({ label, value, onChangeText, error, supportingText }: { label: string; value: string; onChangeText: (value: string) => void; error?: string; supportingText?: string }) => createElement('label', null, label, createElement('input', { 'aria-label': label, value, onChange: (event: { target: { value: string } }) => onChangeText(event.target.value) }), error || supportingText),
   PrimaryButton: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) => createElement('button', { onClick: onPress, disabled }, label),
 }))
 vi.mock('./avatar', async (importOriginal) => ({ ...await importOriginal<typeof import('./avatar')>(), pickAvatar: mocks.pickAvatar, avatarUploadBody: () => 'form-body' }))
@@ -69,7 +87,7 @@ vi.mock('expo-file-system', () => ({ File: class {} }))
 import { EditProfileScreen } from './EditProfileScreen'
 
 const account: User = { id: '00000000-0000-4000-8000-000000000001', email: 'isaac@example.test', name: 'Isaac', username: 'isaac', avatarUrl: null, profileColor: null } as User
-const navigation = { goBack: vi.fn(), setOptions: vi.fn() }
+const navigation = { goBack: vi.fn(), setOptions: vi.fn(), dispatch: vi.fn() }
 let header: { headerRight?: () => ReactElement } = {}
 navigation.setOptions.mockImplementation((options: typeof header) => { header = options })
 const mount = () => render(<EditProfileScreen navigation={navigation as never} route={{ key: 'EditProfile', name: 'EditProfile' } as never} />)
@@ -147,17 +165,77 @@ it('saves the name and username together on Android', async () => {
   expect(mocks.updateProfile).toHaveBeenCalledWith({ name: 'Isaac T', username: 'isaac_t' })
 })
 
-it('offers photo actions in a Material sheet on Android', async () => {
+it('offers photo actions in a bottom sheet on Android', async () => {
   mocks.platform = 'android'
   mocks.pickAvatar.mockResolvedValue(null)
   mount()
+  expect(screen.queryByRole('dialog')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Add photo' }))
-  const [title, actions] = mocks.showActions.mock.calls[0] as [string, { label: string; onPress: () => void }[]]
-  expect(title).toBe('Profile picture')
-  expect(actions.map((action) => action.label)).toEqual(['Choose photo', 'Take photo'])
-  await act(async () => { actions[0]!.onPress() })
+  const sheet = screen.getByRole('dialog', { name: 'Profile picture' })
+  expect([...sheet.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Choose photo', 'Take photo'])
+  await act(async () => { fireEvent.click(screen.getByText('Choose photo')) })
+  expect(screen.queryByRole('dialog')).toBeNull()
   expect(mocks.pickAvatar).toHaveBeenCalledWith('library')
   expect(mocks.uploadAvatar).not.toHaveBeenCalled()
+})
+
+it('opens the same sheet from the avatar, with Remove photo once there is one, on Android', async () => {
+  mocks.platform = 'android'
+  mocks.user = { ...account, avatarUrl: `/api/users/${account.id}/avatar?v=1` }
+  mocks.removeAvatar.mockResolvedValue({ user: { ...account, avatarUrl: null } })
+  mount()
+  fireEvent.click(screen.getByRole('button', { name: 'Change profile picture' }))
+  expect([...screen.getByRole('dialog').querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Choose photo', 'Take photo', 'Remove photo'])
+  await act(async () => { fireEvent.click(screen.getByText('Remove photo')) })
+  expect(mocks.setUser).toHaveBeenCalledWith({ ...account, avatarUrl: null })
+})
+
+it('puts Save in the top app bar behind a close icon, with hints under the fields, on Android', () => {
+  mocks.platform = 'android'
+  mount()
+  const bar = screen.getByRole('banner')
+  expect(bar.textContent).toBe('Edit profileSave')
+  expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
+  const field = (label: string) => screen.getByLabelText(label).parentElement!.textContent
+  expect(field('Display name')).toBe('Display nameThis is the name shown on your Pulpo account.')
+  expect(field('Username')).toContain('Friends can search by your username')
+  fireEvent.change(screen.getByLabelText('Username'), { target: { value: '_isaac' } })
+  expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(field('Username')).not.toContain('Friends can search by your username')
+})
+
+it('asks before Back discards unsaved edits on Android', () => {
+  mocks.platform = 'android'
+  mount()
+  expect(mocks.preventRemove.prevent).toBe(false)
+  fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Isaac T' } })
+  expect(mocks.preventRemove.prevent).toBe(true)
+  const back = { type: 'GO_BACK' }
+  act(() => mocks.preventRemove.callback({ data: { action: back } }))
+  const [title, , buttons] = mocks.alert.mock.calls.at(-1) as [string, string, { text: string; onPress?: () => void }[]]
+  expect(title).toBe('Discard changes?')
+  expect(buttons.map((button) => button.text)).toEqual(['Keep editing', 'Discard'])
+  expect(navigation.dispatch).not.toHaveBeenCalled()
+  buttons[1]!.onPress!()
+  expect(navigation.dispatch).toHaveBeenCalledWith(back)
+})
+
+it('leaves without asking once the edits are saved on Android', async () => {
+  mocks.platform = 'android'
+  mocks.updateProfile.mockResolvedValue({ user: { ...account, name: 'Isaac T' } })
+  mount()
+  fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Isaac T' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(navigation.goBack).toHaveBeenCalled())
+  act(() => mocks.preventRemove.callback({ data: { action: { type: 'GO_BACK' } } }))
+  expect(mocks.alert).not.toHaveBeenCalled()
+  expect(navigation.dispatch).toHaveBeenCalledWith({ type: 'GO_BACK' })
+})
+
+it('never holds the iOS sheet back, which has its own Cancel', () => {
+  mount()
+  fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'Isaac T' } })
+  expect(mocks.preventRemove.prevent).toBe(false)
 })
 
 it('keeps photo changes off until a profile save finishes on Android', async () => {

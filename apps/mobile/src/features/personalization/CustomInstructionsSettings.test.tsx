@@ -34,10 +34,11 @@ vi.mock('../../platform/MaterialUI', () => ({
   MaterialToggleRow: ({ title, value, onChange }: { title: string; value: boolean; onChange: (value: boolean) => void }) => createElement('button', { role: 'switch', 'aria-checked': value, onClick: () => onChange(!value) }, title),
 }))
 vi.mock('../../mockup5/src/components/PrototypeUI', () => ({
-  ...Object.fromEntries(['Card', 'SectionTitle'].map(name => [name, ({ children }: { children: ReactNode }) => createElement('div', null, children)])),
-  Field: ({ value, onChangeText, maxLength }: { value: string; onChangeText: (text: string) => void; maxLength: number }) => {
+  ...Object.fromEntries(['Card', 'SectionTitle', 'SectionFooter'].map(name => [name, ({ children }: { children: ReactNode }) => createElement('div', null, children)])),
+  LoadError: ({ title, onRetry }: { title: string; onRetry: () => void }) => createElement('div', { role: 'alert' }, title, createElement('button', { onClick: onRetry }, 'Retry')),
+  Field: ({ value, onChangeText, maxLength, supportingText }: { value: string; onChangeText: (text: string) => void; maxLength: number; supportingText?: string }) => {
     mocks.maxLength = maxLength
-    return createElement('textarea', { 'aria-label': 'Custom instructions', value, onChange: (event: { target: { value: string } }) => onChangeText(event.target.value) })
+    return createElement('div', null, createElement('textarea', { 'aria-label': 'Custom instructions', value, onChange: (event: { target: { value: string } }) => onChangeText(event.target.value) }), supportingText)
   },
 }))
 vi.mock('../../mockup5/src/theme', () => ({ useAppTheme: () => ({}) }))
@@ -125,7 +126,8 @@ it.each(['ios', 'android'])('hides %s presets when the instance has none and off
   root = createRoot(container); client.clear()
   mocks.settings.mockRejectedValueOnce(new Error('offline'))
   await render()
-  const retry = [...container.querySelectorAll('button')].find(button => button.textContent === 'Instruction presets could not be loaded. Tap to retry.')
+  const retryLabel = platform === 'ios' ? 'Instruction presets could not be loaded. Tap to retry.' : 'Retry'
+  const retry = [...container.querySelectorAll('button')].find(button => button.textContent === retryLabel)
   expect(retry).toBeDefined()
   await act(async () => retry!.click())
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })

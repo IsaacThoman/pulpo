@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { cacheNamespace } from '../../data/schema'
 import { useSessionStore } from '../../store/session'
 import { useAppTheme } from '../../mockup5/src/theme'
-import { Card, ListRow, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
+import { Card, ListRow, LoadError, LoadingState, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
 import { AppStoreSubscriptionSection } from '../app-store/AppStoreSubscriptionSection'
 import { NativeCreditsSections } from '../credits/CreditsSettings'
 import { useCreditsAvailable } from '../credits/useCredits'
@@ -47,7 +47,6 @@ export function UsageLimitCard({ row, last }: { row: UsageLimitRow; last: boolea
  * US App Store storefront the iOS form also shows credits (features/credits).
  */
 export function UsageLimitsSettings() {
-  const theme = useAppTheme()
   const instanceUrl = useSessionStore(s => s.instanceUrl)
   const userId = useSessionStore(s => s.user?.id)
   const namespace = userId ? cacheNamespace(instanceUrl, userId) : ''
@@ -70,10 +69,9 @@ export function UsageLimitsSettings() {
 
   return <>
     <SectionTitle>Plan</SectionTitle>
-    <Card>
-      <ListRow title="Plan" value={plan} last={!limits.isError} />
-      {limits.isError ? <ListRow icon="arrow.clockwise" iconColor={theme.blue} title="Usage limits could not be loaded" detail="Tap to retry." last onPress={() => void limits.refetch()} /> : null}
-    </Card>
+    {limits.data ? <Card><ListRow title="Plan" value={plan} last /></Card>
+      : limits.isError ? <LoadError title="Usage limits couldn’t load" message="Check your connection and try again." onRetry={() => void limits.refetch()} />
+      : <LoadingState label="Loading usage limits" />}
     {rows.length ? <>
       <SectionTitle>Usage limits</SectionTitle>
       <Card>{rows.map((row, index) => <UsageLimitCard key={row.key} row={row} last={index === rows.length - 1} />)}</Card>
