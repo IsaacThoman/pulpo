@@ -101,5 +101,5 @@ export const fileDocQueue = new Queue<FileDocJob>('file-docs', {
 export const OFFICE_RENDER_ATTEMPTS = 3
 export const officeRenderQueue = new Queue<OfficeRenderJob>('office-render', {
   connection,
-  defaultJobOptions: { attempts: OFFICE_RENDER_ATTEMPTS, backoff: { type: 'exponential', delay: 5_000 }, removeOnComplete: true, removeOnFail: 1_000 },
+  defaultJobOptions: { attempts: OFFICE_RENDER_ATTEMPTS, backoff: { type: 'exponential', delay: 5_000 }, removeOnComplete: true, removeOnFail: true },
 })

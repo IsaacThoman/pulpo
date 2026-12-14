@@ -38,22 +38,46 @@ function fileContentHeaders(reply: FastifyReply, contentType: string, dispositio
     .header('cache-control', 'private, no-store')
 }
 
+/** Aborts synchronous converter work if the client disconnects before the response finishes. */
+function requestAbortSignal(reply: FastifyReply): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController()
+  const onClose = () => { if (!reply.raw.writableFinished) controller.abort() }
+  reply.raw.once('close', onClose)
+  return { signal: controller.signal, cleanup: () => reply.raw.off('close', onClose) }
+}
+
 /** Live Office documents and their files: exports, imports (Edit), renditions, assets, originals. */
 export async function registerOfficeRoutes(app: FastifyInstance): Promise<void> {
   // A live document as a file: its own format by default, or another its kind offers.
   app.get('/api/files/:id/export', { config: officeRateLimit }, async (request, reply) => {
     const user = await requireFilesUser(request)
     const { id } = idParams.parse(request.params)
-    const exported = await exportFile(user.id, id, fileExportQuerySchema.parse(request.query))
-    fileContentHeaders(reply, exported.mimeType, fileContentDisposition('attachment', exported.name))
-    if ('bytes' in exported.body) return reply.header('content-length', exported.body.bytes.byteLength).send(Buffer.from(exported.body.bytes))
-    return reply.header('content-length', exported.body.sizeBytes).send(await getBlobStore().getStream(exported.body.objectKey))
+    const { signal, cleanup } = requestAbortSignal(reply)
+    try {
+      const exported = await exportFile(user.id, id, fileExportQuerySchema.parse(request.query), signal)
+      fileContentHeaders(reply, exported.mimeType, fileContentDisposition('attachment', exported.name))
+      if ('bytes' in exported.body) return reply.header('content-length', exported.body.bytes.byteLength).send(Buffer.from(exported.body.bytes))
+      return reply.header('content-length', exported.body.sizeBytes).send(await getBlobStore().getStream(exported.body.objectKey))
+    } catch (error) {
+      if (signal.aborted) return reply.hijack()
+      throw error
+    } finally {
+      cleanup()
+    }
   })
 
   // What Edit would do to an uploaded Office file, so clients can say what changes before it does.
-  app.get('/api/files/:id/import-preview', { config: officeRateLimit }, async (request) => {
+  app.get('/api/files/:id/import-preview', { config: officeRateLimit }, async (request, reply) => {
     const user = await requireFilesUser(request)
-    return previewOfficeImport(user.id, idParams.parse(request.params).id)
+    const { signal, cleanup } = requestAbortSignal(reply)
+    try {
+      return await previewOfficeImport(user.id, idParams.parse(request.params).id, signal)
+    } catch (error) {
+      if (signal.aborted) return reply.hijack()
+      throw error
+    } finally {
+      cleanup()
+    }
   })
 
   // Edit: the upload becomes a live document in place; the upload is kept as its original.
@@ -67,7 +91,10 @@ export async function registerOfficeRoutes(app: FastifyInstance): Promise<void> 
   app.get('/api/files/:id/rendition', async (request) => {
     const user = await requireFilesUser(request)
     const { id } = idParams.parse(request.params)
-    return renditionStatus(user.id, id, fileRenditionQuerySchema.parse(request.query).format)
+    const query = fileRenditionQuerySchema.parse(request.query)
+    return query.retry
+      ? renditionStatus(user.id, id, query.format, { retry: true })
+      : renditionStatus(user.id, id, query.format)
   })
 
   app.get('/api/files/:id/rendition/:format/content', { config: attachmentRateLimit }, async (request, reply) => {

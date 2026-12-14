@@ -44,7 +44,7 @@ async function codecExport(node: FileNodeRow, format: Exclude<FileExportFormat, 
   })
 }
 
-async function exportLiveDoc(node: FileNodeRow, query: { format: FileExportFormat; sheet?: string }): Promise<ExportedFile> {
+async function exportLiveDoc(node: FileNodeRow, query: { format: FileExportFormat; sheet?: string }, signal?: AbortSignal): Promise<ExportedFile> {
   const adapter = adapterOf(node)
   if (!exportFormatsForKind(adapter.kind).includes(query.format)) {
     throw new AppError(400, 'file_export_format', `This document cannot be downloaded as .${query.format}`, 'invalid_request_error', 'format')
@@ -58,13 +58,15 @@ async function exportLiveDoc(node: FileNodeRow, query: { format: FileExportForma
     // Checked first, so a missing service does not wait for a large export.
     if (!adapter.exportFile) throw officeCodecUnavailable(adapter.kind, 'export')
     if (!officeConversionAvailable()) throw officeConverterUnavailable()
+    signal?.throwIfAborted()
     const state = await loadDocUpdate(node.id)
     // A complete PDF preview of exactly this content is already the download.
     const cached = await readyRenditionFor(node.id, docRenditionChecksum(state), 'pdf')
     if (cached && !cached.truncated) return { name, mimeType: EXPORT_FORMAT_FILES.pdf.mimeType, body: { objectKey: cached.objectKey, sizeBytes: cached.sizeBytes } }
+    signal?.throwIfAborted()
     const native = await codecExport(node, nativeExportFormat(adapter.kind) as 'docx' | 'xlsx' | 'pptx', undefined, state)
     const pdf = await requestOfficeConversion({
-      bytes: native.bytes, from: native.extension, to: 'pdf',
+      bytes: native.bytes, from: native.extension, to: 'pdf', signal,
       ...adapter.kind === 'spreadsheet' ? { maxPages: SHEET_PDF_EXPORT_MAX_PAGES } : {},
     })
     if (pdf.truncated) console.warn(JSON.stringify({ level: 'warn', event: 'files.office_pdf_export_truncated', nodeId: node.id, pages: pdf.pageCount }))
@@ -79,11 +81,11 @@ async function exportLiveDoc(node: FileNodeRow, query: { format: FileExportForma
  * for Markdown documents) or another its kind offers (`exportFormatsForKind`). Uploads have only
  * their PDF rendition here, once it is ready; their own bytes come from `/download`.
  */
-export async function exportFile(userId: string, nodeId: string, query: FileExportQuery & { format: FileExportFormat }): Promise<ExportedFile> {
+export async function exportFile(userId: string, nodeId: string, query: FileExportQuery & { format: FileExportFormat }, signal?: AbortSignal): Promise<ExportedFile> {
   const access = await resolveFileAccess(db, userId, nodeId)
   if (!access || access.node.trashedAt || access.node.status !== 'ready') throw notFound('File')
   const node = access.node
-  if (node.kind === 'doc') return exportLiveDoc(node, query)
+  if (node.kind === 'doc') return exportLiveDoc(node, query, signal)
   if (node.kind === 'blob' && query.format === 'pdf') {
     const ready = await readyRendition(userId, node.id, 'pdf').catch(() => {
       throw new AppError(409, 'file_rendition_not_ready', 'The PDF of this file is not ready; ask for its rendition first')

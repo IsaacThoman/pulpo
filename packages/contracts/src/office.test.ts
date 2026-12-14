@@ -90,11 +90,14 @@ describe('Office contracts', () => {
     expect(fileExportQuerySchema.parse({})).toEqual({ format: 'native' })
     expect(fileExportQuerySchema.parse({ format: 'csv', sheet: 'Q1' })).toEqual({ format: 'csv', sheet: 'Q1' })
     expect(fileExportQuerySchema.safeParse({ format: 'exe' }).success).toBe(false)
-    expect(fileRenditionQuerySchema.safeParse({ format: 'pdf' }).success).toBe(true)
+    expect(fileRenditionQuerySchema.parse({ format: 'pdf' })).toEqual({ format: 'pdf', retry: false })
+    expect(fileRenditionQuerySchema.parse({ format: 'pdf', retry: '1' })).toEqual({ format: 'pdf', retry: true })
+    expect(fileRenditionQuerySchema.safeParse({ format: 'pdf', retry: 'no' }).success).toBe(false)
     expect(fileRenditionQuerySchema.safeParse({ format: 'md' }).success).toBe(false)
     expect(fileRenditionStatusSchema.parse({ status: 'ready', url: '/api/files/x/rendition/pdf/content', truncated: true }).status).toBe('ready')
     expect(fileRenditionStatusSchema.safeParse({ status: 'done' }).success).toBe(false)
     expect(fileRenditionStatusSchema.parse({ status: 'failed', error: 'Locked', code: 'office_file_encrypted' }).code).toBe('office_file_encrypted')
+    expect(fileRenditionStatusSchema.parse({ status: 'failed', code: 'office_converter_busy', retryAfterSeconds: 4 }).retryAfterSeconds).toBe(4)
   })
 
   it('validates asset reservations by content address', () => {

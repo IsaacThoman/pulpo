@@ -23,10 +23,13 @@ const FAILED_RENDITION_RETENTION_MS = 86_400_000
 const STALE_PENDING_RENDITION_MS = 3_600_000
 const DOC_RENDITION_RETENTION_MS = 7 * 86_400_000
 /**
- * A rendition that failed because the service was busy, slow, or down is made again when asked
- * for after this long (a client's Retry), instead of waiting for maintenance to clear it.
+ * A rendition that failed because the service was busy, slow, or down (or hit an unexpected
+ * runtime/storage error) is retried passively after this long, or immediately on an explicit
+ * `?retry=1` subject to the shorter manual cooldown below.
  */
 const TRANSIENT_FAILURE_RETRY_MS = 30_000
+const MANUAL_RETRY_COOLDOWN_MS = 5_000
+const manualRetryAt = new Map<string, number>()
 /**
  * Spreadsheets can print to thousands of pages; their PDF previews stop here and say so
  * (`truncated`). Previews are for looking, the editor and downloads have the whole sheet.
@@ -110,22 +113,60 @@ async function deleteRenditions(rows: Array<Pick<RenditionRow, 'id' | 'objectKey
 }
 
 async function enqueueRendition(id: string): Promise<void> {
-  await officeRenderQueue.add('render', { renditionId: id }, { jobId: `render-${id}` })
+  const jobId = `render-${id}`
+  // Clear any leftover failed job with this deterministic id so BullMQ does not silently drop re-enqueueing.
+  if (typeof officeRenderQueue.getJob === 'function') {
+    const existing = await officeRenderQueue.getJob(jobId)
+    if (existing && await existing.getState() === 'failed') await existing.remove().catch(() => undefined)
+  }
+  await officeRenderQueue.add('render', { renditionId: id }, { jobId })
 }
 
-function statusOf(row: RenditionRow): FileRenditionStatus {
+function statusOf(row: RenditionRow, retryAfterSeconds?: number): FileRenditionStatus {
   if (row.status === 'ready') return { status: 'ready', url: renditionContentUrl(row.nodeId, row.format as FileRenditionFormat), ...row.truncated ? { truncated: true } : {} }
   if (row.status === 'failed') {
     const code = row.error ? conversionFailureCode(row.error) : undefined
-    return { status: 'failed', ...row.error ? { error: row.error } : {}, ...code ? { code } : {} }
+    return {
+      status: 'failed',
+      ...row.error ? { error: row.error } : {},
+      ...code ? { code } : {},
+      ...retryAfterSeconds ? { retryAfterSeconds } : {},
+    }
   }
   return { status: 'pending' }
 }
 
-/** Whether a failed rendition failed for a passing reason long enough ago to try again. */
-function retriesNow(row: RenditionRow, now = Date.now()): boolean {
+/**
+ * Whether a failed rendition may succeed if tried again: a passing converter outage/busy/timeout
+ * or an unexpected runtime/storage error (no known permanent `office_*` code). Matches the web
+ * client's retryability rule so "Try again" never silently no-ops.
+ */
+function isRetryableFailure(row: RenditionRow): boolean {
   const code = row.error ? conversionFailureCode(row.error) : undefined
-  return code !== undefined && TRANSIENT_CONVERSION_FAILURE_CODES.has(code) && now - row.updatedAt.getTime() >= TRANSIENT_FAILURE_RETRY_MS
+  return code === undefined || TRANSIENT_CONVERSION_FAILURE_CODES.has(code)
+}
+
+function recordManualRetry(id: string, now: number): void {
+  if (manualRetryAt.size > 1_000) {
+    for (const [key, timestamp] of manualRetryAt) {
+      if (now - timestamp >= MANUAL_RETRY_COOLDOWN_MS) manualRetryAt.delete(key)
+    }
+  }
+  manualRetryAt.set(id, now)
+}
+
+/** Whether a failed rendition should be queued again now, or how long an explicit retry must wait. */
+function retriesNow(row: RenditionRow, options: { retry?: boolean; now?: number } = {}): { retry: boolean; retryAfterSeconds?: number } {
+  if (!isRetryableFailure(row)) return { retry: false }
+  const now = options.now ?? Date.now()
+  if (options.retry) {
+    const previous = manualRetryAt.get(row.id)
+    if (previous !== undefined && now - previous < MANUAL_RETRY_COOLDOWN_MS) {
+      return { retry: false, retryAfterSeconds: Math.max(1, Math.ceil((MANUAL_RETRY_COOLDOWN_MS - (now - previous)) / 1_000)) }
+    }
+    return { retry: true }
+  }
+  return { retry: now - row.updatedAt.getTime() >= TRANSIENT_FAILURE_RETRY_MS }
 }
 
 async function liveNodeForRendition(userId: string, nodeId: string): Promise<FileNodeRow> {
@@ -138,7 +179,7 @@ async function liveNodeForRendition(userId: string, nodeId: string): Promise<Fil
  * `GET /api/files/:id/rendition?format=`: the rendition of the item's current content, queued
  * when missing. Renditions of earlier contents are dropped on the way.
  */
-export async function renditionStatus(userId: string, nodeId: string, format: FileRenditionFormat): Promise<FileRenditionStatus> {
+export async function renditionStatus(userId: string, nodeId: string, format: FileRenditionFormat, options: { retry?: boolean } = {}): Promise<FileRenditionStatus> {
   const node = await liveNodeForRendition(userId, nodeId)
   const source = await renditionSource(node, format)
   if ('unavailable' in source) return { status: 'unavailable', error: source.unavailable, code: source.code }
@@ -154,13 +195,19 @@ export async function renditionStatus(userId: string, nodeId: string, format: Fi
   if (existing) {
     // Queued again when its job was lost; BullMQ keeps one job per id while it waits or runs.
     if (existing.status === 'pending') await enqueueRendition(existing.id)
-    if (existing.status === 'failed' && retriesNow(existing)) {
-      const [retried] = await db.update(fileRenditions).set({ status: 'pending', error: null, updatedAt: new Date() })
-        .where(and(eq(fileRenditions.id, existing.id), eq(fileRenditions.status, 'failed'))).returning()
-      if (retried) {
-        await enqueueRendition(retried.id)
-        return statusOf(retried)
+    if (existing.status === 'failed') {
+      const now = Date.now()
+      const decision = retriesNow(existing, { retry: options.retry, now })
+      if (decision.retry) {
+        const [retried] = await db.update(fileRenditions).set({ status: 'pending', error: null, updatedAt: new Date() })
+          .where(and(eq(fileRenditions.id, existing.id), eq(fileRenditions.status, 'failed'))).returning()
+        if (retried) {
+          if (options.retry) recordManualRetry(retried.id, now)
+          await enqueueRendition(retried.id)
+          return statusOf(retried)
+        }
       }
+      return statusOf(existing, decision.retryAfterSeconds)
     }
     return statusOf(existing)
   }
@@ -240,6 +287,7 @@ export async function processRendition(renditionId: string, options: { finalAtte
     return
   }
   const objectKey = `users/${row.userId}/files/renditions/${row.id}`
+  let stored = false
   try {
     const input = await sourceBytes(node, source)
     const format = row.format as FileRenditionFormat
@@ -250,11 +298,13 @@ export async function processRendition(renditionId: string, options: { finalAtte
     })
     const output = result.bytes
     await getBlobStore().put(objectKey, output, { contentType: RENDITION_CONTENT_TYPES[format], contentLength: output.byteLength })
+    stored = true
     const [ready] = await db.update(fileRenditions).set({ status: 'ready', objectKey, sizeBytes: output.byteLength, truncated: result.truncated, error: null, updatedAt: new Date() })
       .where(and(eq(fileRenditions.id, row.id), eq(fileRenditions.status, 'pending'))).returning({ id: fileRenditions.id })
     // Dropped meanwhile (the file changed or was deleted): the object has no row to find it by.
     if (!ready) await getBlobStore().delete(objectKey).catch(() => undefined)
   } catch (error) {
+    if (stored) await getBlobStore().delete(objectKey).catch(() => undefined)
     if (isTransientConversionError(error) && !options.finalAttempt) throw error
     console.error(JSON.stringify({ level: 'error', event: 'files.rendition_failed', renditionId, format: row.format, error: error instanceof Error ? error.message : String(error) }))
     await db.update(fileRenditions).set({ status: 'failed', error: failureMessage(error).slice(0, 500), updatedAt: new Date() })

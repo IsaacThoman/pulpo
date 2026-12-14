@@ -75,8 +75,7 @@ export interface OfficeConversionResult {
   truncated: boolean
 }
 
-function authorization(): Record<string, string> {
-  const token = getConfig().OFFICE_CONVERTER_TOKEN
+function authorization(token = getConfig().OFFICE_CONVERTER_TOKEN): Record<string, string> {
   return token ? { authorization: `Bearer ${token}` } : {}
 }
 
@@ -171,7 +170,7 @@ async function probeConverter(url: string, token: string | undefined): Promise<C
   let healthy = false
   let cause = ''
   try {
-    const [ready, accepted] = await Promise.all([check('/healthz', {}), check('/v1/formats', authorization())])
+    const [ready, accepted] = await Promise.all([check('/healthz', {}), check('/v1/formats', authorization(token))])
     healthy = ready && accepted
     if (!ready) cause = 'not ready'
     else if (!accepted) cause = 'token refused'

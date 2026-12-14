@@ -24,9 +24,10 @@ vi.hoisted(() => {
 })
 const objects = vi.hoisted(() => new Map<string, Buffer>())
 const renderJobs = vi.hoisted(() => vi.fn())
+const renderJobLookup = vi.hoisted(() => vi.fn<(_jobId: string) => Promise<{ getState: () => Promise<string>; remove: () => Promise<void> } | null>>().mockResolvedValue(null))
 vi.mock('../../responses/events.js', () => ({ publishStateChange: vi.fn() }))
 vi.mock('../doc-events.js', () => ({ publishDocsClosed: vi.fn(), publishDocUpdate: vi.fn() }))
-vi.mock('../../jobs.js', () => ({ fileDocQueue: { add: vi.fn() }, officeRenderQueue: { add: renderJobs } }))
+vi.mock('../../jobs.js', () => ({ fileDocQueue: { add: vi.fn() }, officeRenderQueue: { add: renderJobs, getJob: renderJobLookup } }))
 vi.mock('../../storage/index.js', async () => {
   const { memoryBlobStore } = await import('../agent/test-blob-store.js')
   return { getBlobStore: () => memoryBlobStore(objects) }
@@ -163,6 +164,7 @@ describe.skipIf(!enabled)('Office conversion service integration', () => {
     service.requests = []
     service.answer = (request) => ({ body: `${request.query.to} of ${request.query.from}: ${request.body.toString()}` })
     renderJobs.mockClear()
+    renderJobLookup.mockReset().mockResolvedValue(null)
     resetOfficeConverterHealth()
   })
   afterEach(() => {
@@ -335,6 +337,70 @@ describe.skipIf(!enabled)('Office conversion service integration', () => {
       expect(renderJobs.mock.calls.length).toBe(jobs)
       expect(await renditionStatus(userId, await uploadedFile('data.csv', 'a,b'), 'pdf')).toMatchObject({ status: 'unavailable', code: 'office_conversion_unsupported' })
       expect(await renditionStatus(userId, await uploadedFile('Report.docx', 'x'), 'docx')).toMatchObject({ status: 'unavailable', code: 'office_conversion_unsupported' })
+      // Even an explicit retry does not re-queue a permanent failure.
+      expect(await renditionStatus(userId, id, 'pdf', { retry: true })).toMatchObject({ status: 'failed', code: 'office_file_encrypted' })
+      expect(renderJobs.mock.calls.length).toBe(jobs)
+    })
+
+    it('immediately retries retryable and unexpected failures on explicit retry, throttles rapid repeats, and clears leftover failed BullMQ jobs', async () => {
+      const id = await uploadedFile('Notes.odt', 'notes')
+      service.answer = () => ({ error: 'busy', status: 503 })
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        expect(await render(id, 'pdf')).toMatchObject({ status: 'failed', code: 'office_converter_busy' })
+      } finally { error.mockRestore() }
+
+      // Leftover failed BullMQ job with the same deterministic jobId is removed before re-adding.
+      const remove = vi.fn().mockResolvedValue(undefined)
+      renderJobLookup.mockResolvedValueOnce({ getState: async () => 'failed', remove })
+      const jobsBefore = renderJobs.mock.calls.length
+      expect(await renditionStatus(userId, id, 'pdf', { retry: true })).toEqual({ status: 'pending' })
+      expect(remove).toHaveBeenCalledOnce()
+      expect(renderJobs.mock.calls.length).toBe(jobsBefore + 1)
+
+      // If it fails again right away, an immediate second explicit retry is throttled with retryAfterSeconds.
+      const renditionId = renderJobs.mock.calls.at(-1)![1].renditionId as string
+      const error2 = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        await processRendition(renditionId, { finalAttempt: true })
+      } finally { error2.mockRestore() }
+      const throttled = await renditionStatus(userId, id, 'pdf', { retry: true })
+      expect(throttled).toMatchObject({ status: 'failed', code: 'office_converter_busy' })
+      expect(throttled.retryAfterSeconds).toBeGreaterThanOrEqual(1)
+      expect(renderJobs.mock.calls.length).toBe(jobsBefore + 1)
+
+      // Unexpected runtime/storage failure (code === undefined) is also retryable on explicit retry and after cooldown.
+      const unexpectedId = await uploadedFile('Report.doc', 'doc')
+      await renditionStatus(userId, unexpectedId, 'pdf')
+      const [row] = await renditionRows(unexpectedId)
+      await db.update(fileRenditions).set({ status: 'failed', error: 'Making this preview failed', updatedAt: new Date() }).where(eq(fileRenditions.id, row!.id))
+      expect(await renditionStatus(userId, unexpectedId, 'pdf')).toEqual({ status: 'failed', error: 'Making this preview failed' })
+      expect(await renditionStatus(userId, unexpectedId, 'pdf', { retry: true })).toEqual({ status: 'pending' })
+    })
+
+    it('deletes the uploaded rendition blob if the DB update throws after put()', async () => {
+      const id = await uploadedFile('LeakCheck.doc', 'bytes')
+      await renditionStatus(userId, id, 'pdf')
+      const [row] = await renditionRows(id)
+      const objectKey = `users/${userId}/files/renditions/${row!.id}`
+      const originalUpdate = db.update.bind(db)
+      let updateCalls = 0
+      const updateSpy = vi.spyOn(db, 'update').mockImplementation(((table: unknown) => {
+        updateCalls += 1
+        if (updateCalls === 1) {
+          return { set: () => ({ where: () => ({ returning: async () => { throw new Error('db connection lost') } }) }) } as never
+        }
+        return originalUpdate(table as never)
+      }) as typeof db.update)
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        await processRendition(row!.id, { finalAttempt: true })
+      } finally {
+        updateSpy.mockRestore()
+        consoleError.mockRestore()
+      }
+      expect(objects.has(objectKey)).toBe(false)
+      expect(await renditionStatus(userId, id, 'pdf')).toEqual({ status: 'failed', error: 'Making this preview failed' })
     })
   })
 
@@ -411,6 +477,15 @@ describe.skipIf(!enabled)('Office conversion service integration', () => {
       await importOfficeFile(userId, id, {})
       const { loadDocUpdate } = await import('../doc-store.js')
       expect(textOf(await loadDocUpdate(id))).toContain('docx of rtf')
+    })
+
+    it('forwards abort signals from PDF export to the conversion service', async () => {
+      exportsText()
+      const node = await editedDocument('cancel me')
+      const controller = new AbortController()
+      controller.abort(new DOMException('client disconnected', 'AbortError'))
+      await expect(exportFile(userId, node.id, { format: 'pdf' }, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      expect(service.requests).toEqual([])
     })
   })
 })

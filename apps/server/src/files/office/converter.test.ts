@@ -198,5 +198,17 @@ describe('Office converter health', () => {
     expect(await officeConversionEnabled(start + 31_000)).toBe(true)
     await vi.waitFor(async () => expect(await officeConversionEnabled(start + 31_001)).toBe(false))
   })
+
+  it('probes /v1/formats with the token captured when the probe started', async () => {
+    const seenAuth: Array<string | undefined> = []
+    await start((request, response) => {
+      if (request.url === '/v1/formats') seenAuth.push(request.headers.authorization)
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ status: 'ok', conversions: [] }))
+    })
+    config.OFFICE_CONVERTER_TOKEN = 'first-token-01234567890123456789012'
+    expect(await officeConversionEnabled()).toBe(true)
+    expect(seenAuth).toEqual([`Bearer ${config.OFFICE_CONVERTER_TOKEN}`])
+  })
 })
 

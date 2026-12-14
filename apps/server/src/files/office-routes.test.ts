@@ -1,3 +1,5 @@
+import { request as httpRequest } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { Readable } from 'node:stream'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -69,13 +71,13 @@ describe('Office routes', () => {
       ...safeHeaders, 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'private, no-store', 'content-length': '5',
       'content-disposition': "attachment; filename*=UTF-8''Memo.txt",
     })
-    expect(mocks.exportFile).toHaveBeenCalledWith('owner', id, { format: 'txt' })
+    expect(mocks.exportFile).toHaveBeenCalledWith('owner', id, { format: 'txt' }, expect.any(AbortSignal))
 
     mocks.exportFile.mockResolvedValue({ name: 'Old.pdf', mimeType: 'application/pdf', body: { objectKey: 'rendition-key', sizeBytes: 21 } })
     const stored = await app.inject(`/api/files/${id}/export?format=pdf`)
     expect(stored.body).toBe('object rendition-key')
     expect(stored.headers['content-length']).toBe('21')
-    expect(mocks.exportFile).toHaveBeenLastCalledWith('owner', id, { format: 'pdf' })
+    expect(mocks.exportFile).toHaveBeenLastCalledWith('owner', id, { format: 'pdf' }, expect.any(AbortSignal))
   })
 
   it('defaults exports to the native format and passes codec and converter failures through', async () => {
@@ -83,7 +85,7 @@ describe('Office routes', () => {
     const response = await app.inject(`/api/files/${id}/export`)
     expect(response.statusCode).toBe(501)
     expect(response.json()).toMatchObject({ error: { code: 'office_codec_unavailable' } })
-    expect(mocks.exportFile).toHaveBeenCalledWith('owner', id, { format: 'native' })
+    expect(mocks.exportFile).toHaveBeenCalledWith('owner', id, { format: 'native' }, expect.any(AbortSignal))
     expect((await app.inject(`/api/files/${id}/export?format=exe`)).statusCode).toBe(400)
     expect((await app.inject('/api/files/not-a-uuid/export')).statusCode).toBe(400)
   })
@@ -91,6 +93,7 @@ describe('Office routes', () => {
   it('previews and runs imports', async () => {
     mocks.previewOfficeImport.mockResolvedValue({ kind: 'document', targetName: 'A.docx', needsConverter: false, warnings: [], unsupported: [], summary: '' })
     expect((await app.inject(`/api/files/${id}/import-preview`)).json()).toMatchObject({ kind: 'document' })
+    expect(mocks.previewOfficeImport).toHaveBeenCalledWith('owner', id, expect.any(AbortSignal))
     mocks.importOfficeFile.mockRejectedValue(new AppError(503, 'office_converter_unavailable', 'No converter'))
     const response = await app.inject({ method: 'POST', url: `/api/files/${id}/import`, payload: { expectedChecksum: 'abc' } })
     expect(response.statusCode).toBe(503)
@@ -99,9 +102,40 @@ describe('Office routes', () => {
     expect(mocks.importOfficeFile).toHaveBeenLastCalledWith('owner', id, {})
   })
 
+  it('aborts import-preview and export signals when the client disconnects', async () => {
+    await app.listen({ port: 0, host: '127.0.0.1' })
+    const port = (app.server.address() as AddressInfo).port
+
+    const checkDisconnect = async (path: string, mock: ReturnType<typeof vi.fn>) => {
+      let seenSignal: AbortSignal | undefined
+      let started!: () => void
+      const ready = new Promise<void>((resolve) => { started = resolve })
+      mock.mockImplementationOnce((...args: unknown[]) => {
+        seenSignal = args.at(-1) as AbortSignal
+        started()
+        return new Promise((_resolve, reject) => {
+          seenSignal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+        })
+      })
+      const req = httpRequest(`http://127.0.0.1:${port}${path}`)
+      req.on('error', () => undefined)
+      req.end()
+      await ready
+      expect(seenSignal?.aborted).toBe(false)
+      req.destroy()
+      await vi.waitFor(() => expect(seenSignal?.aborted).toBe(true))
+    }
+
+    await checkDisconnect(`/api/files/${id}/import-preview`, mocks.previewOfficeImport)
+    await checkDisconnect(`/api/files/${id}/export?format=pdf`, mocks.exportFile)
+  })
+
   it('reports and streams renditions', async () => {
     mocks.renditionStatus.mockResolvedValue({ status: 'pending' })
     expect((await app.inject(`/api/files/${id}/rendition?format=pdf`)).json()).toEqual({ status: 'pending' })
+    expect(mocks.renditionStatus).toHaveBeenLastCalledWith('owner', id, 'pdf')
+    expect((await app.inject(`/api/files/${id}/rendition?format=pdf&retry=1`)).json()).toEqual({ status: 'pending' })
+    expect(mocks.renditionStatus).toHaveBeenLastCalledWith('owner', id, 'pdf', { retry: true })
     expect((await app.inject(`/api/files/${id}/rendition?format=gif`)).statusCode).toBe(400)
     mocks.readyRendition.mockResolvedValue({ node: { name: 'Old deck.ppt' }, row: { objectKey: 'key', sizeBytes: 10 } })
     const pdf = await app.inject(`/api/files/${id}/rendition/pdf/content`)

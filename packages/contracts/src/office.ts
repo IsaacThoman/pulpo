@@ -115,7 +115,11 @@ export const FILE_RENDITION_FORMATS = ['pdf', 'docx', 'xlsx', 'pptx', 'png'] as 
 export const fileRenditionFormatSchema = z.enum(FILE_RENDITION_FORMATS)
 export type FileRenditionFormat = z.infer<typeof fileRenditionFormatSchema>
 
-export const fileRenditionQuerySchema = z.object({ format: fileRenditionFormatSchema })
+export const fileRenditionQuerySchema = z.object({
+  format: fileRenditionFormatSchema,
+  /** Explicit user-triggered retry of a retryable failure (`?retry=1`). */
+  retry: z.enum(['1', 'true']).optional().transform((value) => value !== undefined),
+})
 
 /**
  * `GET /api/files/:id/rendition?format=`: asking queues a missing rendition. `unavailable` means it
@@ -134,6 +138,8 @@ export const fileRenditionStatusSchema = z.object({
   code: z.string().max(64).optional(),
   /** A PDF that holds only the first pages of a long file. */
   truncated: z.boolean().optional(),
+  /** Seconds to wait before another explicit retry is accepted (when throttled). */
+  retryAfterSeconds: z.number().int().positive().optional(),
 })
 export type FileRenditionStatus = z.infer<typeof fileRenditionStatusSchema>
 
