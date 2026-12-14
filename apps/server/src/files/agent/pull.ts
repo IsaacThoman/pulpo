@@ -4,7 +4,7 @@ import { db } from '../../database/client.js'
 import { getBlobStore } from '../../storage/index.js'
 import type { FileNodeRow } from '../access.js'
 import { formatSize, localWorkspacePath, type CommandContext, type CommandOutput } from './command-context.js'
-import { markdownVersion, readProposedMarkdown } from './docs.js'
+import { isOfficeDoc, markdownVersion, officeDocUnsupported, readProposedMarkdown } from './docs.js'
 import { FilesCommandError, locateExisting, modeFor } from './scope.js'
 import { agentBlobView, blobVersion } from './versions.js'
 import { walkTree } from './walk.js'
@@ -59,7 +59,10 @@ export async function pullCommand(ctx: CommandContext, args: { path: string; des
   const destination = localWorkspacePath(ctx.workspace, args.dest)
   const located = await locateExisting(ctx.scope, args.path)
   const items: Array<{ node: FileNodeRow; remote: string; local: string }> = []
+  // Live Office documents in a folder are left out (and listed); one asked for by name is an error.
+  const skipped: string[] = []
   if (located.node && located.node.kind !== 'folder') {
+    if (isOfficeDoc(located.node)) throw officeDocUnsupported(located.path, 'pull')
     items.push({ node: located.node, remote: located.path, local: destination })
   } else {
     const { nodes, truncated } = await walkTree(ctx.userId, { id: located.node?.id ?? null, path: located.path }, { maxDepth: FILE_TREE_MAX_DEPTH, maxNodes: PULL_MAX_NODES })
@@ -69,7 +72,10 @@ export async function pullCommand(ctx: CommandContext, args: { path: string; des
     }
     const prefix = located.path ? located.path.length + 1 : 0
     // Through the workspace again, so a computer's own separators are used (Files names hold no `/`, `.` or `..`).
-    for (const item of files) items.push({ node: item.node, remote: item.path, local: localWorkspacePath(ctx.workspace, `${destination}/${item.path.slice(prefix)}`) })
+    for (const item of files) {
+      if (isOfficeDoc(item.node)) skipped.push(item.path)
+      else items.push({ node: item.node, remote: item.path, local: localWorkspacePath(ctx.workspace, `${destination}/${item.path.slice(prefix)}`) })
+    }
   }
   if (items.reduce((total, item) => total + item.node.sizeBytes, 0) > PULL_MAX_BYTES) {
     throw new FilesCommandError(`"${located.path || 'My files'}" is larger than ${formatSize(PULL_MAX_BYTES)}; pull the folders inside it one at a time`)
@@ -82,5 +88,8 @@ export async function pullCommand(ctx: CommandContext, args: { path: string; des
   const what = located.node && located.node.kind !== 'folder' ? `"${located.path}"` : `${files.length} file${files.length === 1 ? '' : 's'} from "${located.path || 'My files'}"`
   const listed = files.length > 1 ? files.slice(0, 50).map((file) => `  ${file.local}`) : []
   if (files.length > 50) listed.push(`  … and ${files.length - 50} more`)
-  return { output: [files.length ? `Pulled ${what} into ${destination}` : `"${located.path || 'My files'}" has no files to pull`, ...listed].join('\n'), data: { files } }
+  const notes = skipped.length
+    ? [`Not pulled: ${skipped.length} live Office document${skipped.length === 1 ? '' : 's'} (pulling them as files is not supported yet; read their text with pulpo files cat):`, ...skipped.slice(0, 20).map((path) => `  ${path}`), ...skipped.length > 20 ? [`  … and ${skipped.length - 20} more`] : []]
+    : []
+  return { output: [files.length ? `Pulled ${what} into ${destination}` : `"${located.path || 'My files'}" has no files to pull`, ...listed, ...notes].join('\n'), data: { files } }
 }

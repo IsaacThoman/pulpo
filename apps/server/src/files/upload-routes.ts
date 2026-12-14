@@ -11,7 +11,7 @@ import { withReservedStorage } from '../attachments/storage-quota.js'
 import { AttachmentSizeMismatchError, exactSizeStream, inspectAttachmentStream } from '../attachments/streams.js'
 import { getConfig } from '../config.js'
 import { db } from '../database/client.js'
-import { fileNodes, users } from '../database/schema.js'
+import { fileDocAssets, fileNodes, users } from '../database/schema.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { getBlobStore } from '../storage/index.js'
@@ -35,6 +35,15 @@ async function ownedBlobByKey(userId: string, key: string, status: 'pending' | '
     eq(fileNodes.status, status),
   )).limit(1)
   return node
+}
+
+async function pendingDocAssetByKey(userId: string, key: string) {
+  const [asset] = await db.select({ sizeBytes: fileDocAssets.sizeBytes, mimeType: fileDocAssets.mimeType }).from(fileDocAssets).where(and(
+    eq(fileDocAssets.objectKey, key),
+    eq(fileDocAssets.userId, userId),
+    eq(fileDocAssets.status, 'pending'),
+  )).limit(1)
+  return asset
 }
 
 export async function registerFileUploadRoutes(app: FastifyInstance): Promise<void> {
@@ -74,7 +83,8 @@ export async function registerFileUploadRoutes(app: FastifyInstance): Promise<vo
     const user = await requireFilesUser(request)
     if (getConfig().STORAGE_DRIVER !== 'local') throw notFound('Upload')
     const { key } = request.params as { key: string }
-    const node = await ownedBlobByKey(user.id, key, 'pending')
+    // An uploaded file, or an asset of a document (an image, say), waiting for its bytes.
+    const node = await ownedBlobByKey(user.id, key, 'pending') ?? await pendingDocAssetByKey(user.id, key)
     if (!node) throw notFound('Upload')
     const contentLength = Number(request.headers['content-length'])
     if (Number.isFinite(contentLength) && contentLength !== node.sizeBytes) {

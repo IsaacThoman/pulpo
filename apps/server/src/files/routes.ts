@@ -26,6 +26,7 @@ import {
   updateFileNode,
 } from './tree-service.js'
 import { registerFileUploadRoutes } from './upload-routes.js'
+import { registerOfficeRoutes } from './office-routes.js'
 import { importUrlAsDoc } from './url-import.js'
 import { listTrashedFiles } from '../trash/service.js'
 import { getFolderLayout, normalizeInput, updateFolderLayout } from './layout-service.js'
@@ -192,6 +193,7 @@ export async function registerFileRoutes(app: FastifyInstance): Promise<void> {
     return result.node
   })
 
+  // Old clients' download: the derived text of any live document (Markdown, or an Office text projection).
   app.get('/api/files/:id/markdown', async (request) => {
     const user = await requireFilesUser(request)
     return readDocMarkdown(user.id, idParams.parse(request.params).id)
@@ -221,4 +223,5 @@ export async function registerFileRoutes(app: FastifyInstance): Promise<void> {
   })
 
   await registerFileUploadRoutes(app)
+  await registerOfficeRoutes(app)
 }

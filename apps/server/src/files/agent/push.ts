@@ -7,6 +7,7 @@ import { parseAuthSettings } from '../../settings/application-settings.js'
 import type { FileNodeRow } from '../access.js'
 import { guardedReply, localWorkspacePath, readOnlyMessage, type CommandContext, type CommandOutput } from './command-context.js'
 import { createBlobChange, createDocChange, updateBlobChange, updateDocChange, type ContentResult } from './mutations.js'
+import { isOfficeDoc, officeDocUnsupported } from './docs.js'
 import { failureMessage } from './failures.js'
 import { FilesCommandError, locateParent, locateOptional, modeFor } from './scope.js'
 import { agentBlobView, blobVersion, contentChecksum } from './versions.js'
@@ -97,6 +98,7 @@ async function pushExisting(ctx: CommandContext, node: FileNodeRow, path: string
   const mode = await modeFor(ctx.scope, node.id)
   if (mode !== 'write' && mode !== 'suggest') return { status: 'denied', message: readOnlyMessage(path), nodeId: node.id }
   if (node.kind === 'folder') throw new FilesCommandError(`"${path}" is a folder; push the files inside it`)
+  if (isOfficeDoc(node)) throw officeDocUnsupported(path, 'push')
   if (!item.force) {
     if (!item.base) return { status: 'conflict', nodeId: node.id, message: `"${path}" already exists in Files. Pull it, make your change, and push; push with --force only to replace it` }
     if (item.base.nodeId !== node.id) return { status: 'conflict', nodeId: node.id, message: `"${path}" is now a different item than the one you pulled; pull it again` }

@@ -138,10 +138,19 @@ export async function agentBlobView(executor: FileExecutor, chatId: string, node
   return proposal && await mode() === 'suggest' ? proposal.after : blobSnapshot(node)
 }
 
-/** Kept contents no change row needs any more. */
-const unusedVersion = sql`not exists (
-  select 1 from ${fileChanges} where ${fileChanges.nodeId} = ${fileVersions.nodeId} and ${referencesObject(fileVersions.objectKey)}
-)`
+/** How long the upload an Office document was imported from is kept after Edit. */
+export const ORIGINAL_VERSION_RETENTION_DAYS = 30
+
+/**
+ * Kept contents nothing needs any more: undo and review contents no change row needs, and
+ * imported originals past their retention.
+ */
+const unusedVersion = sql`case when ${fileVersions.reason} = 'original'
+  then ${fileVersions.createdAt} < now() - interval '${sql.raw(String(ORIGINAL_VERSION_RETENTION_DAYS))} days'
+  else not exists (
+    select 1 from ${fileChanges} where ${fileChanges.nodeId} = ${fileVersions.nodeId} and ${referencesObject(fileVersions.objectKey)}
+  )
+end`
 
 /**
  * Maintenance: deletes kept contents nothing needs any more, object first so a failed delete is

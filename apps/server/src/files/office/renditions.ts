@@ -1,0 +1,218 @@
+import { createHash } from 'node:crypto'
+import type { Readable } from 'node:stream'
+import { and, eq, inArray, lt, ne, or, sql } from 'drizzle-orm'
+import { importFormatForName, liveExtension, type FileRenditionFormat, type FileRenditionStatus } from '@pulpo/contracts'
+import { db } from '../../database/client.js'
+import { fileNodes, fileRenditions } from '../../database/schema.js'
+import { officeRenderQueue } from '../../jobs.js'
+import { AppError, notFound } from '../../lib/errors.js'
+import { newId } from '../../lib/ids.js'
+import { getBlobStore } from '../../storage/index.js'
+import { resolveFileAccess, type FileNodeRow } from '../access.js'
+import { readDocAsset } from '../doc-assets.js'
+import { adapterOf, ydocFromState } from '../doc-kinds.js'
+import { loadDocUpdate } from '../doc-store.js'
+import { convertOfficeFile, isTransientConversionError, OFFICE_CONVERTER_MAX_INPUT_BYTES, officeConversionAvailable } from './converter.js'
+
+type RenditionRow = typeof fileRenditions.$inferSelect
+
+/** Failed renditions are tried again after this long, in case the service or the file changed. */
+const FAILED_RENDITION_RETENTION_MS = 86_400_000
+/** A rendition still pending after this long lost its job (a worker restart); asking again requeues it. */
+const STALE_PENDING_RENDITION_MS = 3_600_000
+const DOC_RENDITION_RETENTION_MS = 7 * 86_400_000
+
+export const RENDITION_CONTENT_TYPES: Readonly<Record<FileRenditionFormat, string>> = Object.freeze({
+  pdf: 'application/pdf',
+  png: 'image/png',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+})
+
+export function renditionContentUrl(nodeId: string, format: FileRenditionFormat): string {
+  return `/api/files/${nodeId}/rendition/${format}/content`
+}
+
+/** What a rendition of a node is made from, or why it cannot have one. */
+type RenditionSource =
+  | { kind: 'blob'; checksum: string; from: string; objectKey: string; sizeBytes: number }
+  | { kind: 'doc'; checksum: string; state: Uint8Array }
+  | { unavailable: string }
+
+/**
+ * Uploads in a format the conversion service reads get PDF previews, thumbnails, and (legacy and
+ * OpenDocument files) their kind's Office format. Live documents get PDFs and thumbnails of their
+ * native export once their kind has a codec.
+ */
+async function renditionSource(node: FileNodeRow, format: FileRenditionFormat): Promise<RenditionSource> {
+  if (node.kind === 'blob') {
+    const importFormat = importFormatForName(node.name)
+    if (!importFormat || !node.objectKey) return { unavailable: 'Pulpo cannot make previews of this kind of file' }
+    if ((format === 'docx' || format === 'xlsx' || format === 'pptx') && (`.${format}` !== liveExtension(importFormat.kind) || importFormat.extension === `.${format}`)) {
+      return { unavailable: `This file cannot be converted to .${format}` }
+    }
+    if (node.sizeBytes > OFFICE_CONVERTER_MAX_INPUT_BYTES) return { unavailable: 'This file is too large to preview' }
+    if (!node.checksum) return { unavailable: 'This file has no checksum yet' }
+    return { kind: 'blob', checksum: node.checksum, from: importFormat.extension.slice(1), objectKey: node.objectKey, sizeBytes: node.sizeBytes }
+  }
+  if (node.kind === 'doc') {
+    if (format !== 'pdf' && format !== 'png') return { unavailable: `Live documents are not converted to .${format}` }
+    const adapter = adapterOf(node)
+    if (adapter.kind === 'markdown' || !adapter.exportFile) return { unavailable: 'Previews of this kind of document are not available yet' }
+    const state = await loadDocUpdate(node.id)
+    return { kind: 'doc', checksum: `doc-${createHash('sha256').update(state).digest('base64url')}`, state }
+  }
+  return { unavailable: 'Only files and documents have previews' }
+}
+
+async function deleteRenditions(rows: Array<Pick<RenditionRow, 'id' | 'objectKey'>>): Promise<void> {
+  if (!rows.length) return
+  // Rows first: a reader never finds a row whose object is gone; a leftover object is unreachable.
+  await db.delete(fileRenditions).where(inArray(fileRenditions.id, rows.map((row) => row.id)))
+  for (const row of rows) if (row.objectKey) await getBlobStore().delete(row.objectKey).catch(() => undefined)
+}
+
+async function enqueueRendition(id: string): Promise<void> {
+  await officeRenderQueue.add('render', { renditionId: id }, { jobId: `render-${id}` })
+}
+
+function statusOf(row: RenditionRow): FileRenditionStatus {
+  if (row.status === 'ready') return { status: 'ready', url: renditionContentUrl(row.nodeId, row.format as FileRenditionFormat), ...row.truncated ? { truncated: true } : {} }
+  if (row.status === 'failed') return { status: 'failed', ...row.error ? { error: row.error } : {} }
+  return { status: 'pending' }
+}
+
+async function liveNodeForRendition(userId: string, nodeId: string): Promise<FileNodeRow> {
+  const access = await resolveFileAccess(db, userId, nodeId)
+  if (!access || access.node.status !== 'ready') throw notFound('File')
+  return access.node
+}
+
+/**
+ * `GET /api/files/:id/rendition?format=`: the rendition of the item's current content, queued
+ * when missing. Renditions of earlier contents are dropped on the way.
+ */
+export async function renditionStatus(userId: string, nodeId: string, format: FileRenditionFormat): Promise<FileRenditionStatus> {
+  const node = await liveNodeForRendition(userId, nodeId)
+  const source = await renditionSource(node, format)
+  if ('unavailable' in source) return { status: 'unavailable', error: source.unavailable }
+  if (!officeConversionAvailable()) {
+    return { status: 'unavailable', error: 'Previews of this file need the Office conversion service, which this server does not have' }
+  }
+  const stale = await db.select({ id: fileRenditions.id, objectKey: fileRenditions.objectKey }).from(fileRenditions)
+    .where(and(eq(fileRenditions.nodeId, nodeId), ne(fileRenditions.sourceChecksum, source.checksum)))
+  await deleteRenditions(stale)
+  const [existing] = await db.select().from(fileRenditions).where(and(
+    eq(fileRenditions.nodeId, nodeId), eq(fileRenditions.sourceChecksum, source.checksum), eq(fileRenditions.format, format),
+  )).limit(1)
+  if (existing) {
+    // Queued again when its job was lost; BullMQ keeps one job per id while it waits or runs.
+    if (existing.status === 'pending') await enqueueRendition(existing.id)
+    return statusOf(existing)
+  }
+  const [created] = await db.insert(fileRenditions).values({
+    id: newId(), nodeId, userId, sourceChecksum: source.checksum, format, status: 'pending',
+  }).onConflictDoNothing().returning()
+  if (created) {
+    await enqueueRendition(created.id)
+    return statusOf(created)
+  }
+  // Another request created it meanwhile.
+  const [raced] = await db.select().from(fileRenditions).where(and(
+    eq(fileRenditions.nodeId, nodeId), eq(fileRenditions.sourceChecksum, source.checksum), eq(fileRenditions.format, format),
+  )).limit(1)
+  return raced ? statusOf(raced) : { status: 'pending' }
+}
+
+/** A ready rendition of the item's current content, for streaming it. */
+export async function readyRendition(userId: string, nodeId: string, format: FileRenditionFormat): Promise<{ node: FileNodeRow; row: RenditionRow & { objectKey: string } }> {
+  const node = await liveNodeForRendition(userId, nodeId)
+  const source = await renditionSource(node, format)
+  if ('unavailable' in source) throw notFound('Rendition')
+  const [row] = await db.select().from(fileRenditions).where(and(
+    eq(fileRenditions.nodeId, nodeId), eq(fileRenditions.sourceChecksum, source.checksum),
+    eq(fileRenditions.format, format), eq(fileRenditions.status, 'ready'),
+  )).limit(1)
+  if (!row?.objectKey) throw notFound('Rendition')
+  return { node, row: { ...row, objectKey: row.objectKey } }
+}
+
+async function readObject(key: string, maxBytes: number): Promise<Uint8Array> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of await getBlobStore().getStream(key) as Readable) {
+    const buffer = Buffer.from(chunk as Uint8Array)
+    size += buffer.byteLength
+    if (size > maxBytes) throw new AppError(413, 'office_file_too_large', 'This file is too large to convert')
+    chunks.push(buffer)
+  }
+  return Buffer.concat(chunks)
+}
+
+/** The bytes the conversion service starts from, and their format. */
+async function sourceBytes(node: FileNodeRow, source: Exclude<RenditionSource, { unavailable: string }>): Promise<{ bytes: Uint8Array; from: string }> {
+  if (source.kind === 'blob') return { bytes: await readObject(source.objectKey, OFFICE_CONVERTER_MAX_INPUT_BYTES), from: source.from }
+  const adapter = adapterOf(node)
+  const exported = await adapter.exportFile!(ydocFromState(source.state), {
+    nodeId: node.id, name: node.name, format: liveExtension(adapter.kind).slice(1) as 'docx' | 'xlsx' | 'pptx',
+    readAsset: (sha256) => readDocAsset(node.id, sha256),
+  })
+  return { bytes: exported.bytes, from: exported.extension.replace(/^\./, '') }
+}
+
+function failureMessage(error: unknown): string {
+  return error instanceof AppError ? error.message : 'Making this preview failed'
+}
+
+/**
+ * Worker (`office-render`): makes one rendition. Renditions whose item is gone or changed are
+ * dropped. Busy or unreachable services are retried by the queue; on the last attempt, and for
+ * every other failure (a damaged file, no conversion service), the rendition is marked failed so
+ * clients stop waiting.
+ */
+export async function processRendition(renditionId: string, options: { finalAttempt: boolean }): Promise<void> {
+  const [row] = await db.select().from(fileRenditions).where(eq(fileRenditions.id, renditionId)).limit(1)
+  if (!row || row.status !== 'pending') return
+  const [node] = await db.select().from(fileNodes).where(eq(fileNodes.id, row.nodeId)).limit(1)
+  const source = node && node.status === 'ready' ? await renditionSource(node, row.format as FileRenditionFormat).catch(() => null) : null
+  if (!node || !source || 'unavailable' in source || source.checksum !== row.sourceChecksum) {
+    await deleteRenditions([row])
+    return
+  }
+  const objectKey = `users/${row.userId}/files/renditions/${row.id}`
+  try {
+    const input = await sourceBytes(node, source)
+    const output = await convertOfficeFile({ bytes: input.bytes, from: input.from, to: row.format as FileRenditionFormat })
+    await getBlobStore().put(objectKey, output, { contentType: RENDITION_CONTENT_TYPES[row.format as FileRenditionFormat], contentLength: output.byteLength })
+    const [ready] = await db.update(fileRenditions).set({ status: 'ready', objectKey, sizeBytes: output.byteLength, error: null, updatedAt: new Date() })
+      .where(and(eq(fileRenditions.id, row.id), eq(fileRenditions.status, 'pending'))).returning({ id: fileRenditions.id })
+    // Dropped meanwhile (the file changed or was deleted): the object has no row to find it by.
+    if (!ready) await getBlobStore().delete(objectKey).catch(() => undefined)
+  } catch (error) {
+    if (isTransientConversionError(error) && !options.finalAttempt) throw error
+    console.error(JSON.stringify({ level: 'error', event: 'files.rendition_failed', renditionId, format: row.format, error: error instanceof Error ? error.message : String(error) }))
+    await db.update(fileRenditions).set({ status: 'failed', error: failureMessage(error).slice(0, 500), updatedAt: new Date() })
+      .where(and(eq(fileRenditions.id, row.id), eq(fileRenditions.status, 'pending')))
+  }
+}
+
+/**
+ * Maintenance: drops renditions of contents their item no longer has (an upload replaced, or
+ * turned into a live document), failed ones past a day so they can be tried again, and pending
+ * ones whose job was lost.
+ */
+export async function cleanupRenditions(now = new Date()): Promise<number> {
+  const rows = await db.select({ id: fileRenditions.id, objectKey: fileRenditions.objectKey }).from(fileRenditions)
+    .innerJoin(fileNodes, eq(fileNodes.id, fileRenditions.nodeId))
+    .where(or(
+      and(eq(fileNodes.kind, 'blob'), sql`${fileNodes.checksum} is distinct from ${fileRenditions.sourceChecksum}`),
+      // A live document's renditions follow its edits; ones nobody asked for in a week are dropped.
+      and(eq(fileNodes.kind, 'doc'), or(sql`${fileRenditions.sourceChecksum} not like 'doc-%'`, lt(fileRenditions.updatedAt, new Date(now.getTime() - DOC_RENDITION_RETENTION_MS)))),
+      and(eq(fileRenditions.status, 'failed'), lt(fileRenditions.updatedAt, new Date(now.getTime() - FAILED_RENDITION_RETENTION_MS))),
+      and(eq(fileRenditions.status, 'pending'), lt(fileRenditions.updatedAt, new Date(now.getTime() - STALE_PENDING_RENDITION_MS))),
+    )).limit(500)
+  await deleteRenditions(rows)
+  return rows.length
+}
+

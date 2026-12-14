@@ -27,7 +27,8 @@ const excluded = {
   backup_blobs: 'Tracks offsite copies that outlive any restore of this database',
   restore_uploads: 'The active restore transfer must survive its own import',
   file_changes: 'Undo history and pending agent suggestions for Files; inline document suggestions are kept in file_docs',
-  file_versions: 'Earlier and proposed contents of uploaded files, kept only for undo and review',
+  file_versions: 'Earlier and proposed contents of uploaded files, kept only for undo and review, and imported originals kept for 30 days',
+  file_renditions: 'Derived previews and conversions of Files items, made again on demand',
 }
 const tables = (Object.values(schema) as unknown[]).filter((value): value is PgTable => is(value, PgTable))
 

@@ -3,9 +3,12 @@ import { inArray } from 'drizzle-orm'
 import * as Y from 'yjs'
 import { applyNodeToYDoc, docJSONToMarkdown, docSchema, docView, ydocToNode } from '@pulpo/client-core/doc-schema'
 import { fileDocs } from '../../database/schema.js'
-import { appendDocUpdateInTx, loadYDoc, type DocUpdateOrigin } from '../doc-store.js'
+import type { FileNodeRow } from '../access.js'
+import { docKindOf } from '../doc-kinds.js'
+import { appendDocUpdateInTx, loadYDoc, readDocText, type DocUpdateOrigin } from '../doc-store.js'
 import { MAX_DOC_STATE_BYTES, mergedDocState } from '../doc-state.js'
 import type { CommitEffects, DatabaseTransaction } from './commit.js'
+import { FilesCommandError } from './scope.js'
 
 export type DocNode = ReturnType<typeof ydocToNode>
 
@@ -26,6 +29,26 @@ export function markdownVersion(markdown: string): string {
 
 export async function readProposedMarkdown(nodeId: string): Promise<string> {
   return proposedMarkdown(ydocToNode(await loadYDoc(nodeId)))
+}
+
+/** A live Office document: agents read its text but cannot pull, push, or rewrite it yet. */
+export function isOfficeDoc(node: Pick<FileNodeRow, 'kind' | 'docKind'>): boolean {
+  return node.kind === 'doc' && docKindOf(node) !== 'markdown'
+}
+
+/** Why an agent cannot change a live Office document by pushing or pulling it (yet). */
+export function officeDocUnsupported(path: string, action: 'pull' | 'push'): FilesCommandError {
+  return new FilesCommandError(action === 'pull'
+    ? `"${path}" is a live Office document; pulling it as a file is not supported yet. Read its text with pulpo files cat`
+    : `"${path}" is a live Office document; changing it by pushing a file is not supported yet. Tell the user what to change instead`)
+}
+
+/**
+ * What the agent reads of a document: Markdown with every pending suggestion accepted, or an
+ * Office document's text projection.
+ */
+export async function readAgentDocText(node: Pick<FileNodeRow, 'id' | 'kind' | 'docKind'>): Promise<string> {
+  return isOfficeDoc(node) ? readDocText(node) : readProposedMarkdown(node.id)
 }
 
 export function docFromJSON(json: unknown): DocNode {

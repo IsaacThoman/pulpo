@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { eq, sql } from 'drizzle-orm'
 import * as Y from 'yjs'
 import { applyMarkdownToYDoc, DOC_SCHEMA_VERSION, ydocToMarkdown } from '@pulpo/client-core/doc-schema'
-import { emptyComposerState } from '@pulpo/contracts'
+import { emptyComposerState, OFFICE_SCHEMA_VERSIONS } from '@pulpo/contracts'
 import { Decrypter, generateIdentity, identityToRecipient } from 'age-encryption'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db, queryClient } from '../database/client.js'
@@ -207,6 +207,47 @@ describe.skipIf(!enabled)('full application backup audit with PostgreSQL and loc
     await expect(context.store!.get(versionKey)).rejects.toThrow()
     const [file] = await db.select().from(schema.fileNodes).where(eq(schema.fileNodes.id, nodeId))
     expect((await context.store!.get(file!.objectKey!)).toString()).toBe('current')
+  })
+
+  it('restores live Office documents with their kind and assets, and drops their renditions', async () => {
+    const nodeId = randomUUID(), assetKey = `users/${userId}/files/assets/${randomUUID()}`, pendingKey = `users/${userId}/files/assets/${randomUUID()}`
+    const renditionKey = `users/${userId}/files/renditions/${randomUUID()}`
+    const image = Buffer.from('image bytes 🐙')
+    await context.store!.put(assetKey, image, { contentType: 'image/png' })
+    await context.store!.put(pendingKey, Buffer.from('never confirmed'), { contentType: 'image/png' })
+    await context.store!.put(renditionKey, Buffer.from('%PDF'), { contentType: 'application/pdf' })
+    const doc = new Y.Doc()
+    const element = new Y.XmlElement('image')
+    element.setAttribute('src', hash(image))
+    doc.getXmlFragment('body').insert(0, [element])
+    const state = Y.encodeStateAsUpdate(doc)
+    await db.insert(schema.fileNodes).values({ id: nodeId, ownerUserId: userId, kind: 'doc', docKind: 'document', name: 'Memo.docx', sizeBytes: state.byteLength })
+    await db.insert(schema.fileDocs).values({ nodeId, state, stateBytes: state.byteLength, markdown: '', schemaVersion: OFFICE_SCHEMA_VERSIONS.document })
+    await db.insert(schema.fileDocAssets).values([
+      { id: randomUUID(), nodeId, userId, sha256: hash(image), objectKey: assetKey, mimeType: 'image/png', sizeBytes: image.byteLength, width: 4, height: 2, status: 'ready' },
+      { id: randomUUID(), nodeId, userId, sha256: hash(Buffer.from('never confirmed')), objectKey: pendingKey, mimeType: 'image/png', sizeBytes: 15, status: 'pending' },
+    ])
+    await db.insert(schema.fileRenditions).values({ id: randomUUID(), nodeId, userId, sourceChecksum: 'doc-x', format: 'pdf', status: 'ready', objectKey: renditionKey, sizeBytes: 4 })
+    for (let round = 0; round < 2; round++) {
+      await restore(await backup())
+      const [node] = await db.select().from(schema.fileNodes).where(eq(schema.fileNodes.id, nodeId))
+      expect(node).toMatchObject({ kind: 'doc', docKind: 'document', name: 'Memo.docx' })
+      const assets = await db.select().from(schema.fileDocAssets).where(eq(schema.fileDocAssets.nodeId, nodeId)).orderBy(schema.fileDocAssets.status)
+      // Reservations come back like pending uploads, without bytes; maintenance drops them.
+      expect(assets).toMatchObject([
+        { status: 'pending', objectKey: pendingKey },
+        { sha256: hash(image), status: 'ready', width: 4, height: 2, sizeBytes: image.byteLength },
+      ])
+      expect(await context.store!.get(assets[1]!.objectKey)).toEqual(image)
+      expect(await db.select().from(schema.fileRenditions)).toEqual([])
+      const restored = new Y.Doc()
+      Y.applyUpdate(restored, await db.transaction(tx => mergedDocState(tx, nodeId)))
+      expect((restored.getXmlFragment('body').get(0) as Y.XmlElement).getAttribute('src')).toBe(hash(image))
+    }
+    await expect(context.store!.get(pendingKey)).rejects.toThrow()
+    await expect(context.store!.get(renditionKey)).rejects.toThrow()
+    // A plain file cannot carry a document kind, whatever an archive says.
+    await expect(db.update(schema.fileNodes).set({ kind: 'blob' }).where(eq(schema.fileNodes.id, nodeId))).rejects.toThrow()
   })
 
   it('restores old v1 archives with new tables and required columns absent', async () => {

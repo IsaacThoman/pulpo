@@ -8,7 +8,7 @@ import { resolveFileAccess, type FileNodeRow } from '../access.js'
 import { moveNodeInTx, restoreNodeInTx, trashNodeInTx } from '../tree-service.js'
 import { listFileChanges, parsePlace, setChangeStatus, type FileChangeRow } from './changes.js'
 import { mutateAgentFiles, TREE_AND_CHAT_SCOPES, type CommitEffects, type DatabaseTransaction } from './commit.js'
-import { docFromJSON, loadDocInTx, lockDocs, proposedMarkdown, writeDocInTx } from './docs.js'
+import { docFromJSON, isOfficeDoc, loadDocInTx, lockDocs, proposedMarkdown, writeDocInTx } from './docs.js'
 import { dropVersion, hasVersion, keepVersion, parseBlobSnapshot, setBlobContent } from './versions.js'
 
 type Direction = 'undo' | 'redo'
@@ -78,7 +78,8 @@ async function undoCreation(step: Step): Promise<FileChangeConflict | null> {
   const { tx, row, node } = step
   if (node.trashedAt) return conflictFor(row, node, 'trashed')
   const created = (step.from ?? {}) as { doc?: unknown; objectKey?: string }
-  if (node.kind === 'doc' && created.doc) {
+  // Only Markdown creations carry their document; agents cannot write Office documents yet.
+  if (node.kind === 'doc' && created.doc && !isOfficeDoc(node)) {
     const current = ydocToNode(await loadDocInTx(tx, node.id))
     const expected = docFromJSON(created.doc)
     if (!current.eq(expected)) return conflictFor(row, node, 'edited', { expected: proposedMarkdown(expected), current: proposedMarkdown(current) })
@@ -117,7 +118,7 @@ function docSnapshot(value: unknown): unknown {
 
 async function replaceDoc({ tx, effects, userId, row, node, from, to }: Step): Promise<FileChangeConflict | null> {
   if (node.trashedAt) return conflictFor(row, node, 'trashed')
-  if (node.kind !== 'doc') return conflictFor(row, node, 'replaced')
+  if (node.kind !== 'doc' || isOfficeDoc(node)) return conflictFor(row, node, 'replaced')
   const doc = await loadDocInTx(tx, node.id)
   const current = ydocToNode(doc)
   const expected = docFromJSON(docSnapshot(from))

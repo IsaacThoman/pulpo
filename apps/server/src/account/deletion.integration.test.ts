@@ -18,7 +18,7 @@ vi.mock('../responses/events.js', () => ({ publishSessionRevocation: vi.fn(), pu
 vi.mock('../redis.js', () => ({ redis: { del: vi.fn(), publish: vi.fn(), get: vi.fn(async () => null), incr: vi.fn(async () => 1), expire: vi.fn() } }))
 
 import { db, queryClient } from '../database/client.js'
-import { applicationSettings, attachments, auditEvents, chats, chatShares, fileNodes, fileVersions, passwordCredentials, pools, poolMembers, sessions, users, models, providerConnections, responses, budgetReservations, budgetReservationFunders, workspaceLeases, userTotpCredentials, twoFactorRecoveryCodes, billingSubscriptions, billingAccounts } from '../database/schema.js'
+import { applicationSettings, attachments, auditEvents, chats, chatShares, fileDocAssets, fileNodes, fileRenditions, fileVersions, passwordCredentials, pools, poolMembers, sessions, users, models, providerConnections, responses, budgetReservations, budgetReservationFunders, workspaceLeases, userTotpCredentials, twoFactorRecoveryCodes, billingSubscriptions, billingAccounts } from '../database/schema.js'
 import { authenticateSession, createPasswordHash } from '../auth/service.js'
 import { hashToken } from '../lib/crypto.js'
 import { requireSensitiveAuth } from '../auth/sensitive-action.js'
@@ -239,6 +239,19 @@ describe.skipIf(!enabled)('account deletion with PostgreSQL', () => {
     expect(mocks.deleteBlob).toHaveBeenCalledWith('files-current')
     expect(mocks.deleteBlob).toHaveBeenCalledWith('files-kept')
     expect(await db.select().from(fileVersions)).toHaveLength(0)
+  })
+
+  it('deletes live documents’ assets and renditions', async () => {
+    const nodeId = randomUUID()
+    await db.insert(fileNodes).values({ id: nodeId, ownerUserId: userId, kind: 'doc', docKind: 'presentation', name: 'Deck.pptx' })
+    await db.insert(fileDocAssets).values({ id: randomUUID(), nodeId, userId, sha256: 'a'.repeat(64), objectKey: 'files-asset', mimeType: 'image/png', sizeBytes: 5 })
+    await db.insert(fileRenditions).values({ id: randomUUID(), nodeId, userId, sourceChecksum: 'doc-x', format: 'pdf', status: 'ready', objectKey: 'files-rendition', sizeBytes: 4 })
+    await acceptAccountDeletion(userId); await ageDeletion()
+    await deleteAccountData(userId)
+    expect(mocks.deleteBlob).toHaveBeenCalledWith('files-asset')
+    expect(mocks.deleteBlob).toHaveBeenCalledWith('files-rendition')
+    expect(await db.select().from(fileDocAssets)).toHaveLength(0)
+    expect(await db.select().from(fileRenditions)).toHaveLength(0)
   })
 
   it('preserves blobs until signed upload links expire', async () => {

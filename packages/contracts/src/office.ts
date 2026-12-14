@@ -172,3 +172,18 @@ export interface FileDocAssetReservation {
 export function isFileDocAssetSha256(value: string): boolean {
   return sha256Schema.safeParse(value).success
 }
+
+/**
+ * The upload a live Office document was imported from (`GET /api/files/:id/original`), kept for a
+ * while after Edit so it can be downloaded (`…/original/content`) or restored next to the document
+ * as an ordinary file (`POST …/original/restore`).
+ */
+export interface FileOriginalVersion {
+  /** The upload's name, e.g. `Report.doc`. */
+  name: string
+  mimeType: string | null
+  sizeBytes: number
+  createdAt: string
+  /** When the server deletes it. */
+  expiresAt: string
+}

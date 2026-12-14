@@ -39,6 +39,8 @@ import {
   issueMobilePasskeyAuthCode,
 } from '../auth/passkeys.js'
 import { createInitialAdmin } from '../auth/initial-admin.js'
+import { hostedOfficeDocKinds } from '../files/doc-kinds.js'
+import { officeConversionAvailable } from '../files/office/converter.js'
 
 export async function registerMobileRoutes(app: FastifyInstance): Promise<void> {
   app.get('/.well-known/assetlinks.json', async (_request, reply) => {
@@ -90,6 +92,9 @@ export async function registerMobileRoutes(app: FastifyInstance): Promise<void> 
           docSchemaVersion: DOC_SCHEMA_VERSION,
           // As /api/auth/settings tells the web client (urlImportEnabled).
           urlImport: auth.filesEnabled && webExtractAvailable(parseWebToolsSettings(webToolsSetting?.value)),
+          // As /api/auth/settings tells the web client (officeDocKinds, officeConversionEnabled).
+          ...auth.filesEnabled ? { docKinds: hostedOfficeDocKinds() } : {},
+          officeConversion: auth.filesEnabled && officeConversionAvailable(),
         },
         appStoreBilling: acceptedAppStoreEnvironments(config).length
           ? {

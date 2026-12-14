@@ -9,7 +9,7 @@ import { getTableConfig, PgTable } from 'drizzle-orm/pg-core'
 import type { BackupSnapshotManifest } from '@pulpo/contracts'
 import * as schema from '../database/schema.js'
 import { db } from '../database/client.js'
-import { attachments, backupJobs, catalogIcons, fileNodes, fileVersions, speechModels, users } from '../database/schema.js'
+import { attachments, backupJobs, catalogIcons, fileDocAssets, fileNodes, fileRenditions, fileVersions, speechModels, users } from '../database/schema.js'
 import { getBlobStore } from '../storage/index.js'
 import { deleteRedisKeysByPattern } from '../redis-keys.js'
 import { redis } from '../redis.js'
@@ -120,7 +120,7 @@ export async function createFullBackup(jobId: string, finalAttempt = true): Prom
       }).where(eq(backupJobs.id, jobId))
     }
     const databasePath = join(temporaryDirectory, 'database.json')
-    const { attachmentBlobs, avatarBlobRows, iconRows, speechBlobRows, fileBlobRows } = await db.transaction(async (tx) => {
+    const { attachmentBlobs, avatarBlobRows, iconRows, speechBlobRows, fileBlobRows, fileAssetRows } = await db.transaction(async (tx) => {
       // Rows stream to disk: the whole database no longer fits in the worker's heap.
       const attachmentBlobs = await exportBackupDatabase(tx, databasePath, async (index) => {
         await db.update(backupJobs).set({ progress: Math.round(((index + 1) / FULL_BACKUP_TABLES.length) * 55), updatedAt: new Date() }).where(eq(backupJobs.id, jobId))
@@ -132,12 +132,16 @@ export async function createFullBackup(jobId: string, finalAttempt = true): Prom
         speechBlobRows: (await tx.select({ previews: speechModels.voicePreviews, assets: speechModels.voiceAssets }).from(speechModels)).flatMap(row => [...row.previews, ...row.assets.flatMap(asset => [asset.clone, asset.watermark].filter((blob): blob is NonNullable<typeof blob> => Boolean(blob)))]),
         fileBlobRows: await tx.select({ objectKey: fileNodes.objectKey, checksum: fileNodes.checksum }).from(fileNodes)
           .where(and(eq(fileNodes.kind, 'blob'), eq(fileNodes.status, 'ready'))),
+        // Documents' assets are verified against their SHA-256 digest, as uploads are.
+        fileAssetRows: await tx.select({ objectKey: fileDocAssets.objectKey, sha256: fileDocAssets.sha256 }).from(fileDocAssets)
+          .where(eq(fileDocAssets.status, 'ready')),
       }
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
     const databaseSize = (await stat(databasePath)).size
     const blobRows = [
       ...attachmentBlobs,
       ...fileBlobRows.map(row => ({ objectKey: row.objectKey!, checksum: row.checksum })),
+      ...fileAssetRows.map(row => ({ objectKey: row.objectKey, checksum: row.sha256 })),
       ...speechBlobRows.map(row => ({ objectKey: row.objectKey!, checksum: row.checksum })),
       ...avatarBlobRows.map((avatar) => ({ objectKey: avatar.objectKey!, checksum: null })),
       ...iconRows.flatMap((icon) => [
@@ -271,6 +275,9 @@ export async function restoreFullBackup(jobId: string): Promise<void> {
     const blobKeys = new Map<string, string>()
     const fileBlobKeys = new Set<string>()
     const rootFileNames = new Map<string, Set<string>>()
+    for await (const row of restoreRows(tables.get('file_doc_assets'))) {
+      if (typeof row.object_key === 'string') fileBlobKeys.add(row.object_key)
+    }
     for await (const row of restoreRows(tables.get('file_nodes'))) {
       if (typeof row.object_key === 'string') fileBlobKeys.add(row.object_key)
       if (row.parent_id == null && row.trashed_at == null) {
@@ -326,12 +333,12 @@ export async function restoreFullBackup(jobId: string): Promise<void> {
         if (table === 'ocr_attempts' && logCapture.get(String(row.request_log_id)) === false) {
           row.request_payload = null; row.response_payload = null
         }
-        const blobFields = table === 'users' ? ['avatar_object_key'] : table === 'attachments' || table === 'file_nodes' ? ['object_key']
+        const blobFields = table === 'users' ? ['avatar_object_key'] : table === 'attachments' || table === 'file_nodes' || table === 'file_doc_assets' ? ['object_key']
           : table === 'speech_models' ? ['preview_object_key'] : table === 'catalog_icons' ? ['original_object_key', 'monochrome_light_object_key', 'monochrome_dark_object_key'] : []
         for (const field of blobFields) {
           if (row[field] == null) continue
           const replacement = blobKeys.get(String(row[field]))
-          if (!replacement && (table === 'attachments' || table === 'file_nodes') && row.status !== 'ready') continue
+          if (!replacement && (table === 'attachments' || table === 'file_nodes' || table === 'file_doc_assets') && row.status !== 'ready') continue
           if (!replacement) throw new Error(`Backup is missing a blob referenced by ${table}`)
           row[field] = replacement
         }
@@ -349,8 +356,11 @@ export async function restoreFullBackup(jobId: string): Promise<void> {
     }
     const oldAttachmentBlobs = await db.select({ key: attachments.objectKey }).from(attachments)
     const oldFileBlobs = await db.select({ key: fileNodes.objectKey }).from(fileNodes).where(sql`${fileNodes.objectKey} is not null`)
-    // Kept versions of uploaded files are not in backups; the restore truncates them with their files.
+    // Kept versions of uploaded files and renditions are not in backups; the restore truncates
+    // them with their files.
     const oldFileVersionBlobs = await db.select({ key: fileVersions.objectKey }).from(fileVersions)
+    const oldFileAssetBlobs = await db.select({ key: fileDocAssets.objectKey }).from(fileDocAssets)
+    const oldFileRenditionBlobs = await db.select({ key: fileRenditions.objectKey }).from(fileRenditions).where(sql`${fileRenditions.objectKey} is not null`)
     const oldAvatarBlobs = await db.select({ key: users.avatarObjectKey }).from(users).where(sql`${users.avatarObjectKey} is not null`)
     const oldIconRows = await db.select().from(catalogIcons)
     const oldSpeechBlobs = (await db.select({ previews: speechModels.voicePreviews, assets: speechModels.voiceAssets }).from(speechModels)).flatMap(row => [...row.previews, ...row.assets.flatMap(asset => [asset.clone, asset.watermark].filter((blob): blob is NonNullable<typeof blob> => Boolean(blob)))].map(clip => ({ key: clip.objectKey })))
@@ -358,6 +368,8 @@ export async function restoreFullBackup(jobId: string): Promise<void> {
       ...oldAttachmentBlobs,
       ...oldFileBlobs.map(row => ({ key: row.key! })),
       ...oldFileVersionBlobs,
+      ...oldFileAssetBlobs,
+      ...oldFileRenditionBlobs.map(row => ({ key: row.key! })),
       ...oldSpeechBlobs.map(row => ({ key: row.key! })),
       ...oldAvatarBlobs.map((avatar) => ({ key: avatar.key! })),
       ...oldIconRows.flatMap((icon) => [

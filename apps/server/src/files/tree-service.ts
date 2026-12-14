@@ -1,14 +1,16 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, sql, type SQL } from 'drizzle-orm'
-import { FILE_TREE_MAX_DEPTH, isMarkdownName, nextAvailableName, type FileColor, type FileIcon, type FileListing, type FileNode, type FileNodeKind, type FileSystemRole, type StateInvalidationScope } from '@pulpo/contracts'
+import { DOC_KIND_MIME, docKindForName, FILE_TREE_MAX_DEPTH, isLiveNameForKind, isMarkdownName, nextAvailableName, type DocKind, type FileColor, type FileIcon, type FileListing, type FileNode, type FileNodeKind, type FileSystemRole, type StateInvalidationScope } from '@pulpo/contracts'
 import { assertStorageCapacity } from '../attachments/storage-quota.js'
 import { db } from '../database/client.js'
-import { chats, fileNodes, fileVersions, userPreferences } from '../database/schema.js'
+import { chats, fileDocAssets, fileDocs, fileNodes, fileRenditions, fileVersions, userPreferences } from '../database/schema.js'
 import { bumpAccountRevisions, publishScopedStateChanges, type AccountRevisionChange } from '../friends/sync.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { getBlobStore } from '../storage/index.js'
 import { resolveFileAccess, type FileExecutor, type FileNodeRow } from './access.js'
 import { convertDocToBlobInTx } from './conversion.js'
+import { docAdapter, docExtensionLocked, docKindOf, stateDocKinds } from './doc-kinds.js'
+import { mergedDocState } from './doc-state.js'
 import { publishDocsClosed } from './doc-events.js'
 import { chatsFolderIdOf, chatToFileNode, liveChatIds, listFolderChats, moveChatsInTx } from './chat-items.js'
 import { recoverChats, trashChats } from '../chats/trash-service.js'
@@ -41,6 +43,8 @@ export function toFileNode(row: FileNodeRow): FileNode {
     sortOrder: row.sortOrder,
     pinned: row.pinned,
     suggestion: row.suggestionChangeId ? { changeId: row.suggestionChangeId } : null,
+    // Null for Markdown, as stored, and for every other kind of item.
+    docKind: (row.docKind as DocKind | null) ?? null,
   }
 }
 
@@ -212,8 +216,10 @@ export async function assertMovable(tx: DatabaseTransaction, userId: string, nod
 
 /**
  * Moves and/or renames one live node inside a tree transaction. On a name clash it either fails
- * (explicit renames) or keeps both by suffixing, the way file managers do for moves. Renaming an
- * editable document away from .md turns it into an ordinary file holding its Markdown.
+ * (explicit renames) or keeps both by suffixing, the way file managers do for moves. Renaming a
+ * Markdown document away from .md turns it into an ordinary file holding its Markdown; an Office
+ * document keeps its extension, so renaming it to another is refused. Every rename path (the
+ * API, agents' moves, undo, and review) goes through here.
  */
 export async function moveNodeInTx(tx: DatabaseTransaction, userId: string, node: FileNodeRow, target: {
   parentId: string | null
@@ -222,6 +228,8 @@ export async function moveNodeInTx(tx: DatabaseTransaction, userId: string, node
 }): Promise<{ row: FileNodeRow; converted: boolean }> {
   if (node.status !== 'ready') throw notFound('File')
   if (node.systemRole && (target.parentId !== node.parentId || target.name !== node.name)) throw systemFolderLocked()
+  const kind = docKindOf(node)
+  if (kind && kind !== 'markdown' && !isLiveNameForKind(target.name, kind)) throw docExtensionLocked(kind)
   await assertMovable(tx, userId, node, target.parentId)
   if (target.parentId === node.parentId && target.name === node.name) return { row: node, converted: false }
   const taken = await liveSiblingNames(tx, userId, target.parentId, node.id)
@@ -236,7 +244,7 @@ export async function moveNodeInTx(tx: DatabaseTransaction, userId: string, node
     name, parentId: target.parentId, revision: sql`${fileNodes.revision} + 1`, updatedAt: new Date(),
     ...target.parentId !== node.parentId && !node.pinned ? { sortOrder: await topSortOrder(tx, userId, target.parentId) } : {},
   }).where(eq(fileNodes.id, node.id)).returning()
-  if (updated!.kind === 'doc' && !isMarkdownName(name)) return { row: await convertDocToBlobInTx(tx, userId, updated!), converted: true }
+  if (kind === 'markdown' && !isMarkdownName(name)) return { row: await convertDocToBlobInTx(tx, userId, updated!), converted: true }
   return { row: updated!, converted: false }
 }
 
@@ -489,10 +497,20 @@ export async function purgeNodesInTx(tx: DatabaseTransaction, userId: string, ro
     .where(and(eq(fileNodes.ownerUserId, userId), inArray(fileNodes.id, [...ids])))
   const versions = await tx.select({ key: fileVersions.objectKey }).from(fileVersions)
     .where(and(eq(fileVersions.userId, userId), inArray(fileVersions.nodeId, [...ids])))
-  const keys = [...rows.flatMap((row) => row.key ?? []), ...versions.map((version) => version.key)]
+  const assets = await tx.select({ key: fileDocAssets.objectKey }).from(fileDocAssets)
+    .where(and(eq(fileDocAssets.userId, userId), inArray(fileDocAssets.nodeId, [...ids])))
+  const renditions = await tx.select({ key: fileRenditions.objectKey }).from(fileRenditions)
+    .where(and(eq(fileRenditions.userId, userId), inArray(fileRenditions.nodeId, [...ids])))
+  const keys = [
+    ...rows.flatMap((row) => row.key ?? []),
+    ...versions.map((version) => version.key),
+    ...assets.map((asset) => asset.key),
+    ...renditions.flatMap((rendition) => rendition.key ?? []),
+  ]
   if (deferredKeys) deferredKeys.push(...keys)
   else for (const key of keys) await getBlobStore().delete(key)
-  // Children, document state, update logs, versions, and change rows cascade from their nodes.
+  // Children, document state, update logs, versions, assets, renditions, and change rows cascade
+  // from their nodes.
   await tx.delete(fileNodes).where(and(eq(fileNodes.ownerUserId, userId), inArray(fileNodes.id, rootIds)))
   return rows.filter((row) => row.kind === 'doc').map((row) => row.id)
 }
@@ -566,23 +584,36 @@ export async function cleanupFiles(now = new Date(), userId?: string): Promise<v
 }
 
 /**
- * Maintenance repair: documents whose names lack a Markdown extension (created before renames
- * converted them) become ordinary files holding their Markdown, so the extension alone decides.
+ * Maintenance repair: Markdown documents whose names lack a Markdown extension (created before
+ * renames converted them) become ordinary files holding their Markdown, so the extension alone
+ * decides. Office documents (`doc_kind` set) are never touched: their state is not Markdown. One
+ * that lost its kind (copied by a binary from before kinds) gets it back from its name when its
+ * state is of that kind, and is otherwise left alone (`convertDocToBlobInTx` refuses it).
  */
 export async function convertMisnamedDocs(limit = 200): Promise<number> {
   const rows = await db.select({ id: fileNodes.id, userId: fileNodes.ownerUserId }).from(fileNodes).where(and(
     eq(fileNodes.kind, 'doc'),
+    isNull(fileNodes.docKind),
     sql`${fileNodes.name} !~* '\\.(md|markdown)$'`,
   )).limit(limit)
   let converted = 0
   for (const row of rows) {
     const done = await mutateFileTree(row.userId, async (tx) => {
       const [node] = await tx.select().from(fileNodes).where(eq(fileNodes.id, row.id)).for('update')
-      if (!node || node.kind !== 'doc' || isMarkdownName(node.name)) return false
+      if (!node || docKindOf(node) !== 'markdown' || isMarkdownName(node.name)) return false
+      const named = docKindForName(node.name)
+      if (named && named !== 'markdown') {
+        const held = stateDocKinds(await mergedDocState(tx, node.id))
+        if (held.includes(named) && !held.includes('markdown')) {
+          await tx.update(fileNodes).set({ docKind: named, mimeType: DOC_KIND_MIME[named], updatedAt: new Date() }).where(eq(fileNodes.id, node.id))
+          await tx.update(fileDocs).set({ schemaVersion: docAdapter(named).schemaVersion }).where(eq(fileDocs.nodeId, node.id))
+          return 'repaired'
+        }
+      }
       await convertDocToBlobInTx(tx, row.userId, node)
       return true
     }).catch(() => false)
-    if (done) {
+    if (done === true) {
       converted += 1
       await publishDocsClosed([row.id], 'converted')
     }

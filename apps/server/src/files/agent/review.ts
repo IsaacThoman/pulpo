@@ -8,7 +8,7 @@ import { resolveFileAccess, type FileNodeRow } from '../access.js'
 import { moveNodeInTx, topLevelIds, toFileNode, trashNodeInTx } from '../tree-service.js'
 import { listFileChanges, parsePlace, setChangeStatus, type FileChangeRow } from './changes.js'
 import { mutateAgentFiles, TREE_AND_CHAT_SCOPES, type CommitEffects, type DatabaseTransaction } from './commit.js'
-import { loadDocInTx, lockDocs, writeDocInTx } from './docs.js'
+import { isOfficeDoc, loadDocInTx, lockDocs, writeDocInTx } from './docs.js'
 import { purgeSuggestedInTx } from './mutations.js'
 import { blobSnapshot, dropVersion, parseBlobSnapshot, releaseBlob, setBlobContent } from './versions.js'
 
@@ -25,7 +25,8 @@ const stale = (message: string) => new AppError(409, 'file_suggestion_stale', me
 
 /** Accepting keeps the suggestion's insertions and drops its deletions; rejecting does the reverse. */
 async function reviewDoc({ tx, effects, userId, row, node, action }: Review): Promise<void> {
-  if (node.kind !== 'doc') return
+  // Inline suggestions exist only in Markdown documents.
+  if (node.kind !== 'doc' || isOfficeDoc(node)) return
   const doc = await loadDocInTx(tx, node.id)
   const resolved = resolveSuggestions(new Transform(ydocToNode(doc)), (ref) => ref.changeId === row.id, action)
   if (resolved.docChanged) await writeDocInTx(tx, effects, { nodeId: node.id, doc, node: resolved.doc, actorUserId: userId, origin: 'client' })

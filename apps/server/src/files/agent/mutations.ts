@@ -1,10 +1,11 @@
 import { and, eq, ne, sql } from 'drizzle-orm'
 import { listSuggestions, mergeMarkdown, ydocToNode } from '@pulpo/client-core/doc-schema'
-import { FILE_TREE_MAX_DEPTH, isMarkdownName } from '@pulpo/contracts'
+import { FILE_TREE_MAX_DEPTH, isLiveNameForKind, isMarkdownName, liveExtension } from '@pulpo/contracts'
 import { fileChanges, fileNodes } from '../../database/schema.js'
 import { AppError, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { resolveFileAccess, type FileNodeRow } from '../access.js'
+import { docKindOf } from '../doc-kinds.js'
 import { createDocInTx } from '../doc-store.js'
 import { topSortOrder } from '../order.js'
 import {
@@ -20,7 +21,7 @@ import {
 } from '../tree-service.js'
 import { deleteChange, findChange, parsePlace, recordChange, setChangeStatus, updateCreation, type FileChangeRow, type Place, type ReplyContext } from './changes.js'
 import { deleteObjects, mutateAgentFiles, TREE_AND_CHAT_SCOPES, type CommitEffects, type DatabaseTransaction } from './commit.js'
-import { baseMarkdown, loadDocInTx, lockDocs, markdownVersion, proposedMarkdown, writeDocInTx } from './docs.js'
+import { baseMarkdown, isOfficeDoc, loadDocInTx, lockDocs, markdownVersion, proposedMarkdown, writeDocInTx } from './docs.js'
 import { FilesCommandError } from './scope.js'
 import {
   blobSnapshot,
@@ -152,7 +153,7 @@ export async function updateDocChange(reply: ReplyContext, nodeId: string, markd
   return mutateReply(reply, async (tx, effects) => {
     await lockDocs(tx, [nodeId])
     const node = await liveNodeInTx(tx, reply.userId, nodeId)
-    if (node.kind !== 'doc') throw new FilesCommandError('This item is no longer a Markdown document; pull it again')
+    if (node.kind !== 'doc' || isOfficeDoc(node)) throw new FilesCommandError('This item is no longer a Markdown document; pull it again')
     const doc = await loadDocInTx(tx, node.id)
     const current = ydocToNode(doc)
     const version = markdownVersion(proposedMarkdown(current))
@@ -245,8 +246,12 @@ export async function moveChange(reply: ReplyContext, nodeId: string, target: Pl
   return mutateReply(reply, async (tx) => {
     const node = await liveNodeInTx(tx, reply.userId, nodeId)
     if (node.systemRole) throw systemFolderLocked()
-    if (node.kind === 'doc' && !isMarkdownName(target.name)) {
+    const kind = docKindOf(node)
+    if (kind === 'markdown' && !isMarkdownName(target.name)) {
       throw new FilesCommandError('Documents keep a .md name: another extension would turn this one into an ordinary file')
+    }
+    if (kind && kind !== 'markdown' && !isLiveNameForKind(target.name, kind)) {
+      throw new FilesCommandError(`Live ${kind}s keep their ${liveExtension(kind)} extension; rename only the part before it`)
     }
     if (node.parentId === target.parentId && node.name === target.name) return 'unchanged'
     const folded = await foldedInto(tx, reply, node)
