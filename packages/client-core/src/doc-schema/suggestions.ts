@@ -318,5 +318,5 @@ export interface MergeMarkdownResult {
   hunks: number
 }
 
-/** Rewrites a document so its proposed view reads like pushed Markdown; see merge.ts. */
-export { mergeMarkdown } from './merge.js'
+/** Rewrites a document so its proposed view reads like pushed Markdown or a target node; see merge.ts. */
+export { mergeDoc, mergeMarkdown, type MergeDocOptions } from './merge.js'

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { DOC_KINDS, docKindForName, liveExtensions, OFFICE_DOC_KINDS, type DocKind } from './doc-kinds.js'
+import { DOC_KINDS, docKindForName, liveExtensions, OFFICE_DOC_KINDS, type DocKind, type OfficeDocKind } from './doc-kinds.js'
 
 export const FILE_NAME_MAX_LENGTH = 255
 /** Folder nesting limit; keeps ancestor walks and breadcrumbs bounded. */
@@ -749,12 +749,18 @@ export interface FileChangeSummary {
   /** The item's current name; it may since have been renamed. */
   name: string
   nodeKind: 'folder' | 'doc' | 'blob'
+  /** Live Office document kind (`null`/omitted for Markdown and non-docs). */
+  docKind?: OfficeDocKind | null
   mimeType: string | null
   kind: FileChangeKind
   mode: 'write' | 'suggest'
   status: FileChangeStatus
   /** Unresolved inline suggestions, for a document changed in Suggest mode. */
   pendingSuggestions?: number
+  /** Structured diff summary for a suggested spreadsheet or presentation proposal (e.g. "3 cells in Sheet1"). */
+  proposalSummary?: string
+  /** Number of changed cells (spreadsheets) or slides (presentations) in a proposal. */
+  proposalCount?: number
   /** For moves: where the item was and where it goes. Paths are from the top of My files. */
   fromPath?: string
   toPath?: string
