@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ControlSession } from './control'
+import { CONTROL_RESUME_MARGIN_MS, ControlSession } from './control'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -235,5 +235,52 @@ describe('ControlSession', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(posts).toEqual([true, true, false, true, true])
     expect(control.isHeld).toBe(true)
+  })
+  it('renews at once on coming back well before the server would let control lapse', async () => {
+    const { control, changes, posts } = session(async () => true)
+    await control.take()
+    await vi.advanceTimersByTimeAsync(5_000)
+    control.pause()
+    await vi.advanceTimersByTimeAsync(20_000 - CONTROL_RESUME_MARGIN_MS - 1)
+    expect(control.resume()).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(posts).toEqual([true, true, true])
+    expect(changes).toEqual([[true, undefined]])
+  })
+
+  it('counts control as lost, without asking for it again, after being away about as long as it lasts', async () => {
+    const { control, changes, posts } = session(async () => true)
+    await control.take()
+    await vi.advanceTimersByTimeAsync(5_000)
+    control.pause()
+    await vi.advanceTimersByTimeAsync(20_000 - CONTROL_RESUME_MARGIN_MS)
+    expect(control.resume()).toBe(true)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(posts).toEqual([true, true])
+    expect(changes).toEqual([[true, undefined], [false, 'lost']])
+  })
+
+  it('judges the lapse from the last renewal the server confirmed, not the last one tried', async () => {
+    let failing = false
+    const { control } = session(async () => {
+      if (failing) throw new Error('offline')
+      return true
+    })
+    await control.take()
+    failing = true
+    await vi.advanceTimersByTimeAsync(5_000 + 2_000 + 2_000)
+    control.pause()
+    await vi.advanceTimersByTimeAsync(20_000 - CONTROL_RESUME_MARGIN_MS - 9_000)
+    expect(control.resume()).toBe(true)
+  })
+
+  it('only renews on resuming when it was not paused', async () => {
+    const { control, posts } = session(async () => true)
+    await control.take()
+    await vi.advanceTimersByTimeAsync(60_000 + 1)
+    expect(control.resume()).toBe(false)
+    expect(control.isHeld).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(posts.length).toBeGreaterThan(12)
   })
 })

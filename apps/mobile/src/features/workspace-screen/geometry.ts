@@ -114,6 +114,15 @@ export function keyboardTransform(base: ViewTransform, baseViewport: Size, viewp
 }
 
 /**
+ * The view after the viewport changed width (the phone turned, a foldable opened, a split window
+ * resized): the point of the workspace's screen that was in the middle stays there, at the zoom it
+ * had in points of the viewer per pixel of the screen, as far as the new viewport allows.
+ */
+export function resizedTransform(transform: ViewTransform, from: Size, to: Size, screen: Size): ViewTransform {
+  return keyboardTransform(transform, from, to, screen, null)
+}
+
+/**
  * The point on the workspace's screen under a touch at `point` in the viewport, in the screen's
  * pixels, or null when the touch is beside the picture.
  */
@@ -142,3 +151,17 @@ export function scrollNotches(distance: number, sent: number, transform: ViewTra
   const pixels = -distance * (screen.width / fitted.width) / transform.scale
   return Math.trunc(pixels / SCROLL_NOTCH_PIXELS) - sent
 }
+
+/** The most notches one scroll event may carry. */
+const MAX_WHEEL_NOTCHES = 20
+
+/**
+ * Mouse wheel or touchpad steps as whole wheel notches. A touchpad reports many small steps, so
+ * what is left over of a notch is carried into the next event rather than lost or rounded up.
+ */
+export function wheelNotches(carry: number, steps: number): { notches: number; carry: number } {
+  const total = carry + steps
+  const notches = clampValue(Math.trunc(total), -MAX_WHEEL_NOTCHES, MAX_WHEEL_NOTCHES)
+  return { notches, carry: notches === Math.trunc(total) ? total - notches : 0 }
+}
+

@@ -5,6 +5,11 @@ export type ControlLoss = 'lost'
 
 /** How soon a renewal that did not get through is tried again. */
 export const CONTROL_RETRY_MS = 2_000
+/**
+ * Coming back after a pause, control counts as lapsed this long before the server would let it go:
+ * the renewal sent on return takes a moment to get there.
+ */
+export const CONTROL_RESUME_MARGIN_MS = 4_000
 
 export interface ControlSessionOptions {
   /** Posts `{ held }` and resolves to the `held` the server answered. */
@@ -34,6 +39,11 @@ export class ControlSession {
   private paused = false
   /** When renewals started failing, while they still are. */
   private failingSince: number | null = null
+  /**
+   * When the last take or renewal the server confirmed was sent. The server counts the lapse from
+   * when it got the request, a little after this, so judging from here errs on the safe side.
+   */
+  private confirmedAt: number | null = null
   /** Bumped by every take and release, so an answer that arrives late does not undo a newer one. */
   private generation = 0
 
@@ -49,6 +59,7 @@ export class ControlSession {
    */
   async take(): Promise<'held' | 'refused' | 'cancelled'> {
     const generation = ++this.generation
+    const sentAt = this.now()
     const held = await this.options.post(true)
     if (generation !== this.generation) {
       if (held) void this.options.post(false).catch(() => undefined)
@@ -57,6 +68,7 @@ export class ControlSession {
     if (!held) return 'refused'
     this.held = true
     this.failingSince = null
+    this.confirmedAt = sentAt
     this.schedule(this.renewMs)
     this.options.onChange(true)
     return 'held'
@@ -95,6 +107,21 @@ export class ControlSession {
   }
 
   /**
+   * Picks up after `pause`, when the app is back in front. Control the server may already have let
+   * lapse is not asked for again: the agent may have acted on the screen meanwhile, or another
+   * viewer taken it, so it counts as lost (true) and the user takes it again if they still want it.
+   * Otherwise it is renewed at once (false).
+   */
+  resume(): boolean {
+    if (this.held && this.paused && this.mayHaveLapsed()) {
+      this.lose()
+      return true
+    }
+    this.renewNow()
+    return false
+  }
+
+  /**
    * Renews without waiting for the next turn: after `pause`, or when the network is back. The
    * server gives control again if it had lapsed meanwhile.
    */
@@ -112,6 +139,18 @@ export class ControlSession {
     return this.options.renewMs ?? WORKSPACE_SCREEN_CONTROL_RENEW_MS
   }
 
+  private get lapseMs(): number {
+    return this.options.lapseMs ?? WORKSPACE_SCREEN_CONTROL_TTL_MS
+  }
+
+  private now(): number {
+    return this.options.now?.() ?? Date.now()
+  }
+
+  private mayHaveLapsed(): boolean {
+    return this.confirmedAt === null || this.now() - this.confirmedAt >= this.lapseMs - CONTROL_RESUME_MARGIN_MS
+  }
+
   private schedule(delay: number): void {
     this.stopRenewing()
     if (this.paused) return
@@ -127,6 +166,7 @@ export class ControlSession {
     const generation = this.generation
     if (!this.held || this.renewing === generation) return
     this.renewing = generation
+    const sentAt = this.now()
     let outcome: 'held' | 'refused' | 'failed'
     try {
       outcome = await this.options.post(true) ? 'held' : 'refused'
@@ -138,12 +178,13 @@ export class ControlSession {
     if (generation !== this.generation) return
     if (outcome === 'held') {
       this.failingSince = null
+      this.confirmedAt = Math.max(this.confirmedAt ?? sentAt, sentAt)
       this.schedule(this.renewMs)
       return
     }
-    const now = this.options.now?.() ?? Date.now()
+    const now = this.now()
     this.failingSince ??= now
-    if (outcome === 'refused' || now - this.failingSince >= (this.options.lapseMs ?? WORKSPACE_SCREEN_CONTROL_TTL_MS)) {
+    if (outcome === 'refused' || now - this.failingSince >= this.lapseMs) {
       this.lose()
       return
     }

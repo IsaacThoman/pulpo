@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clampTransform, fittedSize, keyboardTransform, MAX_ZOOM, pinchTransform, screenPoint, scrollNotches, SCROLL_NOTCH_PIXELS, SIDE_RAIL_MAX_WIDTH, SIDE_RAIL_MIN_WIDTH, sideRailSuits, sideRailWidth } from './geometry'
+import { clampTransform, fittedSize, keyboardTransform, MAX_ZOOM, pinchTransform, resizedTransform, screenPoint, scrollNotches, SCROLL_NOTCH_PIXELS, SIDE_RAIL_MAX_WIDTH, SIDE_RAIL_MIN_WIDTH, sideRailSuits, sideRailWidth, wheelNotches } from './geometry'
 
 const screen = { width: 1280, height: 800 }
 // A phone in portrait: the screen fits the width, 400 points wide and 250 tall.
@@ -164,3 +164,46 @@ describe('scrollNotches', () => {
     expect(scrollNotches(-notch * 2, 0, { scale: 2, x: 0, y: 0 }, viewport, screen)).toBe(1)
   })
 })
+
+describe('resizedTransform', () => {
+  const screen = { width: 1_280, height: 800 }
+  const portrait = { width: 400, height: 600 }
+  const landscape = { width: 800, height: 360 }
+
+  it('keeps the point in the middle of the view there after a turn of the phone', () => {
+    const before = clampTransform({ scale: 2.5, x: 50, y: 10 }, portrait, fittedSize(portrait, screen))
+    const middle = screenPoint({ x: portrait.width / 2, y: portrait.height / 2 }, before, portrait, screen)!
+    const after = resizedTransform(before, portrait, landscape, screen)
+    const moved = screenPoint({ x: landscape.width / 2, y: landscape.height / 2 }, after, landscape, screen)!
+    expect(Math.abs(moved.x - middle.x)).toBeLessThanOrEqual(1)
+    expect(Math.abs(moved.y - middle.y)).toBeLessThanOrEqual(1)
+  })
+
+  it('keeps how large the screen looks, never zooming out past the whole screen', () => {
+    const before = { scale: 2.5, x: 0, y: 0 }
+    const after = resizedTransform(before, portrait, landscape, screen)
+    const pointsPerPixel = (viewport: { width: number; height: number }, scale: number) => fittedSize(viewport, screen).width * scale / screen.width
+    expect(pointsPerPixel(landscape, after.scale)).toBeCloseTo(pointsPerPixel(portrait, before.scale))
+    expect(resizedTransform({ scale: 1, x: 0, y: 0 }, portrait, landscape, screen).scale).toBe(1)
+  })
+})
+
+describe('wheelNotches', () => {
+  it('sends a notch per wheel step', () => {
+    expect(wheelNotches(0, 2)).toEqual({ notches: 2, carry: 0 })
+    expect(wheelNotches(0, -1)).toEqual({ notches: -1, carry: 0 })
+  })
+
+  it('adds up the small steps of a touchpad', () => {
+    const first = wheelNotches(0, 0.5)
+    expect(first.notches).toBe(0)
+    const second = wheelNotches(first.carry, 0.75)
+    expect(second.notches).toBe(1)
+    expect(second.carry).toBeCloseTo(0.25)
+  })
+
+  it('caps a fast spin and drops what it cut off', () => {
+    expect(wheelNotches(0, 35)).toEqual({ notches: 20, carry: 0 })
+  })
+})
+
