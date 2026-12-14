@@ -11,6 +11,7 @@ const {
   applyPulpoAndroidManifest,
   claimMathScrollGestures,
   claimTableScrollGestures,
+  keepListItemCodeFont,
   unclipDropdownMenu,
   writeLauncherShortcutResources,
 } = require('./with-pulpo-android.js')
@@ -131,6 +132,39 @@ describe('Android table scroll prebuild patch', () => {
 
   it('fails loudly when the table container changes', () => {
     expect(() => claimTableScrollGestures('class TableContainerView')).toThrow(/update withPulpoAndroid/)
+  })
+})
+
+// Excerpt of react-native-enriched-markdown 0.7's ListItemRenderer.kt
+const listItemRenderer = `import com.swmansion.enriched.markdown.parser.MarkdownASTNode
+import com.swmansion.enriched.markdown.spans.BaseListSpan
+import com.swmansion.enriched.markdown.spans.OrderedListSpan
+
+class ListItemRenderer {
+  fun render() {
+    builder.setSpan(span, start, itemEnd, SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE)
+
+    if (isTask && isChecked) {
+      applyCheckedDecorations(builder, start, itemEnd, depth)
+    }
+  }
+}
+`
+
+describe('Android list item code font prebuild patch', () => {
+  it('re-adds inline code spans after the list item span, so code keeps its font', () => {
+    const source = keepListItemCodeFont(listItemRenderer)
+    expect(source).toContain('import com.swmansion.enriched.markdown.spans.BaseListSpan\nimport com.swmansion.enriched.markdown.spans.CodeSpan\n')
+    const itemSpan = source.indexOf('builder.setSpan(span, start, itemEnd')
+    const codeSpans = source.indexOf('for (code in builder.getSpans(start, itemEnd, CodeSpan::class.java))')
+    expect(itemSpan).toBeGreaterThan(-1)
+    expect(codeSpans).toBeGreaterThan(itemSpan)
+    expect(source).toContain('builder.removeSpan(code)\n      builder.setSpan(code, codeStart, codeEnd, codeFlags)')
+    expect(keepListItemCodeFont(source)).toBe(source)
+  })
+
+  it('fails loudly when the list item renderer changes', () => {
+    expect(() => keepListItemCodeFont('class ListItemRenderer')).toThrow(/update withPulpoAndroid/)
   })
 })
 

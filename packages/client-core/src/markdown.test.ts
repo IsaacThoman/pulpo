@@ -11,7 +11,7 @@ describe('normalizeMathDelimiters', () => {
   it('preserves plain Unicode prose and code when no transform can match', () => {
     const markdown = '🦑 Café e\u0301 — 数学. **Bold** and `code`.\n\n```ts\nconst x = 1\n```\n'
     expect(normalizeMathDelimiters(markdown)).toBe(markdown)
-    expect(normalizeMathDelimiters(markdown, { displayMathStyle: 'multiline', maxInlineMathLength: 24 })).toBe(markdown)
+    expect(normalizeMathDelimiters(markdown, { displayMathStyle: 'multiline', maxInlineMathWidth: 12 })).toBe(markdown)
     expect(unwrapBoxedMinipages(markdown)).toBe(markdown)
     expect(linkMarkdownImages(markdown)).toBe(markdown)
   })
@@ -93,13 +93,33 @@ $$\frac{a}{b} + c$$
     const wide = String.raw`a_1+b_1+c_1+d_1+e_1+f_1+g_1+h_1+i_1+j_1=\mathrm{TAIL}`
     const markdown = `Short $x+1$; wide $${wide}$ after.\n\n$$x^2$$\n\n\`$${wide}$\``
 
-    expect(normalizeMathDelimiters(markdown, { maxInlineMathLength: 24 }))
+    expect(normalizeMathDelimiters(markdown, { maxInlineMathWidth: 20 }))
       .toBe(`Short $x+1$; wide \n\n$$${wide}$$\n\n after.\n\n$$x^2$$\n\n\`$${wide}$\``)
+  })
+
+  it('keeps ordinary formulas inline however long their source is', () => {
+    const markdown = String.raw`The quadratic formula is $x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$, and $\sum_{k=1}^{n} k = \frac{n(n+1)}{2}$.`
+    expect(normalizeMathDelimiters(markdown, { maxInlineMathWidth: 20 })).toBe(markdown)
+  })
+
+  it('takes the punctuation after a promoted formula into its display line', () => {
+    const wide = String.raw`a_1+b_1+c_1+d_1+e_1+f_1+g_1+h_1+i_1+j_1`
+    expect(normalizeMathDelimiters(`The sum is $${wide}$, and so on.`, { maxInlineMathWidth: 10 }))
+      .toBe(`The sum is \n\n$$${wide},$$\n\n and so on.`)
+    expect(normalizeMathDelimiters(String.raw`Hence \(${wide}\).`, { maxInlineMathWidth: 10 }))
+      .toBe(`Hence \n\n$$${wide}.$$\n\n`)
+  })
+
+  it('leaves wide formulas in table rows inline, where the table scrolls', () => {
+    const wide = String.raw`a_1+b_1+c_1+d_1+e_1+f_1+g_1+h_1+i_1+j_1`
+    const markdown = `| Sum | Value |\n| --- | --- |\n| $${wide}$ | \\(${wide}\\) |`
+    expect(normalizeMathDelimiters(markdown, { maxInlineMathWidth: 10 }))
+      .toBe(`| Sum | Value |\n| --- | --- |\n| $${wide}$ | $${wide}$ |`)
   })
 
   it('promotes long parenthesized math after normalizing its delimiters', () => {
     const tex = String.raw`a_1+b_1+c_1+d_1+e_1+f_1+g_1`
-    expect(normalizeMathDelimiters(String.raw`Before \(a_1+b_1+c_1+d_1+e_1+f_1+g_1\) after`, { maxInlineMathLength: 24 }))
+    expect(normalizeMathDelimiters(String.raw`Before \(a_1+b_1+c_1+d_1+e_1+f_1+g_1\) after`, { maxInlineMathWidth: 10 }))
       .toBe(`Before \n\n$$${tex}$$\n\n after`)
   })
 
@@ -274,7 +294,7 @@ describe('preprocessMarkdown', () => {
       for (const opts of [
         {},
         { displayMathStyle: 'multiline' as const },
-        { displayMathStyle: 'multiline' as const, maxInlineMathLength: 10 },
+        { displayMathStyle: 'multiline' as const, maxInlineMathWidth: 6 },
       ]) {
         const expected = normalizeMathDelimiters(linkMarkdownImages(unwrapBoxedMinipages(sample)), opts)
         expect(preprocessMarkdown(sample, opts)).toBe(expected)
