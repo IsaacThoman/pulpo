@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { ActivityIndicator, Alert, Keyboard, Linking, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { AppPressable } from '../../../platform/AppPressable'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
+import { KeyboardAvoidingView, KeyboardEvents } from 'react-native-keyboard-controller'
 import { SafeMarkdown } from '../../../components/SafeMarkdown'
 import { openInCustomTab } from '../../../native/customTab'
 import { PageHeader } from '../../../mockup5/src/components/PrototypeUI'
@@ -122,8 +122,14 @@ export function FileDocumentScreen({ navigation, route }: Props) {
   const { status, peers, session } = snapshot
 
   useEffect(() => {
-    const show = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', () => setKeyboardVisible(true))
-    const hide = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => setKeyboardVisible(false))
+    // React Native's Keyboard only reports the end of the keyboard's animation on Android; the
+    // keyboard controller reports its start there, so the formatting bar rides up with it.
+    const show = Platform.OS === 'ios'
+      ? Keyboard.addListener('keyboardWillShow', () => setKeyboardVisible(true))
+      : KeyboardEvents.addListener('keyboardWillShow', () => setKeyboardVisible(true))
+    const hide = Platform.OS === 'ios'
+      ? Keyboard.addListener('keyboardWillHide', () => setKeyboardVisible(false))
+      : KeyboardEvents.addListener('keyboardWillHide', () => setKeyboardVisible(false))
     return () => { show.remove(); hide.remove() }
   }, [])
 

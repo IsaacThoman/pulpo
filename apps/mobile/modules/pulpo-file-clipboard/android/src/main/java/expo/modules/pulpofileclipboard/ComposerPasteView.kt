@@ -36,9 +36,10 @@ private val main = Handler(Looper.getMainLooper())
  * Saving the files can take a while, so `onPasteStart` first reports the paste, and
  * `onPasteFiles` follows with the same `id`.
  *
- * On a hardware keyboard, Enter (or Ctrl+Enter) in the input reports `onSubmitKey` instead of
- * starting a new line, which Shift+Enter still does, and Tab moves focus out of the input
- * rather than typing a tab. The on-screen keyboard's Enter keeps adding new lines.
+ * On a hardware keyboard, Ctrl+Enter in the input reports `onSubmitKey`, and so does Enter while
+ * `sendWithEnter` is on; Enter then no longer starts a new line, which Shift+Enter still does.
+ * Tab moves focus out of the input rather than typing a tab. The on-screen keyboard's Enter keeps
+ * adding new lines.
  */
 @SuppressLint("ViewConstructor")
 class ComposerPasteView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
@@ -47,6 +48,9 @@ class ComposerPasteView(context: Context, appContext: AppContext) : ExpoView(con
   private val onSubmitKey by EventDispatcher()
 
   private var input: EditText? = null
+
+  /** The account's Send with Enter setting; off, a plain Enter starts a new line. */
+  var sendWithEnter = true
 
   // The right to read pasted content lasts as long as its payload is referenced.
   private val reading = HashSet<ContentInfoCompat>()
@@ -76,7 +80,7 @@ class ComposerPasteView(context: Context, appContext: AppContext) : ExpoView(con
     if (input?.hasFocus() == true && fromHardwareKeyboard(event)) {
       when (event.keyCode) {
         KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
-          if (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_CTRL_ON)) {
+          if ((sendWithEnter && event.hasNoModifiers()) || event.hasModifiers(KeyEvent.META_CTRL_ON)) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) onSubmitKey(emptyMap<String, Any>())
             return true
           }

@@ -24,3 +24,13 @@ export function drawerPanDecision(dx: number, dy: number, opening: boolean, arme
   if (horizontal > DRAWER_PAN_ACTIVATION && horizontal > vertical * 2) return armed ? 'activate' : 'arm'
   return vertical > DRAWER_PAN_VERTICAL_SLOP ? 'fail' : 'wait'
 }
+
+/**
+ * Where Android's modal drawer sits while the chat beneath it stays put: `openAmount` (0 closed, up
+ * to `drawerWidth` fully open, as the pan and spring move it) slides the drawer in from off screen
+ * at the start edge.
+ */
+export function modalDrawerTranslation(openAmount: number, drawerWidth: number): number {
+  'worklet';
+  return Math.min(0, Math.max(-drawerWidth, openAmount - drawerWidth))
+}

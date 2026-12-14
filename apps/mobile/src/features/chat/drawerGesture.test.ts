@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { drawerPanDecision } from './drawerGesture'
+import { drawerPanDecision, modalDrawerTranslation } from './drawerGesture'
 
 describe('Android drawer pan activation', () => {
   it('waits while the drag is still small', () => {
@@ -31,5 +31,18 @@ describe('Android drawer pan activation', () => {
 
   it('keeps a horizontal drag with some vertical drift', () => {
     expect(drawerPanDecision(40, 13, true, true)).toBe('activate')
+  })
+})
+
+describe('Android modal drawer position', () => {
+  it('slides in from off screen as the drawer opens', () => {
+    expect(modalDrawerTranslation(0, 320)).toBe(-320)
+    expect(modalDrawerTranslation(120, 320)).toBe(-200)
+    expect(modalDrawerTranslation(320, 320)).toBe(0)
+  })
+
+  it('stays within its closed and open positions', () => {
+    expect(modalDrawerTranslation(-40, 320)).toBe(-320)
+    expect(modalDrawerTranslation(360, 320)).toBe(0)
   })
 })

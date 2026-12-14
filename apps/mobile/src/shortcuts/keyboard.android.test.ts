@@ -4,6 +4,8 @@ const native = vi.hoisted(() => ({
   listeners: new Map<string, Set<(event: never) => void>>(),
   setKeyboardShortcutsEnabled: vi.fn(),
   setStopShortcutAvailable: vi.fn(),
+  setSendWithEnter: vi.fn(),
+  showKeyboardShortcuts: vi.fn(async () => undefined),
   getInputDevices: vi.fn(() => ({ hardwareKeyboard: true, pointer: false })),
   emit(event: string, body: unknown) {
     for (const listener of native.listeners.get(event) ?? []) listener(body as never)
@@ -13,6 +15,8 @@ vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => ({
     setKeyboardShortcutsEnabled: native.setKeyboardShortcutsEnabled,
     setStopShortcutAvailable: native.setStopShortcutAvailable,
+    setSendWithEnter: native.setSendWithEnter,
+    showKeyboardShortcuts: native.showKeyboardShortcuts,
     getInputDevices: native.getInputDevices,
     addListener: (event: string, listener: (event: never) => void) => {
       const set = native.listeners.get(event) ?? new Set()
@@ -22,7 +26,7 @@ vi.mock('expo-modules-core', () => ({
     },
   }),
 }))
-import { hardwareKeyboardAttached, inputDevices, listenForKeyboardCommands, setStopShortcutAvailable } from './keyboard.android'
+import { hardwareKeyboardAttached, inputDevices, listenForKeyboardCommands, setSendWithEnterShortcut, setStopShortcutAvailable, showKeyboardShortcuts } from './keyboard.android'
 
 beforeEach(() => {
   native.listeners.get('keyboardCommand')?.clear()
@@ -57,6 +61,13 @@ it('passes on whether Escape stops a reply', () => {
   setStopShortcutAvailable(true)
   setStopShortcutAvailable(false)
   expect(native.setStopShortcutAvailable.mock.calls).toEqual([[true], [false]])
+})
+
+it('passes on the Send with Enter setting and opens the shortcuts helper', () => {
+  setSendWithEnterShortcut(false)
+  showKeyboardShortcuts()
+  expect(native.setSendWithEnter.mock.calls).toEqual([[false]])
+  expect(native.showKeyboardShortcuts).toHaveBeenCalledOnce()
 })
 
 it('reads attached devices once and follows their changes', () => {

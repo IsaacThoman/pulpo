@@ -13,6 +13,8 @@ const NO_INPUT_DEVICES: InputDevices = { hardwareKeyboard: false, pointer: false
 
 export function listenForKeyboardCommands(_handle: (command: KeyboardCommand) => void): () => void { return () => undefined }
 export function setStopShortcutAvailable(_available: boolean): void {}
+export function setSendWithEnterShortcut(_sendWithEnter: boolean): void {}
+export function showKeyboardShortcuts(): void {}
 export function inputDevices(): InputDevices { return NO_INPUT_DEVICES }
 export function useInputDevices(): InputDevices { return NO_INPUT_DEVICES }
 export function hardwareKeyboardAttached(): boolean { return false }

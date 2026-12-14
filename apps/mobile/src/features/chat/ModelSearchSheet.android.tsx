@@ -28,7 +28,7 @@ export function ModelSearchSheet<T extends SearchableModel>({ models, selectedId
   const [query, setQuery] = useState('')
   const sections = useMemo(() => searchModelSections(models, providerOrder, query).map((section) => ({ ...section, data: section.models })), [models, providerOrder, query])
   const favorites = useMemo(() => new Set(favoriteIds), [favoriteIds])
-  return <MaterialDialog visible fullScreen title="Models" onClose={onClose}>
+  return <MaterialDialog visible fullScreen="compact" title="Models" onClose={onClose}>
     <MaterialField label="Search models" icon="magnifyingglass" value={query} onChangeText={setQuery} autoFocus autoCapitalize="none" autoCorrect={false} returnKeyType="search"
       trailingAction={query ? { label: 'Clear search', icon: 'xmark', onPress: () => setQuery('') } : undefined} />
     <SectionList

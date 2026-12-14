@@ -18,3 +18,12 @@ export function composerInputMaxHeight(windowHeight: number, keyboardHeight: num
 
 /** Below this window height (a phone in landscape, or a short split-screen pane) the chat header gives way to the keyboard. */
 export const COMPACT_CHAT_WINDOW_HEIGHT = 500
+
+/**
+ * How much of the transcript's end the Android composer covers: its measured height and the gap
+ * above it, in whole dp, up to `max`. Past that the keyboard controller pads the rest, so a long
+ * draft doesn't re-lay out the transcript line by line.
+ */
+export function composerTranscriptReserve(composerHeight: number, gap: number, max: number): number {
+  return Math.min(max, Math.ceil(composerHeight + gap))
+}

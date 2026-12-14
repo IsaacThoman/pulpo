@@ -8,6 +8,7 @@ type LongPressEvent = { absoluteX: number; absoluteY: number }
 const native = vi.hoisted(() => ({
   haptic: vi.fn(() => Promise.resolve()),
   longPress: { minDuration: 0, enabled: true, onBegin: () => {}, onStart: (_event: { absoluteX: number; absoluteY: number }) => {}, onFinalize: () => {} },
+  secondaryClick: { mouseButton: 0, enabled: true, onStart: (_event: { absoluteX: number; absoluteY: number }) => {} },
 }))
 
 vi.mock('react-native', async () => {
@@ -40,7 +41,17 @@ vi.mock('react-native-gesture-handler', () => {
     onStart: (callback: (event: LongPressEvent) => void) => { native.longPress.onStart = callback; return gesture },
     onFinalize: (callback: () => void) => { native.longPress.onFinalize = callback; return gesture },
   }
-  return { Gesture: { LongPress: () => gesture }, GestureDetector: ({ children }: { children: ReactNode }) => children }
+  const tap = {
+    mouseButton: (button: number) => { native.secondaryClick.mouseButton = button; return tap },
+    runOnJS: () => tap,
+    enabled: (enabled: boolean) => { native.secondaryClick.enabled = enabled; return tap },
+    onStart: (callback: (event: LongPressEvent) => void) => { native.secondaryClick.onStart = callback; return tap },
+  }
+  return {
+    Gesture: { LongPress: () => gesture, Tap: () => tap, Race: () => gesture },
+    GestureDetector: ({ children }: { children: ReactNode }) => children,
+    MouseButton: { RIGHT: 2 },
+  }
 })
 vi.mock('./materialIcons', () => ({ materialIcon: (name: string) => name }))
 vi.mock('./haptics', () => ({ Haptics: { AndroidHaptics: { Long_Press: 'long-press' }, performAndroidHapticsAsync: native.haptic } }))
@@ -122,6 +133,15 @@ describe('Android context menu', () => {
     await act(async () => update(null))
     expect(highlight()).toBeNull()
   })
+  it('opens the menu at the pointer on a right-click, without the long-press tick', async () => {
+    await act(async () => root.render(<MaterialContextMenu title="Message actions" actions={actions}><p>Hello</p></MaterialContextMenu>))
+    expect(native.secondaryClick.mouseButton).toBe(2)
+    expect(native.secondaryClick.enabled).toBe(true)
+    await act(async () => native.secondaryClick.onStart({ absoluteX: 40, absoluteY: 220 }))
+    expect(getMaterialOverlay()).toEqual({ kind: 'actions', title: 'Message actions', actions, anchor: { x: 40, y: 220 } })
+    expect(highlight()).not.toBeNull()
+    expect(native.haptic).not.toHaveBeenCalled()
+  })
   it('drops the state layer when the press ends early', async () => {
     await act(async () => root.render(<MaterialContextMenu title="Message actions" actions={actions}><p>Hello</p></MaterialContextMenu>))
     await act(async () => native.longPress.onBegin())
@@ -134,6 +154,7 @@ describe('Android context menu', () => {
     await act(async () => root.render(<MaterialContextMenu title="Message actions" actions={[]}><p>Hello</p></MaterialContextMenu>))
     // The gesture is off, so a long press reaches selectable text inside.
     expect(native.longPress.enabled).toBe(false)
+    expect(native.secondaryClick.enabled).toBe(false)
     await act(async () => { native.longPress.onBegin(); vi.advanceTimersByTime(400); native.longPress.onStart({ absoluteX: 1, absoluteY: 1 }) })
     expect(highlight()).toBeNull()
     expect(native.haptic).not.toHaveBeenCalled()

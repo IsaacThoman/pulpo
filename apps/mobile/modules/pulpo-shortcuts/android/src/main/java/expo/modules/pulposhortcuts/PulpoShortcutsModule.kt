@@ -65,6 +65,10 @@ class PulpoShortcutsModule : Module() {
 
     Function("setKeyboardShortcutsEnabled") { enabled: Boolean -> KeyboardCommands.enabled = enabled }
     Function("setStopShortcutAvailable") { available: Boolean -> KeyboardCommands.stopAvailable = available }
+    Function("setSendWithEnter") { sendWithEnter: Boolean -> KeyboardCommands.sendWithEnter = sendWithEnter }
+    AsyncFunction("showKeyboardShortcuts") {
+      appContext.currentActivity?.requestShowKeyboardShortcuts()
+    }.runOnQueue(Queues.MAIN)
     Function("getInputDevices") { inputDevices?.snapshot() ?: mapOf("hardwareKeyboard" to false, "pointer" to false) }
 
     AsyncFunction("clearTextSelection") {
@@ -81,6 +85,10 @@ class PulpoShortcutsModule : Module() {
 
     View(InvertedWheelView::class) {
       Prop("inverted") { view: InvertedWheelView, inverted: Boolean -> view.inverted = inverted }
+    }
+
+    View(ContextMenuTargetView::class) {
+      Events("onContextMenu")
     }
   }
 

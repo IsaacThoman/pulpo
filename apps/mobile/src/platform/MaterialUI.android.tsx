@@ -1,10 +1,10 @@
 import { Fragment, memo, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Keyboard, Modal, StyleSheet, Text as RNText, View, useWindowDimensions, type AlertButton } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector, MouseButton } from 'react-native-gesture-handler';
 import { KeyboardAvoidingView as FrameSyncedKeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-controller';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
-  AlertDialog, Box, Button, Card, Column, DropdownMenu, DropdownMenuItem, FilledIconButton,
+  AlertDialog, Box, Button, Card, Column, DropdownMenu, DropdownMenuItem, ExtendedFloatingActionButton, FilledIconButton,
   FilledTonalButton, FilledTonalIconButton, Host, HorizontalDivider, Icon, IconButton, ListItem, Spacer,
   LoadingIndicator, OutlinedTextField, RadioButton, RNHostView, Row,
   SegmentedButton, Shape, SingleChoiceSegmentedButtonRow, Switch, Text, TextButton, TextField, type TextFieldRef,
@@ -13,10 +13,12 @@ import {
 import { clickable, defaultMinSize, fillMaxSize, fillMaxWidth, imePadding, padding, selectable, selectableGroup, semantics, size, toggleable, verticalScroll, weight, width, wrapContentWidth } from '@expo/ui/jetpack-compose/modifiers';
 import { closeAlert, getMaterialAlert, getMaterialOverlay, showActions, subscribe, update, type MaterialAlert } from './materialActions.android';
 import { androidDialogBodyHeight, clampMenuAnchor } from './androidLayout';
+import { AppPressable } from './AppPressable';
 import { Haptics } from './haptics';
+import { windowSizeClass } from '../responsive';
 import { materialTint } from './materialTint';
 import { materialIcon } from './materialIcons';
-import type { Action, ButtonProps, CardProps, SearchFieldProps, SuggestionButtonProps, NavigationRowProps, ContextMenuProps, FieldProps, IconButtonProps, PromptOptions, RowProps, DialogProps, MenuProps, MenuSection } from './MaterialUI.types';
+import type { Action, ButtonProps, CardProps, ExtendedFabProps, SearchFieldProps, SuggestionButtonProps, NavigationRowProps, ContextMenuProps, FieldProps, IconButtonProps, PromptOptions, RowProps, DialogProps, MenuProps, MenuSection } from './MaterialUI.types';
 export type { Action } from './MaterialUI.types';
 
 export function MaterialButton({ label, icon, onPress, disabled, loading, variant = 'primary', compact: compactProp, dense, accessibilityLabel }: ButtonProps) {
@@ -181,6 +183,15 @@ export const MaterialMenu = memo(function MaterialMenu({ label, icon, actions = 
   </DropdownMenu></Host>;
 });
 
+// Material caps a dialog in place of a full-screen page at this size, on tablets and unfolded foldables.
+const LARGE_DIALOG_MAX_WIDTH = 640;
+const LARGE_DIALOG_MAX_HEIGHT = 720;
+/** Below this height a dialog would leave too little room for a list or a long draft. */
+const LARGE_DIALOG_MIN_WINDOW_HEIGHT = 480;
+function compactWindow(width: number, height: number) {
+  return windowSizeClass(width) === 'compact' || height < LARGE_DIALOG_MIN_WINDOW_HEIGHT;
+}
+
 // A dialog with a text field draws edge to edge and pads itself above the keyboard, so it rises
 // with the keyboard frame by frame; the system would otherwise move it in one jump afterwards.
 const KEYBOARD_AWARE_DIALOG = { decorFitsSystemWindows: false } as const;
@@ -193,6 +204,23 @@ export function MaterialDialog({ visible, title, onClose, children, contentHeigh
   // Known as the keyboard starts to rise, so the body shrinks as the dialog moves rather than after.
   const keyboardHeight = useKeyboardState((state) => state.isVisible ? state.height : 0);
   if (!visible) return null;
+  // A page for phones only: a tablet or unfolded foldable gets a bounded dialog with the same top bar.
+  if (fullScreen === 'compact' && !compactWindow(screenWidth, screenHeight)) {
+    const pageWidth = Math.min(screenWidth - 48, LARGE_DIALOG_MAX_WIDTH);
+    return <Modal visible transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
+      <FrameSyncedKeyboardAvoidingView behavior="padding" style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+        <AppPressable accessible={false} importantForAccessibility="no" android_ripple={null} onPress={onClose} style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.32)' }]} />
+        <View onAccessibilityEscape={onClose} style={{ width: pageWidth, height: Math.min(screenHeight - 48, LARGE_DIALOG_MAX_HEIGHT), borderRadius: 28, overflow: 'hidden', backgroundColor: colors.surfaceContainerHigh }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: 64, paddingHorizontal: 8, gap: 8 }}>
+            <MaterialIconButton label={`Close ${title.toLowerCase()}`} icon="xmark" onPress={onClose} />
+            <RNText accessibilityRole="header" style={{ flex: 1, color: colors.onSurface, fontSize: 24, paddingVertical: 12 }}>{title}</RNText>
+            {action ? <MaterialButton variant="plain" dense label={action.label} disabled={action.disabled} onPress={action.onPress} /> : null}
+          </View>
+          <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 16, paddingBottom: 16 }}>{children}</View>
+        </View>
+      </FrameSyncedKeyboardAvoidingView>
+    </Modal>;
+  }
   // Inside the safe area, the keyboard-controller view's frame already ends at the navigation bar.
   if (fullScreen) return <Modal visible animationType="fade" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
     <SafeAreaView edges={['top', 'bottom']} style={{ flex: 1, backgroundColor: colors.surface }}><FrameSyncedKeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
@@ -234,17 +262,26 @@ export function MaterialContextMenu({ title, actions, children, style }: Context
   // long-clickable view gives is supplied here: a state layer and the tick.
   // Without actions the gesture stays out of the way, so a long press reaches the native view.
   const enabled = actions.length > 0;
-  const longPress = useMemo(() => Gesture.LongPress().minDuration(400).runOnJS(true).enabled(enabled)
-    .onBegin(() => { if (menu.current.actions.length) pressTimer.current = setTimeout(() => setPressed(true), CONTEXT_PRESS_FEEDBACK_DELAY_MS); })
-    .onStart((event) => {
+  const gesture = useMemo(() => {
+    const open = (anchor: { x: number; y: number }) => {
       const current = menu.current;
-      if (!current.actions.length) return;
-      void Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Long_Press);
+      if (!current.actions.length) return false;
       setShown(current.actions);
       setPressed(false);
-      showActions(current.title, current.actions, { x: event.absoluteX, y: event.absoluteY });
-    })
-    .onFinalize(() => { clearTimeout(pressTimer.current); setPressed(false); }), [enabled]);
+      showActions(current.title, current.actions, anchor);
+      return true;
+    };
+    const longPress = Gesture.LongPress().minDuration(400).runOnJS(true).enabled(enabled)
+      .onBegin(() => { if (menu.current.actions.length) pressTimer.current = setTimeout(() => setPressed(true), CONTEXT_PRESS_FEEDBACK_DELAY_MS); })
+      .onStart((event) => {
+        if (open({ x: event.absoluteX, y: event.absoluteY })) void Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Long_Press);
+      })
+      .onFinalize(() => { clearTimeout(pressTimer.current); setPressed(false); });
+    // A mouse's right-click (or a touchpad's two-finger click) opens the same menu at the pointer.
+    const secondaryClick = Gesture.Tap().mouseButton(MouseButton.RIGHT).runOnJS(true).enabled(enabled)
+      .onStart((event) => { open({ x: event.absoluteX, y: event.absoluteY }); });
+    return Gesture.Race(longPress, secondaryClick);
+  }, [enabled]);
   useEffect(() => () => clearTimeout(pressTimer.current), []);
   // The wrapped view stays highlighted for as long as its own menu is open.
   useEffect(() => {
@@ -256,7 +293,7 @@ export function MaterialContextMenu({ title, actions, children, style }: Context
   // The wrapper is deliberately not an accessibility element: TalkBack would
   // read everything inside it as one item and hide its links. Screen reader
   // users reach the same actions on an accessible child, or by double-tap-and-hold.
-  return <GestureDetector gesture={longPress}>
+  return <GestureDetector gesture={gesture}>
     <View collapsable={false} style={style}>
       {children}
       {pressed || shown ? <ContextStateLayer /> : null}
@@ -408,8 +445,12 @@ export function MaterialSearchField({ value: query, onChange, onFocusChange, fie
   }, [query, value]);
   const change = (text: string) => { lastNativeText.current = text; onChange(text); };
   const clear = () => { value.set(''); change(''); };
+  const colors = useMaterialColors();
+  // A Material 3 search bar: a full pill on surfaceContainerHigh, with no form-field underline.
+  const barColors = { focusedContainerColor: colors.surfaceContainerHigh, unfocusedContainerColor: colors.surfaceContainerHigh, focusedIndicatorColor: 'transparent', unfocusedIndicatorColor: 'transparent' };
   return <Host matchContents={{ vertical: true }} style={[{ marginHorizontal: 10, marginTop: 6 }, style]} ignoreSafeAreaKeyboardInsets>
     <TextField ref={nativeRef} value={value} onValueChange={change} onFocusChanged={(next) => { focused.current = next; onFocusChange?.(next); }} singleLine
+      shape={Shape.Pill({})} colors={barColors}
       keyboardOptions={{ capitalization: 'none', autoCorrectEnabled: false, imeAction: 'search' }}
       keyboardActions={{ onSearch: () => { Keyboard.dismiss(); void blur(); } }} modifiers={[fillMaxWidth()]}>
       <TextField.Placeholder><Text>{placeholder}</Text></TextField.Placeholder>
@@ -419,6 +460,18 @@ export function MaterialSearchField({ value: query, onChange, onFocusChange, fie
         {query.length > 0 ? <IconButton onClick={clear}><Icon source={materialIcon('xmark')} size={24} contentDescription="Clear search" /></IconButton> : null}
       </Row></TextField.TrailingIcon> : null}
     </TextField>
+  </Host>;
+}
+
+// Room around a floating action button for its shadow, which the host would otherwise clip.
+const FAB_SHADOW_ROOM = 8;
+/** A Material 3 extended floating action button; place it as the visible button should sit. */
+export function MaterialExtendedFab({ label, icon, onPress }: ExtendedFabProps) {
+  return <Host matchContents style={{ margin: -FAB_SHADOW_ROOM }} ignoreSafeAreaKeyboardInsets>
+    <ExtendedFloatingActionButton onClick={onPress} modifiers={[padding(FAB_SHADOW_ROOM, FAB_SHADOW_ROOM, FAB_SHADOW_ROOM, FAB_SHADOW_ROOM)]}>
+      <ExtendedFloatingActionButton.Icon><Icon source={materialIcon(icon)} size={24} /></ExtendedFloatingActionButton.Icon>
+      <ExtendedFloatingActionButton.Text><Text style={{ typography: 'labelLarge' }}>{label}</Text></ExtendedFloatingActionButton.Text>
+    </ExtendedFloatingActionButton>
   </Host>;
 }
 

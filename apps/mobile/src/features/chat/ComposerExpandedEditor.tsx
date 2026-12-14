@@ -7,7 +7,7 @@ import { useComposerInputText, type ComposerInputStore } from './composerInputSt
 import type { ComposerSelection } from './composerSelection'
 
 /**
- * A full-screen page for reading and editing a long draft (Android). It edits the composer's own
+ * A full-screen page (a dialog on larger windows) for reading and editing a long draft (Android). It edits the composer's own
  * store, so the composer shows the same text, and hands back where the cursor was on close.
  */
 export function ComposerExpandedEditor({ inputStore, editable, placeholder, maxFontSizeMultiplier, onChangeText, onFocus, onBlur, onClose }: {
@@ -30,7 +30,7 @@ export function ComposerExpandedEditor({ inputStore, editable, placeholder, maxF
     const { start, end } = selection.current
     inputRef.current?.setSelection(start, end)
   }, [])
-  return <MaterialDialog visible fullScreen title="Message" onClose={() => onClose(selection.current)}>
+  return <MaterialDialog visible fullScreen="compact" title="Message" onClose={() => onClose(selection.current)}>
     <TextInput
       ref={inputRef}
       accessibilityLabel="Message"
