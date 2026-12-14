@@ -6184,7 +6184,7 @@ const ChatTranscript = memo(function ChatTranscript({
       windowSize={7}
       removeClippedSubviews={Platform.OS === 'android' ? false : undefined}
       initialNumToRender={INITIAL_TRANSCRIPT_ROWS}
-      // Android has no interactive dismissal: a drag closes the keyboard, a tap on a message keeps it.
+      // Android has no interactive dismissal: a drag closes the keyboard, a finger resting on a message doesn't.
       keyboardDismissMode={Platform.OS === 'android' ? 'on-drag' : 'interactive'}
       keyboardShouldPersistTaps="handled"
       testID={`chat-transcript-${chatId ?? 'unsaved-chat'}`}
