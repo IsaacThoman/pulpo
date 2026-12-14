@@ -7,7 +7,7 @@ type Modifier = { name: string; handler?: () => void; selected?: boolean; role?:
 type LongPressEvent = { absoluteX: number; absoluteY: number }
 const native = vi.hoisted(() => ({
   haptic: vi.fn(() => Promise.resolve()),
-  longPress: { minDuration: 0, onBegin: () => {}, onStart: (_event: { absoluteX: number; absoluteY: number }) => {}, onFinalize: () => {} },
+  longPress: { minDuration: 0, enabled: true, onBegin: () => {}, onStart: (_event: { absoluteX: number; absoluteY: number }) => {}, onFinalize: () => {} },
 }))
 
 vi.mock('react-native', async () => {
@@ -27,11 +27,15 @@ vi.mock('react-native', async () => {
   }
 })
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: { children?: ReactNode }) => children }))
-vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => children }))
+vi.mock('react-native-keyboard-controller', () => ({
+  KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => children,
+  useKeyboardState: <T,>(select: (state: { isVisible: boolean; height: number }) => T) => select({ isVisible: false, height: 0 }),
+}))
 vi.mock('react-native-gesture-handler', () => {
   const gesture = {
     minDuration: (ms: number) => { native.longPress.minDuration = ms; return gesture },
     runOnJS: () => gesture,
+    enabled: (enabled: boolean) => { native.longPress.enabled = enabled; return gesture },
     onBegin: (callback: () => void) => { native.longPress.onBegin = callback; return gesture },
     onStart: (callback: (event: LongPressEvent) => void) => { native.longPress.onStart = callback; return gesture },
     onFinalize: (callback: () => void) => { native.longPress.onFinalize = callback; return gesture },
@@ -41,7 +45,7 @@ vi.mock('react-native-gesture-handler', () => {
 vi.mock('./materialIcons', () => ({ materialIcon: (name: string) => name }))
 vi.mock('./haptics', () => ({ Haptics: { AndroidHaptics: { Long_Press: 'long-press' }, performAndroidHapticsAsync: native.haptic } }))
 vi.mock('@expo/ui/jetpack-compose/modifiers', () => ({
-  ...Object.fromEntries(['defaultMinSize', 'fillMaxSize', 'fillMaxWidth', 'height', 'padding', 'selectableGroup', 'semantics', 'size', 'verticalScroll', 'weight', 'width', 'wrapContentWidth'].map((name) => [name, () => ({ name })])),
+  ...Object.fromEntries(['defaultMinSize', 'fillMaxSize', 'fillMaxWidth', 'height', 'imePadding', 'padding', 'selectableGroup', 'semantics', 'size', 'verticalScroll', 'weight', 'width', 'wrapContentWidth'].map((name) => [name, () => ({ name })])),
   clickable: (handler: () => void) => ({ name: 'clickable', handler }),
   selectable: (selected: boolean, handler: () => void, role?: string) => ({ name: 'selectable', handler, selected, role }),
   toggleable: (_value: boolean, handler: () => void) => ({ name: 'toggleable', handler }),
@@ -104,6 +108,7 @@ describe('Android context menu', () => {
   it('shows a state layer while pressing, then ticks and stays highlighted while its menu is open', async () => {
     await act(async () => root.render(<MaterialContextMenu title="Message actions" actions={actions}><p>Hello</p></MaterialContextMenu>))
     expect(native.longPress.minDuration).toBe(400)
+    expect(native.longPress.enabled).toBe(true)
     expect(container.querySelector('[data-accessible=true]')).toBeNull()
     await act(async () => native.longPress.onBegin())
     expect(highlight()).toBeNull()
@@ -127,6 +132,8 @@ describe('Android context menu', () => {
   })
   it('gives no feedback and opens nothing without actions', async () => {
     await act(async () => root.render(<MaterialContextMenu title="Message actions" actions={[]}><p>Hello</p></MaterialContextMenu>))
+    // The gesture is off, so a long press reaches selectable text inside.
+    expect(native.longPress.enabled).toBe(false)
     await act(async () => { native.longPress.onBegin(); vi.advanceTimersByTime(400); native.longPress.onStart({ absoluteX: 1, absoluteY: 1 }) })
     expect(highlight()).toBeNull()
     expect(native.haptic).not.toHaveBeenCalled()

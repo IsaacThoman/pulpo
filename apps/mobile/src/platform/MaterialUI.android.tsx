@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Keyboard, Modal, StyleSheet, Text as RNText, View, useWindowDimensions, type AlertButton } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import { KeyboardAvoidingView as FrameSyncedKeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { KeyboardAvoidingView as FrameSyncedKeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-controller';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   AlertDialog, Box, Button, Card, Column, DropdownMenu, DropdownMenuItem, FilledIconButton,
@@ -10,7 +10,7 @@ import {
   SegmentedButton, Shape, SingleChoiceSegmentedButtonRow, Switch, Text, TextButton, TextField, type TextFieldRef,
   useMaterialColors, useNativeState,
 } from '@expo/ui/jetpack-compose';
-import { clickable, defaultMinSize, fillMaxSize, fillMaxWidth, padding, selectable, selectableGroup, semantics, size, toggleable, verticalScroll, weight, width, wrapContentWidth } from '@expo/ui/jetpack-compose/modifiers';
+import { clickable, defaultMinSize, fillMaxSize, fillMaxWidth, imePadding, padding, selectable, selectableGroup, semantics, size, toggleable, verticalScroll, weight, width, wrapContentWidth } from '@expo/ui/jetpack-compose/modifiers';
 import { closeAlert, getMaterialAlert, getMaterialOverlay, showActions, subscribe, update, type MaterialAlert } from './materialActions.android';
 import { androidDialogBodyHeight, clampMenuAnchor } from './androidLayout';
 import { Haptics } from './haptics';
@@ -181,17 +181,17 @@ export const MaterialMenu = memo(function MaterialMenu({ label, icon, actions = 
   </DropdownMenu></Host>;
 });
 
+// A dialog with a text field draws edge to edge and pads itself above the keyboard, so it rises
+// with the keyboard frame by frame; the system would otherwise move it in one jump afterwards.
+const KEYBOARD_AWARE_DIALOG = { decorFitsSystemWindows: false } as const;
+
 // Short forms stay centered; searchable catalogs can use a full-screen page
 // when the window or text size leaves too little room for a dialog.
 export function MaterialDialog({ visible, title, onClose, children, contentHeight = 320, fullScreen, action }: DialogProps) {
   const { height: screenHeight, width: screenWidth, fontScale } = useWindowDimensions();
   const colors = useMaterialColors();
-  const [keyboardTop, setKeyboardTop] = useState<number | null>(null);
-  useEffect(() => {
-    const show = Keyboard.addListener('keyboardDidShow', (event) => setKeyboardTop(event.endCoordinates.screenY));
-    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardTop(null));
-    return () => { show.remove(); hide.remove(); };
-  }, []);
+  // Known as the keyboard starts to rise, so the body shrinks as the dialog moves rather than after.
+  const keyboardHeight = useKeyboardState((state) => state.isVisible ? state.height : 0);
   if (!visible) return null;
   // Inside the safe area, the keyboard-controller view's frame already ends at the navigation bar.
   if (fullScreen) return <Modal visible animationType="fade" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
@@ -205,9 +205,9 @@ export function MaterialDialog({ visible, title, onClose, children, contentHeigh
     </FrameSyncedKeyboardAvoidingView></SafeAreaView>
   </Modal>;
   const dialogWidth = Math.min(screenWidth - 48, 560);
-  return <Host style={{ position: 'absolute', width: 1, height: 1 }}><AlertDialog onDismissRequest={onClose} properties={{ usePlatformDefaultWidth: false }} modifiers={[width(dialogWidth)]}>
+  return <Host style={{ position: 'absolute', width: 1, height: 1 }}><AlertDialog onDismissRequest={onClose} properties={{ ...KEYBOARD_AWARE_DIALOG, usePlatformDefaultWidth: false }} modifiers={[width(dialogWidth), imePadding()]}>
     <AlertDialog.Title><Text style={{ typography: 'headlineSmall' }}>{title}</Text></AlertDialog.Title>
-    <AlertDialog.Text><RNHostView matchContents><View style={{ width: dialogWidth - 48, height: androidDialogBodyHeight(Math.min(screenHeight, keyboardTop ?? screenHeight), contentHeight * Math.min(fontScale, 1.5), fontScale) }}>{children}</View></RNHostView></AlertDialog.Text>
+    <AlertDialog.Text><RNHostView matchContents><View style={{ width: dialogWidth - 48, height: androidDialogBodyHeight(screenHeight - keyboardHeight, contentHeight * Math.min(fontScale, 1.5), fontScale) }}>{children}</View></RNHostView></AlertDialog.Text>
     <AlertDialog.ConfirmButton><TextButton onClick={onClose}><Text>Done</Text></TextButton></AlertDialog.ConfirmButton>
   </AlertDialog></Host>;
 }
@@ -232,7 +232,9 @@ export function MaterialContextMenu({ title, actions, children, style }: Context
   // unless the drag outruns the responder grant. A native long-press gesture
   // yields to those scrollers instead, so the press feedback a native
   // long-clickable view gives is supplied here: a state layer and the tick.
-  const longPress = useMemo(() => Gesture.LongPress().minDuration(400).runOnJS(true)
+  // Without actions the gesture stays out of the way, so a long press reaches the native view.
+  const enabled = actions.length > 0;
+  const longPress = useMemo(() => Gesture.LongPress().minDuration(400).runOnJS(true).enabled(enabled)
     .onBegin(() => { if (menu.current.actions.length) pressTimer.current = setTimeout(() => setPressed(true), CONTEXT_PRESS_FEEDBACK_DELAY_MS); })
     .onStart((event) => {
       const current = menu.current;
@@ -242,7 +244,7 @@ export function MaterialContextMenu({ title, actions, children, style }: Context
       setPressed(false);
       showActions(current.title, current.actions, { x: event.absoluteX, y: event.absoluteY });
     })
-    .onFinalize(() => { clearTimeout(pressTimer.current); setPressed(false); }), []);
+    .onFinalize(() => { clearTimeout(pressTimer.current); setPressed(false); }), [enabled]);
   useEffect(() => () => clearTimeout(pressTimer.current), []);
   // The wrapped view stays highlighted for as long as its own menu is open.
   useEffect(() => {
@@ -294,7 +296,7 @@ function Prompt({ options }: {options: PromptOptions}) {
   const [text, setText] = useState(options.value ?? '');
   const value = useNativeState(options.value ?? '');
   const submit = () => { const next = text.trim(); if (next || options.optional) { update(null); options.onSubmit(next); } };
-  return <AlertDialog onDismissRequest={() => update(null)}>
+  return <AlertDialog onDismissRequest={() => update(null)} properties={KEYBOARD_AWARE_DIALOG} modifiers={[imePadding()]}>
     <AlertDialog.Title><Text style={{ typography: 'headlineSmall' }}>{options.title}</Text></AlertDialog.Title>
     <AlertDialog.Text><Column>{options.message ? <Text>{options.message}</Text> : null}<OutlinedTextField value={value} onValueChange={setText} keyboardOptions={options.keyboardType === 'url' ? { keyboardType: 'uri', capitalization: 'none', autoCorrectEnabled: false } : undefined} singleLine={!options.multiline} minLines={options.multiline ? 4 : 1} maxLines={options.multiline ? 10 : 1} modifiers={[fillMaxWidth()]}><OutlinedTextField.Label><Text>{options.fieldLabel ?? (options.multiline ? 'Message' : 'Name')}</Text></OutlinedTextField.Label></OutlinedTextField></Column></AlertDialog.Text>
     <AlertDialog.DismissButton><TextButton onClick={() => update(null)}><Text>Cancel</Text></TextButton></AlertDialog.DismissButton>

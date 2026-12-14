@@ -20,6 +20,7 @@ import { pastedFileAttachments, type PastedFiles } from '../features/chat/pasted
 import { ComposerPasteView } from '../native/ComposerPasteView';
 import { FocusGate } from '../native/FocusGate';
 import { InvertedWheelView } from '../native/InvertedWheelView';
+import { pickedPhotoName } from '../native/pickedPhotoName';
 import { useShortcutInbox } from '../shortcuts/inbox';
 import { hardwareKeyboardAttached, listenForKeyboardCommands, setStopShortcutAvailable, useInputDevices, type KeyboardCommand } from '../shortcuts/keyboard';
 import { useAssistantLinkInbox } from '../features/assistant/links';
@@ -31,6 +32,9 @@ import { createComposerInputStore, useComposerHasText, useComposerInputText, use
 import { createUnavailableModelCache, formatToolStepDetails, useActiveElapsedMs } from '../features/chat/messageRenderHelpers';
 import { responseMetaLabel } from '../features/chat/responseCost';
 import { markdownToPlainText } from '../features/chat/plainText';
+import { copyWithConfirmation, openMarkdownLink } from '../components/markdownActions';
+import { markdownLinkTarget } from '../components/markdownLinks';
+import { clearTextSelection, selectMessageTextInPlace, useSelectingMessageText } from '../features/chat/textSelection';
 import { ToolImagePreview } from '../components/ToolImagePreview';
 import { localComposerDraftId, mergePendingAttachments } from '@pulpo/client-core';
 import { collapseIntermediateReplies, collapsedWorkDurationMs, initialActivityTiming } from '@pulpo/client-core';
@@ -1033,7 +1037,9 @@ function AttachmentStrip({ attachments, references = NO_FILE_REFERENCES, filesNa
   return (
     <FlatList
       accessibilityLabel={[
-        attachments.length ? `${attachments.length} of ${MAX_COMPOSER_ATTACHMENTS} attachments` : '',
+        !attachments.length ? ''
+          : Platform.OS === 'android' ? `${attachments.length} ${attachments.length === 1 ? 'attachment' : 'attachments'}`
+            : `${attachments.length} of ${MAX_COMPOSER_ATTACHMENTS} attachments`,
         references.length ? `${references.length} ${references.length === 1 ? 'item' : 'items'} from Files` : '',
       ].filter(Boolean).join(', ')}
       keyboardShouldPersistTaps="handled"
@@ -1953,7 +1959,7 @@ function PrototypeRoot() {
   // Each signed-in account gets a fresh navigator, screens, and local state.
   return (
     <QuietRouteContext.Provider value={setQuietRoute}>
-    <NavigationContainer key={productionUser?.id} theme={navigationTheme} onStateChange={() => speechPlayback.stop()}>
+    <NavigationContainer key={productionUser?.id} theme={navigationTheme} onStateChange={() => { speechPlayback.stop(); clearTextSelection(); }}>
       <RootStack.Navigator
         initialRouteName="Chat"
         screenOptions={({ route }) => ({ animation: route.name === quietRoute ? 'none' : 'default', contentStyle: { backgroundColor: navigationTheme.colors.background }, headerShown: false, headerShadowVisible: false })}
@@ -2273,6 +2279,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     if (open) {
       setComposerFocusSuppressed(false);
       Keyboard.dismiss();
+      clearTextSelection();
     }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const target = open ? openOffset : 0;
@@ -2296,6 +2303,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   const animateWideSidebar = useCallback((visible: boolean, velocity = 0) => {
     setWideSidebarVisible(visible);
     if (!visible) Keyboard.dismiss();
+    else clearTextSelection();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const target = visible ? 1 : 0;
     const closesFrame = materialDrawer && !visible;
@@ -2320,8 +2328,10 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     animatePanel(true);
   }, [animatePanel, animateWideSidebar, persistentSidebar, wideSidebarVisible]);
 
+  // A drawer or sidebar drag has started over the chat.
   const dismissKeyboard = useCallback(() => {
     Keyboard.dismiss();
+    clearTextSelection();
   }, []);
 
   const finishPanelGesture = useCallback((open: boolean) => {
@@ -3962,12 +3972,18 @@ function MessageContextMenu({
   message,
   model,
   menu,
+  onSelectText,
+  inert = false,
   children,
 }: {
   message: Message;
   model: Model;
   /** The row's message actions, shared with its screen reader actions and action row. */
   menu: MessageMenu;
+  /** Android: selects the text where it is, in place of the Select text page. */
+  onSelectText?: () => void;
+  /** Android: no menu, while a long press belongs to the text selected in place. */
+  inert?: boolean;
   children: ReactNode;
 }) {
   const { styles } = useChatStyles();
@@ -3981,7 +3997,7 @@ function MessageContextMenu({
   return (
     <NativeObjectContextMenu
       fillWidth={message.role === 'assistant'}
-      androidActions={Platform.OS === 'android' ? androidContextMenuActions(message, androidMessageActions(message, menu, () => setSelecting(true))) : undefined}
+      androidActions={Platform.OS === 'android' && !inert ? androidContextMenuActions(message, androidMessageActions(message, menu, onSelectText ?? (() => setSelecting(true)))) : undefined}
       style={message.role === 'user' ? styles.userMessageContextHost : styles.assistantMessageContextHost}
       preview={(
         <View style={[styles.messageContextPreview, message.role === 'user' && styles.messageContextPreviewUser]}>
@@ -4017,6 +4033,27 @@ function MessageContextMenu({
       {children}
       {selecting ? <SelectMessageTextDialog text={readable} onClose={() => setSelecting(false)} /> : null}
     </NativeObjectContextMenu>
+  );
+}
+
+/**
+ * A sent message's bubble. On Android a long press opens its menu, whose Select text selects the
+ * text where it is, with the same handles and toolbar as a reply's text; until that selection
+ * ends, the text is selectable and the bubble has no menu, so a long press adjusts the selection.
+ */
+function UserMessageText({ message, model, menu, text }: { message: Message; model: Model; menu: MessageMenu; text: string }) {
+  const { styles } = useChatStyles();
+  const bubble = useRef<View>(null);
+  const selecting = useSelectingMessageText(message.id);
+  const selectInPlace = useCallback(() => selectMessageTextInPlace(message.id, findNodeHandle(bubble.current)), [message.id]);
+  return (
+    <MessageContextMenu message={message} model={model} menu={menu} onSelectText={Platform.OS === 'android' ? selectInPlace : undefined} inert={selecting}>
+      <View style={styles.userMessageContextContent}>
+        <View ref={bubble} collapsable={false} style={styles.userBubble}>
+          <SafeMarkdown selectable={Platform.OS !== 'android' || selecting} containerStyle={styles.userMessageMarkdown}>{text}</SafeMarkdown>
+        </View>
+      </View>
+    </MessageContextMenu>
   );
 }
 
@@ -5079,7 +5116,18 @@ const MessageRow = memo(function MessageRow({
     if (!source) return false;
     const label = source.kind === 'page' ? 'Fetched page' : 'Search snippet';
     const details = [new URL(source.url).hostname, label, source.date, 'Retrieved ' + new Date(source.retrievedAt).toLocaleDateString()];
-    Alert.alert(source.title, [details.filter(Boolean).join(' · '), source.excerpt].filter(Boolean).join('\n\n'), [
+    const summary = [details.filter(Boolean).join(' · '), source.excerpt].filter(Boolean).join('\n\n');
+    if (Platform.OS === 'android') {
+      // A Material dialog whose source opens in a Custom Tab, like any link in a reply.
+      const target = markdownLinkTarget(url);
+      showAlert(source.title, summary, target.kind === 'web' ? [
+        { text: 'Close', style: 'cancel' },
+        { text: 'Copy link', onPress: () => { void copyWithConfirmation(target.url, 'Link copied'); } },
+        { text: 'Open link', onPress: () => openMarkdownLink(target) },
+      ] : [{ text: 'Close', style: 'cancel' }], { cancelable: true });
+      return true;
+    }
+    Alert.alert(source.title, summary, [
       { text: 'Close', style: 'cancel' },
       { text: 'Open source', onPress: () => void Linking.openURL(url).catch(() => Alert.alert('Could not open source')) },
     ]);
@@ -5206,15 +5254,7 @@ const MessageRow = memo(function MessageRow({
           ) : null}
           {/* Starts each sent message for screen readers, which also find its actions here. */}
           <View accessible accessibilityLabel="You" accessibilityRole="header" {...headerActions} style={styles.userMessageHeader} />
-          {sent.text.length > 0 && (
-            <MessageContextMenu message={message} model={model} menu={menu}>
-              <View style={styles.userMessageContextContent}>
-                <View style={styles.userBubble}>
-                  <SafeMarkdown selectable={Platform.OS !== 'android'} containerStyle={styles.userMessageMarkdown}>{sent.text}</SafeMarkdown>
-                </View>
-              </View>
-            </MessageContextMenu>
-          )}
+          {sent.text.length > 0 && <UserMessageText message={message} model={model} menu={menu} text={sent.text} />}
         </View>
       ) : (
         <AssistantFrame model={model} sideRail={sideRail} time={timeAgo(message.createdAt ?? Date.now())} spokenTime={spokenTimeAgo(message.createdAt ?? Date.now())} headerActions={headerActions}>
@@ -7261,7 +7301,7 @@ const ChatView = memo(function ChatView({
         localId,
         kind: 'image' as const,
         mimeType: asset.mimeType ?? 'image/jpeg',
-        name: asset.fileName ?? `Photo ${index + 1}`,
+        name: pickedPhotoName(asset.fileName, `Photo ${index + 1}`) ?? `Photo ${index + 1}`,
         size: asset.fileSize,
         uri: asset.uri,
         state: 'local' as const,
@@ -7837,6 +7877,7 @@ const ChatView = memo(function ChatView({
 
   // Momentum continues the drag, so only a drag records where the gesture began.
   const beginReaderDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    clearTextSelection();
     readerDragStartDistance.current = chatBottomDistance(chatScrollMetrics(event, bottomAnchored));
     readerDragged.current = true;
     beginReaderInteraction();
@@ -7845,7 +7886,10 @@ const ChatView = memo(function ChatView({
   // Android reports a mouse wheel or touchpad scroll as momentum with no drag before it, so that
   // scroll begins here.
   const beginReaderMomentum = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (Platform.OS === 'android' && !readerDragged.current) readerDragStartDistance.current = chatBottomDistance(chatScrollMetrics(event, bottomAnchored));
+    if (Platform.OS === 'android' && !readerDragged.current) {
+      readerDragStartDistance.current = chatBottomDistance(chatScrollMetrics(event, bottomAnchored));
+      clearTextSelection();
+    }
     readerDragged.current = false;
     beginReaderInteraction();
   }, [beginReaderInteraction, bottomAnchored]);
@@ -7885,7 +7929,10 @@ const ChatView = memo(function ChatView({
   // otherwise watch the reply keep scrolling beneath it. Android keeps the keyboard
   // until a drag or a tap away from the message, as its chat apps do.
   const beginReaderTouch = useCallback(() => {
+    // Android ends a text selection whenever the chat is touched, so its toolbar never lingers;
+    // the touch then selects, opens or scrolls as usual.
     if (Platform.OS !== 'android') dismissOnScreenKeyboard();
+    else clearTextSelection();
     readerTouching.current = true;
     cancelPendingFollow();
     setMaintainReaderAnchor(true);
@@ -8288,7 +8335,7 @@ const ChatView = memo(function ChatView({
         accessibilityElementsHidden={Boolean(openingChatId)}
       >
       {loadingExistingChat ? Platform.OS === 'android' ? (
-        <View style={[styles.emptyConversation, styles.chatContent, { paddingHorizontal: horizontalPadding, paddingTop: 16 }]}>
+        <Reanimated.View style={[styles.emptyConversation, styles.chatContent, { paddingHorizontal: horizontalPadding, paddingTop: 16 }, landingPaddingAnimatedStyle]}>
           {chatLoadIssue === 'error' && expired ? (
             <LoadStateNotice icon="clock.badge.xmark" title="This temporary chat expired" message="Its messages are no longer available." />
           ) : chatLoadIssue === 'offline' ? (
@@ -8304,7 +8351,7 @@ const ChatView = memo(function ChatView({
           ) : (
             <LoadStateNotice loading title="Loading conversation…" />
           )}
-        </View>
+        </Reanimated.View>
       ) : (
         <View
           accessibilityLabel="Loading conversation"
@@ -8403,7 +8450,7 @@ const ChatView = memo(function ChatView({
         >
             <ComposerSurface
               interactive
-              style={[styles.composer, Platform.OS === 'android' && { borderRadius: 24 }]}
+              style={[styles.composer, Platform.OS === 'android' && { borderRadius: 24 }, compactChatWindow && styles.composerCompact]}
               surfaceStyle={temporaryComposerAnimatedStyle}
               tintColor={temporary ? colorScheme === 'dark' ? 'rgba(88,28,135,0.32)' : 'rgba(175,82,222,0.16)' : undefined}
             >
@@ -9749,6 +9796,8 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   composerQueueContent: { position: 'absolute', top: 0, left: 0, right: 0 },
   composerWrap: { paddingTop: 6 },
   composer: { minHeight: 108, borderRadius: 28, paddingTop: 8, paddingHorizontal: 10, paddingBottom: 4 },
+  // A short window keeps the composer to its contents, leaving the rest of the height to the chat.
+  composerCompact: { minHeight: 0 },
   messageEditBanner: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 6, paddingBottom: 8 },
   speechPlayer: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingBottom: 6, marginBottom: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: COLORS.line },
   speechPlayerButton: { width: 36, height: 40, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
