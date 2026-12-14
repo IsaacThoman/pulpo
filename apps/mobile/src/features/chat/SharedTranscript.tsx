@@ -1,25 +1,60 @@
-import { Image, StyleSheet, Text, View } from 'react-native'
+import { memo, useMemo } from 'react'
+import { FlatList, Image, Platform, StyleSheet, Text, View, type ListRenderItem, type StyleProp, type ViewStyle } from 'react-native'
 import type { SharedChat } from '@pulpo/contracts'
 import { SafeMarkdown } from '../../components/SafeMarkdown'
 import { useAppTheme } from '../../theme'
-import { projectSharedMessages } from './shared'
+import { AssistantMarkdown } from '../quiz/AssistantMarkdown'
+import { projectSharedMessages, type SharedMessage } from './shared'
+
+function SharedTranscriptIntro({ title, count }: { title: string; count: number }) {
+  const theme = useAppTheme()
+  return <View style={styles.intro}>
+    <Image accessible={false} source={require('../../mockup5/assets/pulpo-smiley.png')} style={styles.logo} />
+    <Text style={[styles.eyebrow, { color: theme.blue }]}>SHARED FROM PULPO</Text>
+    <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{title}</Text>
+    <Text style={[styles.meta, { color: theme.secondary }]}>{count} messages</Text>
+  </View>
+}
+
+const SharedMessageView = memo(function SharedMessageView({ message }: { message: SharedMessage }) {
+  const theme = useAppTheme()
+  return <View style={[styles.message, message.role === 'user' && { backgroundColor: theme.elevated, alignSelf: 'flex-end' }]}>
+    <Text accessibilityRole="header" style={[styles.role, { color: theme.secondary }]}>{message.role === 'user' ? 'You' : message.modelId}</Text>
+    {/* Android draws replies as the chat does, with code cards and their Copy buttons. */}
+    {message.role === 'assistant' && Platform.OS === 'android'
+      ? <AssistantMarkdown>{message.text}</AssistantMarkdown>
+      : <SafeMarkdown>{message.text}</SafeMarkdown>}
+  </View>
+})
+
+function SharedTranscriptFooter() {
+  const theme = useAppTheme()
+  return <Text style={[styles.privacy, { color: theme.secondary }]}>Public, read-only chat shared from Pulpo. Reasoning is not included.</Text>
+}
 
 export function SharedTranscript({ data }: { data: SharedChat }) {
-  const theme = useAppTheme()
   const messages = projectSharedMessages(data.responses)
   return <>
-    <View style={styles.intro}>
-      <Image accessible={false} source={require('../../mockup5/assets/pulpo-smiley.png')} style={styles.logo} />
-      <Text style={[styles.eyebrow, { color: theme.blue }]}>SHARED FROM PULPO</Text>
-      <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{data.chat.title}</Text>
-      <Text style={[styles.meta, { color: theme.secondary }]}>{messages.length} messages</Text>
-    </View>
-    {messages.map((message) => <View key={message.id} style={[styles.message, message.role === 'user' && { backgroundColor: theme.elevated, alignSelf: 'flex-end' }]}>
-      <Text accessibilityRole="header" style={[styles.role, { color: theme.secondary }]}>{message.role === 'user' ? 'You' : message.modelId}</Text>
-      <SafeMarkdown>{message.text}</SafeMarkdown>
-    </View>)}
-    <Text style={[styles.privacy, { color: theme.secondary }]}>Public, read-only chat shared from Pulpo. Reasoning is not included.</Text>
+    <SharedTranscriptIntro title={data.chat.title} count={messages.length} />
+    {messages.map((message) => <SharedMessageView key={message.id} message={message} />)}
+    <SharedTranscriptFooter />
   </>
+}
+
+const sharedMessageKey = (message: SharedMessage) => message.id
+const renderSharedMessage: ListRenderItem<SharedMessage> = ({ item }) => <SharedMessageView message={item} />
+
+/** A shared chat on its own screen: a list that only draws the messages near the screen. */
+export function SharedTranscriptList({ data, contentContainerStyle }: { data: SharedChat; contentContainerStyle?: StyleProp<ViewStyle> }) {
+  const messages = useMemo(() => projectSharedMessages(data.responses), [data.responses])
+  return <FlatList
+    contentContainerStyle={contentContainerStyle}
+    data={messages}
+    keyExtractor={sharedMessageKey}
+    ListFooterComponent={SharedTranscriptFooter}
+    ListHeaderComponent={<SharedTranscriptIntro title={data.chat.title} count={messages.length} />}
+    renderItem={renderSharedMessage}
+  />
 }
 
 const styles = StyleSheet.create({

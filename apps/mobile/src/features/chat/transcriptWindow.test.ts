@@ -19,6 +19,19 @@ it('keeps short conversations in their existing order and layout', () => {
   expect(transcriptListMessages([])).toEqual([])
 })
 
+it('keeps every conversation in one inverted list in single list mode', () => {
+  const short = rows.slice(0, 3)
+  expect(usesBottomAnchoredTranscript(0, true)).toBe(true)
+  expect(usesBottomAnchoredTranscript(short.length, true)).toBe(true)
+  const list = transcriptListMessages(short, true)
+  expect(list.map((row) => row.id)).toEqual(['2', '1', '0'])
+  expect(transcriptListMessages(short, true)).toBe(list)
+  // Growing past the short threshold keeps the same list order: the newest row first.
+  const grown = transcriptListMessages(rows.slice(0, 9), usesBottomAnchoredTranscript(9, true))
+  expect(grown[0]).toBe(rows[8])
+  expect(grown.at(-1)).toBe(list.at(-1))
+})
+
 it('keeps existing list indices stable as older history becomes available', () => {
   const recent = rows.slice(-20)
   const before = transcriptListMessages(recent)
