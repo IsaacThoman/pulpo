@@ -154,6 +154,12 @@ export class DocSessionRegistry {
     for (const entry of this.entries.values()) entry.controller.attach(socket)
   }
 
+  /** A running pass may already have skipped Office copies before their schemas were known. */
+  async flushDirtyAfterConfig(): Promise<void> {
+    if (this.flushing) await this.flushing
+    if (this.socket?.connected) await this.flushDirty()
+  }
+
   /** Uploads unsynced edits of documents that are not open. Safe to call repeatedly. */
   flushDirty(): Promise<void> {
     if (this.destroyed) return Promise.resolve()

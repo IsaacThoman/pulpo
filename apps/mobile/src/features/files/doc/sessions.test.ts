@@ -51,7 +51,7 @@ function sqlite() {
     if (databaseDelayMs) await new Promise((resolve) => setTimeout(resolve, databaseDelayMs))
     return operation(failing)
   })
-  return { database, store: new DocStore(run) }
+  return { database, store: new DocStore(run), run }
 }
 
 function row(database: DatabaseSync) {
@@ -596,6 +596,47 @@ describe('the document store', () => {
 })
 
 describe('Office copies', () => {
+  it('uploads skipped Office edits when config arrives after the socket connects', async () => {
+    const { run, store } = sqlite()
+    const offline = new DocSessionRegistry(NAMESPACE, store)
+    const book = offline.acquire(DOC, { kind: 'spreadsheet' })
+    await book.persistence.whenLoaded
+    book.controller.doc.getArray('sheetOrder').push(['offline'])
+    const schemaVersion = book.controller.layout.schemaVersion
+    await offline.destroy()
+
+    const { createStore } = await import('zustand/vanilla')
+    const session = createStore<{ config: unknown }>(() => ({ config: null }))
+    vi.doMock('../../../store/session', () => ({ useSessionStore: session }))
+    vi.doMock('../../../data/database', () => ({ withMobileDatabase: run }))
+    vi.doMock('../../../api/client', () => ({}))
+    vi.doMock('react-native', () => ({ AppState: { addEventListener: () => ({ remove() {} }) } }))
+    const { bindMobileDocSocket, closeDocSessions, accountDocSessions } = await import('./accountSessions')
+    const server = new FakeServer()
+    const socket = new FakeSocket(server) as unknown as Parameters<typeof bindMobileDocSocket>[1]
+    const detach = bindMobileDocSocket(NAMESPACE, socket)
+    try {
+      const registry = accountDocSessions(NAMESPACE)
+      await registry.flushDirty()
+      expect(server.joins).toEqual([])
+      expect(await store.dirtyCopies(NAMESPACE)).toHaveLength(1)
+      const config = { capabilities: { files: { docKinds: { spreadsheet: schemaVersion } } } }
+      session.setState({ config })
+      await vi.waitFor(() => expect(server.doc.getArray('sheetOrder').toArray()).toEqual(['offline']))
+      expect(await store.dirtyCopies(NAMESPACE)).toEqual([])
+      detach()
+      const flush = vi.spyOn(registry, 'flushDirtyAfterConfig')
+      session.setState({ config: { ...config } })
+      expect(flush).not.toHaveBeenCalled()
+    } finally {
+      await closeDocSessions(NAMESPACE)
+      vi.doUnmock('../../../store/session')
+      vi.doUnmock('../../../data/database')
+      vi.doUnmock('../../../api/client')
+      vi.doUnmock('react-native')
+    }
+  })
+
   it('upgrades populated v4 tables only once', async () => {
     const { migrateFileDocKinds } = await import('../../../data/schema')
     const db = new DatabaseSync(':memory:')

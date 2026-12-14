@@ -39,12 +39,18 @@ export function bindMobileDocSocket(namespace: string, socket: DocSocket & { on(
   registry.attach(socket)
   const flush = () => { void registry.flushDirty() }
   socket.on('connect', flush)
+  const unsubscribe = useSessionStore.subscribe(({ config }, previous) => {
+    if (socket.connected && config !== previous.config && config?.capabilities.files?.docKinds) {
+      void registry.flushDirtyAfterConfig()
+    }
+  })
   const appState = AppState.addEventListener('change', (state) => {
     if (state === 'active' && socket.connected) flush()
     else if (state === 'background') void registry.flushOpen().catch(() => undefined)
   })
   if (socket.connected) flush()
   return () => {
+    unsubscribe()
     socket.off('connect', flush)
     appState.remove()
     registry.attach(null)
