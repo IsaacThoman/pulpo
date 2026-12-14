@@ -1,0 +1,10 @@
+*
+!package.json
+!package-lock.json
+!scripts/security/vendor/braces
+!packages/office-converter/package.json
+!packages/office-converter/tsconfig.json
+!packages/office-converter/vitest.config.ts
+!packages/office-converter/src
+!packages/office-converter/fixtures
+!infra/office-converter/smoke-test.mjs
