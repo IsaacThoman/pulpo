@@ -58,4 +58,3 @@ describe('a shared chat link tapped in a reply', () => {
     expect(useShareLinkInbox.getState().pending).toBeNull()
   })
 })
-
