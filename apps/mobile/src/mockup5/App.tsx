@@ -6493,6 +6493,9 @@ const ChatView = memo(function ChatView({
         return { accepted: false, saved: Promise.resolve() };
       }
       if (prepared.attachment) addAttachments([prepared.attachment]);
+      // Text shared from another Android app joins the draft instead of attaching. A replay after
+      // a crash finds it already there.
+      if (prepared.text !== undefined && !inputStore.getText().trimEnd().endsWith(prepared.text)) appendToComposer(prepared.text);
       const identity = activeDraftRef.current!;
       const snapshot = activeDraftSnapshot();
       cacheComposerDraft(identity.scope, snapshot);

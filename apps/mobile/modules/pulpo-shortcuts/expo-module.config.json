@@ -1,4 +1,5 @@
 {
-  "platforms": ["apple"],
-  "apple": { "modules": ["PulpoShortcutsModule"] }
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["PulpoShortcutsModule"] },
+  "android": { "modules": ["expo.modules.pulposhortcuts.PulpoShortcutsModule"] }
 }

@@ -1,8 +1,20 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { createRequire } from 'node:module'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 const require = createRequire(import.meta.url)
-const { claimMathScrollGestures, unclipDropdownMenu } = require('./with-pulpo-android.js')
+const {
+  LAUNCHER_SHORTCUTS,
+  OPENABLE_MIME_TYPES,
+  applyPulpoAndroidManifest,
+  claimMathScrollGestures,
+  claimTableScrollGestures,
+  unclipDropdownMenu,
+  writeLauncherShortcutResources,
+} = require('./with-pulpo-android.js')
+const { ASSIST_ACTIVITY_CONFIG_CHANGES } = require('./with-pulpo-assistant.js')
 // Expo UI 57's android/src/main/java/expo/modules/ui/menu/DropdownMenu.kt
 const original = `import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MenuDefaults
@@ -79,5 +91,179 @@ describe('Android display math scroll prebuild patch', () => {
 
   it('fails loudly when the math container changes', () => {
     expect(() => claimMathScrollGestures('class MathContainerView')).toThrow(/update withPulpoAndroid/)
+  })
+})
+
+// Excerpt of react-native-enriched-markdown 0.7's TableContainerView.kt
+const tableContainer = `import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import kotlin.math.ceil
+import kotlin.math.max
+
+class TableContainerView(
+  context: Context,
+  private val styleConfig: StyleConfig,
+) : FrameLayout(context),
+  BlockSegmentView {
+  private val scrollView =
+    HorizontalScrollView(context).apply {
+      isHorizontalScrollBarEnabled = true
+      addView(GridContainerView(context))
+    }
+  private val gridContainer get() = scrollView.getChildAt(0) as GridContainerView
+}
+`
+
+describe('Android table scroll prebuild patch', () => {
+  it('lets a wide table claim horizontal drags, and keeps the claim when a cell hands touches back', () => {
+    const source = claimTableScrollGestures(tableContainer)
+    expect(source).toContain('private val scrollView: HorizontalScrollView =\n    TableScrollView(context).apply {\n')
+    expect(source).toContain('import android.view.View\nimport android.view.ViewConfiguration\n')
+    expect(source).toContain('import kotlin.math.abs\nimport kotlin.math.ceil\n')
+    expect(source).toContain('private class TableScrollView(')
+    expect(source).toContain('val handled = super.dispatchTouchEvent(event)\n    if (claimed) parent?.requestDisallowInterceptTouchEvent(true)\n    return handled')
+    expect(source).toContain('parent?.requestDisallowInterceptTouchEvent(false)')
+    expect(claimTableScrollGestures(source)).toBe(source)
+  })
+
+  it('fails loudly when the table container changes', () => {
+    expect(() => claimTableScrollGestures('class TableContainerView')).toThrow(/update withPulpoAndroid/)
+  })
+})
+
+type ManifestEntry = { $: Record<string, string> }
+type IntentFilter = { action: ManifestEntry[]; category: ManifestEntry[]; data?: ManifestEntry[] }
+
+function createManifest() {
+  return {
+    manifest: {
+      application: [{
+        $: { 'android:name': '.MainApplication' },
+        activity: [{
+          // The Expo template's main activity.
+          $: { 'android:name': '.MainActivity', 'android:launchMode': 'singleTask', 'android:configChanges': 'keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|smallestScreenSize|assetsPaths' },
+          'intent-filter': [{
+            action: [{ $: { 'android:name': 'android.intent.action.MAIN' } }],
+            category: [{ $: { 'android:name': 'android.intent.category.LAUNCHER' } }],
+          }],
+        }],
+      }],
+    },
+  }
+}
+
+describe('Android main activity manifest', () => {
+  const mainActivity = (manifest: ReturnType<typeof createManifest>) => manifest.manifest.application[0]!.activity[0]! as {
+    $: Record<string, string>
+    'intent-filter': IntentFilter[]
+    'meta-data'?: ManifestEntry[]
+  }
+  const filtersFor = (manifest: ReturnType<typeof createManifest>, action: string) => mainActivity(manifest)['intent-filter']
+    .filter((filter) => filter.action.some((entry) => entry.$['android:name'] === action))
+
+  it('keeps the activity through font, density, locale and window changes without dropping what Expo declares', () => {
+    const changes = mainActivity(applyPulpoAndroidManifest(createManifest())).$['android:configChanges']!.split('|')
+    expect(changes).toEqual(expect.arrayContaining(ASSIST_ACTIVITY_CONFIG_CHANGES.split('|')))
+    expect(changes).toEqual(expect.arrayContaining(['fontScale', 'density', 'locale', 'layoutDirection', 'smallestScreenSize', 'assetsPaths']))
+    expect(new Set(changes).size).toBe(changes.length)
+  })
+
+  it('makes Pulpo a share target for anything and an "Open with" choice for documents', () => {
+    const manifest = applyPulpoAndroidManifest(createManifest())
+    for (const action of ['android.intent.action.SEND', 'android.intent.action.SEND_MULTIPLE']) {
+      const [filter, ...rest] = filtersFor(manifest, action)
+      expect(rest).toEqual([])
+      expect(filter!.category).toEqual([{ $: { 'android:name': 'android.intent.category.DEFAULT' } }])
+      expect(filter!.data).toEqual([{ $: { 'android:mimeType': '*/*' } }])
+    }
+    const [open] = filtersFor(manifest, 'android.intent.action.VIEW')
+    // Not browsable, and content only: a web page or a file path cannot reach the importer.
+    expect(open!.category).toEqual([{ $: { 'android:name': 'android.intent.category.DEFAULT' } }])
+    expect(open!.data!.filter((entry) => entry.$['android:scheme'])).toEqual([{ $: { 'android:scheme': 'content' } }])
+    expect(open!.data!.flatMap((entry) => entry.$['android:mimeType'] ?? [])).toEqual(OPENABLE_MIME_TYPES)
+    expect(OPENABLE_MIME_TYPES).toEqual(expect.arrayContaining(['application/pdf', 'image/*', 'text/plain']))
+    expect(OPENABLE_MIME_TYPES).not.toContain('*/*')
+    // A plain open still goes straight to the one viewer installed, Pulpo's own attachments included.
+    expect((open as IntentFilter & { $?: Record<string, string> }).$).toEqual({ 'android:priority': '-1' })
+  })
+
+  it('publishes the launcher shortcuts on the launcher activity', () => {
+    const activity = mainActivity(applyPulpoAndroidManifest(createManifest()))
+    expect(activity['meta-data']).toEqual([{ $: { 'android:name': 'android.app.shortcuts', 'android:resource': '@xml/pulpo_shortcuts' } }])
+    expect(activity.$['android:launchMode']).toBe('singleTask')
+  })
+
+  it('changes nothing when prebuild runs again', () => {
+    const once = applyPulpoAndroidManifest(createManifest())
+    expect(applyPulpoAndroidManifest(structuredClone(once))).toEqual(once)
+  })
+
+  it('updates the filters an earlier prebuild left in place', () => {
+    const earlier = applyPulpoAndroidManifest(createManifest())
+    const stale = mainActivity(earlier)['intent-filter'].find((filter) => filter.action[0]!.$['android:name'] === 'android.intent.action.VIEW') as IntentFilter & { $?: Record<string, string> }
+    delete stale.$
+    expect(applyPulpoAndroidManifest(earlier)).toEqual(applyPulpoAndroidManifest(createManifest()))
+  })
+})
+
+describe('Android launcher shortcut resources', () => {
+  const directories: string[] = []
+  afterEach(async () => {
+    await Promise.all(directories.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true })))
+  })
+  async function write() {
+    const res = await fs.mkdtemp(path.join(os.tmpdir(), 'pulpo-shortcuts-'))
+    directories.push(res)
+    await writeLauncherShortcutResources(path.join(import.meta.dirname, '..'), res, 'com.example.pulpo', '#F1F6EF')
+    return (file: string) => fs.readFile(path.join(res, file), 'utf8')
+  }
+
+  it('offers New chat, Temporary chat and Ask Pulpo through activities that exist', async () => {
+    const read = await write()
+    const shortcuts = await read('xml/pulpo_shortcuts.xml')
+    expect([...shortcuts.matchAll(/android:shortcutId="([^"]+)"/g)].map((match) => match[1])).toEqual(['new_chat', 'temporary_chat', 'ask'])
+    expect(shortcuts.match(/android:targetPackage="com\.example\.pulpo"/g)).toHaveLength(3)
+    expect(shortcuts).toContain('android:data="pulpo://shortcuts?action=new-chat"')
+    expect(shortcuts).toContain('android:data="pulpo://shortcuts?action=temporary-chat"')
+    // The chat shortcuts go through the module's own activity, so a running app is not torn down.
+    const trampoline = await fs.readFile(path.join(import.meta.dirname, '../modules/pulpo-shortcuts/android/src/main/AndroidManifest.xml'), 'utf8')
+    expect(trampoline).toContain('android:name="expo.modules.pulposhortcuts.PulpoShortcutActivity"')
+    expect(trampoline).toContain('android:taskAffinity=""')
+    const assistant = await fs.readFile(path.join(import.meta.dirname, 'with-pulpo-assistant.js'), 'utf8')
+    expect(assistant).toContain("'android:name': 'expo.modules.pulpoassistant.PulpoAssistActivity'")
+    expect(assistant).toContain("'android:name': 'android.intent.action.VOICE_ASSIST'")
+    expect(shortcuts).toContain('android:targetClass="expo.modules.pulpoassistant.PulpoAssistActivity"')
+  })
+
+  it('labels every shortcut within the launcher’s limits', async () => {
+    const values = await (await write())('values/pulpo_shortcuts.xml')
+    for (const shortcut of LAUNCHER_SHORTCUTS as Array<{ id: string; shortLabel: string; longLabel: string }>) {
+      expect(shortcut.shortLabel.length).toBeLessThanOrEqual(10)
+      expect(shortcut.longLabel.length).toBeLessThanOrEqual(25)
+      expect(values).toContain(`<string name="pulpo_shortcut_${shortcut.id}_short">${shortcut.shortLabel}</string>`)
+      expect(values).toContain(`<string name="pulpo_shortcut_${shortcut.id}_long">${shortcut.longLabel}</string>`)
+    }
+    expect(values).toContain('<color name="pulpo_shortcut_background">#F1F6EF</color>')
+  })
+
+  it('draws each icon from the app’s Material glyph, adaptive where the launcher supports it', async () => {
+    const read = await write()
+    for (const { id } of LAUNCHER_SHORTCUTS as Array<{ id: string }>) {
+      const adaptive = await read(`drawable-anydpi-v26/pulpo_shortcut_${id}.xml`)
+      expect(adaptive).toContain(`<foreground android:drawable="@drawable/pulpo_shortcut_${id}_foreground" />`)
+      expect(adaptive).toContain('<background android:drawable="@color/pulpo_shortcut_background" />')
+      expect(await read(`drawable/pulpo_shortcut_${id}.xml`)).toContain('android:viewportWidth="48"')
+    }
+    // edit_square is drawn on a 960 grid, the ghost on a 24 one: both land 36 units wide, centred in 108.
+    expect(await read('drawable/pulpo_shortcut_new_chat_foreground.xml')).toContain('<group android:translateX="36" android:translateY="36" android:scaleX="0.0375" android:scaleY="0.0375">')
+    expect(await read('drawable/pulpo_shortcut_temporary_chat_foreground.xml')).toContain('<group android:translateX="36" android:translateY="36" android:scaleX="1.5" android:scaleY="1.5">')
+    expect(await read('drawable/pulpo_shortcut_ask_foreground.xml')).toMatch(/android:pathData="M12,14a3,3/)
+  })
+
+  it('refuses to write shortcuts that target no app', async () => {
+    await expect(writeLauncherShortcutResources(path.join(import.meta.dirname, '..'), os.tmpdir(), undefined, '#FFFFFF')).rejects.toThrow(/android\.package/)
   })
 })

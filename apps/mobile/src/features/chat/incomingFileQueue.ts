@@ -6,10 +6,12 @@ export interface IncomingFile {
   source: string
   namespace: string | null
   file?: ImportedFile
+  /** Text another app shared (Android); it joins the draft instead of becoming an attachment. */
+  text?: string
   error?: string
 }
 
-/** Owns files until a hydrated composer durably accepts them. */
+/** Owns files, and text shared along with them, until a hydrated composer durably accepts them. */
 export class IncomingFileQueue {
   private items: IncomingFile[] = []
   private listeners = new Set<() => void>()
@@ -33,7 +35,7 @@ export class IncomingFileQueue {
   private publish() { for (const listener of this.listeners) listener() }
   private persist() {
     // Read at execution time: a slower disk write must not resurrect consumed entries.
-    return this.write(() => this.deps.save(this.items.filter((item) => item.file || item.error)))
+    return this.write(() => this.deps.save(this.items.filter((item) => item.file || item.error || item.text !== undefined)))
   }
   hydrate() {
     this.loading ??= this.deps.load().then((items) => {
@@ -86,6 +88,18 @@ export class IncomingFileQueue {
       this.items = this.items.filter((item) => item.id !== id)
       if (file) this.deps.release(file)
       this.publish()
+      throw cause
+    }
+    this.publish()
+  }
+  /** Shared text waits for the composer as a file does, through startup and sign-in. */
+  async enqueueText(text: string) {
+    await this.hydrate()
+    const id = this.deps.uuid()
+    this.items = [...this.items, { id, source: `text:${id}`, namespace: this.identity ?? null, text }]
+    try { await this.persist() }
+    catch (cause) {
+      this.items = this.items.filter((item) => item.id !== id)
       throw cause
     }
     this.publish()
