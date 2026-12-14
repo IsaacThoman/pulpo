@@ -47,9 +47,10 @@ try {
    * Opens the fixture with a stub API. `api` maps "METHOD path" (without /api/files/upload) to a
    * handler `(request, count) => ({ status?, json?, body?, delay? })`; every call is logged.
    */
-  const open = async (query, api = {}, options = {}) => {
+  const open = async (query, api = {}, { disableWorkers = false, ...options } = {}) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, acceptDownloads: true, ...options })
     const page = await context.newPage()
+    if (disableWorkers) await page.addInitScript(() => { window.Worker = undefined })
     const errors = []
     const calls = []
     page.on('pageerror', (error) => errors.push(error.message))
@@ -300,12 +301,22 @@ try {
     await busy.context.close()
   }
 
-  // CSV: a table when the spreadsheet renderer can't show it.
+  // CSV: the spreadsheet grid keeps the first row as data. The plain table fallback
+  // uses it as headers when the browser can't start the spreadsheet worker.
   {
-    const { page, errors, context } = await open('name=sales.csv', {
+    const csv = {
       'GET /download': () => ({ json: { url: '/api/files/upload/content' } }),
       'GET /content': () => ({ body: Buffer.from('Region,Units\nNorth,12\nSouth,30\n'), headers: { 'content-type': 'text/csv' } }),
-    })
+    }
+    const grid = await open('name=sales.csv', csv)
+    const sheet = grid.page.locator('[data-spreadsheet-preview]')
+    await sheet.getByRole('cell', { name: 'Units' }).waitFor()
+    assert.ok(await sheet.getByRole('columnheader', { name: 'B', exact: true }).isVisible())
+    assert.ok(await sheet.getByRole('cell', { name: 'South' }).isVisible())
+    assert.deepEqual(grid.errors, [])
+    await grid.context.close()
+
+    const { page, errors, context } = await open('name=sales.csv', csv, { disableWorkers: true })
     await page.getByRole('columnheader', { name: 'Units' }).waitFor()
     assert.equal(await page.getByRole('cell', { name: 'South' }).isVisible(), true)
     assert.deepEqual(errors, [])
