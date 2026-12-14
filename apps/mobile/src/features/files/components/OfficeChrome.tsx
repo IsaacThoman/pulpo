@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { promptText } from '../../../platform/materialActions'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
+import { filesErrorMessage } from '../display'
 import { uploadEditorImage } from '../editor/assets'
 import type { DocEditorHandle } from '../editor/DocEditorView'
 import type { CommandArgs, KindState, NamedItem } from '../editor/protocol'
@@ -43,7 +44,7 @@ function FormulaBar({ state, editor }: { state: Book; editor: EditorRef }) {
     const pending = editing.current
     editing.current = undefined
     setDraft(undefined)
-    if (pending && save && state.editable) editor.current?.command('cell', pending)
+    if (pending && pending.value?.trim() !== '=' && save && state.editable) editor.current?.command('cell', pending)
     field.current?.blur()
   }
   return <View style={[styles.row, styles.border, { borderColor: theme.separator }]}>
@@ -181,7 +182,7 @@ export function OfficePanel({ panel, target, state, editor, fileId, close }: Omi
       const result = camera ? await Picker.launchCameraAsync(options) : await Picker.launchImageLibraryAsync(options)
       const image = result.assets?.[0]
       if (image) send('image', { image: await uploadEditorImage(fileId, image) })
-    } catch (error) { Alert.alert('Couldn’t insert image', String(error)) }
+    } catch (error) { Alert.alert('Couldn’t insert image', filesErrorMessage(error)) }
   }
   const notes = initial.current.kind === 'presentation' ? initial.current : null
   const saveNotes = () => {
@@ -245,6 +246,7 @@ export function OfficePanel({ panel, target, state, editor, fileId, close }: Omi
             </View>)}
             {state.editable && <>
               <TextInput style={field} multiline value={value} onChangeText={setValue} placeholder={reply ? 'Write a reply' : 'Comment on selected text'} placeholderTextColor={theme.secondary} />
+              {reply && button('Cancel reply', () => setReply(''))}
               {button(reply ? 'Send reply' : 'Add comment', () => { if (value.trim()) { send(reply ? 'reply' : 'comment', { id: reply, value: value.trim() }); setValue(''); setReply('') } }, true)}
             </>}
           </>}

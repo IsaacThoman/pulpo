@@ -1947,7 +1947,7 @@ function PrototypeRoot() {
     <NavigationContainer key={productionUser?.id} theme={navigationTheme} onStateChange={() => speechPlayback.stop()}>
       <RootStack.Navigator
         initialRouteName="Chat"
-        screenOptions={{ orientation: Platform.OS === 'ios' && !Platform.isPad ? 'portrait_up' : 'default', animation: 'default', contentStyle: { backgroundColor: isDark ? '#000000' : '#F5F5F7' }, headerShown: false, headerShadowVisible: false }}
+        screenOptions={{ orientation: 'default', animation: 'default', contentStyle: { backgroundColor: isDark ? '#000000' : '#F5F5F7' }, headerShown: false, headerShadowVisible: false }}
       >
         <RootStack.Screen name="Chat" component={AppContent} />
         <RootStack.Screen name="Settings" getComponent={getMemberSettingsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Settings' }} />

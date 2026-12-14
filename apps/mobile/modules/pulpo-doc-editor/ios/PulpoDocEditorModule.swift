@@ -3,6 +3,7 @@ import ExpoModulesCore
 struct DocToolbarOption: Record {
   @Field var command: String = ""
   @Field var label: String = ""
+  @Field var symbol: String?
 }
 
 struct DocToolbarItem: Record {

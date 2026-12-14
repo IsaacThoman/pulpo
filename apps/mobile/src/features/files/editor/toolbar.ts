@@ -2,7 +2,7 @@ import type { DocKind } from '@pulpo/contracts/doc-kinds'
 
 export type Item =
   | { command: string; label: string; symbol: string }
-  | { menu: string; label: string; symbol: string; options: Array<{ command: string; label: string }> }
+  | { menu: string; label: string; symbol: string; options: Array<{ command: string; label: string; symbol?: string }> }
   | { separator: true }
 
 const ITEMS: Item[] = [
@@ -23,8 +23,8 @@ const ITEMS: Item[] = [
   { separator: true },
   { menu: 'lists', label: 'Lists', symbol: 'list.bullet', options: [
     { command: 'bulletList', label: 'Bulleted list' },
-    { command: 'orderedList', label: 'Numbered list' },
-    { command: 'taskList', label: 'Checklist' },
+    { command: 'orderedList', label: 'Numbered list', symbol: 'list.number' },
+    { command: 'taskList', label: 'Checklist', symbol: 'checklist' },
   ] },
   { command: 'outdent', label: 'Outdent', symbol: 'decrease.indent' },
   { command: 'indent', label: 'Indent', symbol: 'increase.indent' },
@@ -49,7 +49,7 @@ const TOOLBARS: Record<DocKind, Item[]> = {
   document: [
     ...common, button('highlight', 'Highlight', 'highlighter'), button('link', 'Link'),
     { menu: 'lists', label: 'Lists', symbol: 'list.bullet', options: [
-      { command: 'bullet', label: 'Bulleted list' }, { command: 'numbered', label: 'Numbered list' }, { command: 'checklist', label: 'Checklist' },
+      { command: 'bullet', label: 'Bulleted list' }, { command: 'numbered', label: 'Numbered list', symbol: 'list.number' }, { command: 'checklist', label: 'Checklist', symbol: 'checklist' },
     ] },
     button('outdent', 'Outdent', 'decrease.indent'), button('indent', 'Indent', 'increase.indent'),
     ...align, separator, button('insert', 'Insert', 'plus'), button('comment', 'Comment', 'plus.bubble'),

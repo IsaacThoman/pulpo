@@ -258,7 +258,12 @@ export function FileDocumentScreen({ navigation, route }: Props) {
     ...(state?.kind === 'document' ? [
       { label: state.print ? 'Mobile layout' : 'Print layout', onPress: () => editor.current?.command('print') },
       { label: 'Word count', onPress: () => Alert.alert('Word count', state.wordCount.toLocaleString()) },
-      ...(editable ? [{ label: 'Reading mode', onPress: () => { editor.current?.dismissKeyboard(); setReading(true) } }] : []),
+      ...(editable ? [{ label: 'Reading mode', onPress: async () => {
+        const view = editor.current
+        view?.dismissKeyboard()
+        await view?.flush().catch(() => undefined)
+        if (editor.current === view) setReading(true)
+      } }] : []),
     ] : []),
     ...(original ? [{ label: 'Original file…', onPress: () => Alert.alert(original.name, `Available until ${new Date(original.expiresAt).toLocaleDateString()}.`, [
       { text: 'Share', onPress: () => { void downloadOfficeExport(fileId, original.name, 'original').then((file) => Sharing.shareAsync(file.uri)).catch((error) => operations.fail(error, original.name)) } },
@@ -315,7 +320,7 @@ export function FileDocumentScreen({ navigation, route }: Props) {
       title: title.replace(/\.(md|markdown|docx|xlsx|pptx)$/i, ''),
       headerShown: Platform.OS === 'ios' && !presenting,
       statusBarHidden: presenting,
-      orientation: presenting || Platform.OS !== 'ios' || Platform.isPad ? 'default' : 'portrait_up',
+      orientation: 'default',
       gestureEnabled: !presenting,
       headerLargeTitle: false,
       headerBackTitle: 'Back',

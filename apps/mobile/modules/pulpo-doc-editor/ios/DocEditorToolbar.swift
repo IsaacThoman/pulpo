@@ -109,7 +109,7 @@ struct DocEditorToolbar: View {
               ToolbarSeparator()
             } else if !item.options.isEmpty {
               ToolbarMenu(label: item.label, systemImage: item.symbol, identifier: item.menu, options: item.options.map {
-                MenuOption(command: $0.command, label: $0.label, systemImage: item.symbol)
+                MenuOption(command: $0.command, label: $0.label, systemImage: $0.symbol ?? item.symbol)
               }, model: model, action: action)
             } else {
               ToolbarButton(command: item.command, label: item.label, systemImage: item.symbol, model: model, action: action)
