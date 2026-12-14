@@ -1,14 +1,16 @@
+import { DOCUMENT_TYPES } from './docKinds'
 import type { MobileConfig } from '@pulpo/contracts'
 import { useEffect } from 'react'
 import { AppState } from 'react-native'
 import { ApiError, mobileApi } from '../../api/client'
 import { useSessionStore } from '../../store/session'
-import { EDITOR_BUNDLE } from './editor/editorBundle.generated'
+import { MARKDOWN_LAYOUT } from '@pulpo/client-core/doc-sync'
+import { OFFICE_SCHEMA_VERSIONS, type DocKind } from '@pulpo/contracts/doc-kinds'
 
 /** Files as the instance advertises it; older servers omit it, and then Files stays hidden. */
-export function filesCapability(config: MobileConfig | null | undefined): { enabled: boolean; docSchemaVersion: number | null } {
+export function filesCapability(config: MobileConfig | null | undefined) {
   const files = config?.capabilities.files
-  return { enabled: files?.enabled === true, docSchemaVersion: files?.docSchemaVersion ?? null }
+  return { docKinds: files?.docKinds, officeConversion: files?.officeConversion === true, enabled: files?.enabled === true, docSchemaVersion: files?.docSchemaVersion ?? null }
 }
 
 export function useFilesEnabled(): boolean {
@@ -19,11 +21,18 @@ export function useFilesEnabled(): boolean {
  * Whether this app's bundled editor speaks the server's document schema. When it does not, the
  * server would refuse to sync, so documents open read only until the app is updated.
  */
-export function useDocSchemaSupported(): boolean {
-  return useSessionStore((state) => {
-    const { docSchemaVersion } = filesCapability(state.config)
-    return docSchemaVersion === null || docSchemaVersion === EDITOR_BUNDLE.schemaVersion
-  })
+export function docSchemaSupported(config: MobileConfig | null | undefined, kind: DocKind): boolean {
+  const { docSchemaVersion, docKinds } = filesCapability(config)
+  if (kind === 'markdown') return docSchemaVersion === null || docSchemaVersion === MARKDOWN_LAYOUT.schemaVersion
+  return docKinds?.[kind] === OFFICE_SCHEMA_VERSIONS[kind]
+}
+
+export function useDocSchemaSupported(kind: DocKind = 'markdown'): boolean {
+  return useSessionStore((state) => docSchemaSupported(state.config, kind))
+}
+
+export function useOfficeConversion(): boolean {
+  return useSessionStore((state) => filesCapability(state.config).officeConversion)
 }
 
 let refreshing: Promise<void> | null = null
@@ -58,4 +67,9 @@ export function useFilesCapabilityRefresh(): void {
     })
     return () => subscription.remove()
   }, [])
+}
+
+export function useNewDocumentTypes() {
+  const config = useSessionStore((state) => state.config)
+  return DOCUMENT_TYPES.filter(({ kind }) => docSchemaSupported(config, kind))
 }

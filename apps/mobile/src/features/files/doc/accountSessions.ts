@@ -1,7 +1,8 @@
 import type { DocSocket } from '@pulpo/client-core/doc-sync'
 import { AppState } from 'react-native'
 import { cacheNamespace, withMobileDatabase } from '../../../data/database'
-import { EDITOR_BUNDLE } from '../editor/editorBundle.generated'
+import { useSessionStore } from '../../../store/session'
+import { docSchemaSupported } from '../availability'
 import { closeDocSessions, docSessions, DocSessionRegistry } from './sessions'
 import { DocStore, type DocDatabase } from './store'
 
@@ -9,7 +10,7 @@ const store = new DocStore((operation) => withMobileDatabase((database) => opera
 
 /** The account's open documents. Their schema is the bundled editor's, which the server checks on join. */
 export function accountDocSessions(namespace: string): DocSessionRegistry {
-  return docSessions(namespace, () => new DocSessionRegistry(namespace, store, EDITOR_BUNDLE.schemaVersion))
+  return docSessions(namespace, () => new DocSessionRegistry(namespace, store, undefined, (kind) => docSchemaSupported(useSessionStore.getState().config, kind)))
 }
 
 /** How many of the account's documents have edits not uploaded yet (signing out deletes them). */

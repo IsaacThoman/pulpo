@@ -1,4 +1,5 @@
-import { DocSessionController, type DocSocket, type DocSyncStatus } from '@pulpo/client-core/doc-sync'
+import { OFFICE_LAYOUTS, type DocKind } from '@pulpo/office/kinds'
+import { DocSessionController, MARKDOWN_LAYOUT, type DocLayout, type DocSocket, type DocSyncStatus } from '@pulpo/client-core/doc-sync'
 import * as Y from 'yjs'
 import { SqliteDocPersistence } from './persistence'
 import type { DocStore } from './store'
@@ -72,15 +73,34 @@ export class DocSessionRegistry {
   constructor(
     private readonly namespace: string,
     private readonly store: DocStore,
-    private readonly schemaVersion: number,
+    private readonly schemaVersion = MARKDOWN_LAYOUT.schemaVersion,
+    private readonly supported: (kind: DocKind) => boolean = () => true,
   ) {}
 
-  acquire(docId: string, options: { background?: boolean } = {}): DocHandle {
+  private layout(kind: DocKind): DocLayout {
+    return kind === 'markdown' ? { ...MARKDOWN_LAYOUT, schemaVersion: this.schemaVersion } : OFFICE_LAYOUTS[kind]
+  }
+
+  acquire(docId: string, options: { kind?: DocKind; background?: boolean } = {}): DocHandle {
     if (this.destroyed) throw new Error('The account signed out')
     const id = docId.toLowerCase()
     // Opening a document on purpose tries it again, e.g. after it was restored.
     if (!options.background) this.unreachable.delete(id)
+    const kind = options.kind ?? 'markdown'
     let entry = this.entries.get(id)
+    if (entry && entry.controller.layout.kind !== kind) {
+      this.restart(id)
+      entry = undefined
+    }
+    for (const old of this.replaced.get(id) ?? []) {
+      if (old.controller.layout.kind === kind) continue
+      old.discarded = true
+      // Leave the old kind's dirty edits on disk. Loading the new kind
+      // discards only clean copies and freezes incompatible unsynced ones.
+      void old.persistence.destroy()
+      this.replaced.get(id)?.delete(old)
+    }
+    if (!this.replaced.get(id)?.size) this.replaced.delete(id)
     // A document made again from the file it became starts afresh, apart from the old session.
     if (entry?.discarded && !options.background) {
       this.entries.delete(id)
@@ -88,7 +108,7 @@ export class DocSessionRegistry {
       if (entry.users === 0) void this.close(entry)
       entry = undefined
     }
-    if (!entry) entry = this.open(id)
+    if (!entry) entry = this.open(id, this.layout(kind))
     if (entry.lingerTimer !== undefined) clearTimeout(entry.lingerTimer)
     entry.lingerTimer = undefined
     entry.users += 1
@@ -140,11 +160,12 @@ export class DocSessionRegistry {
     this.flushing ??= (async () => {
       try {
         // Copies a newer version of the app made wait for it (see SqliteDocPersistence).
-        const ids = await this.store.dirtyDocIds(this.namespace, this.schemaVersion)
-        for (const docId of ids) {
+        const copies = await this.store.dirtyCopies(this.namespace)
+        for (const { doc_id: docId, doc_kind: kind, schema_version: version } of copies) {
+          if (!this.supported(kind) || version > this.layout(kind).schemaVersion) continue
           if (this.destroyed || !this.socket?.connected) return
           if (this.entries.has(docId) || this.unreachable.has(docId)) continue
-          const handle = this.acquire(docId, { background: true })
+          const handle = this.acquire(docId, { background: true, kind })
           try {
             await this.uploadWhenLoaded(handle, FLUSH_TIMEOUT_MS)
           } finally {
@@ -197,13 +218,13 @@ export class DocSessionRegistry {
     }, this.retryDelay)
   }
 
-  private open(docId: string): Entry {
+  private open(docId: string, layout: DocLayout): Entry {
     let persistence!: SqliteDocPersistence
     const controller = new DocSessionController({
       docId,
-      schemaVersion: this.schemaVersion,
+      layout,
       persistence: (doc) => {
-        persistence = new SqliteDocPersistence(this.store, this.namespace, docId, doc, this.schemaVersion)
+        persistence = new SqliteDocPersistence(this.store, this.namespace, docId, doc, layout.schemaVersion, layout.kind)
         return persistence
       },
     })
@@ -279,7 +300,7 @@ export class DocSessionRegistry {
     if (status.state === 'synced') this.retryDelay = RETRY_MIN_MS
     else if (retryable(status) && !entry.stale) this.retryLater()
     entry.controller.destroy()
-    if (state) await this.store.compact(this.namespace, entry.docId, state, this.schemaVersion).catch(() => undefined)
+    if (state) await this.store.compact(this.namespace, entry.docId, state, entry.controller.layout.schemaVersion, entry.controller.layout.kind).catch(() => undefined)
   }
 
   /**
@@ -292,7 +313,7 @@ export class DocSessionRegistry {
     replaced?.delete(entry)
     if (replaced && !replaced.size) this.replaced.delete(entry.docId)
     const current = this.entries.get(entry.docId)
-    if (!current || this.destroyed) return
+    if (!current || this.destroyed || current.controller.layout.kind !== entry.controller.layout.kind) return
     Y.applyUpdate(current.controller.doc, Y.encodeStateAsUpdate(entry.controller.doc))
     if (!this.replaced.has(entry.docId)) current.controller.provider.resync()
   }
