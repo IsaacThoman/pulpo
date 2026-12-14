@@ -8,26 +8,44 @@ import { parseColor, type PartContext } from './drawingml.js'
 import { at, findDeep, int, kid, kids, num, type XNode } from './xml.js'
 
 const MAX_POINTS = 10_000
+const DEFAULT_MAX_CHART_SERIES = 128
+const DEFAULT_MAX_CHART_POINTS = 50_000
 
-function cachedValues(node: XNode | undefined): string[] {
+export interface ChartParseLimits {
+  maxChartSeries?: number
+  maxChartPointsPerChart?: number
+}
+
+interface PointBudget {
+  remaining: number
+  truncated: boolean
+}
+
+function cachedValues(node: XNode | undefined, budget: PointBudget): string[] {
   const cache = node && (findDeep(node, 'c:strCache') ?? findDeep(node, 'c:numCache') ?? findDeep(node, 'c:multiLvlStrCache'))
   if (!cache) {
     // Literal values (c:strLit / c:numLit).
     const literal = node && (findDeep(node, 'c:strLit') ?? findDeep(node, 'c:numLit'))
     if (!literal) return []
-    return readPoints(literal)
+    return readPoints(literal, budget)
   }
   if (cache.n === 'c:multiLvlStrCache') {
     // The innermost level holds the category labels.
     const level = kids(cache, 'c:lvl')[0]
-    return level ? readPoints({ ...level, c: [...kids(cache, 'c:ptCount'), ...level.c] }) : []
+    return level ? readPoints({ ...level, c: [...kids(cache, 'c:ptCount'), ...level.c] }, budget) : []
   }
-  return readPoints(cache)
+  return readPoints(cache, budget)
 }
 
-function readPoints(cache: XNode): string[] {
+function readPoints(cache: XNode, budget: PointBudget): string[] {
   const points = kids(cache, 'c:pt')
-  const count = Math.min(MAX_POINTS, Math.max(0, int(kid(cache, 'c:ptCount')?.a.val) ?? points.length))
+  if (points.length === 0) return []
+  const declared = Math.max(0, int(kid(cache, 'c:ptCount')?.a.val) ?? points.length)
+  const wanted = Math.min(MAX_POINTS, declared)
+  const count = Math.min(wanted, Math.max(0, budget.remaining))
+  if (count < declared) budget.truncated = true
+  budget.remaining -= count
+  if (count === 0) return []
   const out = new Array<string>(count).fill('')
   for (const point of points) {
     const index = int(point.a.idx) ?? -1
@@ -42,11 +60,11 @@ const numbers = (values: string[]): (number | null)[] => values.map((value) => {
   return Number.isFinite(n) ? n : null
 })
 
-function richText(node: XNode | undefined): string | undefined {
+function richText(node: XNode | undefined, budget: PointBudget): string | undefined {
   if (!node) return undefined
   const paragraphs = kids(findDeep(node, 'c:rich'), 'a:p')
   if (paragraphs.length) return paragraphs.map((p) => kids(p, 'a:r').map((r) => kid(r, 'a:t')?.t ?? '').join('')).join('\n')
-  const cached = cachedValues(kid(node, 'c:tx'))
+  const cached = cachedValues(kid(node, 'c:tx'), budget)
   return cached.length ? cached.join(' ') : undefined
 }
 
@@ -57,14 +75,17 @@ function seriesColor(series: XNode, plotType: string): Color | undefined {
   return parseColor(kid(spPr, 'a:solidFill')) ?? parseColor(kid(kid(spPr, 'a:ln'), 'a:solidFill'))
 }
 
-function parseSeries(node: XNode, plotType: string): ChartSeries {
+function parseSeries(node: XNode, plotType: string, budget: PointBudget): ChartSeries {
+  const catNode = kid(node, 'c:cat')
+  const xValNode = kid(node, 'c:xVal')
+  const categories = cachedValues(catNode ?? xValNode, budget)
   const series: ChartSeries = {
-    name: cachedValues(kid(node, 'c:tx'))[0] ?? '',
-    categories: cachedValues(kid(node, 'c:cat') ?? kid(node, 'c:xVal')),
-    values: numbers(cachedValues(kid(node, 'c:val') ?? kid(node, 'c:yVal'))),
+    name: cachedValues(kid(node, 'c:tx'), budget)[0] ?? '',
+    categories,
+    values: numbers(cachedValues(kid(node, 'c:val') ?? kid(node, 'c:yVal'), budget)),
   }
-  if (kid(node, 'c:xVal')) series.xValues = numbers(cachedValues(kid(node, 'c:xVal')))
-  if (kid(node, 'c:bubbleSize')) series.bubbleSizes = numbers(cachedValues(kid(node, 'c:bubbleSize')))
+  if (xValNode) series.xValues = numbers(catNode ? cachedValues(xValNode, budget) : categories)
+  if (kid(node, 'c:bubbleSize')) series.bubbleSizes = numbers(cachedValues(kid(node, 'c:bubbleSize'), budget))
   const color = seriesColor(node, plotType)
   if (color) series.color = color
   for (const point of kids(node, 'c:dPt')) {
@@ -87,12 +108,12 @@ const PLOT_TYPES: Record<string, { type: string; threeD?: boolean }> = {
   'c:stockChart': { type: 'stock' }, 'c:surfaceChart': { type: 'surface' }, 'c:surface3DChart': { type: 'surface', threeD: true },
 }
 
-function parseAxis(node: XNode): ChartAxis {
+function parseAxis(node: XNode, budget: PointBudget): ChartAxis {
   const kind = node.n === 'c:catAx' ? 'category' : node.n === 'c:dateAx' ? 'date' : node.n === 'c:serAx' ? 'series' : 'value'
   const axis: ChartAxis = { kind }
   const position = kid(node, 'c:axPos')?.a.val
   if (position === 'b' || position === 'l' || position === 'r' || position === 't') axis.position = position
-  const title = richText(kid(node, 'c:title'))
+  const title = richText(kid(node, 'c:title'), budget)
   if (title) axis.title = title
   const scaling = kid(node, 'c:scaling')
   const min = num(kid(scaling, 'c:min')?.a.val)
@@ -110,14 +131,23 @@ function parseAxis(node: XNode): ChartAxis {
 }
 
 /** The chart in a chart part, or an empty chart when the part is unreadable. */
-export function parseChartPart(root: XNode | null, _ctx?: PartContext): ChartModel {
+export function parseChartPart(root: XNode | null, ctx?: PartContext, limits?: ChartParseLimits): ChartModel {
+  const maxSeries = Math.max(0, limits?.maxChartSeries ?? DEFAULT_MAX_CHART_SERIES)
+  const budget: PointBudget = { remaining: Math.max(0, limits?.maxChartPointsPerChart ?? DEFAULT_MAX_CHART_POINTS), truncated: false }
   const chart = at(root ?? undefined, 'c:chart')
   const plotArea = kid(chart, 'c:plotArea')
   const plots: ChartPlot[] = []
+  let seriesTotal = 0
+  let seriesTruncated = false
   for (const node of plotArea?.c ?? []) {
     const kind = PLOT_TYPES[node.n]
     if (!kind) continue
-    const plot: ChartPlot = { type: kind.type, series: kids(node, 'c:ser').map((series) => parseSeries(series, kind.type)) }
+    const rawSeries = kids(node, 'c:ser')
+    const allowed = Math.max(0, maxSeries - seriesTotal)
+    if (rawSeries.length > allowed) seriesTruncated = true
+    const taken = rawSeries.slice(0, allowed)
+    seriesTotal += taken.length
+    const plot: ChartPlot = { type: kind.type, series: taken.map((series) => parseSeries(series, kind.type, budget)) }
     if (kind.threeD) plot.threeD = true
     const direction = kid(node, 'c:barDir')?.a.val
     if (direction === 'col' || direction === 'bar') plot.barDirection = direction
@@ -134,8 +164,9 @@ export function parseChartPart(root: XNode | null, _ctx?: PartContext): ChartMod
     if (angle !== undefined) plot.firstSliceAngle = angle
     plots.push(plot)
   }
+  if (seriesTruncated || budget.truncated) ctx?.report.add('truncated', 1, 'chart')
   const axisNodes = (plotArea?.c ?? []).filter((node) => node.n === 'c:catAx' || node.n === 'c:valAx' || node.n === 'c:dateAx' || node.n === 'c:serAx')
-  const model: ChartModel = { plots, axes: axisNodes.map(parseAxis) }
+  const model: ChartModel = { plots, axes: axisNodes.map((axis) => parseAxis(axis, budget)) }
   // A plot drawn against a second pair of axes (its axis ids are not the first plot's).
   const firstAxisIds = new Set(kids(plotArea?.c.find((node) => PLOT_TYPES[node.n]), 'c:axId').map((id) => id.a.val))
   let plotIndex = 0
@@ -146,7 +177,7 @@ export function parseChartPart(root: XNode | null, _ctx?: PartContext): ChartMod
     plotIndex += 1
   }
   const titleNode = kid(chart, 'c:title')
-  const title = richText(titleNode)
+  const title = richText(titleNode, budget)
   if (title) model.title = title
   else if (titleNode && plots.length === 1 && plots[0]!.series.length === 1) model.title = plots[0]!.series[0]!.name || undefined
   if (kid(chart, 'c:autoTitleDeleted')?.a.val === '1') model.autoTitleDeleted = true

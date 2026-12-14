@@ -584,6 +584,8 @@ export interface SourcePart {
   path: string
   /** `partHash` of the model as imported: an unchanged part can be written back verbatim. */
   hash: string
+  /** Original media digests referenced by the kept XML when modelled fills were substituted (e.g. EMF → PNG). */
+  media?: string[]
 }
 
 /** Header and footer placeholders a master or layout shows (`p:hf`); absent means all shown. */
@@ -694,6 +696,17 @@ export interface SlideSize {
   cy: Emu
   /** `screen16x9`, `screen4x3`, `custom`, … */
   type?: string
+}
+
+/** Minimum slide dimension PowerPoint accepts (1 inch in EMU). */
+export const MIN_SLIDE_SIZE_EMU = 914_400
+/** Maximum slide dimension PowerPoint accepts (56 inches in EMU). */
+export const MAX_SLIDE_SIZE_EMU = 51_206_400
+
+/** Clamps a slide dimension to PowerPoint's valid range, falling back when absent or non-finite. */
+export function clampSlideDimension(value: number | undefined, fallback: number): Emu {
+  if (value === undefined || !Number.isFinite(value)) return fallback
+  return Math.max(MIN_SLIDE_SIZE_EMU, Math.min(MAX_SLIDE_SIZE_EMU, Math.round(value)))
 }
 
 /** Parts of an imported package we do not model, kept in one zip asset and written back. */

@@ -33,9 +33,10 @@
 import * as Y from 'yjs'
 import { OFFICE_SCHEMA_VERSIONS } from '@pulpo/contracts/doc-kinds'
 import { PRESENTATION_ROOTS } from '../kinds/index.js'
-import type {
-  Background, ChartElement, Deck, GraphicElement, GroupElement, Layout, ListStyle, Master, PictureElement, ShapeElement, Slide,
-  SlideElement, TableCell, TableElement, TableRow, TextBody, Theme, Xfrm,
+import {
+  clampSlideDimension,
+  type Background, type ChartElement, type Deck, type GraphicElement, type GroupElement, type Layout, type ListStyle, type Master, type PictureElement, type ShapeElement, type Slide,
+  type SlideElement, type TableCell, type TableElement, type TableRow, type TextBody, type Theme, type Xfrm,
 } from './model.js'
 import { compareOrder } from './order.js'
 import { paragraphsToFragment, readParagraphs } from './text-yjs.js'
@@ -539,7 +540,7 @@ export function writeDeck(doc: Y.Doc, deck: Deck, origin?: unknown): void {
 export function readDeck(doc: Y.Doc): Deck {
   const roots = deckRoots(doc)
   const deck: Deck = {
-    size: { cx: positive(roots.deck.get('width'), 12_192_000), cy: positive(roots.deck.get('height'), 6_858_000) },
+    size: { cx: clampSlideDimension(num(roots.deck.get('width')), 12_192_000), cy: clampSlideDimension(num(roots.deck.get('height')), 6_858_000) },
     tableStyles: obj(roots.deck.get('tableStyles')) ?? {},
     themes: {},
     masters: {},
@@ -559,11 +560,6 @@ export function readDeck(doc: Y.Doc): Deck {
   for (const [id, map] of roots.layouts.entries()) if (map instanceof Y.Map) deck.layouts[id] = readLayout(id, map)
   deck.slides = orderedEntries(roots.slides).map(({ id, map }) => readSlideMap(id, map))
   return deck
-}
-
-function positive(value: unknown, fallback: number): number {
-  const n = num(value)
-  return n !== undefined && n > 0 ? n : fallback
 }
 
 /** Slide ids in presentation order. */

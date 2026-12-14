@@ -9,6 +9,7 @@ export { PRESENTATION_ROOTS, presentationHasContent } from '../kinds/index.js'
 export const PRESENTATION_LAYOUT = OFFICE_LAYOUTS.presentation
 
 export type * from './model.js'
+export { clampSlideDimension, MAX_SLIDE_SIZE_EMU, MIN_SLIDE_SIZE_EMU } from './model.js'
 export * from './order.js'
 export * from './text-schema.js'
 export * from './text-yjs.js'

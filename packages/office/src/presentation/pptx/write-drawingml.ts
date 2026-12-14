@@ -8,7 +8,7 @@ import type {
   Rect, Run, RunProps, Spacing, StyleRefs, TextBody, Xfrm,
 } from '../model.js'
 import { escapeXmlText as escape } from '../../ooxml/xml.js'
-import { angle, attrs as attrsOf, el, int, ordered, rotation, type Attrs, type Child } from './xml-out.js'
+import { angle, attrs as attrsOf, el, int, ordered, rotation, sanitizeXmlFragment, type Attrs, type Child } from './xml-out.js'
 
 /** What writing DrawingML needs from the part being written. */
 export interface DrawingContext {
@@ -24,11 +24,27 @@ export interface DrawingContext {
 
 /* ------------------------------------------------------------------ colours */
 
+/** Colour transforms defined by ECMA-376 DrawingML (`EG_ColorTransform`). */
+const ALLOWED_COLOR_MODS = new Set([
+  'tint', 'shade', 'comp', 'inv', 'gray',
+  'alpha', 'alphaOff', 'alphaMod',
+  'hue', 'hueOff', 'hueMod',
+  'sat', 'satOff', 'satMod',
+  'lum', 'lumOff', 'lumMod',
+  'red', 'redOff', 'redMod',
+  'green', 'greenOff', 'greenMod',
+  'blue', 'blueOff', 'blueMod',
+  'gamma', 'invGamma',
+])
+
 /** Colour transforms that take no value. */
 const VALUELESS_MODS = new Set(['comp', 'inv', 'gray', 'gamma', 'invGamma'])
 
 function mods(list: readonly ColorMod[] | undefined): string {
-  return (list ?? []).map((mod) => (VALUELESS_MODS.has(mod.kind) ? el(`a:${mod.kind}`) : el(`a:${mod.kind}`, { val: int(mod.val) }))).join('')
+  return (list ?? [])
+    .filter((mod) => ALLOWED_COLOR_MODS.has(mod.kind))
+    .map((mod) => (VALUELESS_MODS.has(mod.kind) ? el(`a:${mod.kind}`) : el(`a:${mod.kind}`, { val: int(mod.val) })))
+    .join('')
 }
 
 export function colorXml(color: Color): string {
@@ -56,7 +72,7 @@ function blipFillContent(fill: ImageFill, ctx: DrawingContext): string {
   if (fill.alpha !== undefined && fill.alpha < 100) blipChildren.push(el('a:alphaModFix', { amt: pct1000(fill.alpha) }))
   if (fill.duotone) blipChildren.push(el('a:duotone', {}, colorXml(fill.duotone[0]), colorXml(fill.duotone[1])))
   if (fill.grayscale) blipChildren.push(el('a:grayscl'))
-  if (fill.effects) blipChildren.push(fill.effects)
+  if (fill.effects) blipChildren.push(sanitizeXmlFragment(fill.effects))
   if (svg) {
     blipChildren.push(el('a:extLst', {}, el('a:ext', { uri: '{96DAC541-7B7A-43D3-8B79-37D633B846F1}' }, el('asvg:svgBlip', { 'xmlns:asvg': 'http://schemas.microsoft.com/office/drawing/2016/SVG/main', 'r:embed': svg }))))
   }
@@ -182,7 +198,7 @@ function bulletXml(bullet: Bullet | undefined, ctx: DrawingContext): [string, Ch
   switch (bullet.type) {
     case 'none': out.push(['buNone', el('a:buNone')]); break
     case 'char': out.push(['buChar', el('a:buChar', { char: bullet.char || '•' })]); break
-    case 'autonum': out.push(['buAutoNum', el('a:buAutoNum', { type: bullet.scheme ?? 'arabicPeriod', startAt: bullet.startAt })]); break
+    case 'autonum': out.push(['buAutoNum', el('a:buAutoNum', { type: bullet.scheme ?? 'arabicPeriod', startAt: bullet.startAt === undefined ? undefined : Math.max(1, Math.min(32_767, int(bullet.startAt))) })]); break
     case 'picture': {
       const id = bullet.picture ? ctx.image(bullet.picture) : undefined
       // A picture bullet whose picture is gone becomes a plain one.

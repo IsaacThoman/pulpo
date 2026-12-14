@@ -259,11 +259,66 @@ describe('automatic numbering', () => {
     ['arabicParenR', 12, '12)'],
     ['alphaLcParenBoth', 2, '(b)'],
     ['alphaUcPeriod', 28, 'BB.'],
+    ['alphaLcPeriod', -5, 'a.'],
+    ['alphaLcPeriod', 10_000_000, 'jjjjjjjjjj.'],
     ['romanUcPeriod', 4, 'IV.'],
     ['romanLcParenR', 9, 'ix)'],
     ['arabicPlain', 5, '5'],
     ['circleNumDbPlain', 3, '③'],
   ])('%s %d → %s', (scheme, n, expected) => {
     expect(autoNumberText(scheme, n)).toBe(expected)
+  })
+})
+
+describe('hardening: slide bounds, URL attributes, and charts', () => {
+  it('clamps extreme slide dimensions in renderSlide', () => {
+    const deck = createInitialDeck()
+    deck.size = { cx: 10, cy: 999_999_999 }
+    const rendered = renderSlide(deck, deck.slides[0]!)
+    expect(rendered.width).toBe(96) // 914_400 / 9525
+    expect(rendered.height).toBe(5376) // 51_206_400 / 9525
+  })
+
+  it('strips unsafe URL attributes case-insensitively and covers formaction/action/poster', () => {
+    const html = toHtml(h('form', {
+      ACTION: 'javascript:alert(1)',
+      HREF: 'javascript:alert(2)',
+      SRC: 'javascript:alert(3)',
+      'XLINK:HREF': 'javascript:alert(4)',
+      formaction: 'javascript:alert(5)',
+      poster: 'data:text/html;base64,PHNjcmlwdD4=',
+    }))
+    expect(html).not.toContain('javascript:')
+    expect(html).not.toContain('data:text/html')
+  })
+
+  it('handles large scatter/cartesian series and non-positive majorUnit without crashing', () => {
+    const deck = createInitialDeck()
+    const bigValues = Array.from({ length: 150_000 }, (_, i) => i % 100)
+    deck.slides[0]!.elements.push(
+      {
+        type: 'chart',
+        id: 'c1',
+        name: 'BigScatter',
+        z: 'z1',
+        xfrm: { x: 0, y: 0, w: 3_000_000, h: 2_000_000 },
+        chart: { plots: [{ type: 'scatter', series: [{ name: 'S', categories: [], xValues: bigValues, values: bigValues }] }], axes: [] },
+      },
+      {
+        type: 'chart',
+        id: 'c2',
+        name: 'BadStep',
+        z: 'z2',
+        xfrm: { x: 0, y: 0, w: 3_000_000, h: 2_000_000 },
+        chart: {
+          plots: [{ type: 'bar', series: [{ name: 'S', categories: ['A', 'B'], values: [10, 20] }] }],
+          axes: [{ kind: 'value', majorUnit: 0 }, { kind: 'category' }],
+        },
+      },
+    )
+    const rendered = renderSlide(deck, deck.slides[0]!)
+    const html = toHtml(rendered.node)
+    expect(html).not.toContain('NaN')
+    expect(html).not.toContain('Infinity')
   })
 })

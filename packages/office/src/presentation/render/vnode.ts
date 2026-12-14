@@ -36,7 +36,7 @@ export function s(tag: string, attrs?: Attributes, children?: VNode[], style?: S
   return { ...h(tag, attrs, style, children), svg: true }
 }
 
-const URL_ATTRIBUTES = new Set(['href', 'src', 'xlink:href'])
+const URL_ATTRIBUTES = new Set(['href', 'src', 'xlink:href', 'formaction', 'action', 'poster'])
 const SAFE_DATA_URL = /^data:image\/(png|jpeg|gif|webp|bmp|avif);base64,[a-z0-9+/=\s]*$/i
 
 /** The URL if a renderer may load it, else undefined. */
@@ -55,7 +55,7 @@ function allowedAttribute(name: string): boolean {
 
 function attributeValue(name: string, value: string | number): string | undefined {
   const text = String(value)
-  return URL_ATTRIBUTES.has(name) ? safeUrl(text) : text
+  return URL_ATTRIBUTES.has(name.toLowerCase()) ? safeUrl(text) : text
 }
 
 const escapeText = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -105,7 +105,7 @@ export function toDom(node: VNode, doc: Document): Node {
     if (value === undefined || !allowedAttribute(name)) continue
     const safe = attributeValue(name, value)
     if (safe === undefined) continue
-    if (name === 'xlink:href') element.setAttributeNS('http://www.w3.org/1999/xlink', name, safe)
+    if (name.toLowerCase() === 'xlink:href') element.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', safe)
     else element.setAttribute(name, safe)
   }
   const style = styleText(node.style)

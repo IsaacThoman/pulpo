@@ -7,9 +7,10 @@
  * Every element's box carries `data-element-id` and `data-element-type`, and text boxes
  * `data-text-for`, so an editor can hit-test and overlay its own text editing.
  */
-import type {
-  AssetRef, ChartElement, Color, Deck, Fill, GraphicElement, GroupElement, Line, PictureElement, ShapeElement, Slide, SlideElement, TableElement,
-  TableStyle, TableStylePart, TextBody, Xfrm,
+import {
+  clampSlideDimension,
+  type AssetRef, type ChartElement, type Color, type Deck, type Fill, type GraphicElement, type GroupElement, type Line, type PictureElement, type ShapeElement, type Slide, type SlideElement, type TableElement,
+  type TableStyle, type TableStylePart, type TextBody, type Xfrm,
 } from '../model.js'
 import { compareOrder } from '../order.js'
 import { shapeGeometry, type GeoResult } from '../geometry/index.js'
@@ -424,8 +425,8 @@ function renderElement(element: SlideElement, ctx: Context): VNode | undefined {
 /* ------------------------------------------------------------------ slides */
 
 function frame(deck: Deck, ctx: Context, owner: Owner, layers: VNode[]): RenderedSlide & { warnings: string[] } {
-  const width = px(deck.size.cx)
-  const height = px(deck.size.cy)
+  const width = px(clampSlideDimension(deck.size.cx, 12_192_000))
+  const height = px(clampSlideDimension(deck.size.cy, 6_858_000))
   const background = resolveBackground(ctx.chain, owner)
   const fill = background.fill ? paint(background.fill, ctx, { w: width, h: height }, background.ph) : '#FFFFFF'
   const backdrop = s('svg', { width: round(width), height: round(height), 'aria-hidden': 'true' }, [

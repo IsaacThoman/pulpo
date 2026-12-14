@@ -63,8 +63,9 @@ export function autoNumberText(scheme: string, n: number): string {
     return out
   }
   const alpha = (value: number) => {
-    const letter = String.fromCharCode(97 + ((value - 1) % 26))
-    return letter.repeat(Math.floor((value - 1) / 26) + 1)
+    const v = Math.max(1, Number.isFinite(value) ? Math.floor(value) : 1)
+    const letter = String.fromCharCode(97 + ((v - 1) % 26))
+    return letter.repeat(Math.min(10, Math.floor((v - 1) / 26) + 1))
   }
   let core = String(n)
   if (scheme.startsWith('alphaLc')) core = alpha(n)

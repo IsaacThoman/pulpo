@@ -12,10 +12,11 @@
 import { identifyOfficePackage } from '../../ooxml/package.js'
 import { readZip, sniffContainer, writeZip, ZipError, type ZipLimits } from '../../ooxml/zip.js'
 import { partHash } from '../hash.js'
-import type {
-  AssetRef, Background, ChartElement, Deck, GraphicElement, GroupElement, HeaderFooter, ImageFill, KeptPackage, Layout, Master,
-  MediaRef, PictureElement, PlaceholderRef, RawXml, RelTarget, ShapeElement, Slide, SlideElement, TableCell, TableColumn, TableElement,
-  TableFlags, TableRow, TableStyle, TableStylePart, Theme, ThemeFonts, Transition, Xfrm,
+import {
+  clampSlideDimension,
+  type AssetRef, type Background, type ChartElement, type Deck, type GraphicElement, type GroupElement, type HeaderFooter, type ImageFill, type KeptPackage, type Layout, type Master,
+  type MediaRef, type PictureElement, type PlaceholderRef, type RawXml, type RelTarget, type ShapeElement, type Slide, type SlideElement, type TableCell, type TableColumn, type TableElement,
+  type TableFlags, type TableRow, type TableStyle, type TableStylePart, type Theme, type ThemeFonts, type Transition, type Xfrm,
 } from '../model.js'
 import { orderKeyAt } from '../ydeck.js'
 import { parseChartPart } from './chart.js'
@@ -44,17 +45,30 @@ export interface PptxLimits {
   slides: number
   /** Elements in one slide, layout, or master (nested ones included). */
   elementsPerPart: number
+  /** Total elements parsed across the whole deck (masters, layouts, slides, nested). */
+  maxTotalElements: number
   groupDepth: number
   /** Custom geometry path commands in the whole deck. */
   geometryCommands: number
+  maxTableRows: number
+  maxTableCols: number
+  maxTableCells: number
+  maxChartSeries: number
+  maxChartPointsPerChart: number
 }
 
 export const DEFAULT_PPTX_LIMITS: Readonly<PptxLimits> = Object.freeze({
   zip: {},
   slides: 5_000,
   elementsPerPart: 20_000,
+  maxTotalElements: 100_000,
   groupDepth: 32,
   geometryCommands: 4_000_000,
+  maxTableRows: 500,
+  maxTableCols: 100,
+  maxTableCells: 10_000,
+  maxChartSeries: 128,
+  maxChartPointsPerChart: 50_000,
 })
 
 export interface ParsedPresentation {
@@ -77,6 +91,8 @@ interface TreeContext extends PartContext {
   /** cNvPr ids as written → the element id given (for connectors). */
   idMap: Map<string, string>
   elements: number
+  deckElements: { count: number }
+  visitedParts: ReadonlySet<string>
   limits: PptxLimits
 }
 
@@ -317,21 +333,36 @@ function parseTable(tbl: XNode, info: NonVisual, xfrm: Xfrm | undefined, ctx: Tr
   for (const key of ['firstRow', 'firstCol', 'lastRow', 'lastCol', 'bandRow', 'bandCol', 'rtl'] as const) if (bool(tblPr?.a[key])) flags[key] = true
   const extId = (node: XNode, tag: string) => findDeep(kid(node, 'a:extLst'), tag)?.a.val
   const usedColumns = new Set<string>()
-  const columns: TableColumn[] = kids(kid(tbl, 'a:tblGrid'), 'a:gridCol').map((column, index) => {
+  const rawColumns = kids(kid(tbl, 'a:tblGrid'), 'a:gridCol')
+  const colLimit = Math.max(0, ctx.limits.maxTableCols)
+  if (rawColumns.length > colLimit) ctx.report.add('truncated', 1, 'table columns')
+  const columns: TableColumn[] = rawColumns.slice(0, colLimit).map((column, index) => {
     let id = extId(column, 'a16:colId') ?? `c${index}`
     if (usedColumns.has(id)) id = `c${index}-${usedColumns.size}`
     usedColumns.add(id)
     return { id, w: Math.max(0, num(column.a.w) ?? 0) }
   })
   const usedRows = new Set<string>()
-  const rows: TableRow[] = kids(tbl, 'a:tr').map((tr, rowIndex) => {
+  const rawRows = kids(tbl, 'a:tr')
+  const rowLimit = Math.max(0, ctx.limits.maxTableRows)
+  const cellLimit = Math.max(0, ctx.limits.maxTableCells)
+  if (rawRows.length > rowLimit) ctx.report.add('truncated', 1, 'table rows')
+  const rows: TableRow[] = []
+  let totalCells = 0
+  for (let rowIndex = 0; rowIndex < Math.min(rawRows.length, rowLimit); rowIndex += 1) {
+    if (columns.length > 0 && totalCells + columns.length > cellLimit) {
+      ctx.report.add('truncated', 1, 'table cells')
+      break
+    }
+    const tr = rawRows[rowIndex]!
     let id = extId(tr, 'a16:rowId') ?? `r${rowIndex}`
     if (usedRows.has(id)) id = `r${rowIndex}-${usedRows.size}`
     usedRows.add(id)
     const cells = kids(tr, 'a:tc').slice(0, columns.length).map((tc) => parseCell(tc, ctx))
     while (cells.length < columns.length) cells.push({ text: { body: {}, listStyle: [], paragraphs: [{ props: {}, runs: [] }] } })
-    return { id, h: Math.max(0, num(tr.a.h) ?? 0), cells }
-  })
+    totalCells += cells.length
+    rows.push({ id, h: Math.max(0, num(tr.a.h) ?? 0), cells })
+  }
   const table: TableElement = { ...base(info, xfrm), type: 'table', columns, rows, flags }
   const styleId = kid(tblPr, 'a:tableStyleId')?.t.trim()
   if (styleId) table.styleId = styleId
@@ -400,7 +431,7 @@ function fallbackPicture(node: XNode | undefined, ctx: TreeContext): ImageFill |
   return blip ? parseBlipFill(blip, ctx) : undefined
 }
 
-function parseGraphicFrame(node: XNode, ctx: TreeContext): SlideElement {
+function parseGraphicFrame(node: XNode, ctx: TreeContext, depth: number): SlideElement {
   const info = nonVisual(kid(node, 'p:nvGraphicFramePr'), ctx)
   const xfrm = parseXfrm(kid(node, 'p:xfrm'))
   const data = at(node, 'a:graphic/a:graphicData')
@@ -419,7 +450,16 @@ function parseGraphicFrame(node: XNode, ctx: TreeContext): SlideElement {
     const target = rel ? ctx.rels.get(rel) : undefined
     if (target && !target.external && ctx.pkg.has(target.target)) {
       ctx.report.stats.charts += 1
-      const chart: ChartElement = { ...base(info, xfrm), type: 'chart', chart: parseChartPart(ctx.pkg.xml(target.target)), part: target.target, raw: raw(node, ctx) }
+      const chart: ChartElement = {
+        ...base(info, xfrm),
+        type: 'chart',
+        chart: parseChartPart(ctx.pkg.xml(target.target), ctx, {
+          maxChartSeries: ctx.limits.maxChartSeries,
+          maxChartPointsPerChart: ctx.limits.maxChartPointsPerChart,
+        }),
+        part: target.target,
+        raw: raw(node, ctx),
+      }
       return chart
     }
   }
@@ -428,11 +468,26 @@ function parseGraphicFrame(node: XNode, ctx: TreeContext): SlideElement {
     graphic.kind = 'smartart'
     ctx.report.add('smartart')
     const drawing = diagramDrawingPart(node, ctx)
-    const tree = drawing ? at(ctx.pkg.xml(drawing) ?? undefined, 'dsp:spTree') : undefined
-    if (drawing && tree) {
-      const sub: TreeContext = { ...ctx, ...partContext(ctx.pkg, drawing, ctx.slideIdByPath, ctx.report), ids: new Set(), idMap: new Map() }
-      graphic.children = parseTree(tree.c.filter((child) => !child.n.endsWith('nvGrpSpPr') && !child.n.endsWith('grpSpPr')), sub, 1)
-      ctx.elements = sub.elements
+    if (drawing) {
+      const drawingKey = drawing.toLowerCase()
+      if (depth >= ctx.limits.groupDepth || ctx.visitedParts.has(drawingKey)) {
+        ctx.report.add('truncated', 1, 'diagram recursion')
+      } else {
+        const tree = at(ctx.pkg.xml(drawing) ?? undefined, 'dsp:spTree')
+        if (tree) {
+          const visitedParts = new Set(ctx.visitedParts)
+          visitedParts.add(drawingKey)
+          const sub: TreeContext = {
+            ...ctx,
+            ...partContext(ctx.pkg, drawing, ctx.slideIdByPath, ctx.report),
+            ids: new Set(),
+            idMap: new Map(),
+            visitedParts,
+          }
+          graphic.children = parseTree(tree.c.filter((child) => !child.n.endsWith('nvGrpSpPr') && !child.n.endsWith('grpSpPr')), sub, depth + 1)
+          ctx.elements = sub.elements
+        }
+      }
     }
   } else if (uri.endsWith('/ole')) {
     graphic.kind = 'ole'
@@ -500,7 +555,7 @@ function parseElement(node: XNode, ctx: TreeContext, depth: number): SlideElemen
       }
       return [parseGroup(node, ctx, depth)]
     case 'p:graphicFrame':
-      return [parseGraphicFrame(node, ctx)]
+      return [parseGraphicFrame(node, ctx, depth)]
     case 'mc:AlternateContent':
       if (depth >= ctx.limits.groupDepth) return []
       return parseAlternateContent(node, ctx, depth + 1)
@@ -519,7 +574,7 @@ function parseElement(node: XNode, ctx: TreeContext, depth: number): SlideElemen
 function parseTree(nodes: readonly XNode[], ctx: TreeContext, depth: number): SlideElement[] {
   const out: SlideElement[] = []
   for (const node of nodes) {
-    if (ctx.elements >= ctx.limits.elementsPerPart) {
+    if (ctx.elements >= ctx.limits.elementsPerPart || ctx.deckElements.count >= ctx.limits.maxTotalElements) {
       ctx.report.add('truncated', 1, `elements in ${ctx.part}`)
       break
     }
@@ -529,6 +584,7 @@ function parseTree(nodes: readonly XNode[], ctx: TreeContext, depth: number): Sl
     }
     for (const element of parseElement(node, ctx, depth)) {
       ctx.elements += 1
+      ctx.deckElements.count += 1
       out.push(element)
     }
   }
@@ -549,9 +605,9 @@ function remapConnections(elements: readonly SlideElement[], idMap: ReadonlyMap<
   }
 }
 
-function parseSpTree(spTree: XNode | undefined, ctx: PartContext, limits: PptxLimits): SlideElement[] {
+function parseSpTree(spTree: XNode | undefined, ctx: PartContext, limits: PptxLimits, deckElements: { count: number }): SlideElement[] {
   if (!spTree) return []
-  const tree: TreeContext = { ...ctx, ids: new Set(), idMap: new Map(), elements: 0, limits }
+  const tree: TreeContext = { ...ctx, ids: new Set(), idMap: new Map(), elements: 0, deckElements, visitedParts: new Set([ctx.part.toLowerCase()]), limits }
   const elements = parseTree(spTree.c.filter((child) => child.n !== 'p:nvGrpSpPr' && child.n !== 'p:grpSpPr' && child.n !== 'p:extLst'), tree, 0)
   remapConnections(elements, tree.idMap)
   return elements
@@ -790,9 +846,13 @@ export function parsePptx(bytes: Uint8Array, options: { limits?: Partial<PptxLim
   // Slide parts first, so links between slides resolve while parsing.
   const slideEntries: { part: string; sldId?: number; id: string }[] = []
   const usedSlideIds = new Set<string>()
+  const seenSlideParts = new Set<string>()
   for (const entry of kids(kid(presentation, 'p:sldIdLst'), 'p:sldId')) {
     const rel = entry.a['r:id'] ? presentationRels.get(entry.a['r:id']) : undefined
     if (!rel || rel.external || !pkg.has(rel.target)) continue
+    const targetLower = rel.target.toLowerCase()
+    if (seenSlideParts.has(targetLower)) continue
+    seenSlideParts.add(targetLower)
     if (slideEntries.length >= limits.slides) {
       report.add('truncated', 1, 'slides')
       break
@@ -801,13 +861,14 @@ export function parsePptx(bytes: Uint8Array, options: { limits?: Partial<PptxLim
     slideEntries.push({ part: rel.target, ...(sldId !== undefined ? { sldId } : {}), id: uniquePartId(sldId !== undefined ? `s${sldId}` : baseName(rel.target), usedSlideIds) })
   }
   const slideIdByPath = new Map(slideEntries.map((entry) => [entry.part, entry.id]))
+  const deckElements = { count: 0 }
 
   const size = kid(presentation, 'p:sldSz')
   const notesSize = kid(presentation, 'p:notesSz')
   const tableStylesRel = [...presentationRels.values()].find((rel) => rel.kind === 'tableStyles' && !rel.external)
   const tableStyles = parseTableStyles(tableStylesRel ? pkg.xml(tableStylesRel.target) : null, partContext(pkg, tableStylesRel?.target ?? mainPart, slideIdByPath, report))
   const deck: Deck = {
-    size: { cx: Math.max(1, num(size?.a.cx) ?? 9_144_000), cy: Math.max(1, num(size?.a.cy) ?? 6_858_000) },
+    size: { cx: clampSlideDimension(num(size?.a.cx), 9_144_000), cy: clampSlideDimension(num(size?.a.cy), 6_858_000) },
     tableStyles: tableStyles.styles,
     themes: {},
     masters: {},
@@ -876,7 +937,7 @@ export function parsePptx(bytes: Uint8Array, options: { limits?: Partial<PptxLim
         body: parseListStyle(kid(styles, 'p:bodyStyle'), ctx),
         other: parseListStyle(kid(styles, 'p:otherStyle'), ctx),
       },
-      elements: parseSpTree(kid(cSld, 'p:spTree'), ctx, limits),
+      elements: parseSpTree(kid(cSld, 'p:spTree'), ctx, limits, deckElements),
     }
     if (cSld?.a.name) master.name = cSld.a.name
     const background = parseBackground(cSld, ctx)
@@ -917,7 +978,7 @@ export function parsePptx(bytes: Uint8Array, options: { limits?: Partial<PptxLim
       order: orderKeyAt(layoutOrder.get(path) ?? 1000 + layoutIdByPath.size),
       name: cSld?.a.name ?? '',
       showMasterShapes: root.a.showMasterSp !== '0' && root.a.showMasterSp !== 'false',
-      elements: parseSpTree(kid(cSld, 'p:spTree'), ctx, limits),
+      elements: parseSpTree(kid(cSld, 'p:spTree'), ctx, limits, deckElements),
     }
     if (root.a.type) layout.type = root.a.type
     if (root.a.matchingName) layout.matchingName = root.a.matchingName
@@ -962,7 +1023,7 @@ export function parsePptx(bytes: Uint8Array, options: { limits?: Partial<PptxLim
       return
     }
     const cSld = kid(root, 'p:cSld')
-    const slide: Slide = { id: entry.id, order: orderKeyAt(index), layoutId, elements: parseSpTree(kid(cSld, 'p:spTree'), ctx, limits) }
+    const slide: Slide = { id: entry.id, order: orderKeyAt(index), layoutId, elements: parseSpTree(kid(cSld, 'p:spTree'), ctx, limits, deckElements) }
     if (entry.sldId !== undefined) slide.sldId = entry.sldId
     const background = parseBackground(cSld, ctx)
     if (background) slide.background = background
@@ -1017,7 +1078,7 @@ export function parsePptx(bytes: Uint8Array, options: { limits?: Partial<PptxLim
     const lower = path.toLowerCase()
     if (isRegenerated(path, regenerated) || pkg.mediaParts.has(path)) continue
     if (lower === 'docprops/thumbnail.jpeg' || lower === 'docprops/thumbnail.jpg' || lower === 'docprops/thumbnail.png') continue
-    if (macroEnabled && /vbaproject|vbadata/i.test(lower)) {
+    if (/vbaproject|vbadata|activex/i.test(lower)) {
       report.add('macros_removed')
       continue
     }

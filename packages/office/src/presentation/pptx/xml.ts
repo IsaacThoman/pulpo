@@ -95,9 +95,16 @@ export function bool(value: string | undefined): boolean | undefined {
 const localName = (qualified: string) => qualified.slice(qualified.indexOf(':') + 1)
 export { localName }
 
+const XML_QNAME = /^[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?$/
+
 /** Serialises a subtree as XML (no declarations added). */
 export function toXml(node: XNode): string {
-  const attrs = Object.entries(node.a).map(([key, value]) => ` ${key}="${escapeXmlAttribute(value)}"`).join('')
+  if (!XML_QNAME.test(node.n)) return ''
+  let attrs = ''
+  for (const [key, value] of Object.entries(node.a)) {
+    if (!XML_QNAME.test(key)) continue
+    attrs += ` ${key}="${escapeXmlAttribute(value)}"`
+  }
   const text = node.c.length && !node.t.trim() ? '' : escapeXmlText(node.t)
   if (!node.c.length && !text) return `<${node.n}${attrs}/>`
   return `<${node.n}${attrs}>${text}${node.c.map(toXml).join('')}</${node.n}>`

@@ -16,7 +16,7 @@
  */
 import { NS, parseRelationships, REL_TYPES, relationshipsPartFor, relativeRelationshipTarget, resolveRelationshipTarget, serializeRelationships, type Relationship } from '../../ooxml/opc.js'
 import { escapeXmlAttribute } from '../../ooxml/xml.js'
-import { readZip, writeZip, type ZipReader } from '../../ooxml/zip.js'
+import { normalizeZipPath, readZip, writeZip, type ZipReader } from '../../ooxml/zip.js'
 import { canonicalJson, partHash, sha256Hex } from '../hash.js'
 import { createInitialDeck } from '../initial.js'
 import type { AssetRef, ChartElement, Deck, Layout, Master, RelTarget, Slide, SlideElement, Theme } from '../model.js'
@@ -31,7 +31,7 @@ import {
   viewPropsXml,
 } from './write-parts.js'
 import { localName, parseXmlTree, toXml, type XNode } from './xml.js'
-import { declare, el, fragmentNodes, int, ordered, relIdsIn, renameRelIds } from './xml-out.js'
+import { declare, el, fragmentNodes, int, ordered, relIdsIn, renameRelIds, sanitizeXmlFragment } from './xml-out.js'
 
 export interface PptxWriteOptions {
   /** Asset bytes by SHA-256: pictures, media, and the kept package (see `deckAssetDigests`). */
@@ -113,6 +113,8 @@ function wantedRelIds(value: unknown, out: Set<string>, depth = 0): Set<string> 
 
 /* ------------------------------------------------------------------ one part's relationships */
 
+const XML_NCNAME = /^[A-Za-z_][\w.-]*$/
+
 class PartRels {
   private readonly byId = new Map<string, Relationship>()
   private readonly byKey = new Map<string, string>()
@@ -123,7 +125,7 @@ class PartRels {
   /** A relationship to a package path (or an external URL), reusing an equal one; `prefer` keeps a kept id. */
   add(type: string, target: string, external = false, prefer?: string): string {
     const key = `${type}\n${external ? 'E' : 'I'}\n${external ? target : lower(target)}`
-    if (prefer) {
+    if (prefer && XML_NCNAME.test(prefer)) {
       const taken = this.byId.get(prefer)
       if (!taken) return this.set(prefer, key, type, target, external)
       if (this.byKey.get(key) === prefer) return prefer
@@ -149,16 +151,17 @@ class PartRels {
 
   /** Re-creates the relationships `xml` refers to; returns it with ids renamed where they clashed. */
   keep(xml: string | undefined, rels: Readonly<Record<string, RelTarget>> | undefined): string {
-    if (!xml) return ''
-    if (!rels) return xml
+    const clean = sanitizeXmlFragment(xml)
+    if (!clean) return ''
+    if (!rels) return clean
     const rename = new Map<string, string>()
-    for (const id of relIdsIn(xml)) {
+    for (const id of relIdsIn(clean)) {
       const rel = rels[id]
       if (!rel) continue
       const target = this.pkg.resolve(rel)
       rename.set(id, target ? this.add(rel.type, target.path, target.external, id) : this.add(rel.type, 'NULL', true, id))
     }
-    return renameRelIds(xml, rename)
+    return renameRelIds(clean, rename)
   }
 
   list(): Relationship[] {
@@ -233,10 +236,11 @@ class PackageWriter {
 
   /** Claims a path we write (a planned part keeps its imported path unless another part has it). */
   claim(path: string | undefined, dir: string, base: string, ext: string): string {
-    if (path && !this.generated.has(lower(path))) {
-      this.generated.add(lower(path))
-      this.taken.add(lower(path))
-      return path
+    const normalized = path ? normalizeZipPath(path) : null
+    if (normalized && !normalized.endsWith('/') && !this.generated.has(lower(normalized))) {
+      this.generated.add(lower(normalized))
+      this.taken.add(lower(normalized))
+      return normalized
     }
     const fresh = this.allocate(dir, base, ext)
     this.generated.add(lower(fresh))

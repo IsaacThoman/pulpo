@@ -53,7 +53,7 @@ function cellXml(reference: string, value: string | number | null): string {
 /** A minimal workbook holding the chart's data. */
 export function chartWorkbook(model: ChartModel): Uint8Array {
   const { series, categories } = layoutSheet(model)
-  const length = Math.max(categories.length, ...series.map((item) => item.series.values.length))
+  const length = series.reduce((longest, item) => Math.max(longest, item.series.values.length), categories.length)
   const rows: string[] = []
   const header = [cellXml('A1', ''), ...series.map((item) => cellXml(`${columnName(item.column)}1`, item.series.name || `Series ${item.column}`))]
   rows.push(`<row r="1">${header.join('')}</row>`)
@@ -179,7 +179,7 @@ function axisXml(kind: 'cat' | 'val', axis: ChartAxis | undefined, id: number, c
 /** A chart part (`c:chartSpace`) for the model; `workbookRelId` names its embedded workbook. */
 export function chartPartXml(model: ChartModel, workbookRelId: string | undefined): string {
   const { series, categories } = layoutSheet(model)
-  const rows = Math.max(categories.length, ...series.map((item) => item.series.values.length), 1)
+  const rows = series.reduce((longest, item) => Math.max(longest, item.series.values.length), Math.max(categories.length, 1))
   const firstX = series[0]?.series.xValues
   const plots = model.plots.length ? model.plots : [{ type: 'bar', series: [] }]
   const primary: AxisIds = { category: 500_000_001, value: 500_000_002 }
@@ -214,6 +214,6 @@ export function chartPartXml(model: ChartModel, workbookRelId: string | undefine
   const chart = `<c:chart>${title}${val('c:autoTitleDeleted', !title)}<c:plotArea><c:layout/>${plotXmls.join('')}${axes}</c:plotArea>${legend}${val('c:plotVisOnly', true)}${val('c:dispBlanksAs', 'gap')}</c:chart>`
   const style = model.style !== undefined && model.style >= 1 && model.style <= 48 ? val('c:style', int(model.style)) : ''
   const text = model.textSize ? `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="${int(model.textSize)}"/></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>` : ''
-  const external = workbookRelId ? `<c:externalData r:id="${workbookRelId}">${val('c:autoUpdate', false)}</c:externalData>` : ''
+  const external = workbookRelId ? el('c:externalData', { 'r:id': workbookRelId }, val('c:autoUpdate', false)) : ''
   return `${XML_DECLARATION}<c:chartSpace xmlns:c="${XMLNS.c}" xmlns:a="${XMLNS.a}" xmlns:r="${XMLNS.r}">${val('c:date1904', false)}${val('c:lang', 'en-US')}${val('c:roundedCorners', false)}${style}${chart}${text}${external}</c:chartSpace>`
 }

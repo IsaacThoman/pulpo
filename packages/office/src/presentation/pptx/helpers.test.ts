@@ -52,4 +52,25 @@ describe('chart parts', () => {
     expect(chart).toMatchObject({ autoTitleDeleted: true, legend: { position: 'r' }, textSize: 1200 })
     expect(parseChartPart(null)).toEqual({ plots: [], axes: [] })
   })
+
+  it('does not allocate for huge empty ptCount and enforces series and per-chart point budgets', () => {
+    const emptyHuge = parseChartPart(parseXmlTree(`<c:chartSpace xmlns:c="urn:c"><c:chart><c:plotArea><c:barChart>
+      <c:ser><c:cat><c:strRef><c:strCache><c:ptCount val="99999999"/></c:strCache></c:strRef></c:cat>
+        <c:val><c:numRef><c:numCache><c:ptCount val="99999999"/></c:numCache></c:numRef></c:val></c:ser>
+    </c:barChart></c:plotArea></c:chart></c:chartSpace>`))
+    expect(emptyHuge.plots[0]!.series[0]!.categories).toEqual([])
+    expect(emptyHuge.plots[0]!.series[0]!.values).toEqual([])
+
+    const manySeries = Array.from({ length: 20 }, (_, i) =>
+      `<c:ser><c:val><c:numRef><c:numCache><c:ptCount val="5"/>${Array.from({ length: 5 }, (__, j) => `<c:pt idx="${j}"><c:v>${i + j}</c:v></c:pt>`).join('')}</c:numCache></c:numRef></c:val></c:ser>`,
+    ).join('')
+    const boundedSeries = parseChartPart(
+      parseXmlTree(`<c:chartSpace xmlns:c="urn:c"><c:chart><c:plotArea><c:lineChart>${manySeries}</c:lineChart></c:plotArea></c:chart></c:chartSpace>`),
+      undefined,
+      { maxChartSeries: 4, maxChartPointsPerChart: 12 },
+    )
+    expect(boundedSeries.plots[0]!.series).toHaveLength(4)
+    const totalPoints = boundedSeries.plots[0]!.series.reduce((sum, s) => sum + s.values.length, 0)
+    expect(totalPoints).toBe(12)
+  })
 })

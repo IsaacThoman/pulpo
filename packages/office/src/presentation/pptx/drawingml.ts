@@ -352,7 +352,7 @@ function parseBullet(pPr: XNode, ctx: PartContext): Bullet | undefined {
     bullet.type = 'autonum'
     bullet.scheme = auto.a.type ?? 'arabicPeriod'
     const start = int(auto.a.startAt)
-    if (start !== undefined) bullet.startAt = start
+    if (start !== undefined) bullet.startAt = Math.max(1, Math.min(32_767, start))
   }
   const blip = kid(pPr, 'a:buBlip')
   if (blip) {

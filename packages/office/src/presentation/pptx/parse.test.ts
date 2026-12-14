@@ -288,6 +288,90 @@ describe('hostile and damaged files', () => {
     expect(parsed.issues).toContainEqual(expect.objectContaining({ code: 'macros_removed' }))
     expect(Object.keys(parsed.deck.kept!.parts)).not.toContain('ppt/vbaProject.bin')
   })
+
+  it('strips vbaProject, vbaData, and activeX parts even when macroEnabled is false', () => {
+    const parsed = parsePptx(patched('poi-bar-chart.pptx', {
+      'ppt/vbaProject.bin': new Uint8Array([1, 2, 3]),
+      'ppt/vbaData.xml': '<vbaData/>',
+      'ppt/activeX/activeX1.xml': '<ax:ocx xmlns:ax="urn:ax"/>',
+    }))
+    expect(parsed.macroEnabled).toBe(false)
+    expect(parsed.issues).toContainEqual(expect.objectContaining({ code: 'macros_removed', count: 3 }))
+    const keptPaths = Object.keys(parsed.deck.kept?.parts ?? {})
+    expect(keptPaths).not.toContain('ppt/vbaProject.bin')
+    expect(keptPaths).not.toContain('ppt/vbaData.xml')
+    expect(keptPaths).not.toContain('ppt/activeX/activeX1.xml')
+  })
+
+  it('caps huge table grids and total deck elements', () => {
+    const cols = Array.from({ length: 120 }, () => '<a:gridCol w="10000"/>').join('')
+    const cells = Array.from({ length: 120 }, () => '<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr/></a:tc>').join('')
+    const rows = Array.from({ length: 150 }, () => `<a:tr h="10000">${cells}</a:tr>`).join('')
+    const slide = textOf(bytesOf('poi-bar-chart.pptx'), 'ppt/slides/slide1.xml').replace(
+      '</p:spTree>',
+      `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="90" name="BigTable"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>${cols}</a:tblGrid>${rows}</a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree>`,
+    )
+    const parsed = parsePptx(patched('poi-bar-chart.pptx', { 'ppt/slides/slide1.xml': slide }), {
+      limits: { maxTableCols: 10, maxTableRows: 20, maxTableCells: 55 },
+    })
+    const table = parsed.deck.slides[0]!.elements.find((el) => el.type === 'table')!
+    expect(table.type === 'table' && table.columns.length).toBe(10)
+    expect(table.type === 'table' && table.rows.length).toBe(5) // 5 * 10 = 50 <= 55
+    expect(parsed.issues).toContainEqual(expect.objectContaining({ code: 'truncated' }))
+
+    const capped = parsePptx(bytesOf('01-layouts-4x3.pptx'), { limits: { maxTotalElements: 4 } })
+    const total = Object.values(capped.deck.masters).reduce((sum, m) => sum + m.elements.length, 0)
+      + Object.values(capped.deck.layouts).reduce((sum, l) => sum + l.elements.length, 0)
+      + capped.deck.slides.reduce((sum, s) => sum + s.elements.length, 0)
+    expect(total).toBeLessThanOrEqual(4)
+    expect(capped.issues).toContainEqual(expect.objectContaining({ code: 'truncated' }))
+  })
+
+  it('deduplicates repeated slide references in p:sldIdLst', () => {
+    const pres = textOf(bytesOf('poi-bar-chart.pptx'), 'ppt/presentation.xml')
+    const match = /<p:sldId\b[^>]*\/>/.exec(pres)!
+    const duplicated = pres.replace(match[0], `${match[0]}${match[0].replace(/id="\d+"/, 'id="9999"')}`)
+    const parsed = parsePptx(patched('poi-bar-chart.pptx', { 'ppt/presentation.xml': duplicated }))
+    expect(parsed.deck.slides).toHaveLength(1)
+  })
+
+  it('bails out cleanly on cyclic SmartArt drawings', () => {
+    const slideXml = textOf(bytesOf('poi-bar-chart.pptx'), 'ppt/slides/slide1.xml').replace(
+      '</p:spTree>',
+      `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="77" name="Cycle"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:dm="rId90"/></a:graphicData></a:graphic></p:graphicFrame></p:spTree>`,
+    )
+    const slideRels = textOf(bytesOf('poi-bar-chart.pptx'), 'ppt/slides/_rels/slide1.xml.rels').replace(
+      '</Relationships>',
+      '<Relationship Id="rId90" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="../diagrams/data1.xml"/><Relationship Id="rId91" Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" Target="../diagrams/drawing1.xml"/></Relationships>',
+    )
+    const dataXml = `<?xml version="1.0" encoding="UTF-8"?><dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:extLst><a:ext xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" uri="u"><dsp:dataModelExt xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" relId="rId91"/></a:ext></dgm:extLst></dgm:dataModel>`
+    // drawing1 embeds a graphicFrame pointing back at drawing1 itself!
+    const drawingXml = `<?xml version="1.0" encoding="UTF-8"?><dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><dsp:spTree><dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr><dsp:grpSpPr/><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="78" name="Self"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="rId1"/></a:graphicData></a:graphic></p:graphicFrame></dsp:spTree></dsp:drawing>`
+    const drawingRels = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="data1.xml"/><Relationship Id="rId91" Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" Target="drawing1.xml"/></Relationships>`
+    const parsed = parsePptx(patched('poi-bar-chart.pptx', {
+      'ppt/slides/slide1.xml': slideXml,
+      'ppt/slides/_rels/slide1.xml.rels': slideRels,
+      'ppt/diagrams/data1.xml': dataXml,
+      'ppt/diagrams/drawing1.xml': drawingXml,
+      'ppt/diagrams/_rels/drawing1.xml.rels': drawingRels,
+    }))
+    expect(parsed.issues).toContainEqual(expect.objectContaining({ code: 'truncated', detail: 'diagram recursion' }))
+  })
+
+  it('clamps bullet.startAt and slide dimensions to valid bounds', () => {
+    const slideXml = textOf(bytesOf('poi-bar-chart.pptx'), 'ppt/slides/slide1.xml').replace(
+      '</p:spTree>',
+      `<p:sp><p:nvSpPr><p:cNvPr id="88" name="List"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100000" cy="100000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:buAutoNum type="alphaLcPeriod" startAt="-50"/></a:pPr><a:r><a:t>Neg</a:t></a:r></a:p><a:p><a:pPr><a:buAutoNum type="alphaLcPeriod" startAt="999999999"/></a:pPr><a:r><a:t>Huge</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>`,
+    )
+    const presXml = textOf(bytesOf('poi-bar-chart.pptx'), 'ppt/presentation.xml')
+      .replace(/<p:sldSz\b[^>]*\/>/, '<p:sldSz cx="10" cy="999999999"/>')
+    const parsed = parsePptx(patched('poi-bar-chart.pptx', { 'ppt/slides/slide1.xml': slideXml, 'ppt/presentation.xml': presXml }))
+    expect(parsed.deck.size.cx).toBe(914_400)
+    expect(parsed.deck.size.cy).toBe(51_206_400)
+    const shape = parsed.deck.slides[0]!.elements.find((el) => el.name === 'List')!
+    expect(shape.type === 'shape' && shape.text?.paragraphs[0]?.props.bullet?.startAt).toBe(1)
+    expect(shape.type === 'shape' && shape.text?.paragraphs[1]?.props.bullet?.startAt).toBe(32_767)
+  })
 })
 
 const CORPUS = process.env.PULPO_PPTX_CORPUS

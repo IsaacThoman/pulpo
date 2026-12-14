@@ -3,9 +3,12 @@
  * not model back where it belongs — in schema order among the elements we write, with its
  * relationship ids renamed when the part it lands in already uses them.
  */
+import { XMLValidator } from 'fast-xml-parser'
 import { NS } from '../../ooxml/opc.js'
 import { escapeXmlAttribute } from '../../ooxml/xml.js'
 import { localName, parseXmlTree, toXml, type XNode } from './xml.js'
+
+const XML_QNAME = /^[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?$/
 
 export type AttrValue = string | number | boolean | undefined | null
 export type Attrs = Record<string, AttrValue>
@@ -39,6 +42,7 @@ export function attrs(values: Attrs | undefined): string {
   if (!values) return ''
   let out = ''
   for (const [key, value] of Object.entries(values)) {
+    if (!XML_QNAME.test(key)) continue
     const text = attrValue(value)
     if (text !== undefined) out += ` ${key}="${escapeXmlAttribute(text)}"`
   }
@@ -47,6 +51,7 @@ export function attrs(values: Attrs | undefined): string {
 
 /** An element; children that are empty, false, or nullish are left out. */
 export function el(name: string, values?: Attrs, ...children: Child[]): string {
+  if (!XML_QNAME.test(name)) return ''
   const inner = children.filter(Boolean).join('')
   return inner ? `<${name}${attrs(values)}>${inner}</${name}>` : `<${name}${attrs(values)}/>`
 }
@@ -84,21 +89,34 @@ function fragments(xml: string | undefined): Fragment[] {
   const cached = fragmentCache.get(xml)
   if (cached) return cached
   let out: Fragment[]
-  try {
-    out = parseXmlTree(`<w>${xml}</w>`).c.map((node) => ({ name: node.n, xml: toXml(node) }))
-  } catch {
+  const wrapped = `<w>${xml}</w>`
+  if (XMLValidator.validate(wrapped) !== true) {
     out = []
+  } else {
+    try {
+      out = parseXmlTree(wrapped).c.map((node) => ({ name: node.n, xml: toXml(node) })).filter((entry) => entry.xml.length > 0)
+    } catch {
+      out = []
+    }
   }
   if (fragmentCache.size > 2000) fragmentCache.clear()
   fragmentCache.set(xml, out)
   return out
 }
 
+/** Sanitises a kept XML fragment by parsing and re-serialising it; returns '' on malformed or disallowed XML. */
+export function sanitizeXmlFragment(xml: string | undefined): string {
+  if (!xml) return ''
+  return fragments(xml).map((fragment) => fragment.xml).join('')
+}
+
 /** Kept XML as element trees. */
 export function fragmentNodes(xml: string | undefined): XNode[] {
   if (!xml) return []
+  const wrapped = `<w>${xml}</w>`
+  if (XMLValidator.validate(wrapped) !== true) return []
   try {
-    return parseXmlTree(`<w>${xml}</w>`).c
+    return parseXmlTree(wrapped).c
   } catch {
     return []
   }

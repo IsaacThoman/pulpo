@@ -6,7 +6,8 @@
  * are written from the XML they were imported with, with their position, size, and name updated
  * from the model; everything else is written from the model, with its kept XML put back.
  */
-import { escapeXmlText } from '../../ooxml/xml.js'
+import { XMLValidator } from 'fast-xml-parser'
+import { escapeXmlAttribute, escapeXmlText } from '../../ooxml/xml.js'
 import type {
   ChartElement, GraphicElement, GroupElement, PictureElement, PlaceholderRef, RelTarget, ShapeElement, SlideElement, TableCell, TableElement, Xfrm,
 } from '../model.js'
@@ -14,7 +15,7 @@ import {
   blipFillXml, fillXml, geometryXml, hyperlinkXml, lineXml, styleRefsXml, textBodyXml, xfrmXml, type DrawingContext,
 } from './write-drawingml.js'
 import { localName, parseXmlTree, toXml, type XNode } from './xml.js'
-import { el, int, ordered, rotation } from './xml-out.js'
+import { el, int, ordered, rotation, sanitizeXmlFragment, XMLNS } from './xml-out.js'
 
 /** What writing a shape tree needs from the part being written. */
 export interface TreeContext extends DrawingContext {
@@ -112,7 +113,7 @@ function spPrXml(tag: string, element: ShapeElement | PictureElement, ctx: TreeC
     ['prstGeom', geometryXml(element.geometry, size, geometryFallback && !element.placeholder)],
     ['solidFill', element.type === 'shape' ? fillXml(element.fill, ctx) : ''],
     ['ln', lineXml(element.line, ctx)],
-    ['effectLst', element.effects],
+    ['effectLst', sanitizeXmlFragment(element.effects)],
   ], ctx.keep(element.extra?.spPr, element.extraRels)))
 }
 
@@ -147,7 +148,7 @@ function groupXml(group: GroupElement, ctx: TreeContext, depth: number): string 
   const spPr = el('p:grpSpPr', {}, ordered(GRPSPPR_SEQUENCE, [
     ['xfrm', xfrmXml('a:xfrm', xfrm, group.child)],
     ['solidFill', fillXml(group.fill, ctx)],
-    ['effectLst', group.effects],
+    ['effectLst', sanitizeXmlFragment(group.effects)],
   ], ctx.keep(group.extra?.spPr, group.extraRels)))
   return `<p:grpSp>${nv}${spPr}${elementsXml(group.children, ctx, depth + 1)}${ctx.keep(group.extra?.element, group.extraRels)}</p:grpSp>`
 }
@@ -260,11 +261,12 @@ function patchElement(node: XNode, element: SlideElement, id: number | undefined
  * current id, name, and transform; every branch of alternate content is updated alike.
  */
 function patchKeptElement(xml: string, element: SlideElement, id: number | undefined): string {
+  if (!xml || XMLValidator.validate(xml) !== true) return ''
   let root: XNode
   try {
     root = parseXmlTree(xml)
   } catch {
-    return xml
+    return ''
   }
   if (root.n === 'mc:AlternateContent') {
     for (const branch of root.c) {
@@ -292,19 +294,27 @@ function chartXml(chart: ChartElement, ctx: TreeContext): string {
     if (ctx.resolvable(others)) {
       // The imported frame, pointing at the chart part this export writes.
       let xml = patchKeptElement(chart.raw.xml, chart, id)
-      const chartIds = Object.entries(rels).filter(([, rel]) => isChartRel(rel)).map(([relIdOld]) => relIdOld)
-      for (const old of chartIds) xml = xml.replace(new RegExp(`(\\s[\\w.-]+:id=")${old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(")`, 'g'), `$1${relId}$2`)
-      return ctx.keep(xml, others)
+      if (xml) {
+        const chartIds = Object.entries(rels).filter(([, rel]) => isChartRel(rel)).map(([relIdOld]) => relIdOld)
+        for (const old of chartIds) {
+          xml = xml.replace(
+            new RegExp(`(\\s[\\w.-]+:id=")${old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(")`, 'g'),
+            (_, a: string, b: string) => `${a}${escapeXmlAttribute(relId)}${b}`,
+          )
+        }
+        return ctx.keep(xml, others)
+      }
     }
   }
   const nv = el('p:nvGraphicFramePr', {}, cNvPrXml(chart, ctx), el('p:cNvGraphicFramePr', {}, el('a:graphicFrameLocks', { noGrp: true })), nvPrXml(chart, ctx))
-  const graphic = `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${relId}"/></a:graphicData></a:graphic>`
+  const graphic = `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">${el('c:chart', { 'xmlns:c': XMLNS.c, 'r:id': relId })}</a:graphicData></a:graphic>`
   return `<p:graphicFrame>${nv}${frameXfrm(chart.xfrm)}${graphic}</p:graphicFrame>`
 }
 
 function graphicXml(graphic: GraphicElement, ctx: TreeContext, depth: number): string {
   if (graphic.raw.xml && ctx.resolvable(graphic.raw.rels)) {
-    return ctx.keep(patchKeptElement(graphic.raw.xml, graphic, ctx.shapeId(graphic.id)), graphic.raw.rels)
+    const patched = patchKeptElement(graphic.raw.xml, graphic, ctx.shapeId(graphic.id))
+    if (patched) return ctx.keep(patched, graphic.raw.rels)
   }
   // Its parts are gone (an export without the kept package): its picture, or its drawn shapes, stand in.
   if (graphic.fallback?.image) {

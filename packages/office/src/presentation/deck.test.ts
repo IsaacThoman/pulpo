@@ -215,4 +215,12 @@ describe('concurrent editing', () => {
     expect(slideIds(a)).toEqual(slideIds(b))
     expect(slideIds(a)).toEqual([PULPO_FIRST_SLIDE_ID, 'slide-a', 'slide-b'])
   })
+
+  it('clamps extreme slide dimensions when reading from Y.Doc', () => {
+    const doc = new Y.Doc()
+    const roots = deckRoots(doc)
+    roots.deck.set('width', 50)
+    roots.deck.set('height', 900_000_000)
+    expect(readDeck(doc).size).toEqual({ cx: 914_400, cy: 51_206_400 })
+  })
 })

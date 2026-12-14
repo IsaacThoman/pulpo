@@ -45,6 +45,18 @@ const text = (x: number, y: number, content: string, ctx: ChartDrawContext, attr
 
 const isPie = (plot: ChartPlot) => plot.type === 'pie' || plot.type === 'doughnut' || plot.type === 'ofPie'
 
+function minOf(values: readonly number[], initial = Infinity): number {
+  let out = initial
+  for (const value of values) if (value < out) out = value
+  return out
+}
+
+function maxOf(values: readonly number[], initial = -Infinity): number {
+  let out = initial
+  for (const value of values) if (value > out) out = value
+  return out
+}
+
 /** Draws a chart into a `w` × `h` box. */
 export function drawChart(chart: ChartModel, w: number, h: number, ctx: ChartDrawContext): VNode[] {
   const nodes: VNode[] = []
@@ -63,7 +75,8 @@ export function drawChart(chart: ChartModel, w: number, h: number, ctx: ChartDra
   }
   const legend = chart.legend && legendItems.length ? chart.legend.position : undefined
   const side = legend === 'r' || legend === 'l' || legend === 'tr'
-  const legendW = side ? Math.min(w * 0.35, Math.max(...legendItems.map((item) => item.name.length)) * size * 0.6 + size * 2) : 0
+  const maxLegendName = legendItems.reduce((longest, item) => Math.max(longest, item.name.length), 0)
+  const legendW = side ? Math.min(w * 0.35, maxLegendName * size * 0.6 + size * 2) : 0
   const legendH = legend && !side ? size * 1.8 : 0
   const area = {
     x: 8 + (legend === 'l' ? legendW : 0),
@@ -125,8 +138,8 @@ function drawScatter(plot: ChartPlot, area: { x: number; y: number; w: number; h
   const xs = plot.series.flatMap((series) => (series.xValues ?? series.values.map((_, i) => i + 1)).filter((v): v is number => v !== null))
   const ys = plot.series.flatMap((series) => series.values.filter((v): v is number => v !== null))
   if (!xs.length || !ys.length) return
-  const [xMin, xMax] = [Math.min(...xs), Math.max(...xs)]
-  const [yMin, yMax] = [Math.min(0, ...ys), Math.max(...ys)]
+  const [xMin, xMax] = [minOf(xs), maxOf(xs)]
+  const [yMin, yMax] = [minOf(ys, 0), maxOf(ys)]
   const plotX = area.x + ctx.fontSize * 3
   const plotW = area.w - ctx.fontSize * 3 - 4
   const plotH = area.h - ctx.fontSize * 1.6
@@ -145,7 +158,8 @@ function drawScatter(plot: ChartPlot, area: { x: number; y: number; w: number; h
 
 function drawCartesian(plots: ChartPlot[], area: { x: number; y: number; w: number; h: number }, ctx: ChartDrawContext, chart: ChartModel, nodes: VNode[]): void {
   const categories = plots[0]?.series[0]?.categories ?? []
-  const count = Math.max(1, categories.length, ...plots.flatMap((plot) => plot.series.map((series) => series.values.length)))
+  let count = Math.max(1, categories.length)
+  for (const plot of plots) for (const series of plot.series) if (series.values.length > count) count = series.values.length
   const stackedTotals = (plot: ChartPlot) => Array.from({ length: count }, (_, i) => plot.series.reduce((sum, series) => sum + Math.max(0, series.values[i] ?? 0), 0))
   const values: number[] = [0]
   for (const plot of plots) {
@@ -154,9 +168,11 @@ function drawCartesian(plots: ChartPlot[], area: { x: number; y: number; w: numb
     else for (const series of plot.series) for (const value of series.values) if (value !== null && Number.isFinite(value)) values.push(value)
   }
   const valueAxis = chart.axes.find((axis) => axis.kind === 'value')
-  let min = valueAxis?.min ?? Math.min(...values)
-  let max = valueAxis?.max ?? Math.max(...values)
-  const step = valueAxis?.majorUnit ?? niceStep(max - min)
+  let min = valueAxis?.min ?? minOf(values)
+  let max = valueAxis?.max ?? maxOf(values)
+  const step = valueAxis?.majorUnit !== undefined && Number.isFinite(valueAxis.majorUnit) && valueAxis.majorUnit > 0
+    ? valueAxis.majorUnit
+    : niceStep(max - min)
   if (valueAxis?.min === undefined) min = Math.floor(min / step) * step
   // Like Office, leave a step of headroom when the largest value sits on a gridline.
   if (valueAxis?.max === undefined) max = (Math.floor(max / step) + 1) * step

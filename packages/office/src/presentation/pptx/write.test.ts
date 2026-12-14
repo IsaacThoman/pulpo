@@ -339,4 +339,108 @@ describe('writePptx edits', () => {
     const replaced = deck.slides[2]!.elements.find((element) => element.id === '9001')
     expect(replaced?.type === 'picture' && replaced.fill.image).toEqual({ sha256: pngSha, mime: 'image/png', width: 8, height: 6 })
   })
+
+  it('releases deleted slides media from deckAssetDigests while preserving verbatim master media', () => {
+    const parsed = parse('01-layouts-4x3.pptx')
+    const slideWithPic = parsed.deck.slides.find((slide) => slide.elements.some((el) => el.type === 'picture' && el.fill.image))!
+    const pic = slideWithPic.elements.find((el) => el.type === 'picture' && el.fill.image)!
+    const picSha = pic.type === 'picture' ? pic.fill.image!.sha256 : ''
+    expect(deckAssetDigests(parsed.deck).has(picSha)).toBe(true)
+
+    const pruned = clone(parsed.deck)
+    pruned.slides = pruned.slides.filter((slide) => slide.id !== slideWithPic.id)
+    expect(deckAssetDigests(pruned).has(picSha)).toBe(false)
+    // Kept zip asset itself is still retained.
+    expect(deckAssetDigests(pruned).has(pruned.kept!.asset.sha256)).toBe(true)
+
+    // Replacing a metafile on a verbatim master re-hashes source.hash and retains original media while verbatim.
+    const withMasterMeta = clone(parsed.deck)
+    const master = Object.values(withMasterMeta.masters)[0]!
+    const emfSha = 'd'.repeat(64)
+    const pngSha = 'e'.repeat(64)
+    master.elements.push({ type: 'picture', id: '9999', name: 'MasterMeta', z: 'z9', xfrm: { x: 0, y: 0, w: 1000, h: 1000 }, fill: { kind: 'image', image: { sha256: emfSha, mime: 'image/x-emf' } } })
+    master.source = { path: master.source!.path, hash: '' }
+    // Set source.hash as if freshly parsed verbatim.
+    const parsedWithHash = writePptx(withMasterMeta, { assets: new Map([[emfSha, new Uint8Array([1, 2, 3])]]), now: EPOCH })
+    const reParsed = parsePptx(parsedWithHash.bytes).deck
+    const verbatimMaster = Object.values(reParsed.masters)[0]!
+    const masterPic = verbatimMaster.elements.find((el) => el.type === 'picture' && el.fill.image?.mime === 'image/x-emf')
+    expect(masterPic).toBeDefined()
+    const origSha = masterPic!.type === 'picture' ? masterPic!.fill.image!.sha256 : ''
+    const beforeHash = verbatimMaster.source!.hash
+    replaceDeckImages(reParsed, new Map([[origSha, { sha256: pngSha, mime: 'image/png', width: 10, height: 10 }]]))
+    expect(verbatimMaster.source!.hash).not.toBe(beforeHash)
+    expect(verbatimMaster.source!.media).toContain(origSha)
+    expect(deckAssetDigests(reParsed).has(origSha)).toBe(true)
+    expect(deckAssetDigests(reParsed).has(pngSha)).toBe(true)
+    // Editing the master invalidates verbatim status and drops original EMF media from digests.
+    verbatimMaster.name = 'Edited Master'
+    expect(deckAssetDigests(reParsed).has(origSha)).toBe(false)
+  })
+
+  it('prevents XML injection and zip path traversal on export', () => {
+    const { deck } = sampleDeck()
+    // Hostile attribute keys, ColorMod.kind, relId prefer, raw XML slots, and traversal source path.
+    deck.presentationAttrs = { 'goodAttr': 'ok', 'evil" x="1': 'injected' }
+    const theme = Object.values(deck.themes)[0]!
+    theme.source = { path: '../../../etc/passwd', hash: 'mismatch' }
+    theme.effectStyles = ['<a:effectStyle><a:effectLst/></a:effectStyle>', '<!DOCTYPE x><evil/>', '</w><injected/><w>']
+    theme.extra = '<p:extLst><broken'
+    const slide = deck.slides[0]!
+    slide.transition = { type: 'fade', options: { 'bad attr="1': 'x', thruBlk: '1' } }
+    slide.timing = { xml: '<!DOCTYPE x><p:timing/>' }
+    slide.elements.push(
+      {
+        type: 'shape',
+        id: '8001',
+        name: 'Hostile',
+        z: 'z9',
+        xfrm: { x: 0, y: 0, w: 1000, h: 1000 },
+        fill: { kind: 'solid', color: { kind: 'srgb', hex: '112233', mods: [{ kind: 'lumMod', val: 50_000 }, { kind: 'evil"/><injected x="1', val: 1 }] } },
+        effects: '</p:spPr><p:evil/>',
+      },
+      {
+        type: 'picture',
+        id: '8002',
+        name: 'HostilePic',
+        z: 'z91',
+        xfrm: { x: 0, y: 0, w: 1000, h: 1000 },
+        fill: { kind: 'image', image: null, effects: '<!DOCTYPE foo><a:grayscl/>' },
+      },
+      {
+        type: 'chart',
+        id: '8003',
+        name: 'HostileChart',
+        z: 'z92',
+        xfrm: { x: 0, y: 0, w: 1000, h: 1000 },
+        chart: { plots: [{ type: 'bar', series: [{ name: 'S1', categories: ['A'], values: [1] }] }], axes: [] },
+        raw: {
+          xml: '<unclosed<p:graphicFrame',
+          rels: { 'rId1" evil="1': { type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart', target: 'ppt/charts/chart1.xml' } },
+        },
+      },
+      {
+        type: 'graphic',
+        id: '8004',
+        name: 'HostileGraphic',
+        z: 'z93',
+        xfrm: { x: 0, y: 0, w: 1000, h: 1000 },
+        kind: 'other',
+        raw: { xml: '<!DOCTYPE evil><p:graphicFrame/>' },
+      },
+    )
+    const written = writePptx(deck, { assets: new Map(), now: EPOCH })
+    checkPackage(written.bytes)
+    const zip = readZip(written.bytes)
+    for (const entry of zip.entries) {
+      expect(entry.path).not.toContain('..')
+      if (entry.path.endsWith('.xml') || entry.path.endsWith('.rels')) {
+        const xml = zip.readText(entry.path) ?? ''
+        expect(xml).not.toContain('<!DOCTYPE')
+        expect(xml).not.toContain('<injected')
+        expect(xml).not.toContain('<p:evil')
+        expect(xml).not.toContain('evil="1"')
+      }
+    }
+  })
 })

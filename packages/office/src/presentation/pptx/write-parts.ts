@@ -11,7 +11,7 @@ import type {
 import { colorXml, fillXml, lineXml, listStyleXml } from './write-drawingml.js'
 import { spTreeXml, type TreeContext } from './write-elements.js'
 import { findDeep, localName, parseXmlTree, type XNode } from './xml.js'
-import { declare, el, int, ordered, XMLNS } from './xml-out.js'
+import { declare, el, int, ordered, sanitizeXmlFragment, XMLNS } from './xml-out.js'
 
 /** A part's text: the XML declaration and its root. */
 export const part = (root: string) => `${XML_DECLARATION}${root}`
@@ -51,7 +51,7 @@ export function themeXml(theme: Theme, ctx: TreeContext): string {
     el('a:fmtScheme', { name: theme.formatSchemeName ?? theme.name ?? 'Office' },
       `<a:fillStyleLst>${fills(theme.fillStyles)}</a:fillStyleLst>`,
       `<a:lnStyleLst>${atLeastThree(theme.lineStyles, PLAIN_LINE).map((line) => lineXml(line, ctx)).join('')}</a:lnStyleLst>`,
-      `<a:effectStyleLst>${atLeastThree(theme.effectStyles, '<a:effectStyle><a:effectLst/></a:effectStyle>').join('')}</a:effectStyleLst>`,
+      `<a:effectStyleLst>${atLeastThree(theme.effectStyles.map((entry) => sanitizeXmlFragment(entry)).filter(Boolean), '<a:effectStyle><a:effectLst/></a:effectStyle>').join('')}</a:effectStyleLst>`,
       `<a:bgFillStyleLst>${fills(theme.bgFillStyles)}</a:bgFillStyleLst>`))
   return part(el('a:theme', { ...declare('a', 'r'), name: theme.name || 'Office Theme' }, elements, ctx.keep(theme.extra, undefined)))
 }
