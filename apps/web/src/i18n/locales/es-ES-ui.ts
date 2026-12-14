@@ -1,3 +1,10 @@
+import officeDocument from './es-ES-office/document'
+import officeSpreadsheet from './es-ES-office/spreadsheet'
+import officePresentation from './es-ES-office/presentation'
+import officeConversion from './es-ES-office/conversion'
+import officeAgent from './es-ES-office/agent'
+import officeMobile from './es-ES-office/mobile'
+
 const esUi: Record<string, string> = {
   "Choose a reply": "Elige una respuesta",
   "Retrieved": "Consultado el",
@@ -3410,6 +3417,12 @@ const esUi: Record<string, string> = {
   "Edit as document": "Editar como documento",
   "Edit as spreadsheet": "Editar como hoja de cálculo",
   "Edit as presentation": "Editar como presentación",
+  ...officeDocument,
+  ...officeSpreadsheet,
+  ...officePresentation,
+  ...officeConversion,
+  ...officeAgent,
+  ...officeMobile,
 }
 
 export default esUi

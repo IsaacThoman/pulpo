@@ -26,6 +26,7 @@ import {
 } from '@pulpo/office/kinds'
 import { AppError } from '../lib/errors.js'
 import { initialDocState, MAX_DOC_STATE_BYTES } from './doc-state.js'
+import { installOfficeCodecs } from './office/codecs/index.js'
 
 /**
  * The kinds of live documents and how the server treats each: one adapter per kind, so routes,
@@ -235,8 +236,8 @@ function initialPresentationState(): Uint8Array {
 }
 
 /**
- * The adapters by kind. A codec track adds its kind's hooks (`importFile`, `exportFile`,
- * `applyFile`, `referencedAssets`) to its adapter here; the record itself is fixed.
+ * The adapters by kind. Each office kind's codec hooks (`importFile`, `exportFile`, `applyFile`,
+ * `referencedAssets`) are added by `office/codecs/<kind>.ts`; the record itself is fixed.
  */
 export const DOC_KIND_ADAPTERS: Readonly<Record<DocKind, DocKindAdapter>> = Object.freeze({
   markdown: {
@@ -280,6 +281,8 @@ export const DOC_KIND_ADAPTERS: Readonly<Record<DocKind, DocKindAdapter>> = Obje
     deriveText: presentationText,
   },
 } satisfies Record<DocKind, DocKindAdapter>)
+
+installOfficeCodecs(DOC_KIND_ADAPTERS)
 
 /** The largest update any kind takes; the socket's buffer and per-message checks use it. */
 export const MAX_DOC_UPDATE_BYTES_ANY_KIND = Math.max(...DOC_KINDS.map((kind) => DOC_KIND_ADAPTERS[kind].maxStateBytes))
