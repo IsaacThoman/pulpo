@@ -13,7 +13,7 @@ const strings: Record<string, string> = {
   "This file is too large to preview. Download it to open it.": "Este archivo es demasiado grande para la vista previa. Descárgalo para abrirlo.",
   "A preview of this file isn't available. Download it to open it.": "No hay vista previa disponible para este archivo. Descárgalo para abrirlo.",
   "Download the file to open it.": "Descarga el archivo para abrirlo.",
-  "This file is password-protected, so Pulpo can't show a preview. Download it to open it.": "Este archivo está protegido con contraseña, así que Pulpo no puede mostrar una vista previa. Descárgalo para abrirlo.",
+  "This file is password-protected, so Pulpo can't show a preview.": "Este archivo está protegido con contraseña, así que Pulpo no puede mostrar una vista previa.",
   "This file couldn't be read. It may be damaged.": "No se ha podido leer este archivo. Puede que esté dañado.",
   "This file is too large to preview.": "Este archivo es demasiado grande para la vista previa.",
   "Making the preview took too long.": "La vista previa ha tardado demasiado en prepararse.",
@@ -25,6 +25,15 @@ const strings: Record<string, string> = {
   "Pulpo can't show this file here. Download it to open it, or save it to Files and edit it there.": "Pulpo no puede mostrar este archivo aquí. Descárgalo para abrirlo, o guárdalo en Archivos y edítalo allí.",
 
   // Downloads of uploads and live documents.
+  "This file is password-protected, so Pulpo can't convert it.": "Este archivo está protegido con contraseña, así que Pulpo no puede convertirlo.",
+  "This file couldn't be converted. It may be damaged.": "No se ha podido convertir este archivo. Puede que esté dañado.",
+  "This file is too large to convert.": "Este archivo es demasiado grande para convertirlo.",
+  "Converting this file took too long. Try again in a while.": "La conversión de este archivo ha tardado demasiado. Vuelve a intentarlo dentro de un rato.",
+  "The converter is busy right now. Try again in a while.": "El conversor está ocupado ahora mismo. Vuelve a intentarlo dentro de un rato.",
+  "The converter isn't available right now. Try again in a while.": "El conversor no está disponible ahora mismo. Vuelve a intentarlo dentro de un rato.",
+  "Pulpo can't convert this kind of file.": "Pulpo no puede convertir este tipo de archivo.",
+  "Converting this file is taking longer than usual. Try again in a while.": "La conversión de este archivo está tardando más de lo habitual. Vuelve a intentarlo dentro de un rato.",
+  "Pulpo couldn't convert this file.": "Pulpo no ha podido convertir este archivo.",
   "Preparing “{{0}}”…": "Preparando «{{0}}»…",
   "Download original": "Descargar el original",
 

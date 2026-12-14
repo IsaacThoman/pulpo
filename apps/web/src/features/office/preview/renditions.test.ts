@@ -63,6 +63,8 @@ describe('waitForRendition', () => {
     const failure = await waitForRendition(new QueryClient(), 'owner', source, 'pdf').catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(RenditionError)
     expect((failure as RenditionError).code).toBe('office_file_encrypted')
+    // Worded for a copy being made (a download), not for a preview.
+    expect((failure as RenditionError).message).toBe("This file is password-protected, so Pulpo can't convert it.")
 
     vi.useFakeTimers()
     network.answers = [{ status: 'pending' }]

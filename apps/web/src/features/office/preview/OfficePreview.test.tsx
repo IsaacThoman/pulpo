@@ -160,9 +160,11 @@ describe('OfficePreview body', () => {
     renderers.supported = false
     server.renditions.pdf = [{ status: 'failed', code: 'office_file_encrypted', error: 'locked' }]
     mount(upload('Report.docx'))
-    expect(await screen.findByText(/password-protected, so Pulpo can't show a preview/)).toBeTruthy()
+    // Said once: what's wrong, then what to do.
+    expect(await screen.findByText("This file is password-protected, so Pulpo can't show a preview. Download the file to open it.")).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
-    expect(screen.getAllByRole('button', { name: 'Edit' })).toHaveLength(2)
+    // Edit couldn't read it either: only the header keeps it, for trying anyway.
+    expect(screen.getAllByRole('button', { name: 'Edit' })).toHaveLength(1)
   })
 
   it('explains that legacy files need the conversion service when the server has none', async () => {
@@ -376,7 +378,8 @@ describe('OfficePreview Download', () => {
     server.renditions.pdf = [{ status: 'failed', code: 'office_conversion_failed', error: 'damaged' }]
     mount(upload('Report.docx'))
     await act(async () => { fireEvent.click((await open())[1]!) })
-    expect((await screen.findByText(/couldn't be read/)).textContent).toBe("This file couldn't be read. It may be damaged.")
+    // Worded for the download, under the header (the card below speaks of the preview).
+    expect((await screen.findByText(/couldn't be converted/)).textContent).toBe("This file couldn't be converted. It may be damaged.")
     expect(api.saveBlob).not.toHaveBeenCalled()
   })
 })

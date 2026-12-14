@@ -14,7 +14,7 @@ import { DOC_KIND_GLYPHS } from '@/features/files/kind-glyphs'
 import { OfficeBodySkeleton } from '@/features/office/OfficeEditorLoading'
 import { ClientOfficePreview } from './ClientOfficePreview'
 import { officePreviewPlan, type OfficePreviewStage } from './preview-plan'
-import { fetchRenditionBlob, renditionQueryKey, useRendition, type RenditionState } from './renditions'
+import { fetchRenditionBlob, renditionQueryKey, UNREADABLE_FILE_CODES, useRendition, type RenditionState } from './renditions'
 
 const PdfViewer = lazy(() => import('./PdfViewer').then((module) => ({ default: module.PdfViewer })))
 const TablePreview = lazy(() => import('@/components/chat/AttachmentPreview').then((module) => ({ default: module.TablePreview })))
@@ -23,12 +23,14 @@ const TablePreview = lazy(() => import('@/components/chat/AttachmentPreview').th
 interface StageFailure {
   message: string
   retryable: boolean
+  /** The rendition's failure code, when the failure is one. */
+  code?: string | null
 }
 
 /** A rendition that can't be had, as a stage failure. */
 function failureOf(state: RenditionState | null): StageFailure | null {
-  if (state?.status === 'failed') return { message: state.message, retryable: state.retryable }
-  if (state?.status === 'unavailable') return { message: state.message, retryable: false }
+  if (state?.status === 'failed') return { message: state.message, retryable: state.retryable, code: state.code }
+  if (state?.status === 'unavailable') return { message: state.message, retryable: false, code: state.code }
   return null
 }
 
@@ -69,10 +71,11 @@ function PdfRenditionStage({ node, kind, onFailed }: { node: FileNode; kind: Off
   const failure = failureOf(state)
   const failureMessage = failure?.message
   const failureRetryable = failure?.retryable
+  const failureCode = failure?.code
   // The stage is replaced by the next one once it reports, so this runs once per failure.
   useEffect(() => {
-    if (failureMessage !== undefined) onFailed({ message: failureMessage, retryable: failureRetryable === true })
-  }, [failureMessage, failureRetryable, onFailed])
+    if (failureMessage !== undefined) onFailed({ message: failureMessage, retryable: failureRetryable === true, code: failureCode })
+  }, [failureMessage, failureRetryable, failureCode, onFailed])
   const load = useCallback((signal: AbortSignal) => fetchRenditionBlob(queryClient, userId, node, 'pdf', signal), [queryClient, userId, node])
   if (!state || state.status === 'pending') return <RenditionProgress kind={kind} node={node} />
   if (state.status !== 'ready') return null
@@ -107,9 +110,10 @@ function ClientStage({ node, kind, source, onFailed }: {
   const failure = source === 'converted' ? failureOf(state) : null
   const failureMessage = failure?.message
   const failureRetryable = failure?.retryable
+  const failureCode = failure?.code
   useEffect(() => {
-    if (failureMessage !== undefined) onFailed({ message: failureMessage, retryable: failureRetryable === true })
-  }, [failureMessage, failureRetryable, onFailed])
+    if (failureMessage !== undefined) onFailed({ message: failureMessage, retryable: failureRetryable === true, code: failureCode })
+  }, [failureMessage, failureRetryable, failureCode, onFailed])
   const loadFile = useCallback(async (signal?: AbortSignal) => {
     const blob = source === 'converted'
       ? await fetchRenditionBlob(queryClient, userId, node, 'xlsx', signal)
@@ -208,10 +212,12 @@ export function OfficePreviewBody({ node, kind, onDownload, actions }: {
   if (!stage) {
     const failure = attempt.failures.find((candidate) => candidate.message)
     const retryable = attempt.failures.some((candidate) => candidate.retryable)
+    // Edit can't read a password-protected or damaged file either, so the card doesn't offer it.
+    const unreadable = attempt.failures.some((candidate) => candidate.code && UNREADABLE_FILE_CODES.has(candidate.code))
     const message = failure
       ? `${failure.message} ${ui("Download the file to open it.")}`
       : blockedMessage(plan.blocked, node.name)
-    return <PreviewUnavailable node={node} kind={kind} message={message} onDownload={onDownload} onRetry={retryable ? retry : undefined} actions={actions} />
+    return <PreviewUnavailable node={node} kind={kind} message={message} onDownload={onDownload} onRetry={retryable ? retry : undefined} actions={unreadable ? undefined : actions} />
   }
   const key = `${attempt.round}:${attempt.stage}`
   if (stage.type === 'pdf') return <PdfRenditionStage key={key} node={node} kind={kind} onFailed={fail} />

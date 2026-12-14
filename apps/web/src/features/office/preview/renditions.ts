@@ -47,10 +47,16 @@ export type RenditionState =
 /** Failures that may pass if the reader tries again in a while: the service was busy, slow, or down. */
 const PASSING_CODES: ReadonlySet<string> = new Set(['office_converter_busy', 'office_conversion_timeout', 'office_converter_unavailable', 'rendition_wait'])
 
-/** Why a rendition could not be made, in the reader's language. */
+/**
+ * Failures of the file itself (a password, damage): no other way of showing it, and no import,
+ * will read it either.
+ */
+export const UNREADABLE_FILE_CODES: ReadonlySet<string> = new Set(['office_file_encrypted', 'office_file_unreadable', 'office_conversion_failed'])
+
+/** Why a rendition could not be made, in the reader's language. Callers add what to do about it. */
 export function renditionFailureMessage(code: string | null | undefined): string {
   switch (code) {
-    case 'office_file_encrypted': return ui("This file is password-protected, so Pulpo can't show a preview. Download it to open it.")
+    case 'office_file_encrypted': return ui("This file is password-protected, so Pulpo can't show a preview.")
     case 'office_file_unreadable':
     case 'office_conversion_failed': return ui("This file couldn't be read. It may be damaged.")
     case 'office_file_too_large': return ui("This file is too large to preview.")
@@ -60,6 +66,22 @@ export function renditionFailureMessage(code: string | null | undefined): string
     case 'office_conversion_unsupported': return ui("Pulpo can't make a preview of this kind of file.")
     case 'rendition_wait': return ui("Making the preview is taking longer than usual.")
     default: return ui("Pulpo couldn't make a preview of this file.")
+  }
+}
+
+/** Why a copy of the file in another format (a download as PDF, say) could not be made. */
+export function conversionFailureMessage(code: string | null | undefined): string {
+  switch (code) {
+    case 'office_file_encrypted': return ui("This file is password-protected, so Pulpo can't convert it.")
+    case 'office_file_unreadable':
+    case 'office_conversion_failed': return ui("This file couldn't be converted. It may be damaged.")
+    case 'office_file_too_large': return ui("This file is too large to convert.")
+    case 'office_conversion_timeout': return ui("Converting this file took too long. Try again in a while.")
+    case 'office_converter_busy': return ui("The converter is busy right now. Try again in a while.")
+    case 'office_converter_unavailable': return ui("The converter isn't available right now. Try again in a while.")
+    case 'office_conversion_unsupported': return ui("Pulpo can't convert this kind of file.")
+    case 'rendition_wait': return ui("Converting this file is taking longer than usual. Try again in a while.")
+    default: return ui("Pulpo couldn't convert this file.")
   }
 }
 
@@ -168,12 +190,12 @@ export async function waitForRendition(queryClient: QueryClient, userId: string 
   }
 }
 
-/** A rendition that could not be made; its message is in the reader's language. */
+/** A copy that could not be made (`waitForRendition`); its message is in the reader's language. */
 export class RenditionError extends Error {
   readonly code: string | null
   readonly status: 'failed' | 'unavailable'
   constructor(code: string | null, status: 'failed' | 'unavailable') {
-    super(renditionFailureMessage(code))
+    super(conversionFailureMessage(code))
     this.name = 'RenditionError'
     this.code = code
     this.status = status
