@@ -331,7 +331,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       case 'share': void shareFileItem(node).catch((error) => operations.fail(error, node.name)); return
       case 'accept-suggestion': void operations.resolveSuggestion(node, 'accept'); return
       case 'reject-suggestion':
-        Alert.alert(`Remove “${node.name}”?`, 'The agent suggested this item. Removing it deletes it, and anything you added inside moves up a level.', [
+        showAlert(`Remove “${node.name}”?`, 'The agent suggested this item. Removing it deletes it, and anything you added inside moves up a level.', [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Remove', style: 'destructive', onPress: () => { void operations.resolveSuggestion(node, 'reject') } },
         ])
