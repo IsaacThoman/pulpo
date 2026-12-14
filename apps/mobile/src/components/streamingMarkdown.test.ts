@@ -21,6 +21,13 @@ describe('renderable streaming markdown', () => {
     expect(renderableStreamingMarkdown('\\[\na \\\\[2pt]\nb\n\\]')).toBe('\\[\na \\\\[2pt]\nb\n\\]')
   })
 
+  it('leaves alone a bracket in inline code or escaped in prose', () => {
+    expect(renderableStreamingMarkdown('Use `\\[` to match a bracket.\n\nMore')).toBe('Use `\\[` to match a bracket.\n\nMore')
+    expect(renderableStreamingMarkdown('Use ``a`\\[`` here, then \\[ x')).toBe('Use ``a`\\[`` here, then ')
+    expect(renderableStreamingMarkdown('See \\[1] for details')).toBe('See \\[1] for details')
+    expect(renderableStreamingMarkdown('So \\[\\frac{a}{b')).toBe('So ')
+  })
+
   it('ignores math in fenced code', () => {
     const text = '```latex\n$$\n\\[\n'
     expect(renderableStreamingMarkdown(text)).toBe(text)

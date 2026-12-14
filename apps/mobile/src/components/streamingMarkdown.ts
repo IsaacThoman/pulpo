@@ -14,9 +14,34 @@ function lineStarts(lines: string[]): number[] {
   return starts
 }
 
+/** Where the inline code span opening at `start` ends, or just past its backticks when it never closes. */
+function inlineCodeEnd(line: string, start: number): number {
+  let open = start
+  while (line[open] === '`') open += 1
+  for (let cursor = open; cursor < line.length;) {
+    const close = line.indexOf('`', cursor)
+    if (close === -1) break
+    let end = close
+    while (line[end] === '`') end += 1
+    if (end - close === open - start) return end
+    cursor = end
+  }
+  return open
+}
+
+/**
+ * Whether the `\[` at `cursor` opens display math: it starts the line or is followed by a space or a
+ * command, as in `\[ x \]` or `\[\frac…`. An escaped bracket in prose, as in `\[1]`, is left alone,
+ * so it can't hold back the rest of the reply.
+ */
+function opensDisplayMath(line: string, cursor: number): boolean {
+  const after = line[cursor + 2]
+  return !line.slice(0, cursor).trim() || after === undefined || after === '\\' || /\s/.test(after)
+}
+
 /**
  * Where display math still open at the end begins: a line opening `$$` that no line has closed yet,
- * or a `\[` without its `\]`. Fenced code is skipped, since math there is literal.
+ * or a `\[` without its `\]`. Fenced and inline code are skipped, since math there is literal.
  */
 function pendingMathStart(lines: string[], starts: number[]): number | undefined {
   let fence: string | undefined
@@ -47,11 +72,18 @@ function pendingMathStart(lines: string[], starts: number[]): number | undefined
       continue
     }
     for (let cursor = 0; cursor < line.length - 1; cursor += 1) {
+      if (bracketDepth === 0 && line[cursor] === '`') {
+        cursor = inlineCodeEnd(line, cursor) - 1
+        continue
+      }
       if (line[cursor] !== '\\') continue
       const next = line[cursor + 1]
       if (next === '[') {
-        if (bracketDepth === 0) bracketStart = starts[index]! + cursor
-        bracketDepth += 1
+        if (bracketDepth > 0) bracketDepth += 1
+        else if (opensDisplayMath(line, cursor)) {
+          bracketStart = starts[index]! + cursor
+          bracketDepth = 1
+        }
       } else if (next === ']' && bracketDepth > 0) {
         bracketDepth -= 1
       }
