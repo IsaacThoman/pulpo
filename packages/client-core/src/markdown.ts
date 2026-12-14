@@ -1,3 +1,5 @@
+import { estimateInlineMathWidth } from './math-width.js'
+
 type DisplayMathStyle = NonNullable<MathDelimiterOptions['displayMathStyle']>
 
 const CURRENCY_AMOUNT_STICKY = /-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[kKmMbB])?/y
@@ -81,20 +83,40 @@ function closingInlineDollar(content: string, opening: number): number {
   return -1
 }
 
-function inlineMath(tex: string, options: MathDelimiterOptions): string {
-  // Native inline math is a single text span. Long expressions can be
-  // clipped by the viewport with no way to pan across the span.
-  return options.maxInlineMathLength !== undefined && tex.length > options.maxInlineMathLength
-    ? `\n\n${displayMathBlock(tex, options.displayMathStyle ?? 'single-line')}\n\n`
-    : `$${tex}$`
+const TABLE_ROW_START = /^[ \t]*\|/
+const TRAILING_PUNCTUATION_STICKY = /[,.;:!?]+/y
+
+/** Whether the line around `index` is a table row; `startsInTableRow` describes the line `content` starts within. */
+function isInTableRow(content: string, index: number, startsInTableRow: boolean): boolean {
+  const lineStart = content.lastIndexOf('\n', index - 1) + 1
+  if (lineStart === 0 && startsInTableRow) return true
+  return TABLE_ROW_START.test(content.slice(lineStart, index))
 }
 
-function protectLiteralDollars(content: string, options: MathDelimiterOptions): string {
+/**
+ * Native inline math is a single unbreakable span, so a formula wider than the text column is
+ * clipped with no way to pan across it. Such a formula moves to its own scrollable display line.
+ */
+function promotesInlineMath(tex: string, options: MathDelimiterOptions): boolean {
+  return options.maxInlineMathWidth !== undefined && estimateInlineMathWidth(tex) > options.maxInlineMathWidth
+}
+
+/**
+ * The display block for a promoted formula, and where the prose resumes after it. Punctuation right
+ * after the formula belongs to it, as in typeset display math, rather than starting the next line.
+ */
+function promotedInlineMath(tex: string, content: string, after: number, options: MathDelimiterOptions): { text: string; end: number } {
+  TRAILING_PUNCTUATION_STICKY.lastIndex = after
+  const punctuation = TRAILING_PUNCTUATION_STICKY.exec(content)?.[0] ?? ''
+  const block = displayMathBlock(`${tex}${punctuation}`, options.displayMathStyle ?? 'single-line')
+  return { text: `\n\n${block}\n\n`, end: after + punctuation.length }
+}
+
+function protectLiteralDollars(content: string, options: MathDelimiterOptions, startsInTableRow = false): string {
   let pos = content.indexOf('$')
   if (pos === -1) return content
   let result = ''
   let cursor = 0
-  const maxInline = options.maxInlineMathLength
   while (pos !== -1) {
     if (isEscaped(content, pos)) {
       pos = content.indexOf('$', pos + 1)
@@ -109,11 +131,13 @@ function protectLiteralDollars(content: string, options: MathDelimiterOptions): 
       if (closing !== -1) {
         const tex = content.slice(pos + 1, closing)
         if (tex.length > 0 && tex.trim() === tex) {
-          if (maxInline !== undefined && tex.length > maxInline) {
-            result += content.slice(cursor, pos) + inlineMath(tex, options)
-            cursor = closing + 1
+          let next = closing + 1
+          if (promotesInlineMath(tex, options) && !isInTableRow(content, pos, startsInTableRow)) {
+            const promoted = promotedInlineMath(tex, content, next, options)
+            result += content.slice(cursor, pos) + promoted.text
+            cursor = next = promoted.end
           }
-          pos = content.indexOf('$', closing + 1)
+          pos = content.indexOf('$', next)
           continue
         }
       }
@@ -148,13 +172,20 @@ function normalizeInlineMath(content: string, options: MathDelimiterOptions): st
     const raw = content.slice(open + 2, close)
     const tex = raw.trim().replace(/[ \t]*\r?\n[ \t]*/g, ' ')
     if (tex && !BLANK_LINE_PATTERN.test(raw)) {
-      result += protectLiteralDollars(content.slice(cursor, open), options) + inlineMath(tex, options)
-      cursor = close + 2
+      result += protectLiteralDollars(content.slice(cursor, open), options, isInTableRow(content, cursor, false))
+      if (promotesInlineMath(tex, options) && !isInTableRow(content, open, false)) {
+        const promoted = promotedInlineMath(tex, content, close + 2, options)
+        result += promoted.text
+        cursor = promoted.end
+      } else {
+        result += `$${tex}$`
+        cursor = close + 2
+      }
     }
     open = findUnescapedDelimiter(content, '\\(', close + 2)
   }
   if (cursor === 0) return protectLiteralDollars(content, options)
-  return result + protectLiteralDollars(content.slice(cursor), options)
+  return result + protectLiteralDollars(content.slice(cursor), options, isInTableRow(content, cursor, false))
 }
 
 function normalizeMathInProse(part: string, options: MathDelimiterOptions, style: DisplayMathStyle): string {
@@ -306,8 +337,11 @@ function transformMarkdownProse(content: string, transformProse: (prose: string)
 
 export interface MathDelimiterOptions {
   displayMathStyle?: 'single-line' | 'multiline'
-  /** Render longer inline expressions as scrollable display math. Omit to preserve inline math. */
-  maxInlineMathLength?: number
+  /**
+   * Move inline formulas estimated wider than this many ems of the surrounding text onto their own
+   * scrollable display line, except in table rows. Omit to keep all inline math inline.
+   */
+  maxInlineMathWidth?: number
 }
 
 export interface PreprocessMarkdownOptions extends MathDelimiterOptions {

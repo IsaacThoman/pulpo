@@ -132,6 +132,32 @@ function claimTableScrollGestures(source) {
     .trimEnd() + '\n' + TABLE_SCROLL_VIEW;
 }
 
+// A list item's span sets the font of all its text, and Android applies spans in
+// the order they were added. The item's span is added after the inline code
+// inside it, so code in a list lost its monospace font and size. Re-adding the
+// code spans after the item's span lets the code's own font win again.
+const LIST_ITEM_RENDERER_SOURCE = 'android/src/main/java/com/swmansion/enriched/markdown/renderer/ListItemRenderer.kt';
+const LIST_ITEM_CODE_SPANS = `
+    for (code in builder.getSpans(start, itemEnd, CodeSpan::class.java)) {
+      val codeStart = builder.getSpanStart(code)
+      val codeEnd = builder.getSpanEnd(code)
+      val codeFlags = builder.getSpanFlags(code)
+      builder.removeSpan(code)
+      builder.setSpan(code, codeStart, codeEnd, codeFlags)
+    }
+`;
+function keepListItemCodeFont(source) {
+  if (source.includes('CodeSpan::class.java')) return source;
+  const itemSpan = '    builder.setSpan(span, start, itemEnd, SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE)\n';
+  const anchorImport = 'import com.swmansion.enriched.markdown.spans.BaseListSpan\n';
+  if (!source.includes(itemSpan) || !source.includes(anchorImport)) {
+    throw new Error(`react-native-enriched-markdown's ${LIST_ITEM_RENDERER_SOURCE} changed; update withPulpoAndroid's list item code font patch.`);
+  }
+  return source
+    .replace(anchorImport, `${anchorImport}import com.swmansion.enriched.markdown.spans.CodeSpan\n`)
+    .replace(itemSpan, `${itemSpan}${LIST_ITEM_CODE_SPANS}`);
+}
+
 // Changing the font or display size, the language or layout direction, or the
 // window's size must not restart the main activity, which would drop what the
 // user had open. The assistant activity already handles the same set itself.
@@ -339,6 +365,10 @@ module.exports = function withPulpoAndroid(config) {
     const tableSource = await fs.readFile(table, 'utf8');
     const claimedTable = claimTableScrollGestures(tableSource);
     if (claimedTable !== tableSource) await fs.writeFile(table, claimedTable);
+    const listItem = path.join(markdown, LIST_ITEM_RENDERER_SOURCE);
+    const listItemSource = await fs.readFile(listItem, 'utf8');
+    const listItemCodeFont = keepListItemCodeFont(listItemSource);
+    if (listItemCodeFont !== listItemSource) await fs.writeFile(listItem, listItemCodeFont);
     const root = path.join(config.modRequest.platformProjectRoot, 'app/src/main/res');
     const palettes = {
       values: { surface: '#FFFBFE', container: '#F3EDF7', text: '#1C1B1F', secondary: '#49454F', outline: '#CAC4D0', primary: '#6750A4', on_primary: '#FFFFFF', error: '#B3261E' },
@@ -357,6 +387,7 @@ module.exports = function withPulpoAndroid(config) {
 module.exports.unclipDropdownMenu = unclipDropdownMenu;
 module.exports.claimMathScrollGestures = claimMathScrollGestures;
 module.exports.claimTableScrollGestures = claimTableScrollGestures;
+module.exports.keepListItemCodeFont = keepListItemCodeFont;
 module.exports.applyPulpoAndroidManifest = applyPulpoAndroidManifest;
 module.exports.writeLauncherShortcutResources = writeLauncherShortcutResources;
 module.exports.OPENABLE_MIME_TYPES = OPENABLE_MIME_TYPES;
