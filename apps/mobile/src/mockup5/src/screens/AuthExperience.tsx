@@ -348,8 +348,8 @@ export function AuthExperience() {
   }, [pending, refreshSession, discover]);
 
   // On Android a failed connection names the server instead of quoting the network stack.
-  const describeError = (nextError: unknown, fallback: string) => Platform.OS === 'android'
-    ? authErrorMessage(nextError, productionInstanceUrl, fallback)
+  const describeError = (nextError: unknown, fallback: string, server = productionInstanceUrl) => Platform.OS === 'android'
+    ? authErrorMessage(nextError, server, fallback)
     : nextError instanceof Error ? nextError.message : fallback;
   const goTo = (next: AuthPage) => {
     setError('');
@@ -364,14 +364,14 @@ export function AuthExperience() {
   // Once signed in, this screen only stays up while the keyboard hands over to the chat. Without
   // iOS's minimum wait the buttons would come back to life for that moment, so they stay busy.
   const leavingForChat = () => Platform.OS === 'android' && useSessionStore.getState().status === 'authenticated';
-  const run = async (action: () => Promise<void>) => {
+  const run = async (action: () => Promise<void>, server?: string) => {
     setError('');
     setLoading(true);
     try {
       if (Platform.OS === 'android') await action();
       else await Promise.all([action(), new Promise((resolve) => setTimeout(resolve, IOS_MINIMUM_LOADING_MS))]);
     } catch (nextError) {
-      setError(describeError(nextError, 'Something went wrong.'));
+      setError(describeError(nextError, 'Something went wrong.', server));
     } finally {
       if (!leavingForChat()) setLoading(false);
     }
@@ -388,7 +388,8 @@ export function AuthExperience() {
     setError('');
     setPasskeyFallback(false);
     setLoading(true);
-    setPasskeyLoading(true);
+    // iOS asks from its own page, where the Sign in button keeps showing the wait as before.
+    setPasskeyLoading(Platform.OS === 'android');
     void loginWithPasskey(forceBrowser).catch((nextError) => {
       if (nextError instanceof PasskeyCancelledError) return;
       if (nextError instanceof NativePasskeyError) {
@@ -443,11 +444,12 @@ export function AuthExperience() {
       setPage(returnPage);
       return;
     }
+    // A failure here is about the server being switched to, not the current one.
     const change = () => void run(async () => {
       await switchInstance(normalized);
       setInstanceUrl(normalized);
       setPage(returnPage);
-    });
+    }, normalized);
     if (!signedInAccounts.length) {
       change();
       return;

@@ -230,6 +230,17 @@ describe('mobile pending approval', () => {
   })
 })
 
+describe('mobile sign-in', () => {
+  it('keeps the Sign in button busy while a passkey sign-in started on the options page is running', async () => {
+    mocks.state = { status: 'unauthenticated', instanceUrl: 'https://pulpo.test', accounts: [], config: { auth, capabilities: { passkeys: true } }, user: null, discover: mocks.discover, loginWithPasskey: () => new Promise(() => {}) }
+    await act(async () => root.render(<AuthExperience />))
+    await act(async () => button('More login options').click())
+    await act(async () => button('Sign in with a passkey').click())
+    await act(async () => button('Back to sign in').click())
+    expect(button('Sign in').textContent).toBe('Loading')
+  })
+})
+
 describe('mobile signup', () => {
   async function openSignup() {
     mocks.state = { status: 'unauthenticated', instanceUrl: 'https://pulpo.test', accounts: [], config: { auth, capabilities: { passkeys: false } }, user: null, discover: mocks.discover }

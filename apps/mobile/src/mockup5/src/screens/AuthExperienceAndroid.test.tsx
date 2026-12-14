@@ -9,7 +9,7 @@ type FieldProps = {
   trailingAction?: { label: string; icon: string; onPress: () => void }
 }
 const mocks = vi.hoisted(() => ({
-  announce: vi.fn(), login: vi.fn(), loginWithPasskey: vi.fn(), refresh: vi.fn(), discover: vi.fn(), logout: vi.fn(),
+  announce: vi.fn(), login: vi.fn(), loginWithPasskey: vi.fn(), refresh: vi.fn(), discover: vi.fn(), logout: vi.fn(), switchInstance: vi.fn(),
   state: {} as Record<string, unknown>, fields: {} as Record<string, unknown>, focused: [] as string[], offline: false,
 }))
 vi.mock('react-native', () => {
@@ -61,7 +61,7 @@ let container: HTMLDivElement
 function setSession(overrides: Record<string, unknown> = {}) {
   mocks.state = {
     status: 'anonymous', token: null, user: null, instanceUrl: 'https://pulpo.test', accounts: [], config, error: null, firstRun: false,
-    login: mocks.login, loginWithPasskey: mocks.loginWithPasskey, refreshSession: mocks.refresh, discover: mocks.discover, logout: mocks.logout,
+    login: mocks.login, loginWithPasskey: mocks.loginWithPasskey, refreshSession: mocks.refresh, discover: mocks.discover, logout: mocks.logout, switchInstance: mocks.switchInstance,
     ...overrides,
   }
 }
@@ -185,6 +185,17 @@ describe('Android sign-in form', () => {
     expect(mocks.login).toHaveBeenCalledOnce()
     await act(async () => { vi.advanceTimersByTime(150) })
     expect(button('Sign in')!.dataset.loading).toBe('true')
+  })
+
+  it('names the server it could not switch to, not the one it is on', async () => {
+    setSession({ firstRun: true })
+    mocks.switchInstance.mockRejectedValue(new TypeError('Network request failed'))
+    await render()
+    await act(async () => button('Use a different server')!.click())
+    await type('Pulpo instance address', 'https://other.pulpo.test')
+    await act(async () => button('Continue')!.click())
+    expect(mocks.switchInstance).toHaveBeenCalledWith('https://other.pulpo.test')
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe('Can’t reach other.pulpo.test. Check your connection and try again.')
   })
 
   it('follows the keyboard with the frame-synced view', async () => {
