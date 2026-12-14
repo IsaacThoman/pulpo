@@ -13,7 +13,7 @@ import { resolveFileAccess, type FileNodeRow } from '../access.js'
 import { readDocAsset } from '../doc-assets.js'
 import { adapterOf, ydocFromState } from '../doc-kinds.js'
 import { loadDocUpdate } from '../doc-store.js'
-import { isTransientConversionError, METAFILE_MAX_PIXELS, OFFICE_CONVERTER_MAX_INPUT_BYTES, officeConversionAvailable, requestOfficeConversion } from './converter.js'
+import { conversionFailureCode, isTransientConversionError, METAFILE_MAX_PIXELS, OFFICE_CONVERTER_MAX_INPUT_BYTES, officeConversionAvailable, requestOfficeConversion, TRANSIENT_CONVERSION_FAILURE_CODES } from './converter.js'
 
 type RenditionRow = typeof fileRenditions.$inferSelect
 
@@ -22,6 +22,11 @@ const FAILED_RENDITION_RETENTION_MS = 86_400_000
 /** A rendition still pending after this long lost its job (a worker restart); asking again requeues it. */
 const STALE_PENDING_RENDITION_MS = 3_600_000
 const DOC_RENDITION_RETENTION_MS = 7 * 86_400_000
+/**
+ * A rendition that failed because the service was busy, slow, or down is made again when asked
+ * for after this long (a client's Retry), instead of waiting for maintenance to clear it.
+ */
+const TRANSIENT_FAILURE_RETRY_MS = 30_000
 /**
  * Spreadsheets can print to thousands of pages; their PDF previews stop here and say so
  * (`truncated`). Previews are for looking, the editor and downloads have the whole sheet.
@@ -46,7 +51,7 @@ export function renditionContentUrl(nodeId: string, format: FileRenditionFormat)
 type RenditionSource =
   | { kind: 'blob'; checksum: string; from: string; objectKey: string; sizeBytes: number; docKind: OfficeDocKind | null }
   | { kind: 'doc'; checksum: string; state: Uint8Array; docKind: OfficeDocKind }
-  | { unavailable: string }
+  | { unavailable: string; code: string }
 
 /**
  * The digest a live document's renditions are keyed by: its state vector (every insertion) and
@@ -71,30 +76,30 @@ async function renditionSource(node: FileNodeRow, format: FileRenditionFormat): 
   if (node.kind === 'blob') {
     const extension = fileExtension(node.name)
     if (METAFILE_EXTENSIONS.has(extension) && node.objectKey) {
-      if (format !== 'png') return { unavailable: `Pictures cannot be converted to .${format}` }
-      if (node.sizeBytes > OFFICE_CONVERTER_MAX_INPUT_BYTES) return { unavailable: 'This file is too large to preview' }
-      if (!node.checksum) return { unavailable: 'This file has no checksum yet' }
+      if (format !== 'png') return { unavailable: `Pictures cannot be converted to .${format}`, code: 'office_conversion_unsupported' }
+      if (node.sizeBytes > OFFICE_CONVERTER_MAX_INPUT_BYTES) return { unavailable: 'This file is too large to preview', code: 'office_file_too_large' }
+      if (!node.checksum) return { unavailable: 'This file has no checksum yet', code: 'file_not_ready' }
       return { kind: 'blob', checksum: node.checksum, from: extension.slice(1), objectKey: node.objectKey, sizeBytes: node.sizeBytes, docKind: null }
     }
     const importFormat = importFormatForName(node.name)
-    if (!importFormat || !node.objectKey) return { unavailable: 'Pulpo cannot make previews of this kind of file' }
+    if (!importFormat || !node.objectKey) return { unavailable: 'Pulpo cannot make previews of this kind of file', code: 'office_conversion_unsupported' }
     // Delimited text is shown as text; the converter does not read it.
-    if (importFormat.delimited) return { unavailable: 'Previews of this kind of file are made by the app' }
+    if (importFormat.delimited) return { unavailable: 'Previews of this kind of file are made by the app', code: 'office_conversion_unsupported' }
     if ((format === 'docx' || format === 'xlsx' || format === 'pptx') && (`.${format}` !== liveExtension(importFormat.kind) || importFormat.extension === `.${format}`)) {
-      return { unavailable: `This file cannot be converted to .${format}` }
+      return { unavailable: `This file cannot be converted to .${format}`, code: 'office_conversion_unsupported' }
     }
-    if (node.sizeBytes > OFFICE_CONVERTER_MAX_INPUT_BYTES) return { unavailable: 'This file is too large to preview' }
-    if (!node.checksum) return { unavailable: 'This file has no checksum yet' }
+    if (node.sizeBytes > OFFICE_CONVERTER_MAX_INPUT_BYTES) return { unavailable: 'This file is too large to preview', code: 'office_file_too_large' }
+    if (!node.checksum) return { unavailable: 'This file has no checksum yet', code: 'file_not_ready' }
     return { kind: 'blob', checksum: node.checksum, from: importFormat.extension.slice(1), objectKey: node.objectKey, sizeBytes: node.sizeBytes, docKind: importFormat.kind }
   }
   if (node.kind === 'doc') {
-    if (format !== 'pdf' && format !== 'png') return { unavailable: `Live documents are not converted to .${format}` }
+    if (format !== 'pdf' && format !== 'png') return { unavailable: `Live documents are not converted to .${format}`, code: 'office_conversion_unsupported' }
     const adapter = adapterOf(node)
-    if (adapter.kind === 'markdown' || !adapter.exportFile) return { unavailable: 'Previews of this kind of document are not available yet' }
+    if (adapter.kind === 'markdown' || !adapter.exportFile) return { unavailable: 'Previews of this kind of document are not available yet', code: 'office_codec_unavailable' }
     const state = await loadDocUpdate(node.id)
     return { kind: 'doc', checksum: docRenditionChecksum(state), state, docKind: adapter.kind }
   }
-  return { unavailable: 'Only files and documents have previews' }
+  return { unavailable: 'Only files and documents have previews', code: 'office_conversion_unsupported' }
 }
 
 async function deleteRenditions(rows: Array<Pick<RenditionRow, 'id' | 'objectKey'>>): Promise<void> {
@@ -110,8 +115,17 @@ async function enqueueRendition(id: string): Promise<void> {
 
 function statusOf(row: RenditionRow): FileRenditionStatus {
   if (row.status === 'ready') return { status: 'ready', url: renditionContentUrl(row.nodeId, row.format as FileRenditionFormat), ...row.truncated ? { truncated: true } : {} }
-  if (row.status === 'failed') return { status: 'failed', ...row.error ? { error: row.error } : {} }
+  if (row.status === 'failed') {
+    const code = row.error ? conversionFailureCode(row.error) : undefined
+    return { status: 'failed', ...row.error ? { error: row.error } : {}, ...code ? { code } : {} }
+  }
   return { status: 'pending' }
+}
+
+/** Whether a failed rendition failed for a passing reason long enough ago to try again. */
+function retriesNow(row: RenditionRow, now = Date.now()): boolean {
+  const code = row.error ? conversionFailureCode(row.error) : undefined
+  return code !== undefined && TRANSIENT_CONVERSION_FAILURE_CODES.has(code) && now - row.updatedAt.getTime() >= TRANSIENT_FAILURE_RETRY_MS
 }
 
 async function liveNodeForRendition(userId: string, nodeId: string): Promise<FileNodeRow> {
@@ -127,9 +141,9 @@ async function liveNodeForRendition(userId: string, nodeId: string): Promise<Fil
 export async function renditionStatus(userId: string, nodeId: string, format: FileRenditionFormat): Promise<FileRenditionStatus> {
   const node = await liveNodeForRendition(userId, nodeId)
   const source = await renditionSource(node, format)
-  if ('unavailable' in source) return { status: 'unavailable', error: source.unavailable }
+  if ('unavailable' in source) return { status: 'unavailable', error: source.unavailable, code: source.code }
   if (!officeConversionAvailable()) {
-    return { status: 'unavailable', error: 'Previews of this file need the Office conversion service, which this server does not have' }
+    return { status: 'unavailable', error: 'Previews of this file need the Office conversion service, which this server does not have', code: 'office_converter_unavailable' }
   }
   const stale = await db.select({ id: fileRenditions.id, objectKey: fileRenditions.objectKey }).from(fileRenditions)
     .where(and(eq(fileRenditions.nodeId, nodeId), ne(fileRenditions.sourceChecksum, source.checksum)))
@@ -140,6 +154,14 @@ export async function renditionStatus(userId: string, nodeId: string, format: Fi
   if (existing) {
     // Queued again when its job was lost; BullMQ keeps one job per id while it waits or runs.
     if (existing.status === 'pending') await enqueueRendition(existing.id)
+    if (existing.status === 'failed' && retriesNow(existing)) {
+      const [retried] = await db.update(fileRenditions).set({ status: 'pending', error: null, updatedAt: new Date() })
+        .where(and(eq(fileRenditions.id, existing.id), eq(fileRenditions.status, 'failed'))).returning()
+      if (retried) {
+        await enqueueRendition(retried.id)
+        return statusOf(retried)
+      }
+    }
     return statusOf(existing)
   }
   const [created] = await db.insert(fileRenditions).values({
@@ -245,12 +267,13 @@ export async function processRendition(renditionId: string, options: { finalAtte
  * document edited since, or an upload turned into a live document), failed ones past a day so
  * they can be tried again, and pending ones whose job was lost. Readers never see stale ones in
  * the meantime: they only take renditions whose source checksum matches the current content.
+ * `scope.userId` limits a run to one account's renditions (suites sharing a database).
  */
-export async function cleanupRenditions(now = new Date()): Promise<number> {
+export async function cleanupRenditions(now = new Date(), scope: { userId?: string } = {}): Promise<number> {
   const rows = await db.select({ id: fileRenditions.id, objectKey: fileRenditions.objectKey }).from(fileRenditions)
     .innerJoin(fileNodes, eq(fileNodes.id, fileRenditions.nodeId))
     .leftJoin(fileDocs, eq(fileDocs.nodeId, fileRenditions.nodeId))
-    .where(or(
+    .where(and(scope.userId ? eq(fileRenditions.userId, scope.userId) : undefined, or(
       and(eq(fileNodes.kind, 'blob'), sql`${fileNodes.checksum} is distinct from ${fileRenditions.sourceChecksum}`),
       // A live document's renditions follow its edits: ones made before its last edit are of an
       // older state, and ones nobody asked for in a week are dropped.
@@ -261,7 +284,7 @@ export async function cleanupRenditions(now = new Date()): Promise<number> {
       )),
       and(eq(fileRenditions.status, 'failed'), lt(fileRenditions.updatedAt, new Date(now.getTime() - FAILED_RENDITION_RETENTION_MS))),
       and(eq(fileRenditions.status, 'pending'), lt(fileRenditions.updatedAt, new Date(now.getTime() - STALE_PENDING_RENDITION_MS))),
-    )).limit(500)
+    ))).limit(500)
   await deleteRenditions(rows)
   return rows.length
 }

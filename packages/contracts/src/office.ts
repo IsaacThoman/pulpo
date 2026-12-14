@@ -127,6 +127,11 @@ export const fileRenditionStatusSchema = z.object({
   url: z.string().optional(),
   /** Why it failed or is unavailable, in English. */
   error: z.string().optional(),
+  /**
+   * The reason as a code clients can word themselves (the `office_*` error codes, e.g.
+   * `office_file_encrypted`, `office_converter_busy`); absent when the server doesn't know it.
+   */
+  code: z.string().max(64).optional(),
   /** A PDF that holds only the first pages of a long file. */
   truncated: z.boolean().optional(),
 })

@@ -94,6 +94,7 @@ describe('Office contracts', () => {
     expect(fileRenditionQuerySchema.safeParse({ format: 'md' }).success).toBe(false)
     expect(fileRenditionStatusSchema.parse({ status: 'ready', url: '/api/files/x/rendition/pdf/content', truncated: true }).status).toBe('ready')
     expect(fileRenditionStatusSchema.safeParse({ status: 'done' }).success).toBe(false)
+    expect(fileRenditionStatusSchema.parse({ status: 'failed', error: 'Locked', code: 'office_file_encrypted' }).code).toBe('office_file_encrypted')
   })
 
   it('validates asset reservations by content address', () => {

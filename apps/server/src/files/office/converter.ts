@@ -27,10 +27,24 @@ const FAILURES: Record<string, { status: number; code: string; message: string }
   starting: { status: 503, code: 'office_converter_busy', message: 'The converter is starting. Try again in a moment' },
 }
 
+const UNREACHABLE_MESSAGE = "The converter isn't available right now. Try again later"
+
+/**
+ * The `office_*` code of a conversion failure from its stored English message (renditions keep
+ * only the message), so clients can word it themselves; undefined for messages it doesn't know.
+ */
+export function conversionFailureCode(message: string): string | undefined {
+  if (message === UNREACHABLE_MESSAGE || message === officeConverterUnavailable().message) return 'office_converter_unavailable'
+  return Object.values(FAILURES).find((failure) => failure.message === message)?.code
+}
+
+/** Codes of failures that may pass on their own: a busy, slow, or unreachable service. */
+export const TRANSIENT_CONVERSION_FAILURE_CODES: ReadonlySet<string> = new Set(['office_converter_busy', 'office_conversion_timeout', 'office_converter_unavailable'])
+
 /** Misconfiguration (wrong URL or token) and outages look the same to users; operators need the cause. */
 function unreachable(cause: unknown): AppError {
   console.error(JSON.stringify({ level: 'error', event: 'files.office_converter_unreachable', cause: cause instanceof Error ? cause.message : String(cause) }))
-  return new AppError(502, 'office_converter_unavailable', "The converter isn't available right now. Try again later", 'server_error')
+  return new AppError(502, 'office_converter_unavailable', UNREACHABLE_MESSAGE, 'server_error')
 }
 
 /** Failures worth retrying later: the service is busy, starting, slow, or unreachable. */

@@ -252,7 +252,7 @@ describe.skipIf(!enabled)('Office conversion service integration', () => {
 
       // Without anyone asking, maintenance drops renditions of a replaced upload.
       await replaceUpload(id, 'v3')
-      await cleanupRenditions()
+      await cleanupRenditions(new Date(), { userId })
       expect(await renditionRows(id)).toEqual([])
       expect(objects.has(fresh.row.objectKey)).toBe(false)
     })
@@ -296,13 +296,45 @@ describe.skipIf(!enabled)('Office conversion service integration', () => {
       try {
         await processRendition(renditionId, { finalAttempt: true })
       } finally { error.mockRestore() }
-      expect(await renditionStatus(userId, id, 'pdf')).toEqual({ status: 'failed', error: 'The converter is busy. Try again in a moment' })
+      expect(await renditionStatus(userId, id, 'pdf')).toEqual({ status: 'failed', error: 'The converter is busy. Try again in a moment', code: 'office_converter_busy' })
       // A failed rendition is tried again once maintenance has cleared it.
       await db.update(fileRenditions).set({ updatedAt: new Date(Date.now() - 2 * 86_400_000) }).where(eq(fileRenditions.nodeId, id))
-      await cleanupRenditions()
+      await cleanupRenditions(new Date(), { userId })
       expect(await renditionRows(id)).toEqual([])
       service.answer = () => ({ body: '%PDF-' })
       expect(await render(id, 'pdf')).toMatchObject({ status: 'ready' })
+    })
+
+    it('makes a rendition that failed for a passing reason again when asked a while later (Retry)', async () => {
+      const id = await uploadedFile('Notes.odt', 'notes')
+      service.answer = () => ({ error: 'busy', status: 503 })
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        expect(await render(id, 'pdf')).toMatchObject({ status: 'failed', code: 'office_converter_busy' })
+      } finally { error.mockRestore() }
+      // Asked again straight away: still failed, nothing queued.
+      const jobs = renderJobs.mock.calls.length
+      expect(await renditionStatus(userId, id, 'pdf')).toMatchObject({ status: 'failed' })
+      expect(renderJobs.mock.calls.length).toBe(jobs)
+      // Half a minute later the reader's Retry queues it again.
+      await db.update(fileRenditions).set({ updatedAt: new Date(Date.now() - 60_000) }).where(eq(fileRenditions.nodeId, id))
+      service.answer = () => ({ body: '%PDF-' })
+      expect(await render(id, 'pdf')).toMatchObject({ status: 'ready' })
+      expect(renderJobs.mock.calls.length).toBe(jobs + 1)
+    })
+
+    it('gives lasting failures and unavailable renditions a code, and does not make them again', async () => {
+      const id = await uploadedFile('Locked.doc', 'secret')
+      service.answer = () => ({ error: 'encrypted', status: 422 })
+      expect(await render(id, 'pdf')).toEqual({
+        status: 'failed', code: 'office_file_encrypted', error: 'This file is password-protected. Remove the password and upload it again to convert it',
+      })
+      await db.update(fileRenditions).set({ updatedAt: new Date(Date.now() - 60_000) }).where(eq(fileRenditions.nodeId, id))
+      const jobs = renderJobs.mock.calls.length
+      expect(await renditionStatus(userId, id, 'pdf')).toMatchObject({ status: 'failed', code: 'office_file_encrypted' })
+      expect(renderJobs.mock.calls.length).toBe(jobs)
+      expect(await renditionStatus(userId, await uploadedFile('data.csv', 'a,b'), 'pdf')).toMatchObject({ status: 'unavailable', code: 'office_conversion_unsupported' })
+      expect(await renditionStatus(userId, await uploadedFile('Report.docx', 'x'), 'docx')).toMatchObject({ status: 'unavailable', code: 'office_conversion_unsupported' })
     })
   })
 
@@ -343,7 +375,7 @@ describe.skipIf(!enabled)('Office conversion service integration', () => {
       await new Promise((resolve) => setTimeout(resolve, 5))
       await edit(node.id, 'second')
       await expect(readyRendition(userId, node.id, 'pdf')).rejects.toMatchObject({ statusCode: 404 })
-      await cleanupRenditions()
+      await cleanupRenditions(new Date(), { userId })
       expect(await renditionRows(node.id)).toEqual([])
       expect(objects.has(made!.objectKey!)).toBe(false)
       expect(await render(node.id, 'pdf')).toMatchObject({ status: 'ready' })
