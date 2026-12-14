@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ announce: vi.fn(), openURL: vi.fn(), redeem: vi.fn(), refresh: vi.fn(), discover: vi.fn(), setUser: vi.fn(), logout: vi.fn(), state: {} as Record<string, unknown> }))
+const mocks = vi.hoisted(() => ({ announce: vi.fn(), openURL: vi.fn(), redeem: vi.fn(), refresh: vi.fn(), discover: vi.fn(), setUser: vi.fn(), logout: vi.fn(), state: {} as Record<string, unknown>, appStateListeners: new Set<(state: string) => void>() }))
 vi.mock('react-native', () => {
   const Container = ({ children }: { children?: ReactNode }) => createElement('div', null, children)
   return {
@@ -10,6 +10,7 @@ vi.mock('react-native', () => {
     Platform: { OS: 'ios', select: (options: { ios?: unknown; default?: unknown }) => options.ios ?? options.default },
     StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
     Linking: { openURL: mocks.openURL },
+    AppState: { currentState: 'active', addEventListener: (_event: string, listener: (state: string) => void) => { mocks.appStateListeners.add(listener); return { remove: () => { mocks.appStateListeners.delete(listener) } } } },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
     ActivityIndicator: () => createElement('span', null, 'Loading'),
     Image: () => null,
@@ -20,6 +21,7 @@ vi.mock('react-native', () => {
   }
 })
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }))
+vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: () => null }))
 vi.mock('../../assets/pulpo-smiley.png', () => ({ default: 1 }))
 vi.mock('../../../platform/MaterialUI', () => ({ MaterialButton: () => null, MaterialField: () => null }))
 vi.mock('../../../platform/useSubpageBack', () => ({ useSubpageBack: () => {} }))
@@ -28,7 +30,7 @@ vi.mock('../../../components/DeleteAccount', () => ({ DeleteAccountAction: () =>
 vi.mock('../../../features/files/doc/accountSessions', () => ({ unsyncedEditsNote: async () => '' }))
 vi.mock('../theme', () => ({ useAppTheme: () => ({ isDark: false }) }))
 vi.mock('../domain', () => ({ normalizeInstanceUrl: (value: string) => value }))
-vi.mock('../../../api/client', () => ({ mobileApi: { redeemInviteCode: mocks.redeem } }))
+vi.mock('../../../api/client', () => ({ mobileApi: { redeemInviteCode: mocks.redeem }, ApiError: class extends Error {}, isNetworkError: (error: unknown) => error instanceof TypeError }))
 vi.mock('../../../auth/passkeys', () => ({ NativePasskeyError: class extends Error {}, PasskeyCancelledError: class extends Error {} }))
 vi.mock('../../../store/session', () => ({
   useSessionStore: Object.assign((select: (state: unknown) => unknown) => select(mocks.state), { getState: () => mocks.state }),
@@ -164,6 +166,19 @@ describe('mobile pending approval', () => {
     expect(mocks.discover).toHaveBeenCalledOnce()
     expect(container.textContent).toContain('Still waiting for administrator approval.')
     expect(container.textContent).not.toContain('This invite code is invalid')
+  })
+
+  it('looks up approval again when the app returns to the foreground, without touching the page', async () => {
+    setSession({ auth })
+    mocks.refresh.mockImplementation(async () => { mocks.state = { ...mocks.state, status: 'authenticated' } })
+    await act(async () => root.render(<AuthExperience />))
+    expect(mocks.refresh).not.toHaveBeenCalled()
+    await act(async () => { mocks.appStateListeners.forEach((listener) => listener('background')) })
+    await act(async () => { mocks.appStateListeners.forEach((listener) => listener('active')) })
+    expect(mocks.refresh).toHaveBeenCalledOnce()
+    expect(mocks.discover).toHaveBeenCalledOnce()
+    expect(container.textContent).not.toContain('Still waiting for administrator approval.')
+    expect(mocks.announce).toHaveBeenCalledWith('Your account was approved.', { queue: true })
   })
 
   it('signs out once on a double tap', async () => {
