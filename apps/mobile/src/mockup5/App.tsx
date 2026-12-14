@@ -87,6 +87,7 @@ import {
   Image,
   Keyboard,
   Linking,
+  Modal,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   Platform,
@@ -183,7 +184,7 @@ import {
   Wrench,
   XCircle,
 } from 'lucide-react-native';
-import { Gesture, GestureDetector, PointerType } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector, PointerType, State as GestureState } from 'react-native-gesture-handler';
 import {
   KeyboardChatScrollView,
   KeyboardController,
@@ -473,6 +474,7 @@ const COMPACT_DRAWER_HEIGHT = 700;
 // Material's modal drawer scrim: black at 32% over the content once the drawer is fully open.
 const DRAWER_SCRIM_OPACITY = 0.32;
 const TOUCH_POINTER = PointerType.TOUCH;
+const ACTIVE_GESTURE = GestureState.ACTIVE;
 
 type AppTheme = 'System' | 'Light' | 'Dark';
 type AppTextSize = 'Default' | 'Large' | 'Extra Large';
@@ -1940,14 +1942,16 @@ function PrototypeRoot() {
 /** Opens a screen without the push animation: reopening where the user left the app is not a navigation. */
 const QuietRouteContext = createContext<(routeName: keyof RootStackParamList) => void>(() => undefined);
 
-/** A shared-chat link opened while signed out shows over the sign-in screen, which stays as it was. */
+/**
+ * A shared-chat link opened while signed out shows over the sign-in screen, which stays as it was.
+ * A modal window takes Back (and TalkBack) before any page of the sign-in screen underneath can.
+ */
 function SignedOutSharedChat() {
   const token = useShareLinkInbox((state) => state.pending);
   const close = useCallback(() => { useShareLinkInbox.getState().take(); }, []);
-  useSubpageBack(Boolean(token), close);
   if (!token) return null;
   const { SharedChatView } = require('../features/chat/SharedChatView') as typeof import('../features/chat/SharedChatView');
-  return <View style={StyleSheet.absoluteFill}><SharedChatView token={token} onClose={close} /></View>;
+  return <Modal visible animationType="slide" onRequestClose={close} statusBarTranslucent navigationBarTranslucent><SharedChatView token={token} onClose={close} /></Modal>;
 }
 
 function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParamList, 'Chat'>) {
@@ -2285,6 +2289,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     .onTouchesDown((event, manager) => {
       'worklet';
       const touch = event.changedTouches[0];
+      if (event.state === ACTIVE_GESTURE) return;
       if (event.pointerType !== TOUCH_POINTER || event.numberOfTouches > 1 || !touch) {
         manager.fail();
         return;
@@ -2293,8 +2298,9 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     })
     .onTouchesMove((event, manager) => {
       'worklet';
+      // Once the drawer follows the finger, it keeps following until the finger lifts.
       const touch = event.allTouches[0];
-      if (!touch) return;
+      if (event.state === ACTIVE_GESTURE || !touch) return;
       const start = drawerPanStart.value;
       const decision = drawerPanDecision(drawerDirection * (touch.absoluteX - start.x), touch.absoluteY - start.y, opening, start.armed);
       if (decision === 'activate') manager.activate();
