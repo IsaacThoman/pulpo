@@ -9,6 +9,8 @@ interface KeyboardModule {
   setKeyboardShortcutsEnabled(enabled: boolean): void
   setStopShortcutAvailable(available: boolean): void
   setEscapeShortcutAvailable(available: boolean): void
+  setSendWithEnter(sendWithEnter: boolean): void
+  showKeyboardShortcuts(): Promise<void>
   getInputDevices(): InputDevices
   addListener(event: 'keyboardCommand', listener: (event: { command: string }) => void): Subscription
   addListener(event: 'inputDevices', listener: (devices: InputDevices) => void): Subscription
@@ -21,8 +23,9 @@ const NO_INPUT_DEVICES: InputDevices = { hardwareKeyboard: false, pointer: false
 let commandListeners = 0
 
 /**
- * Ctrl+N, Ctrl+K, Ctrl+Shift+S, Ctrl+, and Escape on the chat screen. The native side takes
- * these keys, and lists them in the Keyboard Shortcuts Helper (Meta+/), only while something listens.
+ * Ctrl+N, Ctrl+K, Ctrl+B or Ctrl+Shift+S, Ctrl+, and Escape on the chat screen. The native side
+ * takes these keys, and lists them in the Keyboard Shortcuts Helper (Meta+/), only while something
+ * listens. Ctrl+B is left to the focused view when it uses it (bold in an editor).
  */
 export function listenForKeyboardCommands(handle: (command: KeyboardCommand) => void): () => void {
   if (!native) return () => undefined
@@ -52,6 +55,16 @@ export function setStopShortcutAvailable(available: boolean): void {
  */
 export function setEscapeShortcutAvailable(available: boolean): void {
   native?.setEscapeShortcutAvailable(available)
+}
+
+/** Lets the Keyboard Shortcuts Helper list Enter and Ctrl+Enter the way the composer treats them. */
+export function setSendWithEnterShortcut(sendWithEnter: boolean): void {
+  native?.setSendWithEnter(sendWithEnter)
+}
+
+/** Opens the system Keyboard Shortcuts Helper, which lists the app's shortcuts with the system's. */
+export function showKeyboardShortcuts(): void {
+  void native?.showKeyboardShortcuts()
 }
 
 let devices: InputDevices | null = null

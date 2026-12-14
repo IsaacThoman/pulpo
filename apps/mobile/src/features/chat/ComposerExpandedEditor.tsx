@@ -9,7 +9,7 @@ import type { ComposerSelection } from './composerSelection'
 import type { PastedFiles } from './pastedFileAttachments'
 
 /**
- * A full-screen page for reading and editing a long draft (Android). It edits the composer's own
+ * A full-screen page (a dialog on larger windows) for reading and editing a long draft (Android). It edits the composer's own
  * store, so the composer shows the same text, and hands back where the cursor was on close.
  * Pasted and keyboard-inserted images attach as they do in the composer, and Enter on a hardware
  * keyboard sends there too (Shift+Enter starts a new line).
@@ -37,7 +37,7 @@ export function ComposerExpandedEditor({ inputStore, editable, placeholder, maxF
     const { start, end } = selection.current
     inputRef.current?.setSelection(start, end)
   }, [])
-  return <MaterialDialog visible fullScreen title="Message" onClose={() => onClose(selection.current)}>
+  return <MaterialDialog visible fullScreen="compact" title="Message" onClose={() => onClose(selection.current)}>
     <ComposerPasteView onPasteFiles={onPasteFiles} onSubmitKey={onSubmitKey} pasteContext={pasteContext} style={styles.pasteTarget}>
     <TextInput
       ref={inputRef}

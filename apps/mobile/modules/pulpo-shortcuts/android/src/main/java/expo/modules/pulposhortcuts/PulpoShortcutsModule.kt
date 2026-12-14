@@ -80,6 +80,10 @@ class PulpoShortcutsModule : Module() {
     Function("setKeyboardShortcutsEnabled") { enabled: Boolean -> KeyboardCommands.enabled = enabled }
     Function("setStopShortcutAvailable") { available: Boolean -> KeyboardCommands.stopAvailable = available }
     Function("setEscapeShortcutAvailable") { available: Boolean -> KeyboardCommands.escapeAvailable = available }
+    Function("setSendWithEnter") { sendWithEnter: Boolean -> KeyboardCommands.sendWithEnter = sendWithEnter }
+    AsyncFunction("showKeyboardShortcuts") {
+      appContext.currentActivity?.requestShowKeyboardShortcuts()
+    }.runOnQueue(Queues.MAIN)
     Function("getInputDevices") { inputDevices?.snapshot() ?: mapOf("hardwareKeyboard" to false, "pointer" to false) }
     // The system's touch & hold delay, which the user can lengthen in the accessibility settings.
     Function("getLongPressTimeout") { ViewConfiguration.getLongPressTimeout() }
@@ -107,6 +111,10 @@ class PulpoShortcutsModule : Module() {
     }
 
     View(UprightScrollRelayView::class) {}
+    View(ContextMenuTargetView::class) {
+      Events("onContextMenu")
+      Prop("menuEnabled") { view: ContextMenuTargetView, enabled: Boolean -> view.menuEnabled = enabled }
+    }
   }
 
   fun notifyNavigation() = sendEvent("navigation")

@@ -34,6 +34,10 @@ internal object KeyboardCommands {
   @Volatile
   var escapeAvailable = false
 
+  /** The account's Send with Enter setting, which decides how the helper lists Enter. */
+  @Volatile
+  var sendWithEnter = true
+
   @Volatile
   var observer: PulpoShortcutsModule? = null
 
@@ -54,23 +58,35 @@ internal object KeyboardCommands {
     }
   }
 
+  /**
+   * Ctrl+B, the web app's key for the chats sidebar. It is taken only when the focused view leaves
+   * it unused, so a rich text editor still makes text bold with it.
+   */
+  fun isSidebarFallback(event: KeyEvent) =
+    event.hasModifiers(KeyEvent.META_CTRL_ON) && event.keyCode == KeyEvent.KEYCODE_B
+
   fun send(command: KeyboardCommand) {
     observer?.notifyKeyboardCommand(command.id)
   }
 
   /** What Meta+/ (the Keyboard Shortcuts Helper) lists for the app. */
-  fun group(label: CharSequence) = KeyboardShortcutGroup(
-    label,
-    listOf(
-      KeyboardShortcutInfo("New chat", KeyEvent.KEYCODE_N, KeyEvent.META_CTRL_ON),
-      KeyboardShortcutInfo("Search chats", KeyEvent.KEYCODE_K, KeyEvent.META_CTRL_ON),
-      KeyboardShortcutInfo("Show or hide chats", KeyEvent.KEYCODE_S, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON),
-      KeyboardShortcutInfo("Settings", KeyEvent.KEYCODE_COMMA, KeyEvent.META_CTRL_ON),
-      KeyboardShortcutInfo("Send message", KeyEvent.KEYCODE_ENTER, 0),
-      KeyboardShortcutInfo("New line", KeyEvent.KEYCODE_ENTER, KeyEvent.META_SHIFT_ON),
-      KeyboardShortcutInfo("Stop generating", KeyEvent.KEYCODE_ESCAPE, 0),
-    ),
-  )
+  fun group(label: CharSequence): KeyboardShortcutGroup {
+    val send = if (sendWithEnter) 0 else KeyEvent.META_CTRL_ON
+    val newLine = if (sendWithEnter) KeyEvent.META_SHIFT_ON else 0
+    return KeyboardShortcutGroup(
+      label,
+      listOf(
+        KeyboardShortcutInfo("New chat", KeyEvent.KEYCODE_N, KeyEvent.META_CTRL_ON),
+        KeyboardShortcutInfo("Search chats", KeyEvent.KEYCODE_K, KeyEvent.META_CTRL_ON),
+        KeyboardShortcutInfo("Show or hide chats", KeyEvent.KEYCODE_B, KeyEvent.META_CTRL_ON),
+        KeyboardShortcutInfo("Show or hide chats", KeyEvent.KEYCODE_S, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON),
+        KeyboardShortcutInfo("Settings", KeyEvent.KEYCODE_COMMA, KeyEvent.META_CTRL_ON),
+        KeyboardShortcutInfo("Send message", KeyEvent.KEYCODE_ENTER, send),
+        KeyboardShortcutInfo("New line", KeyEvent.KEYCODE_ENTER, newLine),
+        KeyboardShortcutInfo("Stop generating", KeyEvent.KEYCODE_ESCAPE, 0),
+      ),
+    )
+  }
 }
 
 /**
@@ -92,6 +108,11 @@ internal class KeyboardShortcutWindowCallback(
         if (command != null) {
           taken.add(event.keyCode)
           if (event.repeatCount == 0) KeyboardCommands.send(command)
+          return true
+        }
+        if (KeyboardCommands.enabled && KeyboardCommands.isSidebarFallback(event)) {
+          if (base.dispatchKeyEvent(event)) return true
+          if (event.repeatCount == 0) KeyboardCommands.send(KeyboardCommand.TOGGLE_SIDEBAR)
           return true
         }
       }

@@ -28,7 +28,7 @@ import { FocusGate } from '../native/FocusGate';
 import { InvertedWheelView } from '../native/InvertedWheelView';
 import { UprightScrollRelay } from '../native/UprightScrollRelay';
 import { useShortcutInbox } from '../shortcuts/inbox';
-import { hardwareKeyboardAttached, listenForKeyboardCommands, setEscapeShortcutAvailable, setStopShortcutAvailable, useInputDevices, type KeyboardCommand } from '../shortcuts/keyboard';
+import { hardwareKeyboardAttached, listenForKeyboardCommands, setEscapeShortcutAvailable, setSendWithEnterShortcut, setStopShortcutAvailable, useInputDevices, type KeyboardCommand } from '../shortcuts/keyboard';
 import { useAssistantLinkInbox } from '../features/assistant/links';
 import { shortcutsScope } from '../shortcuts/native';
 import { useDictation } from '../features/chat/useDictation';
@@ -46,9 +46,11 @@ import { localComposerDraftId, mergePendingAttachments } from '@pulpo/client-cor
 import { collapseIntermediateReplies, collapsedWorkDurationMs, initialActivityTiming } from '@pulpo/client-core';
 import { mobileShelf, durableShelfAttachments, shelfComposerAttachments } from '../features/chat/shelf';
 import { useAppTheme } from './src/theme';
-import { MaterialSearchField, MaterialSuggestionButton, MaterialNavigationRow, MaterialButton, MaterialContextMenu, MaterialDialog, MaterialIconButton, MaterialLoading, MaterialMenu, type Action as MaterialAction } from '../platform/MaterialUI';
+import { MaterialSearchField, MaterialSuggestionButton, MaterialNavigationRow, MaterialButton, MaterialContextMenu, MaterialDialog, MaterialExtendedFab, MaterialIconButton, MaterialLoading, MaterialMenu, type Action as MaterialAction } from '../platform/MaterialUI';
 import type { MenuAnchor, SearchFieldHandle } from '../platform/MaterialUI.types';
 import { chatPaneSideInsets } from '../platform/androidLayout';
+import { menuAccessibilityActions } from '../platform/menuAccessibility';
+import { ContextMenuTarget } from '../native/ContextMenuTarget';
 import { materialTypeScale } from '../platform/materialTypography';
 import { promptText, showActions, showAlert } from '../platform/materialActions';
 import { pressMenuAnchor } from '../platform/menuAnchor';
@@ -262,7 +264,7 @@ import { enqueueCacheWrite } from '../data/writeBehind';
 import { openSharePreview } from '../features/chat/shareTarget';
 import { SharePreviewModal } from '../features/chat/SharePreviewModal';
 import { useShareLinkInbox } from '../features/chat/shareLinks';
-import { drawerPanDecision } from '../features/chat/drawerGesture';
+import { drawerPanDecision, modalDrawerTranslation } from '../features/chat/drawerGesture';
 import { LAST_LOCATION_RESTORE_DEADLINE_MS, forgetLastLocation, lastLocationScreen, rememberLastLocation, takeLastLocation, type LastLocation } from '../features/chat/lastLocation';
 import { useSubpageBack } from '../platform/useSubpageBack';
 import { activateBranch as activateServerBranch, answerFilesPermission, continuePastCostLimit, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, cachedAttachmentThumbnailUri, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, stopResponse, uploadAttachment } from '../features/chat/api';
@@ -276,7 +278,7 @@ import { FAVORITES_SECTION, resolveModelMenu } from '../features/chat/modelMenu'
 import { ModelSearchSheet } from '../features/chat/ModelSearchSheet';
 import { matchHistoryChats, useHistoryMessageSearch } from '../features/chat/historySearch';
 import { ComposerExpandedEditor } from '../features/chat/ComposerExpandedEditor';
-import { COMPACT_CHAT_WINDOW_HEIGHT, composerInputMaxHeight } from '../features/chat/composerSizing';
+import { COMPACT_CHAT_WINDOW_HEIGHT, composerInputMaxHeight, composerTranscriptReserve } from '../features/chat/composerSizing';
 import { aiIconSource, useCatalogIconCacheRevision } from './src/production/AiIconAssets';
 import { SafeMarkdown } from '../components/SafeMarkdown';
 import { ChatColumnWidthContext } from '../components/chatColumnWidth';
@@ -1494,7 +1496,7 @@ const RoundButton = memo(function RoundButton({ icon, onPress, accessibilityLabe
 
 function DrawerNewChatButton({ isDark, onPress }: { isDark: boolean; onPress: () => void }) {
   const { styles } = useChatStyles();
-  if (Platform.OS === 'android') return <MaterialButton label="New Chat" icon="square.and.pencil" onPress={onPress} compact />;
+  if (Platform.OS === 'android') return <MaterialExtendedFab label="New chat" icon="square.and.pencil" onPress={onPress} />;
   const foregroundColor = isDark ? '#1C1C1E' : '#FFFFFF';
   const glassTintColor = isDark ? 'rgba(255,255,255,0.85)' : 'rgba(0,0,0,0.85)';
   if (Platform.OS === 'ios') {
@@ -2235,6 +2237,16 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     slideX.value = 0;
   }, [persistentSidebar, slideX]);
 
+  // Android: rotating or resizing the window with the drawer open keeps it fully open at its new width.
+  const drawerOpenOffset = useRef(openOffset);
+  useEffect(() => {
+    if (drawerOpenOffset.current === openOffset) return;
+    drawerOpenOffset.current = openOffset;
+    if (!materialDrawer || persistentSidebar || !panelOpen) return;
+    cancelAnimation(slideX);
+    slideX.value = openOffset;
+  }, [materialDrawer, openOffset, panelOpen, persistentSidebar, slideX]);
+
   useEffect(() => {
     const nextModelId = reconcileComposerModelId(
       prototypeModels,
@@ -2582,7 +2594,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         transform: [{ translateX: 0 }, { scale: 1 }],
       };
     }
-    if (materialDrawer) return { transform: [{ translateX: drawerDirection * slideX.value }] };
     const progress = openOffset > 0 ? slideX.value / openOffset : 0;
     const drawerCornerRadius = compactDrawerCorners
       ? interpolate(progress, [0, 1], [0, 38])
@@ -2595,7 +2606,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         { scale: reduceMotion ? 1 : interpolate(progress, [0, 1], [1, 0.965]) },
       ],
     };
-  }, [compactDrawerCorners, drawerDirection, materialDrawer, openOffset, persistentSidebar, reduceMotion]);
+  }, [compactDrawerCorners, openOffset, persistentSidebar, reduceMotion]);
   const scrimAnimatedStyle = useAnimatedStyle(() => ({
     opacity: openOffset > 0 ? interpolate(slideX.value, [0, openOffset], [0, DRAWER_SCRIM_OPACITY], 'clamp') : 0,
   }), [openOffset]);
@@ -2603,8 +2614,13 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     // Keep the virtualized list measured before the first swipe frame.
     // Interaction and accessibility are gated on the enclosing view.
     opacity: (persistentSidebar ? wideSidebarProgress.value : slideX.value) === 0 ? 0 : 1,
-    transform: [{ translateX: persistentSidebar ? 0 : reduceMotion ? 0 : drawerDirection * interpolate(slideX.value, [0, openOffset], [-36, 0]) }],
-  }), [drawerDirection, openOffset, persistentSidebar, reduceMotion, wideSidebarProgress]);
+    transform: [{
+      translateX: persistentSidebar ? 0
+        // Android's modal drawer slides in over the chat, which stays where it is.
+        : materialDrawer ? drawerDirection * modalDrawerTranslation(slideX.value, openOffset)
+          : reduceMotion ? 0 : drawerDirection * interpolate(slideX.value, [0, openOffset], [-36, 0]),
+    }],
+  }), [drawerDirection, materialDrawer, openOffset, persistentSidebar, reduceMotion, wideSidebarProgress]);
   const sidebarFrameAnimatedStyle = useAnimatedStyle(() => {
     if (persistentSidebar && materialDrawer) {
       return {
@@ -3698,6 +3714,8 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     setEscapeShortcutAvailable(isFocused);
     return () => setEscapeShortcutAvailable(false);
   }, [isFocused]);
+  const sendWithEnter = usePrototypeStore((state) => state.preferences.sendWithEnter);
+  useEffect(() => setSendWithEnterShortcut(sendWithEnter), [sendWithEnter]);
 
   // Android Back on the chat screen: clears the history search, then closes the drawer, and then
   // leaves the app. The open chat (a temporary one too) stays as it is, and the last-location
@@ -3725,7 +3743,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         <ProductionBridge activeChatId={activeChatId} />
         <StatusBar style="auto" />
 
-        {/* History page, revealed underneath as the chat view slides right */}
+        {/* History page: on iOS revealed underneath as the chat view slides right, on Android drawn over the chat */}
         <Reanimated.View
           collapsable={false}
           accessibilityElementsHidden={!historyVisible}
@@ -3735,6 +3753,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           pointerEvents={historyVisible ? 'auto' : 'none'}
           style={[
             persistentSidebar ? styles.persistentPanel : styles.drawerPanel,
+            materialDrawer && !persistentSidebar && styles.modalDrawerPanel,
             sidebarFrameAnimatedStyle,
             panelAnimatedStyle,
           ]}
@@ -3745,6 +3764,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
               chats={historyChats}
               activeChatId={activeChatId}
               drawerOpen={historyVisible}
+              persistent={persistentSidebar}
               listStatus={!productionScopeReady ? 'loading' : Platform.OS === 'android' ? chatListStatus : 'ready'}
               onSelectChat={selectChat}
               onNewChat={newChatFromHistory}
@@ -3761,10 +3781,10 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           </Reanimated.View>
         </Reanimated.View>
 
-        {/* Main chat view sliding over to the right */}
+        {/* Main chat view: on iOS it slides over to the right, on Android it stays under the drawer's scrim */}
         <Reanimated.View
           collapsable={false}
-          style={[persistentSidebar ? styles.persistentMainView : styles.mainView, mainAnimatedStyle]}
+          style={[persistentSidebar ? styles.persistentMainView : styles.mainView, !materialDrawer && mainAnimatedStyle]}
         >
           {/* The open drawer covers the chat, so Tab and the arrow keys stay out of it too. */}
           <FocusGate closed={!persistentSidebar && panelOpen} style={styles.flex}>
@@ -6297,10 +6317,12 @@ const ComposerTextField = memo(function ComposerTextField({
   pasteContext: () => string | null;
   /** Android: whether the draft is taller than the field shows. */
   onOverflowChange?: (overflowing: boolean) => void;
-  /** Android: Enter or Ctrl+Enter on a hardware keyboard (Shift+Enter starts a new line). */
+  /** Android: Enter (unless Send with Enter is off) or Ctrl+Enter on a hardware keyboard. */
   onSubmitKey?: () => void;
 }) {
   const { styles } = useChatStyles();
+  // Synced with the web's setting: off, Enter starts a new line and only Ctrl+Enter sends.
+  const sendWithEnter = usePrototypeStore((state) => state.preferences.sendWithEnter);
   const { accent } = useAppTheme();
   const selectionColors = useMemo(() => materialSelectionColors(accent), [accent]);
   const text = useComposerInputText(inputStore);
@@ -6339,7 +6361,7 @@ const ComposerTextField = memo(function ComposerTextField({
   useEffect(() => { onOverflowChange?.(overflowing); }, [onOverflowChange, overflowing]);
 
   return (
-    <ComposerPasteView onPasteFiles={onPasteFiles} onSubmitKey={onSubmitKey} pasteContext={pasteContext} style={styles.composerPasteTarget}>
+    <ComposerPasteView onPasteFiles={onPasteFiles} onSubmitKey={onSubmitKey} sendWithEnter={sendWithEnter} pasteContext={pasteContext} style={styles.composerPasteTarget}>
       <TextInput
         ref={composerInputRef}
         // iOS reads the placeholder after the label ("Message, Message…"); while it shows, it names the field.
@@ -6752,6 +6774,7 @@ const ChatView = memo(function ChatView({
   const updateTranscriptInset = useCallback((insets: { top: number }) => { transcriptTopInset.current = insets.top; }, []);
   const chatTailPending = useRef(true);
   const chatViewportHeight = useRef(0);
+  const chatViewportWidth = useRef(0);
   const measuredTranscriptId = useRef<string | null>(null);
   useLayoutEffect(() => {
     measuredTranscriptId.current = null;
@@ -6764,6 +6787,10 @@ const ChatView = memo(function ChatView({
 
   const keyboardBlankSpace = useSharedValue(0);
   const composerPadding = useSharedValue(0);
+  // Android keeps the transcript's end clear of the composer as measured (a landscape composer is
+  // shorter than the fixed reserve); the keyboard controller adds anything taller.
+  const [measuredComposerReserve, setMeasuredComposerReserve] = useState(CHAT_COMPOSER_BOTTOM_PADDING);
+  const composerReserve = Platform.OS === 'android' ? measuredComposerReserve : CHAT_COMPOSER_BOTTOM_PADDING;
   // Android: the keyboard and a taller composer lift a short chat only by what its free space can't take.
   const transcriptFreeSpace = useSharedValue(0);
   const transcriptExtraPadding = useDerivedValue(() => composerPadding.value - transcriptFreeSpace.value);
@@ -8470,9 +8497,9 @@ const ChatView = memo(function ChatView({
     && attachmentPolicy.allowed;
   const flatListContentContainerStyle = useMemo(() => ([styles.conversation, {
     paddingHorizontal: horizontalPadding,
-    paddingTop: bottomAnchored ? CHAT_COMPOSER_BOTTOM_PADDING : Platform.OS === 'android' ? 16 : transcriptStart + 16,
-    paddingBottom: bottomAnchored ? Platform.OS === 'android' ? 16 : transcriptStart + 16 : CHAT_COMPOSER_BOTTOM_PADDING,
-  }]), [bottomAnchored, horizontalPadding, styles.conversation, transcriptStart]);
+    paddingTop: bottomAnchored ? composerReserve : Platform.OS === 'android' ? 16 : transcriptStart + 16,
+    paddingBottom: bottomAnchored ? Platform.OS === 'android' ? 16 : transcriptStart + 16 : composerReserve,
+  }]), [bottomAnchored, composerReserve, horizontalPadding, styles.conversation, transcriptStart]);
   const shelfQueueRows = useMemo(() => shelfRows.map((row) => ({ id: row.id, kind: 'shelf' as const, content: draftPreviewText(row.content).slice(0, 200),
     detail: [[...row.attachments.map((a) => a.name), ...draftReferenceNames(row.content)].join(', '), row.error || (row.status === 'uploading' ? 'Uploading…' : row.showPendingStatus ? 'Waiting to sync' : '')].filter(Boolean).join(' · '),
     status: row.status ?? '', isEditing: false, canEdit: !shelfBusy && !sending && !dictationBusy, canDelete: !shelfBusy && !sending && !dictationBusy, canReorder: !shelfBusy && !sending && !dictationBusy,
@@ -8509,7 +8536,18 @@ const ChatView = memo(function ChatView({
   }, [attachments, openImageViewer]);
   const turnOnAgent = useCallback(() => setAgentEnabled(true), [setAgentEnabled]);
   const handleTranscriptLayout = useCallback((event: LayoutChangeEvent) => {
+    const previousWidth = chatViewportWidth.current;
+    chatViewportWidth.current = event.nativeEvent.layout.width;
     chatViewportHeight.current = event.nativeEvent.layout.height;
+    // Android: rotating or resizing the window rewraps every row. A reader following the end of the
+    // chat stays there, as when the chat first opened, rather than where the rewrapped rows put them.
+    if (Platform.OS === 'android' && previousWidth > 0 && previousWidth !== chatViewportWidth.current
+      && shouldAutoFollow.current && !readerInteracting.current && !readerTouching.current) {
+      setMaintainReaderAnchor(false);
+      chatTailPending.current = true;
+      setScrollToBottomVisible(false);
+      scheduleTailSettle();
+    }
     measuredTranscriptId.current = chatId;
     if (chatId && chatLoaded && measuredContentHeight.current > 0) onTranscriptReady(chatId);
     if (SINGLE_TRANSCRIPT_LIST) return;
@@ -8517,7 +8555,7 @@ const ChatView = memo(function ChatView({
       chatViewportHeight.current,
       measuredContentHeight.current,
     );
-  }, [chatId, chatLoaded, keyboardBlankSpace, onTranscriptReady]);
+  }, [chatId, chatLoaded, keyboardBlankSpace, onTranscriptReady, scheduleTailSettle, setMaintainReaderAnchor, setScrollToBottomVisible]);
   const handleComposerFocus = useCallback(() => {
     setQueueCollapsed(true);
     setShelfCollapsed(true);
@@ -8823,8 +8861,9 @@ const ChatView = memo(function ChatView({
           pointerEvents="none"
           style={[styles.chatOpeningOverlay, {
             top: Platform.OS === 'android' ? 36 : transcriptStart + 36,
-            left: horizontalPadding,
-            right: horizontalPadding,
+            // Absolute, so the pane's side insets don't move it; it keeps clear of them itself.
+            left: horizontalPadding + (sideInsets?.paddingLeft ?? 0),
+            right: horizontalPadding + (sideInsets?.paddingRight ?? 0),
           }]}
         >
           <View
@@ -8841,15 +8880,20 @@ const ChatView = memo(function ChatView({
       ) : null}
       </View>
 
-      <KeyboardStickyView enabled={keyboardLayoutEnabled} offset={keyboardOffset} style={styles.composerSticky}>
-        {Platform.OS === 'android' && <Reanimated.View pointerEvents="none" style={[StyleSheet.absoluteFill, temporarySurfaceAnimatedStyle]} />}
+      {/* Positioned against the pane's edges, which its side insets don't move, so it keeps clear of them itself. */}
+      <KeyboardStickyView enabled={keyboardLayoutEnabled} offset={keyboardOffset} style={[styles.composerSticky, sideInsets && { left: sideInsets.paddingLeft, right: sideInsets.paddingRight }]}>
+        {Platform.OS === 'android' && <Reanimated.View pointerEvents="none" style={[StyleSheet.absoluteFill, sideInsets && { left: -sideInsets.paddingLeft, right: -sideInsets.paddingRight }, temporarySurfaceAnimatedStyle]} />}
         <ScrollToBottomButton visible={scrollToBottomVisible && !empty && !loadingExistingChat && !openingChatId} onPress={jumpToBottom} />
         <View
           onLayout={({ nativeEvent: { layout } }) => {
             // The resting composer is already covered by the transcript's static
             // padding. Let the keyboard controller lift only the additional height,
             // using the same at-end behavior for queue expansion and multiline drafts.
-            composerPadding.value = Math.max(0, layout.height + CHAT_COMPOSER_MESSAGE_GAP - CHAT_COMPOSER_BOTTOM_PADDING);
+            const reserve = Platform.OS === 'android'
+              ? composerTranscriptReserve(layout.height, CHAT_COMPOSER_MESSAGE_GAP, CHAT_COMPOSER_BOTTOM_PADDING)
+              : CHAT_COMPOSER_BOTTOM_PADDING;
+            composerPadding.value = Math.max(0, layout.height + CHAT_COMPOSER_MESSAGE_GAP - reserve);
+            if (Platform.OS === 'android') setMeasuredComposerReserve(reserve);
             composerHeight.value = layout.height;
             reportComposerHeight(layout.height);
           }}
@@ -9220,45 +9264,57 @@ function sidebarRowKeyExtractor(row: SidebarRow): string {
 /** Isolates keyboard visibility listeners from HistoryPanel so keyboard show/hide never re-renders the sidebar list. */
 const FloatingDrawerNewChatButton = memo(function FloatingDrawerNewChatButton({
   bottomInset,
+  hideWithKeyboard,
   isDark,
-  width,
   onHeightChange,
   onPress,
 }: {
   bottomInset: number;
+  /** Whether an open keyboard would cover it: not in a sidebar beside a chat being typed in. */
+  hideWithKeyboard: boolean;
   isDark: boolean;
-  width?: number;
   onHeightChange: (height: number) => void;
   onPress: () => void;
 }) {
   const { styles } = useChatStyles();
-  const [hidden, setHidden] = useState(
+  const [keyboardShown, setKeyboardShown] = useState(
     () => !(Platform.OS === 'ios' && Platform.isPad) && KeyboardController.isVisible(),
   );
   useEffect(() => {
     if (Platform.OS === 'ios' && Platform.isPad) return;
     // Restore at dismissal start, rather than waiting for keyboardDidHide.
     const subscriptions = [
-      KeyboardEvents.addListener('keyboardWillShow', () => setHidden(true)),
-      KeyboardEvents.addListener('keyboardDidShow', () => setHidden(true)),
-      KeyboardEvents.addListener('keyboardWillHide', () => setHidden(false)),
-      KeyboardEvents.addListener('keyboardDidHide', () => setHidden(false)),
+      KeyboardEvents.addListener('keyboardWillShow', () => setKeyboardShown(true)),
+      KeyboardEvents.addListener('keyboardDidShow', () => setKeyboardShown(true)),
+      KeyboardEvents.addListener('keyboardWillHide', () => setKeyboardShown(false)),
+      KeyboardEvents.addListener('keyboardDidHide', () => setKeyboardShown(false)),
     ];
-    setHidden(KeyboardController.isVisible());
+    setKeyboardShown(KeyboardController.isVisible());
     return () => subscriptions.forEach((subscription) => subscription.remove());
   }, []);
+  const hidden = keyboardShown && hideWithKeyboard;
   return (
     <View
       accessibilityElementsHidden={hidden}
       importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
       pointerEvents={hidden ? 'none' : 'auto'}
       onLayout={(event) => onHeightChange(Math.round(event.nativeEvent.layout.height))}
-      style={[styles.drawerNewChatButton, { bottom: bottomInset + 14, opacity: hidden ? 0 : 1, ...(width ? { width, height: undefined } : {}) }]}
+      style={[styles.drawerNewChatButton, { bottom: bottomInset + 14, opacity: hidden ? 0 : 1 }]}
     >
       <DrawerNewChatButton isDark={isDark} onPress={onPress} />
     </View>
   );
 });
+
+/**
+ * Android: room under the drawer's last search results for the keyboard, which the edge-to-edge
+ * window doesn't resize for. `reserved` is the list's own bottom padding, which already clears part of it.
+ */
+function DrawerKeyboardClearance({ reserved }: { reserved: number }) {
+  const keyboardHeight = useKeyboardState((state) => state.isVisible ? state.height : 0);
+  return <View style={{ height: Math.max(0, keyboardHeight + DRAWER_KEYBOARD_GAP - reserved) }} />;
+}
+const DRAWER_KEYBOARD_GAP = 16;
 
 /** Memoized wrapper keeping SidebarNodeRow callbacks & derived objects stable across sidebar renders. */
 const HistorySidebarNodeRow = memo(function HistorySidebarNodeRow({
@@ -9290,7 +9346,7 @@ const HistorySidebarNodeRow = memo(function HistorySidebarNodeRow({
   const actions = useMemo(() => getActions(row), [getActions, row]);
   const handlePress = useCallback(() => onPressRow(row), [onPressRow, row]);
   const handleAction = useCallback((_node: FileNode, action: string) => onRowAction(row, action as SidebarItemActionId), [onRowAction, row]);
-  const handleLongPress = useCallback((_node: FileNode, anchor: MenuAnchor) => onRowLongPress(row, anchor), [onRowLongPress, row]);
+  const handleLongPress = useCallback((_node: FileNode, anchor?: MenuAnchor) => onRowLongPress(row, anchor), [onRowLongPress, row]);
   const unavailable = node.kind === 'shortcut' && !node.target?.available;
   const subtitle = row.type === 'folder' && row.legacy ? `${row.chatCount} chat${row.chatCount === 1 ? '' : 's'}` : undefined;
   return (
@@ -9310,7 +9366,7 @@ const HistorySidebarNodeRow = memo(function HistorySidebarNodeRow({
   );
 });
 
-const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, chat, snippet, depth = 0, expirationMenuAction, previewModelImageURI, previewModelName, removeChatLabel, onChatAction, onOpenActions, onPreviewRequest, onSelectChat }: {
+const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, chat, snippet, depth = 0, expirationMenuAction, previewModelImageURI, previewModelName, removeChatLabel, getActions, onChatAction, onOpenActions, onPreviewRequest, onSelectChat }: {
   active: boolean;
   /** Offers Move to archive. */
   archiveAvailable: boolean;
@@ -9323,6 +9379,8 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
   previewModelImageURI: string;
   previewModelName: string;
   removeChatLabel: string;
+  /** Android: the chat's menu, also offered to accessibility services. */
+  getActions: (chat: HistoryChatSummary) => MaterialAction[];
   onChatAction: (chat: HistoryChatSummary, action: HistoryChatAction) => void;
   onOpenActions: (chat: HistoryChatSummary, anchor?: MenuAnchor) => void;
   onPreviewRequest: (chat: HistoryChatSummary) => void;
@@ -9347,6 +9405,9 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
   });
   // At large text sizes the title gets the row's width and the time goes under it.
   const largeText = fontScale >= (Platform.OS === 'android' ? 1.5 : 1.6);
+  const menuAccessibility = useMemo(() => Platform.OS === 'android'
+    ? menuAccessibilityActions(getActions(chat).map((action) => ({ name: action.label, label: action.label, disabled: action.disabled, run: action.onPress })), () => onOpenActions(chat))
+    : null, [chat, getActions, onOpenActions]);
   const expirationAction = expirationMenuAction?.kind ?? 'hidden';
   const rowContent = <>
     <View style={styles.flex}>
@@ -9395,19 +9456,22 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
     </HistoryChatContextMenuView>
   );
   return (
-    <AppPressable
-      accessibilityLabel={snippet ? `${historyChatAccessibilityLabel(chat)}, ${snippet}` : historyChatAccessibilityLabel(chat)}
-      accessibilityHint="Opens the chat"
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      delayLongPress={longPressDuration(350) - (SCROLL_PRESS_DELAY ?? 0)}
-      unstable_pressDelay={SCROLL_PRESS_DELAY}
-      onLongPress={(event) => onOpenActions(chat, { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })}
-      onPress={() => onSelectChat(chat)}
-      style={({ pressed }) => [styles.chatRow, { paddingVertical: largeText ? 10 : 4 }, depth ? { marginLeft: sidebarIndent(depth) } : null, active && styles.chatRowActive, pressed && styles.navRowPressed]}
-    >
-      {rowContent}
-    </AppPressable>
+    <ContextMenuTarget onContextMenu={(anchor) => onOpenActions(chat, anchor)}>
+      <AppPressable
+        accessibilityLabel={snippet ? `${historyChatAccessibilityLabel(chat)}, ${snippet}` : historyChatAccessibilityLabel(chat)}
+        accessibilityHint="Opens the chat"
+        accessibilityRole="button"
+        accessibilityState={{ selected: active }}
+        {...menuAccessibility}
+        delayLongPress={longPressDuration(350) - (SCROLL_PRESS_DELAY ?? 0)}
+        unstable_pressDelay={SCROLL_PRESS_DELAY}
+        onLongPress={(event) => onOpenActions(chat, { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })}
+        onPress={() => onSelectChat(chat)}
+        style={({ pressed }) => [styles.chatRow, { paddingVertical: largeText ? 10 : 4 }, depth ? { marginLeft: sidebarIndent(depth) } : null, active && styles.chatRowActive, pressed && styles.navRowPressed]}
+      >
+        {rowContent}
+      </AppPressable>
+    </ContextMenuTarget>
   );
 });
 
@@ -9415,10 +9479,12 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
 // the start edge, so their content keeps clear of it there.
 const HISTORY_SAFE_AREA_EDGES: Edge[] = Platform.OS === 'android' ? ['top', I18nManager.isRTL ? 'right' : 'left'] : ['top'];
 
-const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpen, listStatus, onSelectChat, onNewChat, onOpenSettings, onOpenFiles, onOpenFilesFolder, onOpenFileItem, onOpenNewDocument, onPreviewRequest, backActionRef, searchRequest }: {
+const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpen, persistent, listStatus, onSelectChat, onNewChat, onOpenSettings, onOpenFiles, onOpenFilesFolder, onOpenFileItem, onOpenNewDocument, onPreviewRequest, backActionRef, searchRequest }: {
   chats: HistoryChatSummary[];
   activeChatId: string | null;
   drawerOpen: boolean;
+  /** Shown as a sidebar beside the chat, rather than as a drawer over it. */
+  persistent: boolean;
   /** The chat list's first load; Android shows offline and failure states, iOS only loading. */
   listStatus: ServerLoadStatus;
   onSelectChat: (chat: HistoryChatSummary) => void;
@@ -9443,7 +9509,6 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
   const queryClient = useQueryClient();
   useFilesCapabilityRefresh();
   const insets = useSafeAreaInsets();
-  const { fontScale } = useWindowDimensions();
   // On iPhone Duo the status bar moves to a side column, leaving no top inset.
   const verticalBar = useVerticalBar();
   // Opening the drawer hides the chat, and with it the screen reader's focus; start at the drawer's top.
@@ -9460,7 +9525,6 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     }, 400);
     return () => clearTimeout(timer);
   }, [drawerOpen]);
-  const newChatWidth = Platform.OS === 'android' ? Math.min(240, 160 + Math.max(0, fontScale - 1) * 70) : undefined;
   // New Chat grows with the text size; the list keeps its last row clear of it.
   const [newChatHeight, setNewChatHeight] = useState(49);
   // Chat folders from servers without the sidebar (/api/folders).
@@ -9673,10 +9737,9 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     }
   }, [chatTarget, renameChat, requiresConfirmation, sidebarOperations, trashChat, upsertChat]);
 
-  const showChatActions = useCallback((chat: HistoryChatSummary, anchor?: MenuAnchor) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+  const chatMenuActions = useCallback((chat: HistoryChatSummary): MaterialAction[] => {
     const expiry = resolveHistoryChatExpiryMenuAction(chat.expiresAt, automaticChatExpiration);
-    showActions(chat.title, [
+    return [
       { label: chat.pinned ? 'Unpin chat' : 'Pin chat', icon: 'pin', onPress: () => runChatAction(chat, 'pin') },
       { label: 'Rename', icon: 'pencil', onPress: () => runChatAction(chat, 'rename') },
       { label: 'Move to folder', icon: 'folder', onPress: () => runChatAction(chat, 'move') },
@@ -9685,8 +9748,13 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
       { label: 'Share', icon: 'square.and.arrow.up', onPress: () => runChatAction(chat, 'share') },
       ...(expiry ? [{ label: expiry.kind === 'disable' ? 'Disable automatic expiration' : 'Enable automatic expiration', icon: 'hourglass', onPress: () => runChatAction(chat, expiry.kind === 'disable' ? 'disable-expiration' : 'enable-expiration') }] : []),
       { label: removeChatLabel, icon: 'trash', destructive: true, onPress: () => runChatAction(chat, 'delete') },
-    ], anchor);
+    ];
   }, [automaticChatExpiration, chatArchivable, removeChatLabel, runChatAction]);
+
+  const showChatActions = useCallback((chat: HistoryChatSummary, anchor?: MenuAnchor) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    showActions(chat.title, chatMenuActions(chat), anchor);
+  }, [chatMenuActions]);
 
   const selectHistoryChat = useCallback((chat: HistoryChatSummary) => {
     dismissSearch();
@@ -9837,12 +9905,13 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
       previewModelImageURI={previewModelImageURI}
       previewModelName={previewModelName}
       removeChatLabel={removeChatLabel}
+      getActions={chatMenuActions}
       onChatAction={runChatAction}
       onOpenActions={showChatActions}
       onPreviewRequest={requestHistoryPreview}
       onSelectChat={selectHistoryChat}
     />;
-  }, [activeChatId, automaticChatExpiration, chatArchivable, isDark, itemActions, modelsById, pressSidebarRow, requestHistoryPreview, removeChatLabel, runChatAction, runItemAction, search, searchSnippets, selectHistoryChat, showChatActions, showItemActions, sidebarRowStyles, styles]);
+  }, [activeChatId, automaticChatExpiration, chatArchivable, chatMenuActions, isDark, itemActions, modelsById, pressSidebarRow, requestHistoryPreview, removeChatLabel, runChatAction, runItemAction, search, searchSnippets, selectHistoryChat, showChatActions, showItemActions, sidebarRowStyles, styles]);
   const renderSectionHeader = useCallback(({ section }: { section: SidebarSection }) => section.heading ? <SidebarHeading
     title={section.title}
     titleStyle={styles.sectionLabel}
@@ -9882,6 +9951,8 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     dismissSearch();
     onNewChat();
   }, [dismissSearch, onNewChat]);
+  // Android scrolls search results with the keyboard still up, as a search page does; choosing one closes it.
+  const browsingSearchResults = Platform.OS === 'android' && searchFocused && search.length > 0;
 
   return (
     <View style={styles.panelRoot}>
@@ -9927,9 +9998,10 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
           maxToRenderPerBatch={10}
           updateCellsBatchingPeriod={16}
           windowSize={7}
-          keyboardDismissMode="on-drag"
+          keyboardDismissMode={browsingSearchResults ? 'none' : 'on-drag'}
           keyboardShouldPersistTaps="handled"
           keyExtractor={sidebarRowKeyExtractor}
+          ListFooterComponent={browsingSearchResults ? <DrawerKeyboardClearance reserved={insets.bottom + 33 + newChatHeight} /> : null}
           ListEmptyComponent={search ? <Text style={styles.noResults}>{`No chats match “${search}”`}</Text>
             : Platform.OS === 'android' && listStatus !== 'ready' ? listStatus === 'offline' ? (
               <LoadStateNotice icon="wifi.slash" title="You’re offline" message="Your chats will appear when Pulpo reconnects." />
@@ -9951,12 +10023,12 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
           showsVerticalScrollIndicator={false}
           stickySectionHeadersEnabled={false}
           style={styles.flex}
-          onTouchStart={dismissSearch}
+          onTouchStart={browsingSearchResults ? undefined : dismissSearch}
         />
         <FloatingDrawerNewChatButton
           bottomInset={insets.bottom}
+          hideWithKeyboard={Platform.OS !== 'android' || !persistent || searchFocused}
           isDark={isDark}
-          width={newChatWidth}
           onHeightChange={setNewChatHeight}
           onPress={handleNewChatPress}
         />
@@ -10003,6 +10075,8 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   flex: { flex: 1 },
   root: { flex: 1, flexDirection: 'row', backgroundColor: COLORS.panel },
   drawerPanel: { position: 'absolute', top: 0, bottom: 0, left: 0 },
+  // Material 3 modal navigation drawer: above the chat and its scrim, with rounded trailing corners.
+  modalDrawerPanel: { zIndex: 1, borderTopEndRadius: 16, borderBottomEndRadius: 16, overflow: 'hidden' },
   drawerScrim: { backgroundColor: '#000000' },
   persistentPanel: { borderRightColor: COLORS.lineSoft, overflow: 'hidden' },
   historyPanelContent: { flex: 1 },
@@ -10104,12 +10178,12 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   sentFileIcon: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.fillStrong },
   sentFileCopy: { flex: 1, minWidth: 0 },
   sentFileName: { color: COLORS.text, fontSize: 13.5, fontWeight: '600' },
-  sentFileMeta: { color: COLORS.muted, fontSize: 10.5, marginTop: 3 },
+  sentFileMeta: { color: COLORS.muted, fontSize: Platform.OS === 'android' ? 12 : 10.5, marginTop: 3 },
   messageText: { color: COLORS.text, fontSize: 15.5, lineHeight: 22.5 },
   messageContextPreview: { width: 320, maxHeight: 360, overflow: 'hidden', borderRadius: 28, borderWidth: StyleSheet.hairlineWidth, borderColor: COLORS.lineSoft, backgroundColor: COLORS.elevated, padding: 20 },
   messageContextPreviewUser: { backgroundColor: COLORS.secondary },
   messageContextPreviewIdentity: { minHeight: 23, flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
-  messageContextPreviewRole: { flexShrink: 1, color: COLORS.muted, fontSize: 11.5, fontWeight: '600', letterSpacing: 0.4 },
+  messageContextPreviewRole: { flexShrink: 1, color: COLORS.muted, fontSize: Platform.OS === 'android' ? 12 : 11.5, fontWeight: '600', letterSpacing: 0.4 },
   messageContextPreviewIdentityName: { color: COLORS.textSoft, fontSize: 14, letterSpacing: -0.1 },
   messageContextPreviewMarkdown: { maxHeight: 286, overflow: 'hidden' },
   attachmentContextImagePreview: { borderRadius: 28, backgroundColor: COLORS.elevated },
@@ -10125,7 +10199,7 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   assistantHeader: { minWidth: 0, flexDirection: 'row', alignItems: 'baseline', gap: 8 },
   assistantHeaderCompact: { minHeight: 28, alignItems: 'center', paddingLeft: 36 },
   assistantName: { minWidth: 0, flexShrink: 1, color: COLORS.textSoft, fontSize: 14, fontWeight: '600' },
-  messageTime: { flexShrink: 0, color: COLORS.muted, fontSize: 11.5 },
+  messageTime: { flexShrink: 0, color: COLORS.muted, fontSize: Platform.OS === 'android' ? 12 : 11.5 },
   assistantContent: { width: '100%', minWidth: 0, gap: 6, marginTop: 4 },
   assistantMarkdown: { width: '100%', maxWidth: '100%', minWidth: 0 },
   assistantText: { color: COLORS.textSoft, fontSize: 15.5, lineHeight: 25.5, letterSpacing: -0.1 },
@@ -10160,7 +10234,7 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   recallSourceHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   recallSourceIdentity: { flex: 1, minWidth: 0 },
   recallSourceTitle: { color: COLORS.textSoft, fontSize: 12.5, lineHeight: 17, fontWeight: '600' },
-  recallSourceDate: { color: COLORS.muted, fontSize: 10.5, lineHeight: 15, marginTop: 1 },
+  recallSourceDate: { color: COLORS.muted, fontSize: Platform.OS === 'android' ? 12 : 10.5, lineHeight: Platform.OS === 'android' ? 16 : 15, marginTop: 1 },
   recallSourceAction: { color: COLORS.link, fontSize: 11.5, lineHeight: 17, fontWeight: '600' },
   recallSourceUnavailable: { color: COLORS.muted, fontSize: 10.5, lineHeight: 17 },
   recallSourceExcerpt: { color: COLORS.muted, fontSize: 12, lineHeight: 18 },
@@ -10177,7 +10251,7 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   reasoningContextPreview: { width: 320, minHeight: 180, maxHeight: 380, borderRadius: 28, borderWidth: StyleSheet.hairlineWidth, borderColor: COLORS.lineSoft, backgroundColor: COLORS.elevated, padding: 20 },
   reasoningContextPreviewTitle: { color: COLORS.muted, fontSize: 10.5, fontWeight: '600', letterSpacing: 0.8, marginBottom: 12 },
   reasoningContextPreviewText: { color: COLORS.textSoft, fontSize: 14.5, lineHeight: 21 },
-  messageMeta: { color: COLORS.muted, fontSize: 11, marginTop: 12, fontFamily: COLORS.mono, letterSpacing: -0.2 },
+  messageMeta: { color: COLORS.muted, fontSize: Platform.OS === 'android' ? 12 : 11, marginTop: 12, fontFamily: COLORS.mono, letterSpacing: -0.2 },
   // Icon buttons pad their glyphs by 12dp; the row starts that much early so the first lines up with the text.
   messageActionRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 4, marginStart: -12 },
   messageActionButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
@@ -10248,26 +10322,27 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   attachmentRestrictionText: { flex: 1, color: COLORS.warning, fontSize: 11, lineHeight: 15 },
   attachmentRestrictionAction: { color: COLORS.warning, fontSize: 11, lineHeight: 15, fontWeight: '600', textDecorationLine: 'underline' },
   attachmentErrorText: { color: COLORS.critical, fontSize: 11, lineHeight: 15, paddingHorizontal: 6, paddingBottom: 6 },
-  attachmentStrip: { height: 78, marginBottom: 3 },
+  // Android: file cards grow with the font size (to 200%), so the strip and cards size to their text.
+  attachmentStrip: Platform.OS === 'android' ? { minHeight: 78, marginBottom: 3 } : { height: 78, marginBottom: 3 },
   attachmentStripContent: { gap: 6, paddingHorizontal: 2 },
   attachmentFrame: { paddingTop: 12, paddingRight: 12 },
   imageAttachmentContextHost: { width: 64, height: 64 },
-  fileAttachmentContextHost: { width: 160, height: 64 },
+  fileAttachmentContextHost: Platform.OS === 'android' ? { width: 160, minHeight: 64 } : { width: 160, height: 64 },
   failedAttachment: { borderWidth: 1, borderColor: 'rgba(255,69,58,0.55)' },
   imageAttachment: { width: 64, height: 64, borderRadius: 13, overflow: 'visible', backgroundColor: COLORS.fill },
   attachmentImage: { width: 64, height: 64, borderRadius: 13 },
   attachmentLoadingOverlay: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.34)' },
-  fileAttachment: { width: 160, height: 64, borderRadius: 13, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 8, backgroundColor: COLORS.fill },
+  fileAttachment: { width: 160, ...(Platform.OS === 'android' ? { minHeight: 64 } : { height: 64 }), borderRadius: 13, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 8, backgroundColor: COLORS.fill },
   fileAttachmentIcon: { width: 32, height: 38, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.fillStrong },
   fileAttachmentCopy: { flex: 1 },
   fileAttachmentName: { color: COLORS.text, fontSize: 12.5, fontWeight: '600' },
-  fileAttachmentMeta: { color: COLORS.muted, fontSize: 10.5, marginTop: 3 },
+  fileAttachmentMeta: { color: COLORS.muted, fontSize: Platform.OS === 'android' ? 12 : 10.5, marginTop: 3 },
   fileReferenceStripFooter: { flexDirection: 'row', gap: 6 },
   fileReferenceBadge: { position: 'absolute', right: -4, bottom: -4, width: 15, height: 15, borderRadius: 7.5, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.accent, borderWidth: 1.5, borderColor: COLORS.elevated },
   removeAttachmentHitTarget: { position: 'absolute', top: 0, right: 0, width: Platform.OS === 'android' ? 48 : 44, height: Platform.OS === 'android' ? 48 : 44, alignItems: 'center', justifyContent: 'center' },
   removeAttachmentButton: { width: 20, height: 20, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: '#3a3a3c', borderWidth: 2, borderColor: COLORS.elevated },
   attachmentRetryOverlay: { position: 'absolute', left: 6, right: 6, bottom: 4, minHeight: 24, borderRadius: 9, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, backgroundColor: 'rgba(196,43,37,0.92)', paddingHorizontal: 7 },
-  attachmentRetryText: { color: '#ffffff', fontSize: 10.5, fontWeight: '700' },
+  attachmentRetryText: { color: '#ffffff', fontSize: Platform.OS === 'android' ? 12 : 10.5, fontWeight: '700' },
   input: { minHeight: 30, maxHeight: 120, color: COLORS.text, fontSize: 16, lineHeight: 22, paddingHorizontal: 5, paddingTop: 0 },
   composerInputRow: { flexDirection: 'row', alignItems: 'flex-end' },
   composerShelfInputRow: { flexGrow: 1 },
@@ -10319,15 +10394,21 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   navText: { color: COLORS.textSoft, fontSize: 15, fontWeight: '500' },
   navMeta: { color: COLORS.muted, fontSize: 12.5, marginLeft: 'auto' },
   chatList: { paddingHorizontal: 10, paddingBottom: 16 },
-  drawerNewChatButton: { position: 'absolute', zIndex: 2, right: 16, width: Platform.OS === 'android' ? 160 : undefined, minHeight: Platform.OS === 'android' ? 52 : 48.75 },
+  drawerNewChatButton: { position: 'absolute', zIndex: 2, right: 16, minHeight: Platform.OS === 'android' ? 56 : 48.75 },
   drawerNewChatButtonHost: { minWidth: 123.75, minHeight: 48.75 },
   drawerNewChatButtonFallback: { width: 123.75, height: 48.75, borderRadius: 24.375, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7.5 },
   drawerNewChatButtonText: { color: COLORS.text, fontSize: 14.0625, fontWeight: '600' },
-  sectionLabel: { color: COLORS.muted, fontSize: 11, fontWeight: '600', marginTop: 16, marginBottom: 5, marginHorizontal: 12 },
+  // Android: Material 3 drawer headlines (titleSmall), lined up with the item labels.
+  sectionLabel: Platform.OS === 'android'
+    ? { color: COLORS.muted, fontSize: 14, fontWeight: '500', marginTop: 16, marginBottom: 8, marginHorizontal: 16 }
+    : { color: COLORS.muted, fontSize: 11, fontWeight: '600', marginTop: 16, marginBottom: 5, marginHorizontal: 12 },
   chatContextMenuHost: { width: '100%', minHeight: 44 },
-  chatRow: { minHeight: Platform.OS === 'android' ? 48 : 44, borderRadius: 13, paddingHorizontal: 12, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  chatRowActive: { backgroundColor: COLORS.secondary },
-  chatTitle: { color: COLORS.textSoft, fontSize: 15 },
+  // Android: Material 3 navigation drawer items, 56 dp pills with the open one filled.
+  chatRow: Platform.OS === 'android'
+    ? { minHeight: 56, borderRadius: 28, paddingHorizontal: 16, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 12 }
+    : { minHeight: 44, borderRadius: 13, paddingHorizontal: 12, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  chatRowActive: { backgroundColor: Platform.OS === 'android' ? COLORS.fillStrong : COLORS.secondary },
+  chatTitle: Platform.OS === 'android' ? { color: COLORS.textSoft, fontSize: 14, fontWeight: '500' } : { color: COLORS.textSoft, fontSize: 15 },
   chatTime: { color: COLORS.muted, fontSize: 12 },
   chatSnippet: { color: COLORS.muted, fontSize: 13, lineHeight: 18, marginTop: 2 },
   noResults: { color: COLORS.muted, fontSize: 13.5, textAlign: 'center', marginTop: 30 },

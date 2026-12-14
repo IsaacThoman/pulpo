@@ -8,6 +8,8 @@ type LongPressEvent = { absoluteX: number; absoluteY: number }
 const native = vi.hoisted(() => ({
   haptic: vi.fn(() => Promise.resolve()),
   longPress: { minDuration: 0, enabled: true, onBegin: () => {}, onStart: (_event: { absoluteX: number; absoluteY: number }) => {}, onFinalize: () => {} },
+  contextMenu: { enabled: true, open: (_anchor: { x: number; y: number }) => {} },
+  window: { width: 412, height: 915 },
 }))
 
 vi.mock('react-native', async () => {
@@ -19,7 +21,9 @@ vi.mock('react-native', async () => {
     Modal: ({ children }: { children?: ReactNode }) => createElement('div', { 'data-modal': true }, children),
     KeyboardAvoidingView: Passthrough,
     Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement('span', { role: accessibilityRole }, children),
-    useWindowDimensions: () => ({ width: 412, height: 915, fontScale: 1 }),
+    Pressable: Passthrough,
+    StyleSheet: { absoluteFill: {} },
+    useWindowDimensions: () => ({ ...native.window, fontScale: 1 }),
     View: ({ children, accessible, accessibilityRole, accessibilityLabel, accessibilityState, importantForAccessibility, pointerEvents, onAccessibilityAction }: ViewProps) => createElement('div', {
       'data-accessible': accessible, role: accessibilityRole, 'aria-label': accessibilityLabel, 'aria-checked': accessibilityState?.checked, 'aria-disabled': accessibilityState?.disabled,
       'data-important-for-accessibility': importantForAccessibility, 'data-pointer-events': pointerEvents, onDoubleClick: onAccessibilityAction,
@@ -42,6 +46,13 @@ vi.mock('react-native-gesture-handler', () => {
   }
   return { Gesture: { LongPress: () => gesture }, GestureDetector: ({ children }: { children: ReactNode }) => children }
 })
+vi.mock('../native/ContextMenuTarget', () => ({
+  ContextMenuTarget: ({ children, enabled = true, onContextMenu }: { children: ReactNode; enabled?: boolean; onContextMenu: (anchor: { x: number; y: number }) => void }) => {
+    native.contextMenu.enabled = enabled
+    native.contextMenu.open = onContextMenu
+    return children
+  },
+}))
 vi.mock('./materialIcons', () => ({ materialIcon: (name: string) => name }))
 vi.mock('./haptics', () => ({ Haptics: { AndroidHaptics: { Long_Press: 'long-press' }, performAndroidHapticsAsync: native.haptic } }))
 vi.mock('@expo/ui/jetpack-compose/modifiers', () => ({
@@ -90,7 +101,7 @@ vi.mock('@expo/ui/jetpack-compose', async () => {
   }
 })
 
-import { MaterialContextMenu, MaterialOverlays, MaterialRow, MaterialToggleRow } from './MaterialUI.android'
+import { MaterialContextMenu, MaterialDialog, MaterialOverlays, MaterialRow, MaterialToggleRow } from './MaterialUI.android'
 import { closeAlert, getMaterialAlert, getMaterialOverlay, promptText, showActions, showAlert, update } from './materialActions.android'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -98,6 +109,7 @@ let root: Root, container: HTMLDivElement
 beforeEach(() => {
   vi.useFakeTimers()
   native.haptic.mockClear()
+  native.window = { width: 412, height: 915 }
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
 })
 afterEach(async () => {
@@ -128,6 +140,14 @@ describe('Android context menu', () => {
     await act(async () => update(null))
     expect(highlight()).toBeNull()
   })
+  it('opens the menu at the pointer on a right-click, without the long-press tick', async () => {
+    await act(async () => root.render(<MaterialContextMenu title="Message actions" actions={actions}><p>Hello</p></MaterialContextMenu>))
+    expect(native.contextMenu.enabled).toBe(true)
+    await act(async () => native.contextMenu.open({ x: 40, y: 220 }))
+    expect(getMaterialOverlay()).toEqual({ kind: 'actions', title: 'Message actions', actions, anchor: { x: 40, y: 220 } })
+    expect(highlight()).not.toBeNull()
+    expect(native.haptic).not.toHaveBeenCalled()
+  })
   it('drops the state layer when the press ends early', async () => {
     await act(async () => root.render(<MaterialContextMenu title="Message actions" actions={actions}><p>Hello</p></MaterialContextMenu>))
     await act(async () => native.longPress.onBegin())
@@ -140,6 +160,7 @@ describe('Android context menu', () => {
     await act(async () => root.render(<MaterialContextMenu title="Message actions" actions={[]}><p>Hello</p></MaterialContextMenu>))
     // The gesture is off, so a long press reaches selectable text inside.
     expect(native.longPress.enabled).toBe(false)
+    expect(native.contextMenu.enabled).toBe(false)
     await act(async () => { native.longPress.onBegin(); vi.advanceTimersByTime(400); native.longPress.onStart({ absoluteX: 1, absoluteY: 1 }) })
     expect(highlight()).toBeNull()
     expect(native.haptic).not.toHaveBeenCalled()
@@ -362,5 +383,24 @@ describe('Android toggle row', () => {
     expect(container.querySelector('[data-switch]')!.closest('[data-important-for-accessibility=no-hide-descendants]')).not.toBeNull()
     await act(async () => stops[0]!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
     expect(onChange).toHaveBeenCalledExactlyOnceWith(false)
+  })
+})
+
+describe('Android catalog dialog', () => {
+  // A full page closes with the back arrow; the bounded page of a larger window with a close icon.
+  const closeIcon = () => container.querySelector('[data-icon]')!.getAttribute('data-icon')
+  const render = () => root.render(<MaterialDialog visible fullScreen="compact" title="Models" onClose={() => undefined}><p>Rows</p></MaterialDialog>)
+  it('is a full page on a phone, upright or on its side', async () => {
+    await act(async () => render())
+    expect(closeIcon()).toBe('arrow.left')
+    native.window = { width: 915, height: 412 }
+    await act(async () => render())
+    expect(closeIcon()).toBe('arrow.left')
+  })
+  it('is a bounded page on a tablet or an unfolded foldable', async () => {
+    native.window = { width: 1280, height: 800 }
+    await act(async () => render())
+    expect(closeIcon()).toBe('xmark')
+    expect(container.textContent).toContain('Rows')
   })
 })

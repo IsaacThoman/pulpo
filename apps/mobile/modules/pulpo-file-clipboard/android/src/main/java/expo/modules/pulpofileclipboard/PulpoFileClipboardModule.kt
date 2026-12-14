@@ -27,6 +27,10 @@ class PulpoFileClipboardModule : Module() {
     View(ComposerPasteView::class) {
       Events("onPasteStart", "onPasteFiles", "onSubmitKey")
 
+      Prop("sendWithEnter") { view: ComposerPasteView, sendWithEnter: Boolean ->
+        view.sendWithEnter = sendWithEnter
+      }
+
       OnViewDestroys { view: ComposerPasteView -> view.release() }
     }
   }

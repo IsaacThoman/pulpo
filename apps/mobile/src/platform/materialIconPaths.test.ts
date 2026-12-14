@@ -36,4 +36,15 @@ describe('Android SVG icon paths', () => {
 </vector>`);
     expect(geometry).toEqual({ viewBox: '0 0 960 960', paths: ['M0,0L10,10Z', 'M5,5L6,6Z'] });
   });
+
+  it('mark the directional drawables that flip in right-to-left layouts', () => {
+    const geometry = materialIconGeometry(`<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="960" android:viewportHeight="960"
+    android:autoMirrored="true">
+  <path android:fillColor="@android:color/white" android:pathData="M0,0L10,10Z"/>
+</vector>`);
+    expect(geometry).toEqual({ viewBox: '0 0 960 960', paths: ['M0,0L10,10Z'], autoMirrored: true });
+    expect(materialIconPaths('chevron.right').autoMirrored).toBe(true);
+    expect(materialIconPaths('plus').autoMirrored).toBeUndefined();
+  });
 });

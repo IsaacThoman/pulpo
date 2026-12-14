@@ -5,6 +5,8 @@ const native = vi.hoisted(() => ({
   setKeyboardShortcutsEnabled: vi.fn(),
   setStopShortcutAvailable: vi.fn(),
   setEscapeShortcutAvailable: vi.fn(),
+  setSendWithEnter: vi.fn(),
+  showKeyboardShortcuts: vi.fn(async () => undefined),
   getInputDevices: vi.fn(() => ({ hardwareKeyboard: true, pointer: false })),
   emit(event: string, body: unknown) {
     for (const listener of native.listeners.get(event) ?? []) listener(body as never)
@@ -15,6 +17,8 @@ vi.mock('expo-modules-core', () => ({
     setKeyboardShortcutsEnabled: native.setKeyboardShortcutsEnabled,
     setStopShortcutAvailable: native.setStopShortcutAvailable,
     setEscapeShortcutAvailable: native.setEscapeShortcutAvailable,
+    setSendWithEnter: native.setSendWithEnter,
+    showKeyboardShortcuts: native.showKeyboardShortcuts,
     getInputDevices: native.getInputDevices,
     addListener: (event: string, listener: (event: never) => void) => {
       const set = native.listeners.get(event) ?? new Set()
@@ -24,7 +28,7 @@ vi.mock('expo-modules-core', () => ({
     },
   }),
 }))
-import { hardwareKeyboardAttached, inputDevices, listenForKeyboardCommands, setEscapeShortcutAvailable, setStopShortcutAvailable } from './keyboard.android'
+import { hardwareKeyboardAttached, inputDevices, listenForKeyboardCommands, setEscapeShortcutAvailable, setSendWithEnterShortcut, setStopShortcutAvailable, showKeyboardShortcuts } from './keyboard.android'
 
 beforeEach(() => {
   native.listeners.get('keyboardCommand')?.clear()
@@ -72,6 +76,13 @@ it('passes on whether Escape belongs to the chat screen, and hands its command o
   native.emit('keyboardCommand', { command: 'escape' })
   expect(handle.mock.calls).toEqual([['escape']])
   stop()
+})
+
+it('passes on the Send with Enter setting and opens the shortcuts helper', () => {
+  setSendWithEnterShortcut(false)
+  showKeyboardShortcuts()
+  expect(native.setSendWithEnter.mock.calls).toEqual([[false]])
+  expect(native.showKeyboardShortcuts).toHaveBeenCalledOnce()
 })
 
 it('reads attached devices once and follows their changes', () => {

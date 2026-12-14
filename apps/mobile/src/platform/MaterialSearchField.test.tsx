@@ -2,7 +2,7 @@
 import { act, createRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-const native = vi.hoisted(() => ({ dismiss: vi.fn(), blur: vi.fn(), focusField: vi.fn(), change: (_value: string) => {}, focus: (_value: boolean) => {}, search: () => {}, text: '' }))
+const native = vi.hoisted(() => ({ dismiss: vi.fn(), blur: vi.fn(), focusField: vi.fn(), change: (_value: string) => {}, focus: (_value: boolean) => {}, search: () => {}, text: '', shape: undefined as unknown, colors: undefined as Record<string, string> | undefined }))
 vi.mock('react-native', () => ({ Keyboard: { dismiss: native.dismiss } }))
 vi.mock('./materialIcons', () => ({ materialIcon: (name: string) => name }))
 vi.mock('./haptics', () => ({ Haptics: {} }))
@@ -15,13 +15,17 @@ vi.mock('@expo/ui/jetpack-compose', async () => {
   const Container = ({ children }: { children: ReactNode }) => createElement('div', null, children)
   return {
     Host: Container, Text: Container, Row: Container,
+    Shape: { Pill: () => 'pill' },
+    useMaterialColors: () => ({ surfaceContainerHigh: '#ECE6F0' }),
     LoadingIndicator: () => createElement('span', { role: 'progressbar' }),
     Icon: ({ contentDescription }: { contentDescription?: string }) => createElement('span', null, contentDescription),
     IconButton: ({ children, onClick }: { children: ReactNode; onClick: () => void }) => createElement('button', { onClick }, children),
-    TextField: Object.assign(({ ref, onValueChange, onFocusChanged, keyboardActions, children }: {
+    TextField: Object.assign(({ ref, onValueChange, onFocusChanged, keyboardActions, shape, colors, children }: {
       ref: React.Ref<{ blur: () => Promise<void>; focus: () => Promise<void> }>; onValueChange: (value: string) => void; onFocusChanged: (focused: boolean) => void;
-      keyboardActions: { onSearch: () => void }; children: ReactNode;
+      keyboardActions: { onSearch: () => void }; shape: unknown; colors: Record<string, string>; children: ReactNode;
     }) => {
+      native.shape = shape
+      native.colors = colors
       useImperativeHandle(ref, () => ({ blur: native.blur, focus: native.focusField }))
       native.change = (value) => { native.text = value; onValueChange(value) }
       native.focus = onFocusChanged
@@ -95,4 +99,12 @@ it('focuses the field when asked, as Ctrl+K does', async () => {
   native.focusField.mockRejectedValueOnce(new Error('No handler registered for AsyncFunction focus'))
   await act(async () => fieldRef.current!.focus())
   expect(native.focusField).toHaveBeenCalledTimes(2)
+})
+
+it('draws as a Material search bar: a pill on surfaceContainerHigh without an underline', async () => {
+  await act(async () => root.render(<MaterialSearchField value="" onChange={() => undefined} />))
+  expect(native.shape).toBe('pill')
+  expect(native.colors).toEqual({
+    focusedContainerColor: '#ECE6F0', unfocusedContainerColor: '#ECE6F0', focusedIndicatorColor: 'transparent', unfocusedIndicatorColor: 'transparent',
+  })
 })

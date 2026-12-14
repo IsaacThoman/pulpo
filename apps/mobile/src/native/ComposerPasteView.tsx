@@ -9,6 +9,7 @@ const NativeComposerPasteView = Platform.OS === 'ios' || Platform.OS === 'androi
   onPasteStart: (event: { nativeEvent: { id?: string } }) => void
   onPasteFiles: (event: { nativeEvent: NativePasteFiles }) => void
   onSubmitKey?: () => void
+  sendWithEnter?: boolean
 }>('PulpoFileClipboard', 'ComposerPasteView') : null
 
 /**
@@ -21,13 +22,15 @@ const NativeComposerPasteView = Platform.OS === 'ios' || Platform.OS === 'androi
  * by then, so `pasteContext` is read as the paste starts and handed back with
  * its files.
  *
- * Android only: `onSubmitKey` is called for Enter or Ctrl+Enter on a hardware
- * keyboard, which then no longer starts a new line (Shift+Enter still does).
+ * Android only: `onSubmitKey` is called for Ctrl+Enter on a hardware keyboard,
+ * and for Enter while `sendWithEnter` is on (the default); Enter then no longer
+ * starts a new line, which Shift+Enter still does.
  */
-export function ComposerPasteView<Context>({ children, onPasteFiles, onSubmitKey, pasteContext, style }: {
+export function ComposerPasteView<Context>({ children, onPasteFiles, onSubmitKey, sendWithEnter = true, pasteContext, style }: {
   children: ReactNode
   onPasteFiles: (pasted: PastedFiles, context: Context) => void
   onSubmitKey?: () => void
+  sendWithEnter?: boolean
   pasteContext: () => Context
   style?: StyleProp<ViewStyle>
 }) {
@@ -47,6 +50,7 @@ export function ComposerPasteView<Context>({ children, onPasteFiles, onSubmitKey
         onPasteFiles({ files: nativeEvent.files ?? [], failed: nativeEvent.failed ?? 0 }, context)
       }}
       onSubmitKey={onSubmitKey}
+      {...(Platform.OS === 'android' && { sendWithEnter })}
     >
       {children}
     </NativeComposerPasteView>
