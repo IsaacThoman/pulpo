@@ -704,6 +704,11 @@ export interface KeptPackage {
   parts: Record<string, string>
   /** Media part paths of the original package → the asset (SHA-256) that now holds them. */
   media: Record<string, string>
+  /**
+   * Slide part paths of the original package → the slide imported from each, so kept XML that
+   * points at a slide (custom shows, action buttons) can follow it to where it is written.
+   */
+  slides?: Record<string, string>
 }
 
 export interface Deck {

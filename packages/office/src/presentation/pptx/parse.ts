@@ -23,7 +23,7 @@ import {
   keepChildren, parseBlipFill, parseColor, parseEffects, parseFill, parseFillElement, parseGeometry, parseHyperlink, parseLine, parseListStyle,
   parseParagraphs, parseStyleRefs, parseTextBody, parseXfrm, partContext, referencedRels, toRelTarget, type PartContext,
 } from './drawingml.js'
-import { PackageReader, type PptxAsset } from './package.js'
+import { PackageReader, type PptxAsset, type ResolvedRel } from './package.js'
 import { ParseReport, type PptxIssue, type PptxStats } from './report.js'
 import { at, bool, findDeep, int, kid, kids, localName, num, rawXml, type XNode } from './xml.js'
 
@@ -734,6 +734,17 @@ function clrMapOverride(root: XNode): Record<string, string> | undefined {
   return mapping ? Object.fromEntries(Object.entries(mapping.a).filter(([key]) => !key.startsWith('xmlns'))) : undefined
 }
 
+/** Slide relationships nothing in the slide's XML names but that must survive an export. */
+const SLIDE_KEPT_RELS: ReadonlySet<string> = new Set(['comments', 'tags', 'diagramDrawing'])
+
+/** Presentation relationships the writer makes itself (slides, masters, themes) or drops (macros). */
+const PRESENTATION_WRITTEN_RELS: ReadonlySet<string> = new Set(['slide', 'slideMaster', 'notesMaster', 'handoutMaster', 'theme', 'vbaProject'])
+
+/** The presentation's other relationships, not yet in `known`. */
+function otherPresentationRels(known: Readonly<Record<string, RelTarget>>, rels: ReadonlyMap<string, ResolvedRel>): ResolvedRel[] {
+  return [...rels.values()].filter((rel) => !(rel.id in known) && !PRESENTATION_WRITTEN_RELS.has(rel.kind))
+}
+
 const TOO_LARGE: ReadonlySet<string> = new Set(['zip_too_large', 'zip_too_many_entries', 'zip_ratio'])
 
 /** Parts we write ourselves (from the model) and so do not keep. */
@@ -816,7 +827,11 @@ export function parsePptx(bytes: Uint8Array, options: { limits?: Partial<PptxLim
   if (Object.keys(presentationAttrs).length) deck.presentationAttrs = presentationAttrs
   const keptPresentation = keepRootChildren(presentation, PRESENTATION_MODELLED, presentationCtx)
   if (keptPresentation.extra) deck.extra = keptPresentation.extra
-  if (keptPresentation.extraRels) deck.extraRels = keptPresentation.extraRels
+  // Relationships the presentation part has besides its slides, masters, and themes (properties,
+  // table styles, comment authors, custom XML, …) are recreated on export under the same ids.
+  const deckRels: Record<string, RelTarget> = { ...keptPresentation.extraRels }
+  for (const rel of otherPresentationRels(deckRels, presentationRels)) deckRels[rel.id] = toRelTarget(rel)
+  if (Object.keys(deckRels).length) deck.extraRels = deckRels
 
   const usedPartIds = new Set<string>()
   const themeIdByPath = new Map<string, string>()
@@ -969,7 +984,8 @@ export function parsePptx(bytes: Uint8Array, options: { limits?: Partial<PptxLim
     if (kept.extra) slide.extra = kept.extra
     // Relationships no XML of ours mentions (comments, tags) must survive too.
     const extraRels: Record<string, RelTarget> = { ...kept.extraRels }
-    for (const rel of ctx.rels.values()) if (['comments', 'tags'].includes(rel.kind) || /\/comments$/.test(rel.type)) extraRels[rel.id] = toRelTarget(rel)
+    // SmartArt data parts name their cached drawing by the slide's relationship id, so it keeps its id too.
+    for (const rel of ctx.rels.values()) if (SLIDE_KEPT_RELS.has(rel.kind) || /\/comments$/.test(rel.type)) extraRels[rel.id] = toRelTarget(rel)
     if (Object.keys(extraRels).length) slide.extraRels = extraRels
     const notesRel = pkg.relOfKind(entry.part, 'notesSlide')
     if (notesRel && pkg.has(notesRel.target)) {
@@ -1012,7 +1028,10 @@ export function parsePptx(bytes: Uint8Array, options: { limits?: Partial<PptxLim
   }
   if (keptEntries.length) {
     const asset: AssetRef = pkg.addAsset(writeZip(keptEntries), 'application/zip')
-    const keptPackage: KeptPackage = { asset, parts: kept, media: Object.fromEntries(pkg.mediaParts) }
+    const keptPackage: KeptPackage = {
+      asset, parts: kept, media: Object.fromEntries(pkg.mediaParts),
+      slides: Object.fromEntries(slideEntries.filter((entry) => deck.slides.some((slide) => slide.id === entry.id)).map((entry) => [entry.part, entry.id])),
+    }
     deck.kept = keptPackage
   }
 

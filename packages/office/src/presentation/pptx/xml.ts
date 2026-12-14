@@ -112,7 +112,7 @@ function collectPrefixes(node: XNode, out: Set<string>, depth = 0): void {
     const at = key.indexOf(':')
     if (at > 0) out.add(key.slice(0, at))
     // mc:Ignorable/ProcessContent name prefixes that must stay declared.
-    if (key.endsWith(':Ignorable') || key.endsWith(':ProcessContent') || key.endsWith(':MustUnderstand')) {
+    if (key.endsWith(':Ignorable') || key.endsWith(':ProcessContent') || key.endsWith(':MustUnderstand') || (key === 'Requires' && node.n.endsWith(':Choice'))) {
       for (const item of value.split(/\s+/)) if (item) out.add(item.split(':')[0]!)
     }
   }
