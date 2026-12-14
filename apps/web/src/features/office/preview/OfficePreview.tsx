@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { needsConverter, type FileImportPreview, type FileNode, type OfficeDocKind } from '@pulpo/contracts'
 import { Download, Loader2, Pencil } from 'lucide-react'
@@ -8,13 +8,16 @@ import { ui } from '@/i18n/ui'
 import { formatBytes } from '@/lib/attachments'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/stores/auth'
-import { downloadFile, fetchImportPreview, filesQueryKey, importOfficeFile } from '@/features/files/api'
+import { downloadFile, fetchFileBlob, fetchImportPreview, filesQueryKey, importOfficeFile } from '@/features/files/api'
 import { fileKindLabel, filesErrorMessage } from '@/features/files/file-display'
 import type { FileViewContext } from '@/features/files/file-view'
 import { FileAlert, FileHeader, SuggestionBanner } from '@/features/files/FileView'
 import { DOC_KIND_GLYPHS } from '@/features/files/kind-glyphs'
 import { useOfficeDocKinds } from '@/features/office/kinds'
+import { OfficeBodySkeleton } from '../OfficeEditorLoading'
 import { OfficeImportDialog } from './OfficeImportDialog'
+
+const SpreadsheetPreview = lazy(() => import('../spreadsheet/SpreadsheetPreview'))
 
 /** Why Edit is unavailable for this upload here, or null when it can be edited. */
 function useEditBlocker(node: FileNode, kind: OfficeDocKind): string | null {
@@ -102,6 +105,9 @@ export function OfficePreview({ node, ancestors, view, kind }: {
   kind: OfficeDocKind
 }) {
   const edit = useOfficeImport(node)
+  const [failedPreview, setFailedPreview] = useState<string | null>(null)
+  const previewKey = `${node.id}:${node.revision}`
+  const showSheet = kind === 'spreadsheet' && !needsConverter(node.name) && failedPreview !== previewKey
   const blocker = useEditBlocker(node, kind)
   const glyph = DOC_KIND_GLYPHS[kind]
   const Icon = glyph.icon
@@ -116,20 +122,31 @@ export function OfficePreview({ node, ancestors, view, kind }: {
       <SuggestionBanner node={node} ancestors={ancestors} view={view} />
       {edit.notice && <FileAlert tone="error">{edit.notice}</FileAlert>}
       <div className="min-h-0 flex-1 overflow-auto bg-muted/20">
-        <div className="grid h-full min-h-64 place-items-center p-6">
-          <div className="flex max-w-sm flex-col items-center gap-3 text-center">
-            <Icon className={cn('size-12', glyph.text)} strokeWidth={1.5} />
-            <div>
-              <p className="font-medium break-all">{node.name}</p>
-              <p className="text-sm text-muted-foreground">{fileKindLabel(node)} · <span className="tabular-nums">{formatBytes(node.sizeBytes)}</span></p>
-            </div>
-            <p className="text-sm text-muted-foreground">{ui("A preview of this file isn't available yet. Download it, or edit it in Pulpo.")}</p>
-            <div className="flex flex-wrap justify-center gap-2">
-              <Button size="sm" variant="outline" onClick={download}><Download /> {ui("Download")}</Button>
-              <EditButton blocker={blocker} busy={edit.busy} onEdit={() => void edit.start()} variant="outline" />
+        {showSheet ? (
+          <Suspense fallback={<OfficeBodySkeleton kind="spreadsheet" />}>
+            <SpreadsheetPreview
+              key={previewKey}
+              node={node}
+              loadFile={async () => new Uint8Array(await (await fetchFileBlob(node)).arrayBuffer())}
+              onUnsupported={() => setFailedPreview(previewKey)}
+            />
+          </Suspense>
+        ) : (
+          <div className="grid h-full min-h-64 place-items-center p-6">
+            <div className="flex max-w-sm flex-col items-center gap-3 text-center">
+              <Icon className={cn('size-12', glyph.text)} strokeWidth={1.5} />
+              <div>
+                <p className="font-medium break-all">{node.name}</p>
+                <p className="text-sm text-muted-foreground">{fileKindLabel(node)} · <span className="tabular-nums">{formatBytes(node.sizeBytes)}</span></p>
+              </div>
+              <p className="text-sm text-muted-foreground">{ui("A preview of this file isn't available yet. Download it, or edit it in Pulpo.")}</p>
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button size="sm" variant="outline" onClick={download}><Download /> {ui("Download")}</Button>
+                <EditButton blocker={blocker} busy={edit.busy} onEdit={() => void edit.start()} variant="outline" />
+              </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
       <OfficeImportDialog kind={kind} preview={edit.preview} busy={edit.busy} onCancel={edit.cancel} onConfirm={() => void edit.confirm()} />
     </div>

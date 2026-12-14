@@ -19,6 +19,8 @@ vi.mock('@/stores/auth', () => ({ useAuth: (selector: (state: unknown) => unknow
 vi.mock('@/features/side-panel/agent', () => ({ usePublishFilesView: () => undefined }))
 vi.mock('@/features/side-panel/AgentActions', () => ({ SplitViewButton: () => null }))
 vi.mock('@/features/side-panel/PanelControls', () => ({ PanelWindowButtons: () => null }))
+// Univer's grid needs a real browser (canvas); the spreadsheet browser suite covers it.
+vi.mock('./spreadsheet/univer/SheetSurface', () => ({ default: () => <div data-testid="sheet-surface" /> }))
 const session = vi.hoisted(() => ({
   layout: null as unknown,
   value: null as { doc: unknown; provider: unknown; hasCachedContent?: boolean } | null,
@@ -82,11 +84,14 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+const BASE_MENUS = ['File', 'View']
+const SPREADSHEET_MENUS = ['File', 'Edit', 'View', 'Insert', 'Format', 'Data', 'Tools', 'Help']
+
 describe.each([
-  ['document', 'Report', 'docx', 'Mode, Editing'],
-  ['spreadsheet', 'Budget', 'xlsx', 'Mode, Editing'],
-  ['presentation', 'Deck', 'pptx', 'Mode, Editing'],
-] as const)('the %s editor', (kind, base, extension, mode) => {
+  ['document', 'Report', 'docx', 'Mode, Editing', BASE_MENUS, true],
+  ['spreadsheet', 'Budget', 'xlsx', 'Mode, Editing', SPREADSHEET_MENUS, false],
+  ['presentation', 'Deck', 'pptx', 'Mode, Editing', BASE_MENUS, true],
+] as const)('the %s editor', (kind, base, extension, mode, menus, placeholder) => {
   it('joins the session with its kind’s layout and shows the shared chrome', async () => {
     mount(kind)
     const root = await waitFor(() => {
@@ -98,8 +103,8 @@ describe.each([
     expect((await within(root).findByRole<HTMLInputElement>('textbox', { name: 'Document name' })).value).toBe(base)
     expect(within(root).getByText(extension)).toBeTruthy()
     expect(within(root).getByRole('button', { name: mode })).toBeTruthy()
-    expect([...within(root).getByRole('menubar').querySelectorAll('[data-menu]')].map((element) => element.textContent)).toEqual(['File', 'View'])
-    expect(within(root).getByText(/This version of Pulpo can't show/)).toBeTruthy()
+    expect([...within(root).getByRole('menubar').querySelectorAll('[data-menu]')].map((element) => element.textContent)).toEqual(menus)
+    expect(Boolean(within(root).queryByText(/This version of Pulpo can't show/))).toBe(placeholder)
   })
 })
 

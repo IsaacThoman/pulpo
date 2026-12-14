@@ -3,6 +3,8 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 // The web app's pdf.js data files (character maps, standard fonts, image decoders), shared by both builds.
 import { pdfjsAssets } from '../web/vite-plugins/pdfjs-assets.ts'
+// The Office engines' lazy chunks, as the web build names them.
+import { officeChunkGroups } from '../web/vite-plugins/office-chunks.ts'
 
 export default defineConfig({
   // The renderer uses an HTTPS origin and BrowserRouter. Forge's default './'
@@ -13,6 +15,7 @@ export default defineConfig({
   resolve: {
     alias: { '@': new URL('../web/src', import.meta.url).pathname },
   },
+  worker: { format: 'es' },
   build: {
     rollupOptions: {
       input: {
@@ -20,6 +23,9 @@ export default defineConfig({
         main_window: 'index.html',
         // Isolated runner for code previews; loaded in an opaque-origin iframe.
         sandbox: 'sandbox.html',
+      },
+      output: {
+        codeSplitting: { groups: officeChunkGroups },
       },
     },
   },

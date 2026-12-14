@@ -1,0 +1,101 @@
+/*
+ * Univer's own parts (formula bar, sheet tabs, context menus, dialogs, panels, autocomplete) in
+ * Pulpo's look. Colors come from the theme `pulpoUniverTheme` builds from Pulpo's tokens; this
+ * file sets the type, radii and borders, hides what Pulpo's chrome replaces, and adapts the
+ * surface to touch screens. Loaded only with the Univer chunk.
+ */
+
+/* Pulpo's typeface in every Univer part, including its popups (rendered outside the surface). */
+.univer-font-sans,
+.pulpo-univer,
+.pulpo-univer input,
+.pulpo-univer textarea,
+.pulpo-univer button {
+  font-family: var(--font-sans);
+}
+
+/* Pulpo's menu bar and toolbar replace Univer's ribbon and header menus. */
+.pulpo-univer [data-u-comp='headerbar'],
+.pulpo-univer [data-u-comp='ribbon-toolbar'],
+.pulpo-univer [data-u-comp='ribbon-header-menu'],
+.pulpo-univer [data-u-comp='ribbon-overflow'] {
+  display: none !important;
+}
+
+.pulpo-univer {
+  background: var(--background);
+  color: var(--foreground);
+}
+
+/* The formula bar: a quiet row under Pulpo's toolbar, as in Sheets. */
+.pulpo-univer [data-u-comp='formula-bar'] {
+  border-color: var(--border);
+  background: var(--background);
+}
+
+.pulpo-univer [data-u-comp='defined-name'] input {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Sheet tabs. */
+.pulpo-univer [data-u-comp='sheet-bar-append-button'] button,
+.pulpo-univer [data-u-comp='sheet-bar-scroll-buttons'] button {
+  border-radius: calc(var(--radius) - 4px);
+}
+
+/* Touch: the grid takes pans and pinches itself; the page doesn't scroll or zoom under it. */
+@media (pointer: coarse) {
+  .pulpo-univer canvas {
+    touch-action: none;
+  }
+}
+
+@media print {
+  .pulpo-univer {
+    display: none;
+  }
+}
+
+.pulpo-univer [data-u-comp='slide-tab-item'] {
+  min-height: 26px;
+  border-radius: calc(var(--radius) - 2px);
+  font-size: 0.8125rem;
+}
+
+.pulpo-univer [data-u-comp='slide-tab-item'][aria-selected='true'] {
+  background-color: var(--accent);
+  color: var(--accent-foreground);
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.pulpo-univer [data-u-comp='slide-tab-item']:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+/* Context menus and formula suggestions are portaled outside the grid. */
+.univer-popup {
+  font: 0.8125rem/1.4 var(--font-sans);
+  color: var(--popover-foreground);
+  background-color: var(--popover);
+  border-radius: var(--radius);
+  box-shadow: 0 0 0 1px var(--border), var(--shadow-md);
+}
+
+.univer-popup button,
+.univer-popup [role='menuitem'] {
+  border-radius: calc(var(--radius) - 2px);
+  font-family: var(--font-sans);
+}
+
+.univer-popup [data-u-comp='formula-function-details'] {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.pulpo-univer [data-u-comp='defined-name']:focus-within {
+  border-radius: calc(var(--radius) - 2px);
+  box-shadow: inset 0 0 0 1px var(--ring);
+}

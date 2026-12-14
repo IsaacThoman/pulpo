@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { officeChunkGroups } from './vite-plugins/office-chunks.ts'
 import { pdfjsAssets } from './vite-plugins/pdfjs-assets.ts'
 
 const apiTarget = process.env.PULPO_DEV_API_TARGET || 'http://127.0.0.1:3000'
@@ -13,6 +14,7 @@ export default defineConfig({
       '@': new URL('./src', import.meta.url).pathname,
     },
   },
+  worker: { format: 'es' },
   build: {
     rolldownOptions: {
       input: {
@@ -38,6 +40,7 @@ export default defineConfig({
               test: /[\\/]node_modules[\\/](?:@tanstack|dexie|socket\.io-client|engine\.io-client|zustand)[\\/]/,
               priority: 15,
             },
+            ...officeChunkGroups,
           ],
         },
       },
