@@ -1,4 +1,4 @@
-const { AndroidConfig, withAndroidManifest, withDangerousMod, withMainApplication } = require('expo/config-plugins');
+const { AndroidConfig, withAndroidManifest, withAndroidStyles, withDangerousMod, withMainApplication } = require('expo/config-plugins');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { ASSIST_ACTIVITY_CONFIG_CHANGES } = require('./with-pulpo-assistant');
@@ -335,11 +335,84 @@ function applyPulpoAndroidManifest(androidManifest) {
   return androidManifest;
 }
 
+// The few platform dialogs left (an Alert.alert the Material dialogs don't replace, a library's
+// permission rationale) are AppCompat alert dialogs. Without this they take AppCompat's teal accent,
+// small corners and capitalised buttons; with it they draw like the app's Material 3 dialogs, in
+// its wallpaper-derived colors and night mode.
+const ALERT_DIALOG_THEME = 'PulpoAlertDialog';
+const ALERT_DIALOG_BACKGROUND = 'pulpo_alert_dialog_background';
+function styleItems(items) {
+  return Object.entries(items).map(([name, value]) => ({ $: { name }, _: value }));
+}
+const ALERT_DIALOG_STYLES = [
+  {
+    $: { name: ALERT_DIALOG_THEME, parent: 'ThemeOverlay.AppCompat.Dialog.Alert' },
+    item: styleItems({
+      colorPrimary: '@color/pulpo_primary',
+      colorAccent: '@color/pulpo_primary',
+      'android:colorPrimary': '@color/pulpo_primary',
+      'android:colorAccent': '@color/pulpo_primary',
+      'android:windowBackground': `@drawable/${ALERT_DIALOG_BACKGROUND}`,
+      'android:backgroundDimAmount': '0.32',
+      'android:textColorPrimary': '@color/pulpo_text',
+      'android:textColorSecondary': '@color/pulpo_secondary',
+      'android:textColorAlertDialogListItem': '@color/pulpo_text',
+      'android:windowTitleStyle': '@style/PulpoAlertDialogTitle',
+      buttonBarButtonStyle: '@style/PulpoAlertDialogButton',
+      buttonBarPositiveButtonStyle: '@style/PulpoAlertDialogButton',
+      buttonBarNegativeButtonStyle: '@style/PulpoAlertDialogButton',
+      buttonBarNeutralButtonStyle: '@style/PulpoAlertDialogButton',
+    }),
+  },
+  // Headline small, as Material 3 titles a dialog.
+  {
+    $: { name: 'PulpoAlertDialogTitle', parent: 'TextAppearance.AppCompat.Title' },
+    item: styleItems({
+      'android:textSize': '24sp',
+      'android:textColor': '@color/pulpo_text',
+      'android:fontFamily': 'sans-serif',
+    }),
+  },
+  // Text buttons in the primary color with sentence-case labels.
+  {
+    $: { name: 'PulpoAlertDialogButton', parent: 'Widget.AppCompat.Button.ButtonBar.AlertDialog' },
+    item: styleItems({ 'android:textAllCaps': 'false', textAllCaps: 'false' }),
+  },
+];
+const ALERT_DIALOG_BACKGROUND_XML = `<?xml version="1.0" encoding="utf-8"?>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+  android:insetLeft="24dp"
+  android:insetTop="24dp"
+  android:insetRight="24dp"
+  android:insetBottom="24dp">
+  <shape android:shape="rectangle">
+    <corners android:radius="28dp" />
+    <solid android:color="@color/pulpo_container" />
+  </shape>
+</inset>
+`;
+function applyPulpoAlertDialogTheme(styles) {
+  styles = AndroidConfig.Styles.assignStylesValue(styles, {
+    add: true, parent: AndroidConfig.Styles.getAppThemeGroup(), name: 'alertDialogTheme', value: `@style/${ALERT_DIALOG_THEME}`,
+  });
+  // Replaced rather than kept, so a rebuild over an earlier prebuild takes the current values.
+  const names = new Set(ALERT_DIALOG_STYLES.map((style) => style.$.name));
+  styles.resources.style = [
+    ...(styles.resources.style ?? []).filter((style) => !names.has(style.$.name)),
+    ...ALERT_DIALOG_STYLES.map((style) => structuredClone(style)),
+  ];
+  return styles;
+}
+
 // Resource aliases keep RN transcript surfaces in the same wallpaper-derived
 // tonal family as the native Compose controls, and follow Android night mode.
 module.exports = function withPulpoAndroid(config) {
   config = withAndroidManifest(config, (config) => {
     config.modResults = applyPulpoAndroidManifest(config.modResults);
+    return config;
+  });
+  config = withAndroidStyles(config, (config) => {
+    config.modResults = applyPulpoAlertDialogTheme(config.modResults);
     return config;
   });
   config = withMainApplication(config, (config) => {
@@ -380,6 +453,8 @@ module.exports = function withPulpoAndroid(config) {
       await fs.mkdir(path.join(root, qualifier), { recursive: true });
       await fs.writeFile(path.join(root, qualifier, 'pulpo_colors.xml'), '<resources>\n' + Object.entries(colors).map(([name, value]) => `  <color name="pulpo_${name}">${value}</color>`).join('\n') + '\n</resources>\n');
     }
+    await fs.mkdir(path.join(root, 'drawable'), { recursive: true });
+    await fs.writeFile(path.join(root, 'drawable', `${ALERT_DIALOG_BACKGROUND}.xml`), ALERT_DIALOG_BACKGROUND_XML);
     await writeLauncherShortcutResources(config.modRequest.projectRoot, root, config.android?.package, config.android?.adaptiveIcon?.backgroundColor ?? '#FFFFFF');
     return config;
   }]);
@@ -389,6 +464,7 @@ module.exports.claimMathScrollGestures = claimMathScrollGestures;
 module.exports.claimTableScrollGestures = claimTableScrollGestures;
 module.exports.keepListItemCodeFont = keepListItemCodeFont;
 module.exports.applyPulpoAndroidManifest = applyPulpoAndroidManifest;
+module.exports.applyPulpoAlertDialogTheme = applyPulpoAlertDialogTheme;
 module.exports.writeLauncherShortcutResources = writeLauncherShortcutResources;
 module.exports.OPENABLE_MIME_TYPES = OPENABLE_MIME_TYPES;
 module.exports.LAUNCHER_SHORTCUTS = LAUNCHER_SHORTCUTS;
