@@ -566,7 +566,13 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   override fun onSpeechError(code: Int) {
     val requested = requestedListening
     requestedListening = false
+    val heardBeforeTap = if (finishing) model.partialTranscript.trim() else ""
     endListening()
+    // The orb was tapped after speaking: a recognizer that fails to finalize still sends what it heard.
+    if (heardBeforeTap.isNotEmpty()) {
+      submit(heardBeforeTap, voice = true)
+      return
+    }
     val heardNothing = code == android.speech.SpeechRecognizer.ERROR_NO_MATCH ||
       code == android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT
     if (requested && heardNothing) return

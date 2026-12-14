@@ -445,10 +445,12 @@ export function createAssistantController(
 
   // Ending only this controller would leave a showing panel without one, and native would start a
   // fresh controller into it. A panel that is showing is closed instead; its session_end finishes.
+  // Should that never arrive, the next idle period finds no panel and finishes.
   const endIdleSession = async () => {
     if (ending) return
     const closedPanel = await env.panel.endSession().catch(() => false)
-    if (!closedPanel) void finish()
+    if (closedPanel) resetIdleTimer()
+    else void finish()
   }
 
   const maybeSpeakLatest = () => {

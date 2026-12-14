@@ -179,14 +179,29 @@ export function useDictation(input: {
   // Android shows failures as a snackbar with what can be done about them, instead of inline text.
   useEffect(() => {
     if (!android || !status.error) return
+    const message = status.error
     const action = status.retryable
       ? { actionLabel: 'Retry', onAction: () => { void controller.retry() } }
       : status.permissionBlocked
         ? { actionLabel: 'Settings', onAction: () => { void Linking.openSettings() } }
         : {}
-    dismissNotice.current?.()
-    dismissNotice.current = showSnackbar({ message: status.error, ...action })
-    controller.clearError()
+    const show = () => {
+      dismissNotice.current?.()
+      dismissNotice.current = showSnackbar({ message, ...action })
+      controller.clearError()
+    }
+    if (AppState.currentState === 'active') {
+      show()
+      return
+    }
+    // A recording finished after leaving Pulpo can fail in the background: keep the snackbar (and
+    // its Retry) for when the user is back, rather than letting it time out unseen.
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next !== 'active') return
+      subscription.remove()
+      show()
+    })
+    return () => subscription.remove()
   }, [android, controller, status.error, status.permissionBlocked, status.retryable])
   useEffect(() => () => dismissNotice.current?.(), [])
   const isBusy = useCallback(() => controller.busy, [controller])

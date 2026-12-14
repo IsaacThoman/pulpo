@@ -1256,6 +1256,18 @@ describe('ending', () => {
     expect(harness.env.panel.detach).toHaveBeenCalledOnce()
   })
 
+  it('finishes on the next idle period when a closed panel never reports its session end', async () => {
+    const harness = createHarness()
+    harness.env.panel.endSession.mockResolvedValueOnce(true)
+    await harness.start({ idleTimeoutMs: 60_000 })
+    await harness.settle(61_000)
+    expect(harness.env.panel.detach).not.toHaveBeenCalled()
+    await harness.settle(61_000)
+    expect(harness.env.panel.endSession).toHaveBeenCalledTimes(2)
+    await harness.controller.released
+    expect(harness.env.panel.detach).toHaveBeenCalledOnce()
+  })
+
   it('counts reading and typing in the panel as activity', async () => {
     const harness = createHarness()
     await harness.start({ idleTimeoutMs: 60_000 })

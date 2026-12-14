@@ -6,7 +6,12 @@ import { DictationController, type DictationPermission } from './dictation'
 import { setComposerSelection } from './composerSelection'
 
 const appState = vi.hoisted(() => ({
-  change: (_state: string) => {},
+  current: 'active',
+  listeners: new Set<(state: string) => void>(),
+  change(state: string) {
+    appState.current = state
+    for (const listener of [...appState.listeners]) listener(state)
+  },
   os: 'ios',
   back: null as (() => boolean) | null,
   keepAwake: [] as string[],
@@ -19,7 +24,11 @@ const appState = vi.hoisted(() => ({
 vi.mock('react-native', () => ({
   Platform: { get OS() { return appState.os } },
   AppState: {
-    addEventListener: (_event: string, change: (state: string) => void) => { appState.change = change; return { remove: vi.fn() } },
+    get currentState() { return appState.current },
+    addEventListener: (_event: string, change: (state: string) => void) => {
+      appState.listeners.add(change)
+      return { remove: () => { appState.listeners.delete(change) } }
+    },
   },
   BackHandler: {
     addEventListener: (_event: string, handler: () => boolean) => {
@@ -57,7 +66,7 @@ let root: Root | undefined
 let host: HTMLDivElement | undefined
 afterEach(async () => {
   await act(async () => root?.unmount()); host?.remove()
-  appState.os = 'ios'; appState.back = null; appState.dismissed = 0
+  appState.os = 'ios'; appState.back = null; appState.dismissed = 0; appState.current = 'active'
   appState.keepAwake.length = 0; appState.haptics.length = 0; appState.announcements.length = 0; appState.snackbars.length = 0
   appState.openSettings.mockClear()
 })
@@ -222,6 +231,19 @@ describe('Android dictation', () => {
     expect(f.view.phase).toBe('transcribing')
     await f.respond('sent again')
     expect(f.apply).toHaveBeenCalledWith('replace sent again please', 18)
+  })
+  it('holds a failure that happened in the background until the user is back', async () => {
+    appState.os = 'android'
+    const f = await fixture({ keepInterruptedRecordings: true })
+    f.deps.transcribe.mockRejectedValueOnce(new TypeError('Network request failed'))
+    await f.start()
+    await act(async () => appState.change('background'))
+    expect(f.view.phase).toBe('idle')
+    expect(appState.snackbars).toEqual([])
+    expect(f.view.retryable).toBe(true)
+    await act(async () => appState.change('active'))
+    expect(appState.snackbars.at(-1)).toMatchObject({ message: expect.stringContaining('connection'), actionLabel: 'Retry' })
+    expect(f.view.error).toBeNull()
   })
   it('offers Settings when the microphone is blocked for good', async () => {
     appState.os = 'android'
