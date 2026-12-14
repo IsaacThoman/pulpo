@@ -18,6 +18,7 @@ import { OPT_IN_CAPABILITIES, PHONE_CAPABILITY_META, PHONE_EXTRA_PERMISSION_META
 import { usePhoneToolsStore } from '../phone-tools/store'
 import { PHONE_CAPABILITY_SYMBOLS, PHONE_EXTRA_PERMISSION_SYMBOLS } from '../phone-tools/icons'
 import { capabilitiesNeedingAccess, requestAccessInTurn, type AccessChoice } from './recommendedAccess'
+import { EXPIRATION_LABELS } from './expirationLabels'
 
 const POLICY_OPTIONS: readonly { value: PhoneCapabilityPolicy; label: string; detail: string }[] = [
   { value: 'off', label: 'Off', detail: 'Pulpo can’t use it.' },
@@ -32,7 +33,6 @@ const CHAT_MODES: readonly { value: AssistantChatMode; label: string; footer: st
   { value: 'normal_not_expiring', label: 'Saved', footer: 'Assistant chats are saved to your chat history until you delete them.' },
 ]
 
-const EXPIRATION_LABELS = { disabled: 'Disabled', '24h': '24 hours', '7d': '7 days' } as const
 const CHAT_DEFAULT_MODEL = ''
 const MAX_SHORTCUTS = 20
 

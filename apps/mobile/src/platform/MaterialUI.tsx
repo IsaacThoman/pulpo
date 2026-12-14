@@ -19,4 +19,4 @@ export function MaterialSearchField(_props: SearchFieldProps) { return null; }
 export function MaterialCard({ children, style }: CardProps) { return <View style={style}>{children}</View>; }
 export function MaterialNavigationRow(_props: NavigationRowProps) { return null; }
 
-export function MaterialToggleRow(_props: { title: string; detail?: string; value: boolean; onChange: (value: boolean) => void }) { return null; }
+export function MaterialToggleRow(_props: { title: string; detail?: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean }) { return null; }

@@ -5,14 +5,14 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Haptics } from '../../../platform/haptics'
 import { useMemo, useState } from 'react'
-import { AccessibilityInfo, ActivityIndicator, Modal, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Modal, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { ApiError } from '../../../api/client'
 import type { RootStackParamList } from '../../../mockup5/src/navigation'
 import { AppPressable } from '../../../platform/AppPressable'
 import { showAlert } from '../../../platform/materialActions'
 import { MaterialButton, MaterialIconButton } from '../../../platform/MaterialUI'
-import { showSnackbar, snackbarDuration } from '../../../platform/snackbar'
+import { showSnackbar } from '../../../platform/snackbar'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
 import { fetchFileNode, resolveFileChange, updateFileChanges } from '../api'
@@ -20,7 +20,7 @@ import { changeLabel, conflictReason } from '../changeLabels'
 import { fileIcon, filesErrorMessage } from '../display'
 import { previewUploadedFile } from '../open'
 import { refreshFiles } from '../operations'
-import { flushRejects, holdReject, undoReject, useRejectingChanges } from '../pendingRejects'
+import { commitReject, flushRejects, holdReject, undoReject, useRejectingChanges } from '../pendingRejects'
 import { fileChangesQuery, filesQueryKeys } from '../queries'
 import { FilesSheetPage } from './FilesSheetPage'
 
@@ -115,16 +115,14 @@ export function FileChangesCard({ namespace, responseId }: { namespace: string; 
     }
   }
   /** Rejecting deletes a suggested item, so Android waits out an Undo snackbar before sending it. */
-  const reject = async (change: FileChangeSummary) => {
+  const reject = (change: FileChangeSummary) => {
     if (!android) {
       void apply(change.id, () => resolveFileChange(change.id, 'reject'))
       return
     }
     if (busy) return
-    const screenReader = await AccessibilityInfo.isScreenReaderEnabled().catch(() => false)
-    const delayMs = snackbarDuration({ action: true, screenReader })
     let dismiss: (() => void) | undefined
-    const held = holdReject(change.id, delayMs, async () => {
+    const held = holdReject(change.id, async () => {
       dismiss?.()
       try {
         const next = await resolveFileChange(change.id, 'reject')
@@ -136,7 +134,8 @@ export function FileChangesCard({ namespace, responseId }: { namespace: string; 
       }
     })
     if (!held) return
-    dismiss = showSnackbar({ message: `Rejected “${change.name}”`, actionLabel: 'Undo', durationMs: delayMs, onAction: () => { undoReject(change.id) } })
+    // The reject is sent when its snackbar goes without Undo: timed out, replaced by the next one, or swiped away.
+    dismiss = showSnackbar({ message: `Rejected “${change.name}”`, actionLabel: 'Undo', onAction: () => { undoReject(change.id) }, onHide: () => { commitReject(change.id) } })
   }
   const open = async (change: FileChangeSummary) => {
     if (!change.available || change.kind === 'trash') return
@@ -195,10 +194,10 @@ export function FileChangesCard({ namespace, responseId }: { namespace: string; 
             {suggested && !(change.nodeKind === 'doc' && change.kind === 'update') ? (
               <View style={android ? styles.androidRowActions : styles.rowActions}>
                 {busy === change.id ? <ActivityIndicator size="small" color={theme.secondary} style={android && styles.androidBusy} /> : android ? <>
-                  <MaterialIconButton icon="xmark" label={`Reject ${change.name}`} color={theme.red} onPress={() => { void reject(change) }} />
+                  <MaterialIconButton icon="xmark" label={`Reject ${change.name}`} color={theme.red} onPress={() => reject(change)} />
                   <MaterialIconButton icon="checkmark" label={`Keep ${change.name}`} color={theme.green} onPress={() => { void apply(change.id, () => resolveFileChange(change.id, 'accept')) }} />
                 </> : <>
-                  <AppPressable accessibilityLabel={`Reject ${change.name}`} accessibilityRole="button" hitSlop={6} onPress={() => { void reject(change) }} style={[styles.roundButton, { backgroundColor: theme.fillStrong }]}><SymbolView name="xmark" size={13} tintColor={theme.red} /></AppPressable>
+                  <AppPressable accessibilityLabel={`Reject ${change.name}`} accessibilityRole="button" hitSlop={6} onPress={() => reject(change)} style={[styles.roundButton, { backgroundColor: theme.fillStrong }]}><SymbolView name="xmark" size={13} tintColor={theme.red} /></AppPressable>
                   <AppPressable accessibilityLabel={`Keep ${change.name}`} accessibilityRole="button" hitSlop={6} onPress={() => { void apply(change.id, () => resolveFileChange(change.id, 'accept')) }} style={[styles.roundButton, { backgroundColor: theme.fillStrong }]}><SymbolView name="checkmark" size={13} tintColor={theme.green} /></AppPressable>
                 </>}
               </View>

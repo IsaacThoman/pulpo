@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  dismissSnackbar, setSnackbarScreenReaderEnabled, showSnackbar, snackbarAnnouncement, snackbarDuration,
+  dismissSnackbar, pressSnackbarAction, setSnackbarScreenReaderEnabled, showSnackbar, snackbarDuration,
   useCurrentSnackbar, useSnackbarBottomInset, useSnackbarClearance, type Snackbar,
 } from './snackbar'
 
@@ -37,11 +37,6 @@ describe('snackbar timing', () => {
     expect(snackbarDuration({ action: true, screenReader: false })).toBe(7_000)
     expect(snackbarDuration({ action: true, screenReader: true })).toBe(60_000)
     expect(snackbarDuration({ action: true, screenReader: true, durationMs: 2_000 })).toBe(2_000)
-  })
-
-  it('tells a screen reader about the action', () => {
-    expect(snackbarAnnouncement({ message: 'Moved to Trash', actionLabel: 'Undo' })).toBe('Moved to Trash, Undo available')
-    expect(snackbarAnnouncement({ message: 'Report sent' })).toBe('Report sent')
   })
 })
 
@@ -111,6 +106,29 @@ describe('snackbar queue', () => {
     expect(shown?.message).toBe('Third')
     await act(async () => { dismissSnackbar(shown!.id) })
     expect(shown).toBeNull()
+  })
+
+  it('reports when an Undo snackbar goes unused, including when the next one replaces it', async () => {
+    const firstHidden = vi.fn(), secondHidden = vi.fn(), undo = vi.fn()
+    await act(async () => {
+      showSnackbar({ message: 'Rejected “a.txt”', actionLabel: 'Undo', onAction: undo, onHide: firstHidden })
+      showSnackbar({ message: 'Rejected “b.txt”', actionLabel: 'Undo', onAction: undo, onHide: secondHidden })
+    })
+    await act(async () => { vi.advanceTimersByTime(1_500) })
+    expect(firstHidden).toHaveBeenCalledOnce()
+    expect(shown?.message).toBe('Rejected “b.txt”')
+    await act(async () => { pressSnackbarAction(shown!.id) })
+    expect(undo).toHaveBeenCalledOnce()
+    expect(secondHidden).not.toHaveBeenCalled()
+    expect(shown).toBeNull()
+  })
+
+  it('does not fold a repeat into a snackbar that reports going away', async () => {
+    const hidden = vi.fn()
+    await act(async () => { showSnackbar({ message: 'Saved', onHide: hidden }); showSnackbar({ message: 'Saved' }) })
+    await act(async () => { vi.advanceTimersByTime(1_500) })
+    expect(hidden).toHaveBeenCalledOnce()
+    expect(shown?.message).toBe('Saved')
   })
 })
 

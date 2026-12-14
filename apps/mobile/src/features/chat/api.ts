@@ -7,8 +7,8 @@ import { Directory, File, Paths } from 'expo-file-system'
 import * as Crypto from 'expo-crypto'
 import { attachmentValidationError, createUploadQueue, retryBusyUpload } from '@pulpo/client-core'
 import { MESSAGE_REPORT_CONTEXT_MAX_LENGTH, type FileAccessMode, type FilesPermissionDecision, type PhoneSelection, type ResponseSnapshot, type ShareSelection } from '@pulpo/contracts'
-import { apiOrigin, apiRequest, apiUrl, isNetworkError, nativeAuthorizationHeaders } from '../../api/client'
-import { cacheNamespace, cachedAttachmentUri, recordCachedAttachment, removeCachedAttachment } from '../../data/database'
+import { ApiError, apiOrigin, apiRequest, apiUrl, isNetworkError, nativeAuthorizationHeaders } from '../../api/client'
+import { cacheNamespace, cachedAttachmentUri, pendingOutbox, recordCachedAttachment, removeCachedAttachment } from '../../data/database'
 import { queueOfflineMutation } from '../../data/mutations'
 import { shareLocalFile } from '../../native/shareFile'
 import type { AttachmentDraft, BranchActivationResult, ServerAttachment, ServerChat, ServerFolder } from '../../types'
@@ -107,6 +107,7 @@ export async function sendMessage(input: {
   // delivered through the account room and can otherwise arrive before the
   // 202 acknowledgement, leaving mobile unable to apply the first deltas.
   useRealtimeStore.getState().receiveSnapshot(queued)
+  const started = beginResponseStart(responseId)
   const body = {
     timeZone: deviceTimeZone(),
     clientId: responseId,
@@ -123,22 +124,31 @@ export async function sendMessage(input: {
     const result = await apiRequest<{ response: ResponseSnapshot }>(path, {
       method: 'POST', idempotencyKey: responseId, body,
     })
+    started(true)
     useRealtimeStore.getState().receiveSnapshot(result.response)
     return useRealtimeStore.getState().snapshots[responseId] ?? result.response
   } catch (error) {
     const { instanceUrl, user } = useSessionStore.getState()
     if (input.temporary && isNetworkError(error)) {
+      started(false)
       useRealtimeStore.getState().removeSnapshot(responseId)
       throw error
     }
     if (!user || !isNetworkError(error)) {
+      started(false)
       useRealtimeStore.getState().removeSnapshot(responseId)
       throw error
     }
-    await queueOfflineMutation({
-      namespace: cacheNamespace(instanceUrl, user.id), entityKey: `response:${responseId}`,
-      method: 'POST', path, body, idempotencyKey: responseId,
-    })
+    try {
+      await queueOfflineMutation({
+        namespace: cacheNamespace(instanceUrl, user.id), entityKey: `response:${responseId}`,
+        method: 'POST', path, body, idempotencyKey: responseId,
+      })
+      started(true)
+    } catch (queueError) {
+      started(false)
+      throw queueError
+    }
     return useRealtimeStore.getState().snapshots[responseId] ?? queued
   }
 }
@@ -172,6 +182,7 @@ export async function startChat(input: {
     updatedAt: now,
   }
   useRealtimeStore.getState().receiveSnapshot(queued)
+  const started = beginResponseStart(input.responseId)
   const body = {
     chat: {
       clientId: input.chatId,
@@ -198,26 +209,35 @@ export async function startChat(input: {
     const result = await apiRequest<{ chat: ServerChat; response: ResponseSnapshot }>('/api/chats/start', {
       method: 'POST', idempotencyKey: input.responseId, body,
     })
+    started(true)
     useRealtimeStore.getState().receiveSnapshot(result.response)
     return { ...result, response: useRealtimeStore.getState().snapshots[input.responseId] ?? result.response }
   } catch (error) {
     const { instanceUrl, user } = useSessionStore.getState()
     if (input.temporary && isNetworkError(error)) {
+      started(false)
       useRealtimeStore.getState().removeSnapshot(input.responseId)
       throw error
     }
     if (!user || !isNetworkError(error)) {
+      started(false)
       useRealtimeStore.getState().removeSnapshot(input.responseId)
       throw error
     }
-    await queueOfflineMutation({
-      namespace: cacheNamespace(instanceUrl, user.id),
-      entityKey: `response:${input.responseId}`,
-      method: 'POST',
-      path: '/api/chats/start',
-      body,
-      idempotencyKey: input.responseId,
-    })
+    try {
+      await queueOfflineMutation({
+        namespace: cacheNamespace(instanceUrl, user.id),
+        entityKey: `response:${input.responseId}`,
+        method: 'POST',
+        path: '/api/chats/start',
+        body,
+        idempotencyKey: input.responseId,
+      })
+      started(true)
+    } catch (queueError) {
+      started(false)
+      throw queueError
+    }
     return {
       chat: {
         id: input.chatId,
@@ -244,6 +264,42 @@ export async function cancelResponse(id: string): Promise<ResponseSnapshot> {
   const snapshot = await apiRequest<ResponseSnapshot>(`/api/responses/${id}/cancel`, { method: 'POST' })
   useRealtimeStore.getState().receiveSnapshot(snapshot)
   return snapshot
+}
+
+/** Responses whose start request is on its way, settling true once it reached Pulpo or the offline queue. */
+const responseStarts = new Map<string, Promise<boolean>>()
+
+function beginResponseStart(responseId: string): (startedOrQueued: boolean) => void {
+  let settle: (startedOrQueued: boolean) => void = () => undefined
+  responseStarts.set(responseId, new Promise<boolean>((resolve) => { settle = resolve }))
+  return (startedOrQueued) => {
+    responseStarts.delete(responseId)
+    settle(startedOrQueued)
+  }
+}
+
+/**
+ * Stops a response the user asked to stop. Its start may still be on its way or waiting in the offline queue,
+ * so the cancel waits for that request and, when Pulpo can't be reached, is queued behind it: the outbox replays
+ * in order, so a turn started offline is cancelled as soon as it is created instead of running (and being billed).
+ * Pulpo not knowing the response yet, while its start still waits in the queue, is answered the same way.
+ */
+export async function stopResponse(id: string): Promise<void> {
+  if (await responseStarts.get(id) === false) return
+  try {
+    await cancelResponse(id)
+  } catch (error) {
+    const { instanceUrl, user } = useSessionStore.getState()
+    if (!user) throw error
+    const namespace = cacheNamespace(instanceUrl, user.id)
+    const startQueued = error instanceof ApiError && error.status === 404
+      && (await pendingOutbox(namespace)).some((row) => row.entityKey === `response:${id}`)
+    if (!startQueued && !isNetworkError(error)) throw error
+    await queueOfflineMutation({
+      namespace, entityKey: `response-cancel:${id}`,
+      method: 'POST', path: `/api/responses/${id}/cancel`,
+    })
+  }
 }
 
 export async function regenerateResponse(

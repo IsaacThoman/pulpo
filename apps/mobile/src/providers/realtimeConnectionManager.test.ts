@@ -44,14 +44,23 @@ const { subscribeToResponse, useRealtimeStore } = await import('./realtimeStore'
 
 type FakeSocket = ReturnType<typeof fakeSocket>
 let sockets: FakeSocket[]
+const RESERVED_EVENTS = new Set(['connect', 'disconnect', 'connect_error'])
 function fakeSocket() {
   const handlers = new Map<string, (...args: any[]) => void>()
+  const anyListeners: ((...args: any[]) => void)[] = []
+  const managerHandlers = new Map<string, () => void>()
   const socket = {
     connected: false,
     on: vi.fn((event: string, listener: (...args: any[]) => void) => { handlers.set(event, listener) }),
+    onAny: vi.fn((listener: (...args: any[]) => void) => { anyListeners.push(listener) }),
+    io: { on: vi.fn((event: string, listener: () => void) => { managerHandlers.set(event, listener) }), off: vi.fn() },
     emit: vi.fn(), connect: vi.fn(), disconnect: vi.fn(),
     timeout: vi.fn((_ms: number): unknown => socket),
-    fire(event: string, ...args: any[]) { handlers.get(event)?.(...args) },
+    fire(event: string, ...args: any[]) {
+      if (!RESERVED_EVENTS.has(event)) anyListeners.forEach((listener) => listener(event, ...args))
+      handlers.get(event)?.(...args)
+    },
+    ping() { managerHandlers.get('ping')?.() },
   }
   return socket
 }
@@ -214,6 +223,38 @@ describe('realtime liveness', () => {
     await connect(socket, 3)
     expect(socket.timeout).toHaveBeenLastCalledWith(8_000)
     release()
+  })
+
+  it('asks again on a live connection whose sync is slow instead of reconnecting', async () => {
+    vi.useFakeTimers()
+    const release = acquireRealtimeConnection(options())
+    const socket = sockets[0]!
+    socket.connected = true
+    socket.fire('connect')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(syncs(socket)).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    socket.ping()
+    await vi.advanceTimersByTimeAsync(5_000)
+    answerSync(socket, 0, new Error('operation has timed out'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(socket.disconnect).not.toHaveBeenCalled()
+    expect(syncs(socket)).toHaveLength(2)
+    expect(socket.timeout).toHaveBeenLastCalledWith(16_000)
+
+    await vi.advanceTimersByTimeAsync(4_000)
+    socket.fire('chat.changed', { chatId: 'chat-1', revision: 4 })
+    answerSync(socket, 1, new Error('operation has timed out'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(socket.disconnect).not.toHaveBeenCalled()
+    expect(syncs(socket)).toHaveLength(3)
+
+    await vi.advanceTimersByTimeAsync(32_000)
+    answerSync(socket, 2, new Error('operation has timed out'))
+    expect(socket.disconnect).toHaveBeenCalledOnce()
+    release()
+    vi.useRealTimers()
   })
 
   it('ignores a sync that went unanswered on a connection that has since been replaced', async () => {

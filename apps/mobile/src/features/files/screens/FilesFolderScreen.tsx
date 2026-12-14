@@ -201,7 +201,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
   }, [navigation, searching, selecting])
 
   const newFolder = useCallback(() => promptName('New Folder', 'Untitled folder', 'Create', (name) => {
-    void operations.createFolder(folderId, name).then((created) => { if (created) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success) })
+    void operations.createFolder(folderId, name).then((created) => { if (created) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics) })
   }), [folderId, operations])
   const newDocument = useCallback(async () => {
     const created = await operations.createDocument(folderId, children)

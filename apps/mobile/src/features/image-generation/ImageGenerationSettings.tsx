@@ -30,7 +30,7 @@ export function ImageGenerationSettings() {
   </Section>
   return <>
     <SectionTitle>Image generation</SectionTitle><Card>
-      <MaterialToggleRow title="Enable image generation" value={preferences.enabled} onChange={changeEnabled} />
+      <MaterialToggleRow title="Enable image generation" value={preferences.enabled} onChange={changeEnabled} disabled={!model && !preferences.enabled} />
       {catalog.isError ? null : <ListRow title="Image model" last>{picker}</ListRow>}
     </Card>
     {catalog.isError ? <LoadError title="Image models couldn’t load" message="Check your connection and try again." onRetry={() => void catalog.refetch()} /> : help ? <SectionFooter>{help}</SectionFooter> : null}

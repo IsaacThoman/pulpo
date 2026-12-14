@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Platform, Button as RNButton, StyleSheet, Text } from 'react-native'
+import { usePreventRemove } from '@react-navigation/native'
 import { showAlert } from '../../platform/materialActions'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { Button, Form, Host, Section, Text as NativeText, TextField, useNativeState } from '@expo/ui/swift-ui'
 import { accessibilityLabel, autocorrectionDisabled, disabled, foregroundStyle, scrollDismissesKeyboard, textInputAutocapitalization, tint } from '@expo/ui/swift-ui/modifiers'
-import { Card, Field, PageHeader, PrimaryButton, Screen } from '../../mockup5/src/components/PrototypeUI'
+import { Card, Field, PageHeader, Screen } from '../../mockup5/src/components/PrototypeUI'
 import { useAppTheme } from '../../mockup5/src/theme'
 import type { RootStackParamList } from '../../mockup5/src/navigation'
 import { MaterialButton } from '../../platform/MaterialUI'
@@ -29,14 +30,18 @@ export function PhoneSmartHomeScreen({ navigation }: NativeStackScreenProps<Root
   const storedUrl = usePhoneToolsStore((state) => state.settings.smartHomeUrl)
   const [url, setUrl] = useState(storedUrl ?? '')
   const [token, setToken] = useState('')
+  const [savedToken, setSavedToken] = useState('')
   const [hasExistingToken, setHasExistingToken] = useState(false)
   const [testing, setTesting] = useState(false)
+  // Set once the connection is saved or removed, so leaving the screen then doesn't ask to discard.
+  const leaving = useRef(false)
 
   useEffect(() => {
     let active = true
     void getSmartHomeToken(namespace).then((existing) => {
       if (!active || !existing) return
       setToken(existing)
+      setSavedToken(existing)
       setHasExistingToken(true)
     })
     return () => { active = false }
@@ -62,6 +67,7 @@ export function PhoneSmartHomeScreen({ navigation }: NativeStackScreenProps<Root
       if (store.settings.capabilities.smart_home === 'off') {
         await store.setCapabilityPolicy('smart_home', 'ask')
       }
+      leaving.current = true
       navigation.goBack()
     })
   }, [navigation, token, url])
@@ -88,11 +94,20 @@ export function PhoneSmartHomeScreen({ navigation }: NativeStackScreenProps<Root
             store.setSmartHomeUrl(null),
             setSmartHomeToken(store.namespace, null),
             store.setCapabilityPolicy('smart_home', 'off'),
-          ]).then(() => navigation.goBack())
+          ]).then(() => { leaving.current = true; navigation.goBack() })
         },
       },
     ])
   }, [navigation])
+
+  // Android's back button and gesture, like the close icon, would otherwise drop the edits without a word.
+  usePreventRemove(Platform.OS === 'android' && (url !== (storedUrl ?? '') || token !== savedToken), ({ data }) => {
+    if (leaving.current) { navigation.dispatch(data.action); return }
+    showAlert('Discard changes?', 'The Home Assistant connection hasn’t been saved.', [
+      { text: 'Keep editing', style: 'cancel' },
+      { text: 'Discard', style: 'destructive', onPress: () => navigation.dispatch(data.action) },
+    ])
+  })
 
   useLayoutEffect(() => {
     if (Platform.OS !== 'ios') return
@@ -117,7 +132,8 @@ export function PhoneSmartHomeScreen({ navigation }: NativeStackScreenProps<Root
   </Form></Host>
 
   return <Screen>
-    <PageHeader title="Home Assistant" onBack={() => navigation.goBack()} />
+    <PageHeader title="Home Assistant" backIcon="xmark" backLabel="Close" onBack={() => navigation.goBack()}
+      right={<MaterialButton label="Save" variant="plain" dense disabled={!canSave} onPress={save} />} />
     <Field label="Home Assistant URL" autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder="http://homeassistant.local:8123" maxLength={300} value={url} onChangeText={setUrl} />
     <Text style={[styles.helper, { color: theme.secondary }]}>{URL_HINT}</Text>
     <Field label="Long-Lived Access Token" autoCapitalize="none" autoCorrect={false} secureTextEntry placeholder="Paste token" maxLength={500} value={token} onChangeText={setToken} />
@@ -125,7 +141,6 @@ export function PhoneSmartHomeScreen({ navigation }: NativeStackScreenProps<Root
     <Card>
       <MaterialButton label={testing ? 'Testing…' : 'Test connection'} variant="secondary" disabled={!canSave || testing} onPress={() => void test()} />
     </Card>
-    <PrimaryButton label="Save" disabled={!canSave} onPress={save} />
     {storedUrl || hasExistingToken ? <Card><MaterialButton label="Disconnect Home Assistant" variant="secondary" onPress={disconnect} /></Card> : null}
   </Screen>
 }

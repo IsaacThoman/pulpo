@@ -118,6 +118,12 @@ async function realtimeClientId(namespace: string): Promise<string> {
   return created
 }
 
+/** What a failed sync tells the person: Android shows it in a snackbar, so it gets plain words instead of the exception's. */
+function syncFailureText(error: unknown, androidMessage: string, fallback: string): string {
+  if (Platform.OS === 'android') return androidMessage
+  return error instanceof Error ? error.message : fallback
+}
+
 function openRealtimeConnection({ token, userId, namespace, queryClient }: RealtimeConnectionOptions): () => void {
   // The account revision the client has applied; client.sync asks for invalidations after it.
   const sessionUser = useSessionStore.getState().user
@@ -159,6 +165,9 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
   let syncsInFlight = 0
   let unansweredSyncs = 0
   let lastResponseActivityAt = Date.now()
+  // Anything the server sends shows the connection is alive, even while a heavy sync is still being prepared.
+  let lastInboundAt = 0
+  const noteInbound = () => { lastInboundAt = Date.now() }
   let pendingRevision: RevisionInvalidationBatch | undefined
   let cursorWriteTail: Promise<void> = Promise.resolve()
   const pendingEvents = new Map<string, ResponseEvent[]>()
@@ -344,7 +353,7 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
       const remaining = await pendingOutbox(namespace)
       return remaining.length ? Math.max(1_000, remaining[0]!.nextAttemptAt - Date.now()) : null
     },
-    onError: (error) => useRealtimeStore.getState().setSyncError(error instanceof Error ? error.message : 'Offline changes could not be synced.'),
+    onError: (error) => useRealtimeStore.getState().setSyncError(syncFailureText(error, 'Offline changes couldn’t sync yet. Pulpo will try again.', 'Offline changes could not be synced.')),
   })
   const { schedule: scheduleOutboxReplay, flush: flushOutbox, retryNow: retryOutboxNow } = outboxScheduler
   const unsubscribeOutbox = subscribeToOutboxChanges((changedNamespace) => {
@@ -357,6 +366,7 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
       if (!socket.connected || disposed) return
       const activeChatId = activeChatSubscription()
       const sentOn = connectionId
+      const sentAt = Date.now()
       syncsInFlight += 1
       socket.timeout(syncAckTimeout(unansweredSyncs)).emit('client.sync', {
         tabId,
@@ -367,10 +377,12 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
         syncsInFlight = Math.max(0, syncsInFlight - 1)
         if (disposed) return
         if (error) {
-          // Unanswered on the connection it went out on: the socket is half-open.
+          // Unanswered on the connection it went out on. Only a connection that has since gone silent
+          // is half-open; one still delivering is answering slowly, so ask again and wait longer.
           if (sentOn === connectionId && socket.connected) {
             unansweredSyncs += 1
-            forceReconnect()
+            if (lastInboundAt > sentAt) void sync()
+            else forceReconnect()
           }
           return
         }
@@ -389,10 +401,12 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
       void flushOutbox()
     } catch (error) {
       if (disposed) return
-      useRealtimeStore.getState().setSyncError(error instanceof Error ? error.message : 'Realtime sync failed.')
+      useRealtimeStore.getState().setSyncError(syncFailureText(error, 'Couldn’t sync with Pulpo.', 'Realtime sync failed.'))
     }
   }
 
+  socket.onAny(noteInbound)
+  socket.io.on('ping', noteInbound)
   socket.on('connect', () => {
     connectionId += 1
     clearConnectionFailureTimer()
@@ -497,6 +511,7 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
     if (revisionTimer) clearTimeout(revisionTimer)
     flushEventBatches()
     void flushCursors().catch(() => undefined)
+    socket.io.off('ping', noteInbound)
     socket.disconnect()
     unbindShelf()
     unbindComposer()

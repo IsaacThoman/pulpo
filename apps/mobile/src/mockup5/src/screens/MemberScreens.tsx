@@ -1,10 +1,12 @@
 import { CustomInstructionsSettings } from '../../../features/personalization/CustomInstructionsSettings';
 import { AssistantSettings } from '../../../features/assistant/AssistantSettingsScreen';
+import { EXPIRATION_LABELS } from '../../../features/assistant/expirationLabels';
 import { ImageGenerationSettings } from '../../../features/image-generation/ImageGenerationSettings';
 import { SpeechSettings } from '../../../features/speech/SpeechSettings';
 import { UsageLimitsSettings } from '../../../features/usage-limits/UsageLimitsSettings';
 import { FriendsSettingsEntry } from '../../../features/friends/FriendsSettingsEntry';
 import { AppUpdateSettingsEntry } from '../../../features/app-update/AppUpdateSettingsEntry';
+import { AboutSettingsSection } from '../../../features/about/AboutSettingsSection';
 import { AppStorePlans } from '../../../features/app-store/AppStorePlans';
 import { useAppStorePlans } from '../../../features/app-store/useAppStorePlans';
 import { USAGE_AND_BILLING, useCreditsAvailable, useUsageSettingsEntry } from '../../../features/credits/useCredits';
@@ -22,7 +24,7 @@ import {
 } from 'react-native';
 import { AppPressable } from '../../../platform/AppPressable';
 import { useNetworkOffline } from '../../../providers/useNetworkOffline';
-import * as Clipboard from 'expo-clipboard';
+import { copySensitiveText } from '../../../native/sensitiveClipboard';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { MAX_SIGNED_IN_ACCOUNTS, type PasskeyList, type PasskeySummary, type TrashRetention, type TwoFactorEnrollment, type TwoFactorStatus, type User } from '@pulpo/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -245,19 +247,27 @@ export function ChangePasswordScreen({ navigation }: NativeStackScreenProps<Root
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [confirmation, setConfirmation] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
   const valid = Boolean(current && next.length >= 8 && next === confirmation);
   const buttonBackground = valid ? theme.blue : theme.disabledBackground;
   const buttonForeground = valid ? theme.accentText : theme.disabledText;
   const submit = () => {
-    if (!valid) return;
+    if (!valid || saving) return;
+    setSaving(true);
+    setError('');
     void mobileApi.changePassword(current, next).then(() => {
       if (Platform.OS === 'android') { showSnackbar({ message: 'Password updated. Your other sessions remain signed in.' }); navigation.goBack(); }
       else showAlert('Password updated', 'Your other sessions remain signed in.', [{ text: 'Done', onPress: () => navigation.goBack() }]);
-    }).catch((error) => showAlert('Couldn’t update password', error instanceof Error ? error.message : undefined));
+    }).catch((cause) => {
+      const message = cause instanceof Error ? cause.message : 'Could not update your password.';
+      if (Platform.OS === 'android') setError(message);
+      else showAlert('Couldn’t update password', cause instanceof Error ? cause.message : undefined);
+    }).finally(() => setSaving(false));
   };
 
   if (Platform.OS === 'ios') return <SwiftUIHost modifiers={[tint(theme.blue)]} style={styles.flex}><SwiftUIForm><SwiftUISection title="Password" footer={<SwiftUIText modifiers={[foregroundStyle('secondary')]}>Use at least 8 characters. Other signed-in devices will remain active.</SwiftUIText>}><NativePasswordField placeholder="Current password" value={current} onChange={setCurrent} /><NativePasswordField placeholder="New password" value={next} onChange={setNext} /><NativePasswordField placeholder="Confirm new password" value={confirmation} onChange={setConfirmation} /></SwiftUISection><SwiftUISection><SwiftUIButton onPress={valid ? submit : undefined} modifiers={[buttonStyle('plain'), frame({ maxWidth: Infinity, minHeight: 44 }), background(buttonBackground, shapes.capsule()), contentShape(shapes.capsule()), accessibilityValue(valid ? 'Enabled' : 'Disabled'), accessibilityHint(valid ? 'Updates your password' : 'Enter your current password and matching new passwords to enable')]}><SwiftUIText modifiers={[foregroundStyle(buttonForeground), font({ textStyle: 'body', weight: 'semibold' })]}>Update Password</SwiftUIText></SwiftUIButton></SwiftUISection></SwiftUIForm></SwiftUIHost>;
-  return <Screen><PageHeader title="Change Password" onBack={() => navigation.goBack()} /><Field label="Current password" secureTextEntry autoComplete="current-password" autoCapitalize="none" value={current} onChangeText={setCurrent} /><Field label="New password" secureTextEntry autoComplete="new-password" autoCapitalize="none" value={next} onChangeText={setNext} /><Field label="Confirm new password" secureTextEntry autoComplete="new-password" autoCapitalize="none" value={confirmation} onChangeText={setConfirmation} /><Text style={[styles.helper, { color: theme.secondary, marginBottom: 16 }]}>Use at least 8 characters. Other signed-in devices will remain active.</Text><PrimaryButton label="Update password" disabled={!valid} onPress={submit} /></Screen>;
+  return <Screen><PageHeader title="Change Password" onBack={() => navigation.goBack()} /><Field label="Current password" secureTextEntry autoComplete="current-password" autoCapitalize="none" value={current} onChangeText={setCurrent} /><Field label="New password" secureTextEntry autoComplete="new-password" autoCapitalize="none" value={next} onChangeText={setNext} /><Field label="Confirm new password" secureTextEntry autoComplete="new-password" autoCapitalize="none" value={confirmation} onChangeText={setConfirmation} />{error ? <Text accessibilityRole="alert" style={[styles.twoFactorError, { color: theme.red }]}>{error}</Text> : null}<Text style={[styles.helper, { color: theme.secondary, marginBottom: 16 }]}>Use at least 8 characters. Other signed-in devices will remain active.</Text><PrimaryButton label="Update password" disabled={!valid} loading={saving} onPress={submit} /></Screen>;
 }
 
 type TwoFactorAction = 'idle' | 'setup' | 'enroll' | 'recovery' | 'regenerate' | 'disable';
@@ -306,13 +316,15 @@ export function TwoFactorScreen({ navigation }: NativeStackScreenProps<RootStack
       : mobileApi.disableTwoFactor(currentPassword, verificationCode).then(reset);
     void request.then(refresh).catch(fail).finally(() => setLoading(false));
   };
-  const copyCodes = () => { void Clipboard.setStringAsync(recoveryCodes.join('\n')).then(() => {
-    if (Platform.OS === 'android') showSnackbar({ message: 'Recovery codes copied. Store them somewhere secure.' });
+  // Android 13 and later confirm a copy themselves, with the secret's text hidden.
+  const systemConfirmsCopy = Platform.OS === 'android' && Number(Platform.Version) >= 33;
+  const copyCodes = () => { void copySensitiveText(recoveryCodes.join('\n')).then(() => {
+    if (Platform.OS === 'android') { if (!systemConfirmsCopy) showSnackbar({ message: 'Recovery codes copied. Store them somewhere secure.' }); }
     else Alert.alert('Copied', 'Store the recovery codes somewhere secure.');
   }); };
   // Text only: a password manager or notes app keeps the codes, and no copy is left in app storage.
   const shareCodes = () => { void Share.share({ title: 'Pulpo recovery codes', message: [`Pulpo recovery codes${accountEmail ? ` for ${accountEmail}` : ''}`, instanceUrl, '', ...recoveryCodes].join('\n') }).catch(() => undefined); };
-  const copyManualKey = (key: string) => { void Clipboard.setStringAsync(key).then(() => { if (android) showSnackbar({ message: 'Setup key copied' }); }); };
+  const copyManualKey = (key: string) => { void copySensitiveText(key).then(() => { if (android && !systemConfirmsCopy) showSnackbar({ message: 'Setup key copied' }); }); };
   const openAuthenticator = (uri: string) => {
     void Linking.openURL(uri).catch(() => showSnackbar({ message: 'No authenticator app found. Install one, or scan the QR code from another device.' }));
   };
@@ -364,6 +376,7 @@ export function MemberSettingsScreen({ navigation }: NativeStackScreenProps<Root
     <FriendsSettingsEntry onPress={() => navigation.navigate('Friends')} />
     <SectionTitle>Preferences</SectionTitle><Card>{preferenceSettingsSections.map((section, index, list) => <ListRow key={section.id} icon={section.icon} title={section.title} detail={section.detail} last={index === list.length - 1} onPress={() => open(section.id)} />)}</Card>
     <SectionTitle>Data and support</SectionTitle><Card>{supportSettingsSections.map((section, index, list) => <ListRow key={section.id} icon={section.icon} title={section.title} detail={section.detail} last={index === list.length - 1} onPress={() => open(section.id)} />)}</Card>
+    <AboutSettingsSection />
   </Screen>;
 }
 
@@ -462,7 +475,7 @@ export function SettingsDetailScreen({ navigation, route }: NativeStackScreenPro
     {section === 'personalization' && <><CustomInstructionsSettings /><SpeechSettings /><AgentSettings /><ImageGenerationSettings /></>}
     {section === 'assistant' && <AssistantSettings onOpenDataControls={openDataControls} onEditShortcut={openShortcut} onConfigureSmartHome={openSmartHome} />}
     {section === 'usage' && <UsageLimitsSettings />}
-    {section === 'data' && <><SectionTitle>Memories</SectionTitle><Card><Toggle title="Memories" detail="Use your MEMORY.md profile and recall relevant context from eligible chats." value={preferences.memoryEnabled} onChange={(value) => setPreference('memoryEnabled', value)} last /></Card><SectionTitle>Chat expiration</SectionTitle><Card><ListRow icon="hourglass" iconColor={theme.green} title="Automatic expiration" detail="Move chats to Trash automatically unless saved within the selected period." value={preferences.automaticChatExpiration === 'disabled' ? 'Disabled' : preferences.automaticChatExpiration} last onPress={() => showActions('Automatic chat expiration', [{ label: 'Disabled', selected: preferences.automaticChatExpiration === 'disabled', onPress: () => setPreference('automaticChatExpiration', 'disabled') }, { label: '24 hours', selected: preferences.automaticChatExpiration === '24h', onPress: () => setPreference('automaticChatExpiration', '24h') }, { label: '7 days', selected: preferences.automaticChatExpiration === '7d', onPress: () => setPreference('automaticChatExpiration', '7d') }])} /></Card><SectionTitle>File storage</SectionTitle><Card style={styles.storage}><View style={styles.storageLine}><Text style={[styles.storageTitle, { color: theme.text }]}>{storageLabel}</Text><Text style={[styles.storagePercent, { color: theme.secondary }]}>{`${Math.round(storageProgress * 100)}%`}</Text></View><View style={[styles.storageTrack, { backgroundColor: theme.fillStrong }]}><View style={[styles.storageBar, { backgroundColor: theme.blue, width: `${storageProgress * 100}%` }]} /></View><Text style={[styles.helper, { color: theme.secondary }]}>Uploaded files and model-created files count toward this allowance.</Text></Card><SectionTitle>Danger zone</SectionTitle><Card><ListRow icon="trash" iconColor={theme.red} title="Trash all chats" detail={`${chats.filter((chat) => chat.deletedAt === null).length} active chats`} destructive last onPress={() => showAlert('Trash all chats?', 'Chats remain recoverable according to your trash retention setting.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Trash all', style: 'destructive', onPress: trashAllChats }])} /></Card></>}
+    {section === 'data' && <><SectionTitle>Memories</SectionTitle><Card><Toggle title="Memories" detail="Use your MEMORY.md profile and recall relevant context from eligible chats." value={preferences.memoryEnabled} onChange={(value) => setPreference('memoryEnabled', value)} last /></Card><SectionTitle>Chat expiration</SectionTitle><Card><ListRow icon="hourglass" iconColor={theme.green} title="Automatic expiration" detail="Move chats to Trash automatically unless saved within the selected period." value={EXPIRATION_LABELS[preferences.automaticChatExpiration]} last onPress={() => showActions('Automatic chat expiration', (['disabled', '24h', '7d'] as const).map((option) => ({ label: EXPIRATION_LABELS[option], selected: preferences.automaticChatExpiration === option, onPress: () => setPreference('automaticChatExpiration', option) })))} /></Card><SectionTitle>File storage</SectionTitle><Card style={styles.storage}><View style={styles.storageLine}><Text style={[styles.storageTitle, { color: theme.text }]}>{storageLabel}</Text><Text style={[styles.storagePercent, { color: theme.secondary }]}>{`${Math.round(storageProgress * 100)}%`}</Text></View><View style={[styles.storageTrack, { backgroundColor: theme.fillStrong }]}><View style={[styles.storageBar, { backgroundColor: theme.blue, width: `${storageProgress * 100}%` }]} /></View><Text style={[styles.helper, { color: theme.secondary }]}>Uploaded files and model-created files count toward this allowance.</Text></Card><SectionTitle>Danger zone</SectionTitle><Card><ListRow icon="trash" iconColor={theme.red} title="Trash all chats" detail={`${chats.filter((chat) => chat.deletedAt === null).length} active chats`} destructive last onPress={() => showAlert('Trash all chats?', 'Chats remain recoverable according to your trash retention setting.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Trash all', style: 'destructive', onPress: trashAllChats }])} /></Card></>}
     {section === 'trash' && <><SectionTitle>Retention</SectionTitle><Card><ListRow icon="clock" iconColor={theme.blue} title="Keep trashed items" detail={retentionFooter} value={TRASH_RETENTION_LABELS[preferences.trashRetention]} last onPress={() => showActions('Trash retention', retentionOptions.map((option) => ({ label: option.label, selected: preferences.trashRetention === option.value, onPress: () => setPreference('trashRetention', option.value) })))} /></Card><SectionTitle>Trashed items</SectionTitle><Card><ListRow icon="trash" iconColor={theme.red} title="Open trash" detail="Restore or delete trashed chats and files" last onPress={openTrash} /></Card></>}
   </Screen>;
 }

@@ -55,8 +55,14 @@ vi.mock('@expo/ui/jetpack-compose', async () => {
   const Container = ({ children }: { children?: ReactNode }) => createElement('div', null, children)
   const slot = (name: string) => ({ children }: { children?: ReactNode }) => createElement('div', { 'data-slot': name }, children)
   const TextButton = ({ children, onClick, colors, enabled = true }: { children: ReactNode; onClick: () => void; colors?: { contentColor?: string }; enabled?: boolean }) => createElement('button', { onClick, disabled: !enabled, 'data-color': colors?.contentColor }, children)
-  const TextField = ({ children, value, onValueChange }: { children?: ReactNode; value: { get: () => string }; onValueChange: (text: string) => void }) => createElement('label', null, children,
-    createElement('textarea', { defaultValue: value.get(), onChange: (event: { target: { value: string } }) => onValueChange(event.target.value) }))
+  type TextFieldProps = { children?: ReactNode; value: { get: () => string }; selection?: { get: () => { start: number; end: number } }; autoFocus?: boolean; keyboardOptions?: { imeAction?: string; capitalization?: string }; keyboardActions?: { onDone?: (text: string) => void }; onValueChange: (text: string) => void }
+  const TextField = ({ children, value, selection, autoFocus, keyboardOptions, keyboardActions, onValueChange }: TextFieldProps) => createElement('label', null, children,
+    createElement('textarea', {
+      defaultValue: value.get(), 'data-autofocus': autoFocus, 'data-selection': selection ? `${selection.get().start},${selection.get().end}` : undefined,
+      'data-ime-action': keyboardOptions?.imeAction, 'data-capitalization': keyboardOptions?.capitalization,
+      onChange: (event: { target: { value: string } }) => onValueChange(event.target.value),
+      onKeyDown: (event: { key: string; currentTarget: { value: string }; stopPropagation: () => void }) => { event.stopPropagation(); if (event.key === 'Enter') keyboardActions?.onDone?.(event.currentTarget.value) },
+    }))
   const ListItem = ({ children, modifiers }: { children: ReactNode; modifiers?: Modifier[] }) => {
     const action = modifiers?.find((modifier) => modifier.handler)
     return createElement('div', { 'data-row': action?.name ?? 'static', 'data-selected': action?.selected, 'data-role': action?.role, onClick: action?.handler }, children)
@@ -167,13 +173,11 @@ describe('Android context menu', () => {
 })
 
 describe('Android alerts', () => {
-  it('lays out a destructive confirmation with cancel first and cannot be dismissed without a button', async () => {
+  it('lays out a destructive confirmation with cancel first', async () => {
     const remove = vi.fn()
     await act(async () => root.render(<MaterialOverlays />))
     await act(async () => showAlert('Delete chat?', 'This cannot be undone.', [{ text: 'Delete', style: 'destructive', onPress: remove }, { text: 'Cancel', style: 'cancel' }]))
     const dialog = container.querySelector('[role=dialog]')!
-    expect(dialog.getAttribute('data-back')).toBe('false')
-    expect(dialog.getAttribute('data-outside')).toBe('false')
     expect(dialog.querySelector('[data-slot=title]')!.textContent).toBe('Delete chat?')
     expect(dialog.querySelector('[data-slot=text]')!.textContent).toBe('This cannot be undone.')
     expect(dialog.querySelector('[data-slot=dismiss]')!.textContent).toBe('Cancel')
@@ -183,6 +187,25 @@ describe('Android alerts', () => {
     await act(async () => confirm.click())
     expect(remove).toHaveBeenCalledOnce()
     expect(container.querySelector('[role=dialog]')).toBeNull()
+  })
+  it('closes a confirmation on Back or a tap outside through its cancel button', async () => {
+    const remove = vi.fn(), cancel = vi.fn()
+    await act(async () => root.render(<MaterialOverlays />))
+    await act(async () => showAlert('Trash all chats?', undefined, [{ text: 'Cancel', style: 'cancel', onPress: cancel }, { text: 'Trash all', style: 'destructive', onPress: remove }]))
+    const dialog = container.querySelector('[role=dialog]')!
+    expect(dialog.getAttribute('data-back')).toBe('true')
+    expect(dialog.getAttribute('data-outside')).toBe('true')
+    await act(async () => dialog.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true })))
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(remove).not.toHaveBeenCalled()
+    expect(container.querySelector('[role=dialog]')).toBeNull()
+  })
+  it('keeps a choice without a cancel button open until it is answered', async () => {
+    await act(async () => root.render(<MaterialOverlays />))
+    await act(async () => showAlert('Open the link?', undefined, [{ text: 'Copy link' }, { text: 'Open link' }]))
+    const dialog = container.querySelector('[role=dialog]')!
+    expect(dialog.getAttribute('data-back')).toBe('false')
+    expect(dialog.getAttribute('data-outside')).toBe('false')
   })
   it('reports a cancelable alert dismissed from outside through onDismiss only', async () => {
     const ok = vi.fn(), onDismiss = vi.fn()
@@ -240,6 +263,42 @@ describe('Android prompts', () => {
     await act(async () => promptText({ title: 'Rename chat', value: 'Chat', onSubmit }))
     expect(container.querySelector('[data-modal]')).toBeNull()
     expect(container.querySelector('[role=dialog] [data-slot=title]')!.textContent).toBe('Rename chat')
+  })
+  it('opens a rename prompt focused with the name selected and saves from the keyboard', async () => {
+    const onSubmit = vi.fn()
+    await act(async () => root.render(<MaterialOverlays />))
+    await act(async () => promptText({ title: 'Rename chat', value: 'Trip plans', onSubmit }))
+    const field = container.querySelector('textarea')!
+    expect(field.getAttribute('data-autofocus')).toBe('true')
+    expect(field.getAttribute('data-selection')).toBe('0,10')
+    expect(field.getAttribute('data-ime-action')).toBe('done')
+    expect(field.getAttribute('data-capitalization')).toBe('sentences')
+    await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith('Trip plans')
+    expect(getMaterialOverlay()).toBeNull()
+  })
+  it('ignores the keyboard action while a required name is empty', async () => {
+    const onSubmit = vi.fn()
+    await act(async () => root.render(<MaterialOverlays />))
+    await act(async () => promptText({ title: 'New folder', onSubmit }))
+    await type('   ')
+    await act(async () => container.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(getMaterialOverlay()).not.toBeNull()
+  })
+  it('asks before a full-screen edit with changes is discarded', async () => {
+    await act(async () => root.render(<MaterialOverlays />))
+    await act(async () => promptText({ title: 'Edit response', value: 'Old', multiline: true, onSubmit: vi.fn() }))
+    expect(container.querySelector('textarea')!.getAttribute('data-capitalization')).toBe('sentences')
+    await act(async () => button('Close edit response').click())
+    expect(getMaterialOverlay()).toBeNull()
+    await act(async () => promptText({ title: 'Edit response', value: 'Old', multiline: true, onSubmit: vi.fn() }))
+    await type('New')
+    await act(async () => button('Close edit response').click())
+    expect(getMaterialOverlay()).not.toBeNull()
+    expect(getMaterialAlert()).toMatchObject({ title: 'Discard changes?' })
+    await act(async () => button('Discard').click())
+    expect(getMaterialOverlay()).toBeNull()
   })
 })
 
