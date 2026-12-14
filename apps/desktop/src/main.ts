@@ -22,6 +22,7 @@ import {
   desktopDevelopmentRequestHeaders,
   desktopDevelopmentResponseHeaders,
   desktopPermissionAllowed,
+  isAllowedPresenterWindowOpen,
   isTrustedRendererUrl,
   rendererAssetHeaders,
   rendererAssetPath,
@@ -455,9 +456,29 @@ async function createMainWindow(): Promise<void> {
   })
   mainWindow = window
   if (state.maximized) window.maximize()
-  window.webContents.setWindowOpenHandler(({ url }) => {
+  window.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    if (isAllowedPresenterWindowOpen(frameName, url)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          autoHideMenuBar: true,
+          backgroundColor: '#0a0a0a',
+          webPreferences: {
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            webSecurity: true,
+            devTools: !app.isPackaged,
+          },
+        },
+      }
+    }
     // In-app links (e.g. middle-clicked sidebar chats) have no external equivalent; keep them out of the system browser.
-    if (new URL(url).origin === rendererOrigin) return { action: 'deny' }
+    try {
+      if (new URL(url).origin === rendererOrigin) return { action: 'deny' }
+    } catch {
+      return { action: 'deny' }
+    }
     void shell.openExternal(validatedExternalUrl(url, !app.isPackaged)).catch(() => undefined)
     return { action: 'deny' }
   })
