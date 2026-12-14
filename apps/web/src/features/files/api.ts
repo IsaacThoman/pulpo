@@ -1,18 +1,26 @@
-import type {
-  FileChangesResponse,
-  FileConversionPreview,
-  FileFolderLayout,
-  FileListing,
-  FileNode,
-  FileUploadReservation,
-  MoveFileNodes,
-  UpdateFileFolderLayout,
-  UpdateFileNode,
+import {
+  exportFileName,
+  type DocKind,
+  type FileChangesResponse,
+  type FileConversionPreview,
+  type FileExportFormat,
+  type FileFolderLayout,
+  type FileImportPreview,
+  type FileImportResult,
+  type FileListing,
+  type FileNode,
+  type FileOriginalVersion,
+  type FileUploadReservation,
+  type ImportOfficeFile,
+  type MoveFileNodes,
+  type UpdateFileFolderLayout,
+  type UpdateFileNode,
 } from '@pulpo/contracts'
 import { formatAttachmentSizeLimit } from '@pulpo/client-core'
 import { ApiError, apiDownloadUrl, apiRequest, authenticatedFetch, downloadApiFile, fetchApiBlob } from '@/lib/api'
 import { uit } from '@/i18n/ui'
 import { useAuth } from '@/stores/auth'
+import { nodeDocKind } from './file-display'
 
 // Every Files query starts with ['files', userId] so the 'files' realtime scope refreshes them all.
 export const filesQueryKey = (userId: string | undefined) => ['files', userId] as const
@@ -43,8 +51,13 @@ export function fetchFileNode(id: string): Promise<{ node: FileNode; ancestors: 
   return apiRequest<{ node: FileNode; ancestors: FileNode[] }>(`/api/files/${id}`)
 }
 
-export function createDoc(parentId: string | null, name: string, markdown?: string): Promise<FileNode> {
-  return apiRequest<FileNode>('/api/files/docs', { method: 'POST', body: { parentId, name, markdown } })
+/**
+ * A new live document. Markdown requests leave `docKind` out, as older servers expect; other kinds
+ * need a server that lists them in `officeDocKinds`, and a name with the kind's extension.
+ */
+export function createDoc(parentId: string | null, name: string, options: { docKind?: DocKind; markdown?: string } = {}): Promise<FileNode> {
+  const docKind = options.docKind === 'markdown' ? undefined : options.docKind
+  return apiRequest<FileNode>('/api/files/docs', { method: 'POST', body: { parentId, name, docKind, markdown: options.markdown } })
 }
 
 /** A web page saved as a document; the server fetches it with the providers the agent's web_fetch uses. */
@@ -64,15 +77,76 @@ export function convertToDoc(id: string): Promise<FileNode> {
   return apiRequest<FileNode>(`/api/files/${id}/convert`, { method: 'POST' })
 }
 
+/** Saves bytes under `name` with the browser's download (a native Save dialog in the desktop app). */
+export function saveBlob(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = name
+  anchor.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
+}
+
 /** An open editor exports its local snapshot, including offline edits; the browser fetches others. */
 export async function downloadDocMarkdown(node: Pick<FileNode, 'id' | 'name'>, snapshot?: string): Promise<void> {
   const markdown = snapshot ?? (await apiRequest<{ name: string; markdown: string }>(`/api/files/${node.id}/markdown`)).markdown
-  const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = /\.(md|markdown)$/i.test(node.name) ? node.name : `${node.name}.md`
-  anchor.click()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
+  saveBlob(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }), exportFileName(node.name, 'markdown', 'md'))
+}
+
+export function fileExportPath(id: string, format: FileExportFormat, sheet?: string): string {
+  const query = new URLSearchParams({ format })
+  if (sheet) query.set('sheet', sheet)
+  return `/api/files/${id}/export?${query}`
+}
+
+/**
+ * Downloads a live document in `format`, converted by the server from its current state. `native`
+ * is the kind's own file (.docx, .xlsx, .pptx, .md).
+ */
+export async function downloadDocExport(node: Pick<FileNode, 'id' | 'name'>, kind: DocKind, format: FileExportFormat, options: { sheet?: string } = {}): Promise<void> {
+  const blob = await fetchApiBlob(fileExportPath(node.id, format, options.sheet))
+  saveBlob(blob, exportFileName(node.name, kind, format))
+}
+
+/**
+ * Downloads any live document in its own format: Markdown as text (which every server can send),
+ * Office documents as their .docx, .xlsx, or .pptx file.
+ */
+export function downloadDoc(node: Pick<FileNode, 'id' | 'name'> & { docKind?: DocKind | null }): Promise<void> {
+  const kind = nodeDocKind(node)
+  return kind === 'markdown' ? downloadDocMarkdown(node) : downloadDocExport(node, kind, 'native')
+}
+
+export const fileOriginalQueryKey = (userId: string | undefined, id: string) => [...fileNodeQueryKey(userId, id), 'original'] as const
+
+/** The upload a live Office document was imported from, while the server keeps it; null when there is none. */
+export async function fetchOriginalVersion(id: string): Promise<FileOriginalVersion | null> {
+  try {
+    return await apiRequest<FileOriginalVersion>(`/api/files/${id}/original`)
+  } catch (cause) {
+    if (cause instanceof ApiError && cause.status === 404) return null
+    throw cause
+  }
+}
+
+/** Downloads the upload a live Office document was imported from, under its own name. */
+export async function downloadOriginalVersion(id: string, original: Pick<FileOriginalVersion, 'name'>): Promise<void> {
+  saveBlob(await fetchApiBlob(`/api/files/${id}/original/content`), original.name)
+}
+
+/** Puts the upload a live Office document was imported from back beside it, as an ordinary file. */
+export function restoreOriginalVersion(id: string): Promise<FileNode> {
+  return apiRequest<FileNode>(`/api/files/${id}/original/restore`, { method: 'POST' })
+}
+
+/** Dry run of Edit on an uploaded Office file: what it becomes and what the import changes. */
+export function fetchImportPreview(id: string): Promise<FileImportPreview> {
+  return apiRequest<FileImportPreview>(`/api/files/${id}/import-preview`)
+}
+
+/** Turns an uploaded Office file into a live document in place (same id), keeping the upload as a version. */
+export function importOfficeFile(id: string, input: ImportOfficeFile = {}): Promise<FileImportResult> {
+  return apiRequest<FileImportResult>(`/api/files/${id}/import`, { method: 'POST', body: input })
 }
 
 export function updateFileNode(id: string, input: UpdateFileNode): Promise<FileNode> {

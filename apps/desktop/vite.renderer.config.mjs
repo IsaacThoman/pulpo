@@ -1,12 +1,14 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+// The web app's pdf.js data files (character maps, standard fonts, image decoders), shared by both builds.
+import { pdfjsAssets } from '../web/vite-plugins/pdfjs-assets.ts'
 
 export default defineConfig({
   // The renderer uses an HTTPS origin and BrowserRouter. Forge's default './'
   // resolves assets under the current route after a reload (e.g. /c/assets/).
   base: '/',
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), pdfjsAssets()],
   publicDir: '../web/public',
   resolve: {
     alias: { '@': new URL('../web/src', import.meta.url).pathname },

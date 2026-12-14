@@ -16,6 +16,8 @@
     "test:sidebar-animation": "node tests/sidebar-animation.browser.mjs",
     "test:suggestion-card": "node tests/suggestion-card.browser.mjs",
     "test:doc-dictation": "node tests/doc-dictation.browser.mjs",
+    "test:office-chrome": "node tests/office-chrome.browser.mjs",
+    "test:pdf-viewer": "node tests/pdf-viewer.browser.mjs && node tests/pdf-viewer.browser.mjs --build",
     "capture:og-image": "node scripts/capture-og-image.mjs",
     "capture:landing-demo": "node scripts/capture-landing-demo.mjs",
     "capture:readme-media": "node scripts/capture-readme-media.mjs"

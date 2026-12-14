@@ -9,7 +9,6 @@ import {
   BarChart3,
   ClipboardPaste,
   CopyPlus,
-  FilePlus2,
   Link2,
   Upload,
   CreditCard,
@@ -73,6 +72,7 @@ import { billingPlanTier, fetchBillingSummary } from '@/lib/billing'
 import { isDesktopRuntime } from '@/lib/runtime'
 import { ui, uit } from '@/i18n/ui'
 import { FilesNavMenu } from '@/features/files/FilesNavMenu'
+import { NewDocMenuItems } from '@/features/files/NewDocMenuItems'
 import { filesLocationOf, useFilesNavTarget, useFilesTabActions } from '@/features/files/tabs/routing'
 import { toSnapshot } from '@/features/files/tabs/model'
 import { NavItemMenu, type NavItemMenuKey, type NavItemMenuState } from '@/features/sidebar/NavItemMenu'
@@ -1187,10 +1187,7 @@ function SpaceMenuContent({ folderId, onNewChat, onNewFolder, onUpload, onImport
       </DropdownMenuItem>
       {filesEnabled && (
         <>
-          <DropdownMenuItem onClick={() => void newSidebarFile(folderId).then((node) => { if (node) go(`/files/d/${node.id}`) })}>
-            <FilePlus2 />
-            {ui("New file")}
-          </DropdownMenuItem>
+          <NewDocMenuItems onCreate={(kind) => void newSidebarFile(folderId, kind).then((node) => { if (node) go(`/files/d/${node.id}`) })} />
           <DropdownMenuItem onClick={onUpload}>
             <Upload />
             {ui("Upload files")}

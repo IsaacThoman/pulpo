@@ -19,6 +19,9 @@ export interface DesktopSignedInAccounts {
 }
 
 export type DesktopCommand = 'new-chat' | 'settings' | 'files-new-tab' | 'files-close-tab' | 'files-reopen-tab'
+  | 'files-new-document' | 'files-new-spreadsheet' | 'files-new-presentation' | 'files-new-markdown'
+/** Kinds of document the File menu offers to create, in its order. */
+export type DesktopNewFileKind = 'document' | 'spreadsheet' | 'presentation' | 'markdown'
 export type DesktopOperatingSystem = 'darwin' | 'win32' | 'linux'
 
 export interface PulpoDesktopApi {
@@ -38,6 +41,8 @@ export interface PulpoDesktopApi {
   onCommand: (listener: (command: DesktopCommand) => void) => () => void
   /** Shows the Files tab items in the File menu while the page shows Files tabs. */
   setFilesTabsMenu: (shown: boolean) => Promise<void>
+  /** Shows New Document and its siblings in the File menu for the kinds the signed-in server hosts; empty hides them. */
+  setNewFileMenu: (kinds: DesktopNewFileKind[]) => Promise<void>
   appInfo: () => Promise<{ name: string; version: string; packaged: boolean }>
   windowControls: {
     minimize: () => Promise<void>

@@ -72,7 +72,7 @@ function sameSnapshots(left: ReadonlyMap<string, TabSnapshot>, right: ReadonlyMa
   for (const [id, node] of right) {
     const other = left.get(id)
     if (!other || other.name !== node.name || other.kind !== node.kind || other.mimeType !== node.mimeType
-      || other.systemRole !== node.systemRole || other.color !== node.color || other.icon !== node.icon) return false
+      || other.systemRole !== node.systemRole || other.color !== node.color || other.icon !== node.icon || other.docKind !== node.docKind) return false
   }
   return true
 }

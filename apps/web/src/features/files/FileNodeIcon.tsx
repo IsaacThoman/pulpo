@@ -1,4 +1,4 @@
-import { isMarkdownName, type FileNode } from '@pulpo/contracts'
+import { isMarkdownName, type DocKind, type FileNode } from '@pulpo/contracts'
 import {
   File as FileIconGlyph,
   FileArchive,
@@ -19,9 +19,10 @@ import {
 import { cn } from '@/lib/utils'
 import { TRASH_FOLDER_ID } from '@/features/trash/folder'
 import { FILE_COLOR_CLASSES, FILE_ICON_GLYPHS } from './appearance'
-import { ARCHIVE_EXTENSIONS, CODE_EXTENSIONS, fileExtension, SHEET_EXTENSIONS } from './file-display'
+import { ARCHIVE_EXTENSIONS, CODE_EXTENSIONS, fileExtension, isPdfFile, nodeDocKind, officeFamilyForName, SHEET_EXTENSIONS } from './file-display'
+import { DOC_KIND_GLYPHS, PDF_GLYPH } from './kind-glyphs'
 
-type IconNode = Pick<FileNode, 'kind' | 'name' | 'mimeType'> & Partial<Pick<FileNode, 'id' | 'systemRole' | 'target' | 'color' | 'icon'>>
+type IconNode = Pick<FileNode, 'kind' | 'name' | 'mimeType'> & Partial<Pick<FileNode, 'id' | 'systemRole' | 'target' | 'color' | 'icon'>> & { docKind?: DocKind | null }
 
 /** A shortcut looks like what it opens, with an arrow in the corner as on a desktop. */
 export function FileNodeIcon({ node, className }: { node: IconNode; className?: string }) {
@@ -31,7 +32,7 @@ export function FileNodeIcon({ node, className }: { node: IconNode; className?: 
     <span className={cn('relative inline-grid shrink-0', className, !target?.available && 'opacity-60')}>
       <ItemIcon
         node={target
-          ? { kind: target.kind, name: target.name, mimeType: target.mimeType, systemRole: target.systemRole, color: target.color, icon: target.icon }
+          ? { kind: target.kind, name: target.name, mimeType: target.mimeType, docKind: target.docKind, systemRole: target.systemRole, color: target.color, icon: target.icon }
           : { kind: 'blob', name: node.name, mimeType: null }}
         className="size-full"
       />
@@ -59,23 +60,30 @@ function ItemIcon({ node, className }: { node: IconNode; className?: string }) {
     return <Glyph className={cn(classes, tint?.text ?? 'text-muted-foreground')} />
   }
   if (node.kind === 'folder') return <Folder className={cn(classes, tint ? [tint.text, tint.fill] : FOLDER_COLORS)} />
-  const [Glyph, color] = fileGlyph(node)
-  return <Glyph className={cn(classes, tint?.text ?? color)} />
+  const [Glyph, color, fill] = fileGlyph(node)
+  // Live documents are drawn filled, uploads of the same family outlined.
+  return <Glyph className={cn(classes, tint ? [tint.text, fill && tint.fill] : [color, fill])} />
 }
 
-/** A file's glyph and color from its type: the extension decides, then the MIME type. */
-function fileGlyph(node: IconNode): [LucideIcon, string] {
-  // Markdown looks the same before and after it becomes editable.
-  if (isMarkdownName(node.name)) return [FileText, 'text-muted-foreground']
+/** A file's glyph, colour, and fill (live documents only) from its kind, its extension, then its MIME type. */
+function fileGlyph(node: IconNode): [LucideIcon, string, string] {
+  if (node.kind === 'doc') {
+    const kind = nodeDocKind(node)
+    // Markdown looks the same before and after it becomes editable.
+    if (kind !== 'markdown') return [DOC_KIND_GLYPHS[kind].icon, DOC_KIND_GLYPHS[kind].text, DOC_KIND_GLYPHS[kind].fill]
+  }
+  if (isMarkdownName(node.name)) return [FileText, 'text-muted-foreground', '']
   const mime = (node.mimeType ?? '').toLowerCase()
   const extension = fileExtension(node.name)
-  if (mime.startsWith('image/')) return [FileImage, 'text-rose-500']
-  if (mime.startsWith('video/')) return [FileVideo, 'text-violet-500']
-  if (mime.startsWith('audio/')) return [FileAudio, 'text-amber-500']
-  if (mime === 'application/pdf' || extension === 'pdf') return [FileText, 'text-red-500']
-  if (SHEET_EXTENSIONS.has(extension)) return [FileSpreadsheet, 'text-emerald-600']
-  if (ARCHIVE_EXTENSIONS.has(extension)) return [FileArchive, 'text-muted-foreground']
-  if (CODE_EXTENSIONS.has(extension)) return [FileCode, 'text-muted-foreground']
-  if (extension === 'md' || mime.startsWith('text/')) return [FileText, 'text-muted-foreground']
-  return [FileIconGlyph, 'text-muted-foreground']
+  if (mime.startsWith('image/')) return [FileImage, 'text-rose-500', '']
+  if (mime.startsWith('video/')) return [FileVideo, 'text-violet-500', '']
+  if (mime.startsWith('audio/')) return [FileAudio, 'text-amber-500', '']
+  if (isPdfFile(node)) return [PDF_GLYPH.icon, PDF_GLYPH.text, '']
+  const family = officeFamilyForName(node.name)
+  if (family) return [DOC_KIND_GLYPHS[family].icon, DOC_KIND_GLYPHS[family].text, '']
+  if (SHEET_EXTENSIONS.has(extension)) return [FileSpreadsheet, DOC_KIND_GLYPHS.spreadsheet.text, '']
+  if (ARCHIVE_EXTENSIONS.has(extension)) return [FileArchive, 'text-muted-foreground', '']
+  if (CODE_EXTENSIONS.has(extension)) return [FileCode, 'text-muted-foreground', '']
+  if (extension === 'md' || mime.startsWith('text/')) return [FileText, 'text-muted-foreground', '']
+  return [FileIconGlyph, 'text-muted-foreground', '']
 }

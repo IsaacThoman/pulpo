@@ -1,10 +1,11 @@
 import { useRef } from 'react'
-import { FilePlus2, FolderPlus, Link2, PanelRight, Upload } from 'lucide-react'
+import { FolderPlus, Link2, PanelRight, Upload } from 'lucide-react'
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { ui } from '@/i18n/ui'
 import { useAuth } from '@/stores/auth'
 import { FileContextMenu, type ContextMenuPoint } from '@/features/files/browser/FileContextMenu'
 import { useFilesPageRequest, type FilesPageRequest } from '@/features/files/files-page-request'
+import { NewDocMenuItems } from '@/features/files/NewDocMenuItems'
 import { useSidePanel } from '@/features/side-panel/store'
 import { openBeside } from '@/features/side-panel/use-panel-actions'
 
@@ -28,8 +29,8 @@ export function FilesNavMenu({ point, onClose, go }: {
   return (
     <>
       <FileContextMenu point={point} onClose={onClose}>
-        <DropdownMenuItem onSelect={() => request({ kind: 'newFile' })}><FilePlus2 /> {ui("New file")}</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => request({ kind: 'newFolder' })}><FolderPlus /> {ui("New folder")}</DropdownMenuItem>
+        <NewDocMenuItems onCreate={(docKind) => request({ kind: 'newFile', docKind })} />
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => fileInput.current?.click()}><Upload /> {ui("Upload files")}</DropdownMenuItem>
         {urlImportEnabled && <DropdownMenuItem onSelect={() => request({ kind: 'importUrl' })}><Link2 /> {ui("Import from URL")}</DropdownMenuItem>}

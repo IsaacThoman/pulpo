@@ -6,7 +6,7 @@ import { useSettings } from '@/stores/settings'
 import {
   copyFileNodes,
   deleteFileNodes,
-  downloadDocMarkdown,
+  downloadDoc,
   downloadFile,
   filesQueryKey,
   moveFileNodes,
@@ -131,7 +131,7 @@ export function useFileOperations() {
     for (const node of nodes) {
       if (node.kind === 'folder' || node.kind === 'chat' || node.kind === 'shortcut') continue
       try {
-        if (node.kind === 'doc') await downloadDocMarkdown(node)
+        if (node.kind === 'doc') await downloadDoc(node)
         else await downloadFile(node)
       } catch (cause) {
         show({ message: filesErrorMessage(cause, node.name), tone: 'error' })

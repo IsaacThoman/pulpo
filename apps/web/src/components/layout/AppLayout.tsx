@@ -28,6 +28,7 @@ import { SidePanelLayout } from '@/features/side-panel/SidePanelLayout'
 import { splitFits, useSidePanel } from '@/features/side-panel/store'
 import { FileToasts } from '@/features/files/browser/FileToasts'
 import { useSidePanelUrl } from '@/features/side-panel/use-side-panel-url'
+import { DesktopNewFileMenu } from './DesktopNewFileMenu'
 import { DesktopTabKeys } from './DesktopTabKeys'
 import { dismissShareDialog, useShareDialog } from '@/features/chat/chat-actions'
 
@@ -332,6 +333,7 @@ export function AppLayout() {
         <SettingsBridge />
         {/* Tab keys for the main view's Files tabs and the side panel's, in the desktop app. */}
         {!adminChatView && <DesktopTabKeys panelFull={panelFull} />}
+        {!adminChatView && <DesktopNewFileMenu />}
         <DesktopSidebarTitleBar
           collapsed={sidebarCollapsed}
           compact={mobile}

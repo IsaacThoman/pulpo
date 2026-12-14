@@ -12,6 +12,7 @@ import { useFileClipboard } from '@/features/files/browser/clipboard'
 import { ApiError } from '@/lib/api'
 import { useFilesTabs } from '@/features/files/tabs/store'
 import { createTab } from '@/features/files/tabs/model'
+import { OFFICE_SCHEMA_VERSIONS } from '@pulpo/contracts'
 
 vi.hoisted(() => {
   Object.defineProperty(window, 'matchMedia', {
@@ -19,7 +20,7 @@ vi.hoisted(() => {
     value: () => ({ matches: false, addEventListener: () => undefined }),
   })
 })
-const authState = vi.hoisted(() => ({ user: { id: 'user' }, filesEnabled: true, urlImportEnabled: false }))
+const authState = vi.hoisted(() => ({ user: { id: 'user' }, filesEnabled: true, urlImportEnabled: false, officeDocKinds: null as Record<string, number> | null }))
 vi.mock('@/stores/auth', () => ({
   useAuth: (selector: (state: unknown) => unknown) => selector(authState),
 }))
@@ -35,10 +36,12 @@ vi.mock('@/features/side-panel/AgentActions', async (importOriginal) => ({
 vi.mock('@/features/side-panel/PanelControls', () => ({ PanelWindowButtons: () => null }))
 const resolveFileSuggestion = vi.hoisted(() => vi.fn(async () => null))
 const importFromUrl = vi.hoisted(() => vi.fn())
+const createDoc = vi.hoisted(() => vi.fn())
 vi.mock('@/features/files/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/features/files/api')>(),
   resolveFileSuggestion,
   importFromUrl,
+  createDoc,
   fetchFolder: async (folderId: string | null) => folderId === 'plan-drafts' ? {
     // A folder inside the suggested folder Plan, holding more of the same suggestion.
     folder: { id: 'plan-drafts', parentId: 'plan', name: 'Drafts', kind: 'folder', updatedAt: '2026-10-06T00:00:00Z', suggestion: { changeId: 'plan-change' } },
@@ -100,7 +103,7 @@ beforeEach(() => {
   useSettings.setState({ fileDoubleClickAction: 'open' })
   useSidePanel.setState({ content: null, tabs: [], activeId: '', closed: [], splitAvailable: true })
 })
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); authState.urlImportEnabled = false })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); authState.urlImportEnabled = false; authState.officeDocKinds = null })
 
 async function doubleClick(name: string, ctrlKey = false) {
   const item = await screen.findByRole('option', { name: new RegExp(name) })
@@ -200,6 +203,33 @@ describe('menus of built-in folders', () => {
     fireEvent.contextMenu(await screen.findByRole('option', { name: /Projects/ }))
     await screen.findByRole('menuitem', { name: /^Copy/ })
     for (const name of [...unavailable, 'Color and icon…']) expect(menuItem(name).getAttribute('aria-disabled')).toBeNull()
+  })
+})
+
+describe('creating documents', () => {
+  const openNewMenu = async () => {
+    await screen.findByRole('option', { name: /Notes.md/ })
+    fireEvent.keyDown(screen.getByRole('button', { name: 'New' }), { key: 'Enter' })
+    await screen.findByRole('menuitem', { name: 'Upload files' })
+  }
+
+  it('offers only a Markdown file until the server hosts Office documents', async () => {
+    showFiles()
+    await openNewMenu()
+    expect(screen.getByRole('menuitem', { name: 'New file' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Spreadsheet' })).toBeNull()
+  })
+
+  it('creates the kind chosen, with an untitled name, and starts renaming it', async () => {
+    authState.officeDocKinds = { ...OFFICE_SCHEMA_VERSIONS }
+    createDoc.mockResolvedValue({ id: 'sheet', parentId: null, name: 'Untitled spreadsheet.xlsx', kind: 'doc', docKind: 'spreadsheet', sizeBytes: 0, updatedAt: '2026-10-06T00:00:00Z' })
+    showFiles()
+    await openNewMenu()
+    expect(screen.getAllByRole('menuitem').filter((item) => item.dataset.docKind).map((item) => item.textContent?.trim()))
+      .toEqual(['Document', 'Spreadsheet', 'Presentation', 'Markdown note'])
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Spreadsheet' })) })
+    expect(createDoc).toHaveBeenCalledWith(null, 'Untitled spreadsheet.xlsx', { docKind: 'spreadsheet' })
+    expect((await screen.findByRole<HTMLInputElement>('textbox')).value).toBe('Untitled spreadsheet.xlsx')
   })
 })
 

@@ -1,3 +1,4 @@
+import { isDocKind } from '@pulpo/contracts'
 import { parsePanelContent, serializePanelContent, type PanelContent } from '@/features/side-panel/content'
 import { isDesktopRuntime } from '@/lib/runtime'
 import { MAX_CLOSED, MAX_TABS, type ClosedTabs, type FilesLocation, type FilesTab, type FilesTabsData, type TabLocation, type TabSnapshot } from './model'
@@ -78,6 +79,7 @@ function readSnapshot(value: unknown): TabSnapshot | null {
     ...(text('systemRole') ? { systemRole: text('systemRole') as TabSnapshot['systemRole'] } : {}),
     ...(text('color') ? { color: text('color') as TabSnapshot['color'] } : {}),
     ...(text('icon') ? { icon: text('icon') as TabSnapshot['icon'] } : {}),
+    ...(isDocKind(candidate.docKind) && candidate.docKind !== 'markdown' ? { docKind: candidate.docKind } : {}),
   }
 }
 

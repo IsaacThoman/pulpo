@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { FileNode } from '@pulpo/contracts'
 import { Loader2 } from 'lucide-react'
 import { mediaMimeType } from '@pulpo/client-core/files'
@@ -8,6 +8,7 @@ import { Markdown } from '@/components/chat/Markdown'
 import { QuizCard } from '@/components/chat/QuizCard'
 import { ui } from '@/i18n/ui'
 import { cn } from '@/lib/utils'
+import { PdfPreview } from '@/features/office/routes'
 import { fetchFileBlob, fileStreamUrl } from './api'
 import { filePreviewKind, filesErrorMessage, MAX_INLINE_PREVIEW_BYTES } from './file-display'
 
@@ -29,6 +30,14 @@ function QuizFilePreview({ node, text }: { node: FileNode; text: string }) {
   )
 }
 
+/** A PDF in the PDF viewer, reloaded when the file changes. */
+function PdfFilePreview({ node }: { node: FileNode }) {
+  const [source, setSource] = useState(node)
+  if (source.id !== node.id || source.revision !== node.revision) setSource(node)
+  const load = useCallback((signal: AbortSignal) => fetchFileBlob(source, signal), [source])
+  return <div className="h-[calc(100dvh-10rem)] min-h-80 overflow-hidden rounded-md border"><PdfPreview load={load} name={node.name} /></div>
+}
+
 /**
  * Inline preview of an uploaded file: images, PDFs, media, and text. Used by the side panel and
  * the full-page file view.
@@ -38,6 +47,8 @@ export function FilePreviewBody({ node }: { node: FileNode }) {
   const kind = filePreviewKind(node)
 
   useEffect(() => {
+    // PDFs load in their viewer.
+    if (kind === 'pdf') return
     if (!kind) {
       setState({ status: 'unsupported' })
       return
@@ -63,9 +74,7 @@ export function FilePreviewBody({ node }: { node: FileNode }) {
           return
         }
         const blob = await fetchFileBlob(node)
-        // Blob URLs share this page's origin, so the frame only ever receives a PDF type, never HTML.
-        const type = kind === 'pdf' ? 'application/pdf' : node.mimeType ?? blob.type
-        objectUrl = URL.createObjectURL(blob.slice(0, blob.size, type))
+        objectUrl = URL.createObjectURL(blob.slice(0, blob.size, node.mimeType ?? blob.type))
         if (!cancelled) setState({ status: 'url', url: objectUrl })
       } catch (cause) {
         if (!cancelled) setState({ status: 'error', message: filesErrorMessage(cause) })
@@ -77,6 +86,9 @@ export function FilePreviewBody({ node }: { node: FileNode }) {
     }
   }, [node, kind])
 
+  if (kind === 'pdf') return node.sizeBytes > MAX_INLINE_PREVIEW_BYTES
+    ? <p className="p-8 text-center text-sm text-muted-foreground">{ui("No preview is available for this file. Download it to open it.")}</p>
+    : <PdfFilePreview node={node} />
   // Media uses the height left below the view's header.
   const media = 'max-h-[calc(100dvh-10rem)]'
   return (
@@ -85,7 +97,6 @@ export function FilePreviewBody({ node }: { node: FileNode }) {
       {state.status === 'error' && <p className="p-8 text-center text-sm text-destructive">{state.message}</p>}
       {state.status === 'unsupported' && <p className="p-8 text-center text-sm text-muted-foreground">{ui("No preview is available for this file. Download it to open it.")}</p>}
       {state.status === 'url' && kind === 'image' && <img src={state.url} alt={node.name} className={cn('mx-auto object-contain', media)} />}
-      {state.status === 'url' && kind === 'pdf' && <iframe src={state.url} title={node.name} className="h-[calc(100dvh-10rem)] w-full" />}
       {state.status === 'url' && kind === 'video' && <video src={state.url} controls className={cn('mx-auto', media)} />}
       {state.status === 'url' && kind === 'audio' && (
         <AudioFilePreview key={state.url} name={node.name} mimeType={mediaMimeType(node.name, node.mimeType)}

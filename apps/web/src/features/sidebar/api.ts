@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import type { FileColor, FileIcon, FileListing, FileNode, SidebarFolder, SidebarState } from '@pulpo/contracts'
+import type { DocKind, FileColor, FileIcon, FileListing, FileNode, SidebarFolder, SidebarState } from '@pulpo/contracts'
 import { create } from 'zustand'
 import { apiRequest } from '@/lib/api'
 import { queryClient } from '@/lib/query-client'
@@ -9,7 +9,8 @@ import { topOrderIn, useChat } from '@/stores/chat'
 import { pinnedItemsCeiling, sidebarItemsKey, sidebarQueryKey } from './cache'
 import { useSettings } from '@/stores/settings'
 import { ui, uit } from '@/i18n/ui'
-import { createDoc, folderQueryKey, moveFileNodes, uploadFile } from '@/features/files/api'
+import { folderQueryKey, moveFileNodes, uploadFile } from '@/features/files/api'
+import { createNewDoc } from '@/features/files/new-docs'
 import { filesErrorMessage } from '@/features/files/file-display'
 import { useFileToasts } from '@/features/files/browser/toasts'
 
@@ -349,10 +350,10 @@ export function orderPinnedItems(ids: string[], incoming: readonly FileNode[] = 
   }, () => apiRequest('/api/sidebar/pinned', { method: 'PUT', body: { ids } }))
 }
 
-/** Creates an untitled Markdown file at the top of `folderId` (the Files server picks a free name). */
-export function newSidebarFile(folderId: string): Promise<FileNode | undefined> {
+/** Creates an untitled document of `kind` at the top of `folderId` (the Files server picks a free name). */
+export function newSidebarFile(folderId: string, kind: DocKind = 'markdown'): Promise<FileNode | undefined> {
   useFolderExpansion.getState().setExpanded(folderId, true)
-  return mutate(null, () => createDoc(folderId, `${ui("Untitled")}.md`))
+  return mutate(null, () => createNewDoc(folderId, kind))
 }
 
 /** Uploads files to the top of `folderId`, one at a time, reporting failures as toasts. */

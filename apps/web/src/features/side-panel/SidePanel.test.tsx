@@ -187,4 +187,16 @@ describe('side panel tabs', () => {
     expect(screen.queryByRole('tablist')).toBeNull()
     expect(within(screen.getByRole('banner')).getByRole('button', { name: 'Open in main view' })).toBeTruthy()
   })
+
+  it('leaves shortcut keys an editor in the panel already handled', async () => {
+    useSidePanel.getState().open({ kind: 'folder', id: null })
+    show()
+    await screen.findByRole('heading', { name: 'My files' })
+    const handled = new KeyboardEvent('keydown', { key: '\\', ctrlKey: true, bubbles: true, cancelable: true })
+    handled.preventDefault()
+    act(() => { window.dispatchEvent(handled) })
+    expect(useSidePanel.getState().content).toEqual({ kind: 'folder', id: null })
+    act(() => { fireEvent.keyDown(window, { key: '\\', ctrlKey: true }) })
+    expect(useSidePanel.getState().content).toBeNull()
+  })
 })

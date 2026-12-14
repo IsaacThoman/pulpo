@@ -15,7 +15,7 @@ import {
 } from 'electron'
 import { updateElectronApp, UpdateSourceType } from 'update-electron-app'
 import log from 'electron-log/main'
-import type { DesktopCommand, DesktopSignedInAccounts, DesktopStoredSession } from './globals'
+import type { DesktopCommand, DesktopNewFileKind, DesktopSignedInAccounts, DesktopStoredSession } from './globals'
 import { clearStoredSession, loadSignedInAccounts, loadStoredSession, storeSession, storeSignedInAccounts } from './session-store'
 import {
   DESKTOP_ORIGIN,
@@ -33,7 +33,7 @@ import { loadWindowState, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, saveWindowState }
 import { DesktopUpdater, type ManualUpdateCheckResult } from './updater'
 import { desktopUpdatesSupported } from './update-support'
 import { prepareDesktopDownload } from './downloads'
-import { fileMenuItems } from './file-menu'
+import { fileMenuItems, newFileKinds } from './file-menu'
 import { AccountResolver, userIdFromMe } from './computer/account'
 import { controlHelperCommand } from './computer/control/helper'
 import { COMPUTER_CHANGES_CHANGED_CHANNEL, registerComputerIpc } from './computer/ipc'
@@ -50,6 +50,7 @@ let mainWindow: BrowserWindow | null = null
 let rendererReady = false
 /** Whether the page shows Files tabs, which take over Cmd/Ctrl+W (see file-menu). */
 let filesTabsShown = false
+let newFileMenuKinds: DesktopNewFileKind[] = []
 let desktopUpdater: DesktopUpdater | null = null
 let computer: ComputerService | null = null
 
@@ -98,7 +99,7 @@ function applicationMenu(): Menu {
         { role: 'quit' },
       ],
     },
-    { label: 'File', submenu: fileMenuItems(filesTabsShown, sendCommand) },
+    { label: 'File', submenu: fileMenuItems(filesTabsShown, sendCommand, newFileMenuKinds) },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
     {
       label: 'View',
@@ -336,6 +337,13 @@ function registerIpc(): void {
     if (typeof shown !== 'boolean') throw new Error('Invalid menu state.')
     if (shown === filesTabsShown) return
     filesTabsShown = shown
+    updateApplicationMenu()
+  })
+  ipcMain.handle('desktop:menu:new-files', (event, kinds: unknown) => {
+    trustedWindow(event)
+    const next = newFileKinds(kinds)
+    if (next.join() === newFileMenuKinds.join()) return
+    newFileMenuKinds = next
     updateApplicationMenu()
   })
   if (computer) registerComputerIpc(ipcMain, computer, assertTrustedSender)
