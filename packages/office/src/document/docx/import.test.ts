@@ -47,6 +47,15 @@ describe('DOCX import', () => {
     expect(model.body.content?.map((block) => block.attrs?.styleId)).toEqual(['Fancy', 'Heading1'])
   })
 
+  it('keeps custom theme colours and their transforms in preserved drawings', () => {
+    const theme = '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="Office"><a:accent1><a:srgbClr val="156082"/></a:accent1></a:clrScheme></a:themeElements></a:theme>'
+    const body = '<w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData uri="shape"><a:solidFill><a:schemeClr val="accent1"><a:tint val="40000"/></a:schemeClr></a:solidFill></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>'
+    const { model } = parseDocx(buildDocx(body, [{ path: 'word/theme/theme1.xml', relType: 'theme', contentType: CONTENT_TYPES.theme, content: theme }]))
+    const xml = model.body.content?.[0]?.content?.[0]?.attrs?.xml
+    expect(xml).toContain('srgbClr val="156082"')
+    expect(xml).toContain('tint val="40000"')
+  })
+
   it('reads numbering as list definitions with levels', () => {
     const numbering = wordPart('numbering', '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="3"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl><w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/></w:lvl></w:abstractNum><w:num w:numId="5"><w:abstractNumId w:val="0"/></w:num>')
     const { model } = parseDocx(buildDocx('<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="5"/></w:numPr></w:pPr><w:r><w:t>one</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="5"/></w:numPr></w:pPr><w:r><w:t>one-a</w:t></w:r></w:p>', [

@@ -9,6 +9,7 @@ import { serializeXml, writeZip } from '../../ooxml/index.js'
 import { emuToPixels, emuToPoints } from '../../ooxml/units.js'
 import type { DocumentJSON } from '../ydoc.js'
 import { mimeFromPath, type AssetRegistry } from './assets.js'
+import type { DocxTheme } from './theme.js'
 import type { IssueCollector } from './issues.js'
 import type { DocxPackage, Part } from './package.js'
 import { attr, child, descendants, firstDescendant, key, kids, path, percent, type El } from './xml.js'
@@ -24,6 +25,7 @@ const MAX_BUNDLE_PARTS = 200
 const MAX_BUNDLE_BYTES = 60 * 1024 * 1024
 
 export interface DrawingContext {
+  theme: DocxTheme
   pkg: DocxPackage
   part: Part
   assets: AssetRegistry
@@ -168,6 +170,16 @@ function declareRequiredPrefixes(element: El): void {
 
 function preserved(kind: string, element: El, context: DrawingContext, extra: { label?: string | null; preview?: string | null; width?: number | null; height?: number | null }): DocumentJSON | null {
   declareRequiredPrefixes(element)
+  // The exported package has its own theme. Resolve named drawing colours while the
+  // original palette is available, keeping tint, shade and alpha transforms intact.
+  for (const scheme of descendants(element, 'a:schemeClr')) {
+    const color = context.theme.colors.get(attr(scheme, 'val') ?? '')
+    if (!color || !scheme.ownerDocument || !scheme.parentNode) continue
+    const rgb = scheme.ownerDocument.createElementNS(scheme.namespaceURI, scheme.prefix ? `${scheme.prefix}:srgbClr` : 'srgbClr')
+    rgb.setAttribute('val', color.slice(1).toUpperCase())
+    while (scheme.firstChild) rgb.appendChild(scheme.firstChild)
+    scheme.parentNode.replaceChild(rgb, scheme)
+  }
   const xml = serializeXml(element)
   if (xml.length > MAX_PRESERVED_XML) {
     context.issues.add('dropped', ISSUE_LABELS[kind] ?? 'drawings')

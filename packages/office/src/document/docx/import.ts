@@ -252,7 +252,7 @@ class Importer {
   }
 
   private drawingContext(story: Story): DrawingContext {
-    return { pkg: this.pkg, part: story.part, assets: this.assets, issues: this.issues, stats: this.drawingStats }
+    return { theme: this.theme, pkg: this.pkg, part: story.part, assets: this.assets, issues: this.issues, stats: this.drawingStats }
   }
 
   // --------------------------------------------------------------------------- blocks
