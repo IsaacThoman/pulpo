@@ -18,8 +18,9 @@ import { DeleteAccountForm } from '../../../components/DeleteAccount';
 export { EditProfileScreen } from '../../../features/profile/EditProfileScreen';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
-  Alert, Pressable, Image, Linking, Platform, Share, StyleSheet, Text, View,
+  Alert, Image, Linking, Platform, Share, StyleSheet, Text, View,
 } from 'react-native';
+import { AppPressable } from '../../../platform/AppPressable';
 import { useNetworkOffline } from '../../../providers/useNetworkOffline';
 import * as Clipboard from 'expo-clipboard';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -249,7 +250,10 @@ export function ChangePasswordScreen({ navigation }: NativeStackScreenProps<Root
   const buttonForeground = valid ? theme.accentText : theme.disabledText;
   const submit = () => {
     if (!valid) return;
-    void mobileApi.changePassword(current, next).then(() => Alert.alert('Password updated', 'Your other sessions remain signed in.', [{ text: 'Done', onPress: () => navigation.goBack() }])).catch((error) => Alert.alert('Couldn’t update password', error instanceof Error ? error.message : undefined));
+    void mobileApi.changePassword(current, next).then(() => {
+      if (Platform.OS === 'android') { showSnackbar({ message: 'Password updated. Your other sessions remain signed in.' }); navigation.goBack(); }
+      else showAlert('Password updated', 'Your other sessions remain signed in.', [{ text: 'Done', onPress: () => navigation.goBack() }]);
+    }).catch((error) => showAlert('Couldn’t update password', error instanceof Error ? error.message : undefined));
   };
 
   if (Platform.OS === 'ios') return <SwiftUIHost modifiers={[tint(theme.blue)]} style={styles.flex}><SwiftUIForm><SwiftUISection title="Password" footer={<SwiftUIText modifiers={[foregroundStyle('secondary')]}>Use at least 8 characters. Other signed-in devices will remain active.</SwiftUIText>}><NativePasswordField placeholder="Current password" value={current} onChange={setCurrent} /><NativePasswordField placeholder="New password" value={next} onChange={setNext} /><NativePasswordField placeholder="Confirm new password" value={confirmation} onChange={setConfirmation} /></SwiftUISection><SwiftUISection><SwiftUIButton onPress={valid ? submit : undefined} modifiers={[buttonStyle('plain'), frame({ maxWidth: Infinity, minHeight: 44 }), background(buttonBackground, shapes.capsule()), contentShape(shapes.capsule()), accessibilityValue(valid ? 'Enabled' : 'Disabled'), accessibilityHint(valid ? 'Updates your password' : 'Enter your current password and matching new passwords to enable')]}><SwiftUIText modifiers={[foregroundStyle(buttonForeground), font({ textStyle: 'body', weight: 'semibold' })]}>Update Password</SwiftUIText></SwiftUIButton></SwiftUISection></SwiftUIForm></SwiftUIHost>;
@@ -354,7 +358,7 @@ export function MemberSettingsScreen({ navigation }: NativeStackScreenProps<Root
   const open = (section: SettingsSection) => navigation.navigate('SettingsDetail', { section });
   if (Platform.OS === 'ios') return <SwiftUIHost modifiers={[tint(theme.blue)]} style={styles.flex}><SwiftUIForm><SwiftUISection><SwiftUIButton modifiers={[buttonStyle('plain'), foregroundStyle('primary')]} onPress={() => navigation.navigate('Account')}><SwiftUIHStack spacing={12} modifiers={[contentShape(shapes.rectangle())]}><SwiftUIRNHostView matchContents><ProfileAvatar size={42} /></SwiftUIRNHostView><SwiftUIVStack alignment="leading" spacing={2}><SwiftUIText modifiers={[font({ textStyle: 'headline' })]}>{session.user?.name ?? 'Pulpo Member'}</SwiftUIText><SwiftUIText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle('secondary')]}>{session.user?.email ?? ''}</SwiftUIText></SwiftUIVStack><SwiftUISpacer /><SwiftUIImage systemName="chevron.right" size={11} color={theme.tertiary} /></SwiftUIHStack></SwiftUIButton></SwiftUISection>{usageLimits ? <SwiftUISection title="Plan"><NativeSettingsLink icon={usageSection.icon} title={usageEntry.title} detail={usageEntry.detail} value={usageEntry.value} onPress={() => open(usageSection.id)} /></SwiftUISection> : null}<FriendsSettingsEntry onPress={() => navigation.navigate('Friends')} /><SwiftUISection title="Preferences">{preferenceSettingsSections.map((section) => <NativeSettingsLink key={section.id} icon={section.icon} title={section.title} detail={section.detail} onPress={() => open(section.id)} />)}</SwiftUISection><SwiftUISection title="Data and support">{supportSettingsSections.map((section) => <NativeSettingsLink key={section.id} icon={section.icon} title={section.title} detail={section.detail} onPress={() => open(section.id)} />)}</SwiftUISection></SwiftUIForm></SwiftUIHost>;
   return <Screen><PageHeader title="Settings" subtitle={new URL(instance.url).hostname} onBack={() => navigation.goBack()} />
-    <Pressable accessibilityRole="button" accessibilityLabel="Account" onPress={() => navigation.navigate('Account')}><Card style={styles.profileCard}><ProfileAvatar size={48} /><View style={styles.flex}><Text style={[styles.profileName, { color: theme.text }]}>{session.user?.name ?? 'Pulpo Member'}</Text><Text style={[styles.profileEmail, { color: theme.secondary }]}>{session.user?.email}</Text></View></Card></Pressable>
+    <AppPressable accessibilityRole="button" accessibilityLabel="Account" onPress={() => navigation.navigate('Account')} style={styles.profileCardTarget}><Card style={styles.profileCard}><ProfileAvatar size={48} /><View style={styles.flex}><Text style={[styles.profileName, { color: theme.text }]}>{session.user?.name ?? 'Pulpo Member'}</Text><Text style={[styles.profileEmail, { color: theme.secondary }]}>{session.user?.email}</Text></View></Card></AppPressable>
     <AppUpdateSettingsEntry />
     {usageLimits ? <><SectionTitle>Plan</SectionTitle><Card><ListRow icon={usageSection.icon} title={usageEntry.title} detail={usageEntry.detail} value={usageEntry.value} last onPress={() => open(usageSection.id)} /></Card></> : null}
     <FriendsSettingsEntry onPress={() => navigation.navigate('Friends')} />
@@ -499,6 +503,8 @@ const retentionFooter = 'Chats and files are permanently removed after this peri
 
 const styles = StyleSheet.create({
   flex: { flex: 1 }, helper: { fontSize: 12, lineHeight: 18 },
+  // Clips the ripple to the Material card's 12 dp corners.
+  profileCardTarget: { borderRadius: Platform.OS === 'android' ? 12 : undefined },
   profileCard: { flexDirection: 'row', alignItems: 'center', padding: 15, gap: 12 }, profileName: { fontSize: 16, fontWeight: '700' }, profileEmail: { fontSize: 12, marginTop: 3 }, storage: { padding: 15 }, storageLine: { flexDirection: 'row', justifyContent: 'space-between' }, storageTitle: { fontSize: 14, fontWeight: '700' }, storagePercent: { fontSize: 12 }, storageTrack: { height: 8, borderRadius: 4, overflow: 'hidden', marginVertical: 11 }, storageBar: { height: 8, borderRadius: 4 },
   twoFactorHelp: { fontSize: 14, lineHeight: 20, marginVertical: 12 }, twoFactorError: { fontSize: 13, lineHeight: 18, marginVertical: 8 }, twoFactorQr: { width: 240, height: 240, alignSelf: 'center', borderRadius: 16, backgroundColor: '#ffffff', marginBottom: 16 }, twoFactorKey: { padding: 14, gap: 12, marginBottom: 16 }, twoFactorKeyText: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 13, textAlign: 'center' }, twoFactorCodes: { padding: 18, flexDirection: 'row', flexWrap: 'wrap', marginVertical: 14 }, twoFactorCodeActions: { flexDirection: 'row', justifyContent: 'center', gap: 12, marginBottom: 16 }, twoFactorOpen: { marginBottom: 16 }, twoFactorCode: { width: '50%', fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 14, lineHeight: 28, textAlign: 'center' },
 });

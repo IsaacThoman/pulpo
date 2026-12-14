@@ -1,6 +1,7 @@
 import { GlassView } from 'expo-glass-effect'
 import { useEffect, useState } from 'react'
-import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
+import { AccessibilityInfo, Platform, StyleSheet, Text, View } from 'react-native'
+import { AppPressable } from '../../../platform/AppPressable'
 import Reanimated, { FadeInDown, FadeOutDown } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { liquidGlassAvailable } from '../../../platform/glass'
@@ -36,7 +37,7 @@ export function FilesToastHost({ bottomOffset = 0, glass = true }: { bottomOffse
     <View style={styles.row}>
       <Text numberOfLines={2} style={[styles.message, { color: toast.tone === 'error' ? theme.red : theme.text }]}>{toast.message}</Text>
       {toast.undo ? (
-        <Pressable
+        <AppPressable
           accessibilityRole="button"
           disabled={undoing}
           hitSlop={8}
@@ -50,7 +51,7 @@ export function FilesToastHost({ bottomOffset = 0, glass = true }: { bottomOffse
           style={({ pressed }) => [styles.undo, pressed && { opacity: 0.6 }]}
         >
           <Text style={[styles.undoLabel, { color: theme.blue, opacity: undoing ? 0.5 : 1 }]}>Undo</Text>
-        </Pressable>
+        </AppPressable>
       ) : null}
     </View>
   )

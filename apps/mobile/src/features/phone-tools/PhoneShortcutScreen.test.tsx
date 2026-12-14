@@ -13,6 +13,7 @@ vi.mock('react-native', () => ({
   Text: ({ children }: { children: ReactNode }) => createElement('p', null, children),
   View: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
 }))
+vi.mock('../../platform/materialActions', () => ({ showAlert: mocks.alert }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => `shortcut-${++mocks.uuid}` }))
 vi.mock('@expo/ui/swift-ui', () => ({
   Form: passthrough, Host: passthrough,

@@ -1,7 +1,8 @@
 import { Button as SwiftUIButton, Divider as SwiftUIDivider, Host as SwiftUIHost, Image as SwiftUIImage, Menu as SwiftUIMenu, Picker, Section, Text as SwiftUIText } from '@expo/ui/swift-ui'
 import { accessibilityLabel, frame, pickerStyle, tag } from '@expo/ui/swift-ui/modifiers'
 import { Haptics } from '../../../platform/haptics'
-import { Platform, Pressable, type StyleProp, StyleSheet, Text, type TextStyle, View } from 'react-native'
+import { Platform, type StyleProp, StyleSheet, Text, type TextStyle, View } from 'react-native'
+import { AppPressable } from '../../../platform/AppPressable'
 import { MaterialMenu, type Action } from '../../../platform/MaterialUI'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
@@ -44,16 +45,17 @@ export function SidebarHeading({ title, titleStyle, order, filesEnabled, canCrea
     onOrderChange(next)
   }
   const newFolder = canCreate ? (
-    <Pressable
+    <AppPressable
       accessibilityLabel="New folder"
       accessibilityRole="button"
+      android_ripple={{ borderless: true }}
       hitSlop={4}
       onPress={() => { Haptics.selectionAsync(); onNewFolder() }}
       style={({ pressed }) => [styles.button, pressed && styles.pressed]}
       testID="sidebar-new-folder"
     >
       <SymbolView name="folder.badge.plus" size={16} tintColor={theme.secondary} />
-    </Pressable>
+    </AppPressable>
   ) : null
   if (Platform.OS === 'ios') {
     return (
@@ -114,8 +116,10 @@ export function SidebarHeading({ title, titleStyle, order, filesEnabled, canCrea
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10, marginBottom: 0, marginLeft: 12, marginRight: 6, minHeight: 32 },
   title: { flex: 1, marginTop: 0, marginBottom: 0, marginHorizontal: 0 },
-  // 44-point targets that take up no more room than their 28-point glyphs.
-  button: { width: 44, height: 44, marginVertical: -8, marginHorizontal: -8, alignItems: 'center', justifyContent: 'center', borderRadius: 22 },
+  // 44-point (48 dp on Android) targets that take up no more room than their 28-point glyphs.
+  button: Platform.OS === 'android'
+    ? { width: 48, height: 48, marginVertical: -10, marginHorizontal: -10, alignItems: 'center', justifyContent: 'center', borderRadius: 24 }
+    : { width: 44, height: 44, marginVertical: -8, marginHorizontal: -8, alignItems: 'center', justifyContent: 'center', borderRadius: 22 },
   pressed: { opacity: 0.5 },
   menuHost: { width: 44, height: 44, marginVertical: -8, marginHorizontal: -8 },
 })

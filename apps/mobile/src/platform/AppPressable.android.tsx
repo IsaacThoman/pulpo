@@ -54,3 +54,10 @@ export const AppPressable: typeof Pressable = forwardRef<View, PressableProps>(f
 const styles = StyleSheet.create({
   clip: { overflow: 'hidden' },
 })
+
+/**
+ * `unstable_pressDelay` for a row in a scrolling list: Android's tap timeout. The ripple waits this
+ * long, as native list items do, so starting a fling on a row does not flash it. A quicker tap
+ * still ripples and presses.
+ */
+export const SCROLL_PRESS_DELAY: number | undefined = 100

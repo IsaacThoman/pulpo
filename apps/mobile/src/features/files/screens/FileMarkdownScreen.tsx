@@ -3,7 +3,9 @@ import { diffRows, lineDiff } from '@pulpo/client-core/files'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Modal, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { AppPressable } from '../../../platform/AppPressable'
+import { showAlert } from '../../../platform/materialActions'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { SafeMarkdown } from '../../../components/SafeMarkdown'
 import type { RootStackParamList } from '../../../mockup5/src/navigation'
@@ -67,11 +69,11 @@ function ConversionSheet({ preview, converting, onConfirm, onCancel }: {
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onCancel}>
       <SafeAreaView onAccessibilityEscape={onCancel} edges={['bottom']} style={[styles.flex, { backgroundColor: theme.isDark ? theme.elevated : theme.background }]}>
         <View style={[styles.sheetHeader, { borderBottomColor: theme.separator }]}>
-          <Pressable accessibilityRole="button" onPress={onCancel} style={styles.sheetSide}><Text style={[styles.sheetButton, { color: theme.blue }]}>Cancel</Text></Pressable>
+          <AppPressable accessibilityRole="button" onPress={onCancel} style={styles.sheetSide}><Text style={[styles.sheetButton, { color: theme.blue }]}>Cancel</Text></AppPressable>
           <Text accessibilityRole="header" style={[styles.sheetTitle, { color: theme.text }]}>Make Editable</Text>
-          <Pressable accessibilityRole="button" disabled={converting} onPress={onConfirm} style={[styles.sheetSide, styles.sheetTrailing]} testID="conversion-confirm">
+          <AppPressable accessibilityRole="button" disabled={converting} onPress={onConfirm} style={[styles.sheetSide, styles.sheetTrailing]} testID="conversion-confirm">
             {converting ? <ActivityIndicator color={theme.blue} /> : <Text style={[styles.sheetButton, styles.sheetConfirm, { color: theme.blue }]}>Convert</Text>}
-          </Pressable>
+          </AppPressable>
         </View>
         {content}
       </SafeAreaView>
@@ -118,7 +120,7 @@ export function FileMarkdownScreen({ navigation, route }: Props) {
       navigation.replace('FileDocument', { fileId: doc.id, name: doc.name })
     } catch (error) {
       leaving.current = false
-      Alert.alert('Couldn’t make this file editable', filesErrorMessage(error, node.name))
+      showAlert('Couldn’t make this file editable', filesErrorMessage(error, node.name))
     } finally {
       setBusy(false)
     }
@@ -135,7 +137,7 @@ export function FileMarkdownScreen({ navigation, route }: Props) {
         return
       }
     } catch (error) {
-      Alert.alert('Couldn’t make this file editable', filesErrorMessage(error, node.name))
+      showAlert('Couldn’t make this file editable', filesErrorMessage(error, node.name))
     }
     setBusy(false)
   }
@@ -146,7 +148,7 @@ export function FileMarkdownScreen({ navigation, route }: Props) {
       headerShown: Platform.OS === 'ios',
       headerBackTitle: 'Back',
       unstable_headerRightItems: Platform.OS === 'ios' && node && filesEnabled ? () => [
-        { type: 'button', label: 'Share', icon: { type: 'sfSymbol', name: 'square.and.arrow.up' }, onPress: () => { void shareFileItem(node).catch((error) => Alert.alert('Couldn’t share', filesErrorMessage(error))) } },
+        { type: 'button', label: 'Share', icon: { type: 'sfSymbol', name: 'square.and.arrow.up' }, onPress: () => { void shareFileItem(node).catch((error) => showAlert('Couldn’t share', filesErrorMessage(error))) } },
         { type: 'button', label: busy ? 'Opening…' : 'Edit', variant: 'prominent', disabled: busy || Boolean(node.trashedAt), onPress: () => { void edit() } },
       ] : undefined,
     })

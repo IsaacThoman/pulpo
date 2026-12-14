@@ -1,7 +1,8 @@
 import type { FileColor, FileIcon, FileNode } from '@pulpo/contracts'
 import { Haptics } from '../../../platform/haptics'
 import { useState, type ReactNode } from 'react'
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Modal, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { AppPressable } from '../../../platform/AppPressable'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { MaterialDialog } from '../../../platform/MaterialUI'
 import { SymbolView } from '../../../platform/SymbolView'
@@ -50,7 +51,7 @@ export function FileAppearanceSheet({ nodes, onChange, onClose }: Props) {
   const accent = theme.blue
 
   const option = (key: string, label: string, chosen: boolean, onPress: () => void, glyph: ReactNode) => (
-    <Pressable
+    <AppPressable
       key={key}
       accessibilityLabel={label}
       accessibilityRole="button"
@@ -66,7 +67,7 @@ export function FileAppearanceSheet({ nodes, onChange, onClose }: Props) {
       testID={`file-appearance-${key}`}
     >
       {glyph}
-    </Pressable>
+    </AppPressable>
   )
 
   const colors = (
@@ -129,9 +130,9 @@ export function FileAppearanceSheet({ nodes, onChange, onClose }: Props) {
         <View style={[styles.header, { borderBottomColor: theme.separator }]}>
           <View style={styles.headerSide} />
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.headerTitle, { color: theme.text }]}>{title}</Text>
-          <Pressable accessibilityRole="button" hitSlop={10} onPress={onClose} style={[styles.headerSide, styles.headerTrailing]} testID="file-appearance-done">
+          <AppPressable accessibilityRole="button" hitSlop={10} onPress={onClose} style={[styles.headerSide, styles.headerTrailing]} testID="file-appearance-done">
             <Text style={[styles.headerButton, { color: theme.blue }]}>Done</Text>
-          </Pressable>
+          </AppPressable>
         </View>
         <ScrollView contentContainerStyle={styles.content}>
           <View style={[styles.card, { backgroundColor: theme.isDark ? theme.elevated2 : theme.elevated }]}>{body}</View>

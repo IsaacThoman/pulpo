@@ -3,7 +3,7 @@ import { DEFAULT_FILE_SORT, sortFileNodes } from '@pulpo/client-core/files'
 import { useQuery } from '@tanstack/react-query'
 import { Haptics } from '../../../platform/haptics'
 import { useMemo, useState } from 'react'
-import { ActivityIndicator, Alert, FlatList, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Alert, FlatList, Modal, Platform, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { AppPressable } from '../../../platform/AppPressable'
 import { promptText, showAlert } from '../../../platform/materialActions'
@@ -211,20 +211,20 @@ export function FolderPickerSheet(props: Props) {
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={props.onCancel}>
       <SafeAreaView onAccessibilityEscape={props.onCancel} edges={['bottom']} style={[styles.flex, { backgroundColor: theme.isDark ? theme.elevated : theme.background }]}>
         <View style={[styles.header, { borderBottomColor: theme.separator }]}>
-          <Pressable accessibilityRole="button" hitSlop={10} onPress={props.onCancel} style={styles.headerSide}>
+          <AppPressable accessibilityRole="button" hitSlop={10} onPress={props.onCancel} style={styles.headerSide}>
             <Text style={[styles.headerButton, { color: theme.blue }]}>Cancel</Text>
-          </Pressable>
+          </AppPressable>
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.headerTitle, { color: theme.text }]}>{props.title}</Text>
-          <Pressable accessibilityRole="button" accessibilityState={{ disabled: destinationBlocked }} disabled={destinationBlocked} hitSlop={10} onPress={confirm} style={[styles.headerSide, styles.headerTrailing]} testID="folder-picker-confirm">
+          <AppPressable accessibilityRole="button" accessibilityState={{ disabled: destinationBlocked }} disabled={destinationBlocked} hitSlop={10} onPress={confirm} style={[styles.headerSide, styles.headerTrailing]} testID="folder-picker-confirm">
             <Text numberOfLines={1} style={[styles.headerButton, styles.headerConfirm, { color: destinationBlocked ? theme.tertiary : theme.blue }]}>{confirmLabel}</Text>
-          </Pressable>
+          </AppPressable>
         </View>
         <View style={styles.pathBar}>
           {path.length > 1 ? (
-            <Pressable accessibilityLabel={`Back to ${path[path.length - 2]!.name}`} accessibilityRole="button" hitSlop={8} onPress={up} style={styles.back}>
+            <AppPressable accessibilityLabel={`Back to ${path[path.length - 2]!.name}`} accessibilityRole="button" hitSlop={8} onPress={up} style={styles.back}>
               <SymbolView name={Platform.OS === 'ios' ? 'chevron.left' : 'arrow.left'} size={15} tintColor={theme.blue} />
               <Text numberOfLines={1} style={[styles.backLabel, { color: theme.blue }]}>{path[path.length - 2]!.name}</Text>
-            </Pressable>
+            </AppPressable>
           ) : null}
           <Text numberOfLines={1} style={[styles.folderName, { color: theme.text }]}>{current.name}</Text>
           {props.mode === 'items' && picked.size ? <Text style={[styles.pickedCount, { color: theme.secondary }]}>{picked.size} selected</Text> : null}
@@ -245,11 +245,11 @@ export function FolderPickerSheet(props: Props) {
               return (
                 <View style={[styles.row, { borderBottomColor: theme.separator, opacity: blocked ? 0.4 : 1 }]}>
                   {props.mode === 'items' ? (
-                    <Pressable accessibilityLabel={`${isPicked ? 'Deselect' : 'Select'} ${item.name}`} accessibilityRole="checkbox" accessibilityState={{ checked: isPicked, disabled: alreadyPicked.has(item.id) }} hitSlop={6} onPress={() => togglePick(item)} style={styles.pick}>
+                    <AppPressable accessibilityLabel={`${isPicked ? 'Deselect' : 'Select'} ${item.name}`} accessibilityRole="checkbox" accessibilityState={{ checked: isPicked, disabled: alreadyPicked.has(item.id) }} hitSlop={6} onPress={() => togglePick(item)} style={styles.pick}>
                       <SymbolView name={isPicked ? 'checkmark.circle.fill' : 'circle'} size={22} tintColor={isPicked ? (alreadyPicked.has(item.id) ? theme.tertiary : theme.blue) : theme.tertiary} />
-                    </Pressable>
+                    </AppPressable>
                   ) : null}
-                  <Pressable
+                  <AppPressable
                     accessibilityRole="button"
                     accessibilityLabel={folder ? `Open ${item.name}` : item.name}
                     disabled={blocked || (!folder && props.mode === 'destination')}
@@ -262,7 +262,7 @@ export function FolderPickerSheet(props: Props) {
                       <Text numberOfLines={1} style={[styles.rowSubtitle, { color: theme.secondary }]}>{fileSubtitle(item)}</Text>
                     </View>
                     {folder ? <SymbolView name="chevron.right" size={13} tintColor={theme.tertiary} /> : null}
-                  </Pressable>
+                  </AppPressable>
                 </View>
               )
             }}
@@ -270,10 +270,10 @@ export function FolderPickerSheet(props: Props) {
         )}
         {props.mode === 'destination' ? (
           <View style={[styles.footer, { borderTopColor: theme.separator }]}>
-            <Pressable accessibilityRole="button" onPress={newFolder} style={({ pressed }) => [styles.footerButton, pressed && { opacity: 0.6 }]}>
+            <AppPressable accessibilityRole="button" onPress={newFolder} style={({ pressed }) => [styles.footerButton, pressed && { opacity: 0.6 }]}>
               <SymbolView name="folder.badge.plus" size={20} tintColor={theme.blue} />
               <Text style={[styles.footerLabel, { color: theme.blue }]}>New Folder</Text>
-            </Pressable>
+            </AppPressable>
           </View>
         ) : null}
       </SafeAreaView>

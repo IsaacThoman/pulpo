@@ -5,7 +5,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Haptics } from '../../../platform/haptics'
 import { useMemo, useState } from 'react'
-import { AccessibilityInfo, ActivityIndicator, Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { AccessibilityInfo, ActivityIndicator, Modal, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { ApiError } from '../../../api/client'
 import type { RootStackParamList } from '../../../mockup5/src/navigation'
@@ -68,7 +68,7 @@ function ConflictSheet({ action, conflicts, onClose }: { action: 'undo' | 'redo'
       <SafeAreaView onAccessibilityEscape={onClose} edges={['bottom']} style={[styles.flex, { backgroundColor: theme.isDark ? theme.elevated : theme.background }]}>
         <View style={[styles.sheetHeader, { borderBottomColor: theme.separator }]}>
           <Text accessibilityRole="header" style={[styles.sheetTitle, { color: theme.text }]}>{action === 'undo' ? 'Can’t Undo' : 'Can’t Redo'}</Text>
-          <Pressable accessibilityRole="button" hitSlop={10} onPress={onClose} style={styles.sheetDone}><Text style={[styles.sheetDoneLabel, { color: theme.blue }]}>Done</Text></Pressable>
+          <AppPressable accessibilityRole="button" hitSlop={10} onPress={onClose} style={styles.sheetDone}><Text style={[styles.sheetDoneLabel, { color: theme.blue }]}>Done</Text></AppPressable>
         </View>
         {content}
       </SafeAreaView>
@@ -147,7 +147,7 @@ export function FileChangesCard({ namespace, responseId }: { namespace: string; 
         const { node } = await fetchFileNode(change.nodeId)
         await previewUploadedFile(node, navigation)
       } catch (error) {
-        Alert.alert(`Couldn’t open “${change.name}”`, filesErrorMessage(error, change.name))
+        showAlert(`Couldn’t open “${change.name}”`, filesErrorMessage(error, change.name))
       }
     }
   }
@@ -198,16 +198,16 @@ export function FileChangesCard({ namespace, responseId }: { namespace: string; 
                   <MaterialIconButton icon="xmark" label={`Reject ${change.name}`} color={theme.red} onPress={() => { void reject(change) }} />
                   <MaterialIconButton icon="checkmark" label={`Keep ${change.name}`} color={theme.green} onPress={() => { void apply(change.id, () => resolveFileChange(change.id, 'accept')) }} />
                 </> : <>
-                  <Pressable accessibilityLabel={`Reject ${change.name}`} accessibilityRole="button" hitSlop={6} onPress={() => { void reject(change) }} style={[styles.roundButton, { backgroundColor: theme.fillStrong }]}><SymbolView name="xmark" size={13} tintColor={theme.red} /></Pressable>
-                  <Pressable accessibilityLabel={`Keep ${change.name}`} accessibilityRole="button" hitSlop={6} onPress={() => { void apply(change.id, () => resolveFileChange(change.id, 'accept')) }} style={[styles.roundButton, { backgroundColor: theme.fillStrong }]}><SymbolView name="checkmark" size={13} tintColor={theme.green} /></Pressable>
+                  <AppPressable accessibilityLabel={`Reject ${change.name}`} accessibilityRole="button" hitSlop={6} onPress={() => { void reject(change) }} style={[styles.roundButton, { backgroundColor: theme.fillStrong }]}><SymbolView name="xmark" size={13} tintColor={theme.red} /></AppPressable>
+                  <AppPressable accessibilityLabel={`Keep ${change.name}`} accessibilityRole="button" hitSlop={6} onPress={() => { void apply(change.id, () => resolveFileChange(change.id, 'accept')) }} style={[styles.roundButton, { backgroundColor: theme.fillStrong }]}><SymbolView name="checkmark" size={13} tintColor={theme.green} /></AppPressable>
                 </>}
               </View>
             ) : suggested ? android ? (
               <MaterialButton dense variant="secondary" label="Review" accessibilityLabel={`Review suggestions in ${change.name}`} onPress={() => { void open(change) }} />
             ) : (
-              <Pressable accessibilityLabel={`Review suggestions in ${change.name}`} accessibilityRole="button" onPress={() => { void open(change) }} style={[styles.reviewButton, { backgroundColor: theme.fillStrong }]}>
+              <AppPressable accessibilityLabel={`Review suggestions in ${change.name}`} accessibilityRole="button" onPress={() => { void open(change) }} style={[styles.reviewButton, { backgroundColor: theme.fillStrong }]}>
                 <Text style={[styles.reviewLabel, { color: theme.blue }]}>Review</Text>
-              </Pressable>
+              </AppPressable>
             ) : null}
           </View>
         )
@@ -217,9 +217,9 @@ export function FileChangesCard({ namespace, responseId }: { namespace: string; 
           <MaterialButton dense variant="plain" label={expanded ? 'Show fewer' : `Show all ${changes.length}`} onPress={() => setExpanded((current) => !current)} />
         </View>
       ) : (
-        <Pressable accessibilityRole="button" onPress={() => setExpanded((current) => !current)} style={styles.more}>
+        <AppPressable accessibilityRole="button" onPress={() => setExpanded((current) => !current)} style={styles.more}>
           <Text style={[styles.moreLabel, { color: theme.blue }]}>{expanded ? 'Show fewer' : `Show all ${changes.length}`}</Text>
-        </Pressable>
+        </AppPressable>
       ) : null}
       {(pending.length || data.canUndo || data.canRedo) ? (
         <View style={[styles.footer, android && styles.androidFooter, { borderTopColor: theme.separator }]}>
@@ -248,9 +248,9 @@ function FooterButton({ label, color, disabled, onPress }: { label: string; colo
     )
   }
   return (
-    <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.footerButton, (pressed || disabled) && { opacity: 0.5 }]} testID={`file-changes-${label.toLowerCase().replace(/\s+/g, '-')}`}>
+    <AppPressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.footerButton, (pressed || disabled) && { opacity: 0.5 }]} testID={`file-changes-${label.toLowerCase().replace(/\s+/g, '-')}`}>
       <Text style={[styles.footerLabel, { color }]}>{label}</Text>
-    </Pressable>
+    </AppPressable>
   )
 }
 

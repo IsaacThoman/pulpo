@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { AccessibilityInfo, findNodeHandle, Pressable, StyleSheet, Text, View, type ColorValue, type LayoutChangeEvent } from 'react-native'
+import { AccessibilityInfo, findNodeHandle, Platform, StyleSheet, Text, View, type ColorValue, type LayoutChangeEvent } from 'react-native'
+import { AppPressable } from '../../platform/AppPressable'
 import Reanimated, {
   Easing,
   ReduceMotion,
@@ -138,9 +139,10 @@ export function DictationStatus({ phase, seconds, source, colors }: {
  */
 export function DictationCancelButton({ onPress, disabled = false, color }: { onPress: () => void; disabled?: boolean; color: ColorValue }) {
   return (
-    <Pressable
+    <AppPressable
       accessibilityLabel="Cancel dictation"
       accessibilityRole="button"
+      android_ripple={{ borderless: true }}
       accessibilityState={{ disabled }}
       disabled={disabled}
       hitSlop={4}
@@ -148,7 +150,7 @@ export function DictationCancelButton({ onPress, disabled = false, color }: { on
       style={({ pressed }) => [styles.cancel, disabled ? styles.cancelDisabled : pressed && styles.cancelPressed]}
     >
       <SymbolView name="xmark" size={18} weight="medium" tintColor={color} />
-    </Pressable>
+    </AppPressable>
   )
 }
 
@@ -196,7 +198,7 @@ export function DictationStrip({ leading, trailing, finish: finishAction, ...sta
 }
 
 const styles = StyleSheet.create({
-  cancel: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  cancel: { width: Platform.OS === 'android' ? 48 : 44, height: Platform.OS === 'android' ? 48 : 44, alignItems: 'center', justifyContent: 'center' },
   cancelPressed: { opacity: 0.5 },
   cancelDisabled: { opacity: 0.4 },
   strip: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, flexDirection: 'row', alignItems: 'center', gap: 4 },

@@ -1,5 +1,6 @@
 import type { FileReference } from '@pulpo/contracts'
-import { Pressable, Text, View, type ColorValue, type StyleProp, type TextStyle, type ViewStyle } from 'react-native'
+import { Text, View, type ColorValue, type StyleProp, type TextStyle, type ViewStyle } from 'react-native'
+import { AppPressable } from '../../../platform/AppPressable'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useFileReferenceDetails } from '../referenceDetails'
 
@@ -35,7 +36,7 @@ interface Props {
 export function FileReferenceCard({ namespace, reference, appearance, onOpen }: Props) {
   const details = useFileReferenceDetails(namespace, reference)
   return (
-    <Pressable
+    <AppPressable
       accessibilityRole="button"
       accessibilityLabel={details.missing ? `${details.name}, no longer in Files` : `Open ${details.name}, ${details.detail}`}
       accessibilityState={{ disabled: details.missing }}
@@ -56,6 +57,6 @@ export function FileReferenceCard({ namespace, reference, appearance, onOpen }: 
         <Text numberOfLines={1} style={appearance.meta}>{details.detail}</Text>
       </View>
       {appearance.chevron && !details.missing ? <SymbolView name="chevron.right" size={13} tintColor={appearance.mutedColor} /> : null}
-    </Pressable>
+    </AppPressable>
   )
 }

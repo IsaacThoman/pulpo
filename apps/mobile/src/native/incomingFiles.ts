@@ -1,7 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as Crypto from 'expo-crypto'
 import { Directory, File, Paths } from 'expo-file-system'
-import { Alert, Platform } from 'react-native'
+import { Platform } from 'react-native'
+import { showAlert } from '../platform/materialActions'
 import FileImport from '../../modules/pulpo-file-import'
 import { IncomingFileQueue } from '../features/chat/incomingFileQueue'
 import { queueIncomingShare } from '../features/chat/incomingShare'
@@ -48,7 +49,7 @@ if (Platform.OS === 'android' && FileImport?.takePendingShares) {
   const receiveShares = () => {
     for (const share of module.takePendingShares!()) {
       void queueIncomingShare(share, incomingFiles).then((failed) => {
-        if (failed > 0) Alert.alert('Couldn’t import', 'Pulpo could not save what was shared. Please try sharing it again.')
+        if (failed > 0) showAlert('Couldn’t import', 'Pulpo could not save what was shared. Please try sharing it again.')
       })
     }
   }
