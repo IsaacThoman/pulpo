@@ -1,10 +1,14 @@
 import type { FileNode } from '@pulpo/contracts'
 import { memo } from 'react'
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native'
 import { ItemContextMenuView, itemContextMenuAvailable, type ContextMenuAction } from '../../../native/ItemContextMenuView'
+import { AppPressable } from '../../../platform/AppPressable'
+import { MaterialMenu } from '../../../platform/MaterialUI'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
 import { fileIcon, fileSubtitle, openedKind } from '../display'
+import { fileMenuSections } from '../materialFiles'
+import { SelectionCheckbox } from './SelectionCheckbox'
 
 export const FILE_ROW_HEIGHT = 64
 
@@ -22,7 +26,7 @@ interface Props {
   opensFolder?: boolean
   onPress: (node: FileNode) => void
   onAction: (node: FileNode, action: string) => void
-  /** Android has no native menu view: long pressing shows the actions instead. */
+  /** Android has no native menu view: long pressing starts selecting, and each row has a menu button. */
   onLongPress?: (node: FileNode) => void
 }
 
@@ -32,9 +36,11 @@ export const FileRow = memo(function FileRow({ node, actions, selecting, selecte
   const icon = fileIcon(node)
   const folder = opensFolder ?? openedKind(node) === 'folder'
   const label = `${node.name}, ${subtitle}${node.suggestion ? ', suggested by the agent' : ''}${node.pinned ? ', pinned' : ''}`
+  const android = Platform.OS === 'android'
+  const spinning = busy || node.status === 'pending'
   const content = (
-    <View style={[styles.row, { minHeight: FILE_ROW_HEIGHT }]}>
-      {selecting ? (
+    <View style={[styles.row, { minHeight: FILE_ROW_HEIGHT }, android && selecting && selected && { backgroundColor: theme.fillStrong }]}>
+      {selecting && android ? <View style={styles.androidCheck}><SelectionCheckbox checked={Boolean(selected)} /></View> : selecting ? (
         <SymbolView
           name={selected ? 'checkmark.circle.fill' : 'circle'}
           size={22}
@@ -50,7 +56,7 @@ export const FileRow = memo(function FileRow({ node, actions, selecting, selecte
           </View>
         ) : null}
       </View>
-      <View style={[styles.text, !last && { borderBottomColor: theme.separator, borderBottomWidth: StyleSheet.hairlineWidth }]}>
+      <View style={[styles.text, android ? !spinning && styles.textAndroid : !last && { borderBottomColor: theme.separator, borderBottomWidth: StyleSheet.hairlineWidth }]}>
         <View style={styles.titleLine}>
           <Text numberOfLines={1} style={[styles.name, { color: theme.text }]}>{node.name}</Text>
           {node.pinned ? <SymbolView name="pin.fill" size={11} tintColor={theme.orange} /> : null}
@@ -62,7 +68,7 @@ export const FileRow = memo(function FileRow({ node, actions, selecting, selecte
         </View>
         <Text numberOfLines={1} style={[styles.subtitle, { color: theme.secondary }]}>{subtitle}</Text>
         <View style={styles.trailing}>
-          {busy || node.status === 'pending' ? <ActivityIndicator size="small" color={theme.secondary} /> : folder && !selecting ? <SymbolView name="chevron.right" size={13} tintColor={theme.tertiary} /> : null}
+          {spinning ? <ActivityIndicator size="small" color={theme.secondary} /> : folder && !selecting && !android ? <SymbolView name="chevron.right" size={13} tintColor={theme.tertiary} /> : null}
         </View>
       </View>
     </View>
@@ -85,20 +91,30 @@ export const FileRow = memo(function FileRow({ node, actions, selecting, selecte
       </ItemContextMenuView>
     )
   }
-  return (
-    <Pressable
+  const row = (
+    <AppPressable
       accessibilityLabel={label}
-      accessibilityRole="button"
-      accessibilityState={{ selected: selecting ? selected : undefined }}
+      accessibilityRole={android && selecting ? 'checkbox' : 'button'}
+      accessibilityState={android && selecting ? { checked: Boolean(selected) } : { selected: selecting ? selected : undefined }}
       delayLongPress={350}
       onLongPress={() => onLongPress?.(node)}
       onPress={() => onPress(node)}
-      android_ripple={{ color: theme.fill }}
-      style={({ pressed }) => [pressed && Platform.OS !== 'android' && { opacity: 0.6 }]}
+      style={({ pressed }) => [android && styles.flex, pressed && !android && { opacity: 0.6 }]}
       testID={`file-row-${node.name}`}
     >
       {content}
-    </Pressable>
+    </AppPressable>
+  )
+  if (!android) return row
+  return (
+    <View style={styles.androidRow}>
+      {row}
+      {selecting ? null : (
+        <View style={styles.androidMenu}>
+          <MaterialMenu label={`More options for ${node.name}`} icon="ellipsis" sections={fileMenuSections(actions, (id) => onAction(node, id))} />
+        </View>
+      )}
+    </View>
   )
 })
 
@@ -114,4 +130,10 @@ const styles = StyleSheet.create({
   badge: { borderRadius: 6, paddingHorizontal: 6, paddingVertical: 1 },
   badgeText: { fontSize: 11, fontWeight: '600' },
   trailing: { position: 'absolute', right: 16, top: 0, bottom: 0, justifyContent: 'center' },
+  flex: { flex: 1 },
+  textAndroid: { paddingRight: 8 },
+  androidRow: { flexDirection: 'row', alignItems: 'center' },
+  // The checkbox's touch area is wider than its box, which lines up with the row's content edge.
+  androidCheck: { marginLeft: -12 },
+  androidMenu: { paddingRight: 4 },
 })

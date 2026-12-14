@@ -5,10 +5,14 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Haptics } from '../../../platform/haptics'
 import { useMemo, useState } from 'react'
-import { ActivityIndicator, Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { AccessibilityInfo, ActivityIndicator, Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { ApiError } from '../../../api/client'
 import type { RootStackParamList } from '../../../mockup5/src/navigation'
+import { AppPressable } from '../../../platform/AppPressable'
+import { showAlert } from '../../../platform/materialActions'
+import { MaterialButton, MaterialIconButton } from '../../../platform/MaterialUI'
+import { showSnackbar, snackbarDuration } from '../../../platform/snackbar'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
 import { fetchFileNode, resolveFileChange, updateFileChanges } from '../api'
@@ -16,7 +20,9 @@ import { changeLabel, conflictReason } from '../changeLabels'
 import { fileIcon, filesErrorMessage } from '../display'
 import { previewUploadedFile } from '../open'
 import { refreshFiles } from '../operations'
+import { flushRejects, holdReject, undoReject, useRejectingChanges } from '../pendingRejects'
 import { fileChangesQuery, filesQueryKeys } from '../queries'
+import { FilesSheetPage } from './FilesSheetPage'
 
 const COLLAPSED_ROWS = 4
 
@@ -33,6 +39,30 @@ function statusLabel(change: FileChangeSummary): string | null {
 
 function ConflictSheet({ action, conflicts, onClose }: { action: 'undo' | 'redo'; conflicts: FileChangeConflict[]; onClose: () => void }) {
   const theme = useAppTheme()
+  const content = (
+    <ScrollView contentContainerStyle={styles.sheetContent}>
+      <Text style={[styles.sheetIntro, { color: theme.secondary }]}>
+        {action === 'undo' ? 'Nothing was undone, because these items changed after the agent’s reply:' : 'Nothing was redone, because these items changed since:'}
+      </Text>
+      {conflicts.map((conflict) => {
+        const rows = conflict.expected !== undefined && conflict.current !== undefined ? lineDiff(conflict.expected, conflict.current) : null
+        return (
+          <View key={conflict.changeId} style={[styles.conflict, { borderColor: theme.separator }]}>
+            <Text style={[styles.conflictName, { color: theme.text }]}>{conflict.name}</Text>
+            <Text style={[styles.conflictReason, { color: theme.secondary }]}>{conflictReason(conflict)}</Text>
+            {rows ? diffRows(rows).map((row, index) => row.kind === 'gap' ? (
+              <Text key={index} style={[styles.gap, { color: theme.secondary }]}>{row.count} unchanged {row.count === 1 ? 'line' : 'lines'}</Text>
+            ) : (
+              <Text key={index} style={[styles.diffLine, { color: row.kind === 'same' ? theme.secondary : theme.text, backgroundColor: row.kind === 'added' ? 'rgba(52,199,89,0.16)' : row.kind === 'removed' ? 'rgba(255,59,48,0.14)' : 'transparent' }]}>
+                {row.kind === 'added' ? '+ ' : row.kind === 'removed' ? '− ' : '  '}{row.text || ' '}
+              </Text>
+            )) : null}
+          </View>
+        )
+      })}
+    </ScrollView>
+  )
+  if (Platform.OS === 'android') return <FilesSheetPage title={action === 'undo' ? 'Can’t undo' : 'Can’t redo'} onClose={onClose}>{content}</FilesSheetPage>
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView onAccessibilityEscape={onClose} edges={['bottom']} style={[styles.flex, { backgroundColor: theme.isDark ? theme.elevated : theme.background }]}>
@@ -40,27 +70,7 @@ function ConflictSheet({ action, conflicts, onClose }: { action: 'undo' | 'redo'
           <Text accessibilityRole="header" style={[styles.sheetTitle, { color: theme.text }]}>{action === 'undo' ? 'Can’t Undo' : 'Can’t Redo'}</Text>
           <Pressable accessibilityRole="button" hitSlop={10} onPress={onClose} style={styles.sheetDone}><Text style={[styles.sheetDoneLabel, { color: theme.blue }]}>Done</Text></Pressable>
         </View>
-        <ScrollView contentContainerStyle={styles.sheetContent}>
-          <Text style={[styles.sheetIntro, { color: theme.secondary }]}>
-            {action === 'undo' ? 'Nothing was undone, because these items changed after the agent’s reply:' : 'Nothing was redone, because these items changed since:'}
-          </Text>
-          {conflicts.map((conflict) => {
-            const rows = conflict.expected !== undefined && conflict.current !== undefined ? lineDiff(conflict.expected, conflict.current) : null
-            return (
-              <View key={conflict.changeId} style={[styles.conflict, { borderColor: theme.separator }]}>
-                <Text style={[styles.conflictName, { color: theme.text }]}>{conflict.name}</Text>
-                <Text style={[styles.conflictReason, { color: theme.secondary }]}>{conflictReason(conflict)}</Text>
-                {rows ? diffRows(rows).map((row, index) => row.kind === 'gap' ? (
-                  <Text key={index} style={[styles.gap, { color: theme.secondary }]}>{row.count} unchanged {row.count === 1 ? 'line' : 'lines'}</Text>
-                ) : (
-                  <Text key={index} style={[styles.diffLine, { color: row.kind === 'same' ? theme.secondary : theme.text, backgroundColor: row.kind === 'added' ? 'rgba(52,199,89,0.16)' : row.kind === 'removed' ? 'rgba(255,59,48,0.14)' : 'transparent' }]}>
-                    {row.kind === 'added' ? '+ ' : row.kind === 'removed' ? '− ' : '  '}{row.text || ' '}
-                  </Text>
-                )) : null}
-              </View>
-            )
-          })}
-        </ScrollView>
+        {content}
       </SafeAreaView>
     </Modal>
   )
@@ -80,24 +90,53 @@ export function FileChangesCard({ namespace, responseId }: { namespace: string; 
   const [conflicts, setConflicts] = useState<{ action: 'undo' | 'redo'; items: FileChangeConflict[] } | null>(null)
   const data = query.data
   const changes = useMemo(() => data?.changes ?? [], [data?.changes])
-  const pending = changes.filter(pendingSuggestion)
+  // Android holds a reject back while its snackbar offers Undo; until it is sent it shows as rejected.
+  const rejecting = useRejectingChanges()
+  const pending = changes.filter((change) => pendingSuggestion(change) && !rejecting.has(change.id))
   const visible = expanded ? changes : changes.slice(0, COLLAPSED_ROWS)
+  const android = Platform.OS === 'android'
 
   const apply = async (key: string, request: () => Promise<FileChangesResponse>, action?: 'undo' | 'redo') => {
     if (busy) return
     setBusy(key)
     try {
+      // A whole-reply action must not race the rejects still waiting on their Undo.
+      if (key === 'all') await flushRejects(changes.map((change) => change.id))
       const next = await request()
       queryClient.setQueryData(filesQueryKeys.responseChanges(namespace, responseId), next)
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
     } catch (error) {
       const found = error instanceof ApiError ? fileChangeConflictsOf(error.code, error.body) : null
       if (found && action) setConflicts({ action, items: found })
-      else Alert.alert('Couldn’t update the changes', filesErrorMessage(error))
+      else showAlert('Couldn’t update the changes', filesErrorMessage(error))
     } finally {
       setBusy(null)
       await refreshFiles(queryClient, namespace)
     }
+  }
+  /** Rejecting deletes a suggested item, so Android waits out an Undo snackbar before sending it. */
+  const reject = async (change: FileChangeSummary) => {
+    if (!android) {
+      void apply(change.id, () => resolveFileChange(change.id, 'reject'))
+      return
+    }
+    if (busy) return
+    const screenReader = await AccessibilityInfo.isScreenReaderEnabled().catch(() => false)
+    const delayMs = snackbarDuration({ action: true, screenReader })
+    let dismiss: (() => void) | undefined
+    const held = holdReject(change.id, delayMs, async () => {
+      dismiss?.()
+      try {
+        const next = await resolveFileChange(change.id, 'reject')
+        queryClient.setQueryData(filesQueryKeys.responseChanges(namespace, responseId), next)
+      } catch (error) {
+        showAlert(`Couldn’t reject “${change.name}”`, filesErrorMessage(error, change.name))
+      } finally {
+        await refreshFiles(queryClient, namespace)
+      }
+    })
+    if (!held) return
+    dismiss = showSnackbar({ message: `Rejected “${change.name}”`, actionLabel: 'Undo', durationMs: delayMs, onAction: () => { undoReject(change.id) } })
   }
   const open = async (change: FileChangeSummary) => {
     if (!change.available || change.kind === 'trash') return
@@ -113,6 +152,18 @@ export function FileChangesCard({ namespace, responseId }: { namespace: string; 
     }
   }
 
+  if (query.isPending && android) {
+    // The card the changes will fill, so it grows in place instead of replacing a spinner.
+    return (
+      <View style={[styles.card, { borderColor: theme.separator, backgroundColor: theme.fill }]}>
+        <View style={styles.header}>
+          <SymbolView name="folder.badge.gearshape" size={16} tintColor={theme.secondary} />
+          <Text style={[styles.summary, { color: theme.secondary }]}>Loading changes in Files…</Text>
+          <ActivityIndicator size="small" color={theme.secondary} />
+        </View>
+      </View>
+    )
+  }
   if (query.isPending) return <View style={[styles.card, { borderColor: theme.separator }]}><ActivityIndicator color={theme.secondary} /></View>
   if (!data || !changes.length) return null
   const summary = pending.length
@@ -127,25 +178,33 @@ export function FileChangesCard({ namespace, responseId }: { namespace: string; 
       </View>
       {visible.map((change) => {
         const icon = fileIcon({ kind: change.nodeKind, name: change.name, mimeType: change.mimeType })
-        const status = statusLabel(change)
-        const struck = change.status === 'rejected' || change.status === 'undone' || !change.available
+        const held = rejecting.has(change.id)
+        const shown = held ? { ...change, status: 'rejected' as const } : change
+        const status = statusLabel(shown)
+        const struck = shown.status === 'rejected' || shown.status === 'undone' || !shown.available
+        const suggested = pendingSuggestion(shown)
         return (
-          <View key={change.id} style={styles.row}>
-            <Pressable accessibilityRole="button" accessibilityLabel={`${change.name}, ${changeLabel(change)}${status ? `, ${status}` : ''}`} disabled={!change.available} onPress={() => { void open(change) }} style={({ pressed }) => [styles.rowMain, pressed && { opacity: 0.6 }]}>
+          <View key={change.id} style={[styles.row, android && styles.androidRow]}>
+            <AppPressable accessibilityRole="button" accessibilityLabel={`${change.name}, ${changeLabel(change)}${status ? `, ${status}` : ''}`} disabled={!change.available} onPress={() => { void open(change) }} style={({ pressed }) => [styles.rowMain, pressed && { opacity: 0.6 }]}>
               <SymbolView name={icon.symbol as never} size={18} tintColor={icon.tint} />
               <View style={styles.flex}>
                 <Text numberOfLines={1} style={[styles.rowName, { color: theme.text, textDecorationLine: struck ? 'line-through' : 'none' }]}>{change.name}</Text>
                 <Text numberOfLines={1} style={[styles.rowDetail, { color: theme.secondary }]}>{[changeLabel(change), status].filter(Boolean).join(' · ')}</Text>
               </View>
-            </Pressable>
-            {pendingSuggestion(change) && !(change.nodeKind === 'doc' && change.kind === 'update') ? (
-              <View style={styles.rowActions}>
-                {busy === change.id ? <ActivityIndicator size="small" color={theme.secondary} /> : <>
-                  <Pressable accessibilityLabel={`Reject ${change.name}`} accessibilityRole="button" hitSlop={6} onPress={() => { void apply(change.id, () => resolveFileChange(change.id, 'reject')) }} style={[styles.roundButton, { backgroundColor: theme.fillStrong }]}><SymbolView name="xmark" size={13} tintColor={theme.red} /></Pressable>
+            </AppPressable>
+            {suggested && !(change.nodeKind === 'doc' && change.kind === 'update') ? (
+              <View style={android ? styles.androidRowActions : styles.rowActions}>
+                {busy === change.id ? <ActivityIndicator size="small" color={theme.secondary} style={android && styles.androidBusy} /> : android ? <>
+                  <MaterialIconButton icon="xmark" label={`Reject ${change.name}`} color={theme.red} onPress={() => { void reject(change) }} />
+                  <MaterialIconButton icon="checkmark" label={`Keep ${change.name}`} color={theme.green} onPress={() => { void apply(change.id, () => resolveFileChange(change.id, 'accept')) }} />
+                </> : <>
+                  <Pressable accessibilityLabel={`Reject ${change.name}`} accessibilityRole="button" hitSlop={6} onPress={() => { void reject(change) }} style={[styles.roundButton, { backgroundColor: theme.fillStrong }]}><SymbolView name="xmark" size={13} tintColor={theme.red} /></Pressable>
                   <Pressable accessibilityLabel={`Keep ${change.name}`} accessibilityRole="button" hitSlop={6} onPress={() => { void apply(change.id, () => resolveFileChange(change.id, 'accept')) }} style={[styles.roundButton, { backgroundColor: theme.fillStrong }]}><SymbolView name="checkmark" size={13} tintColor={theme.green} /></Pressable>
                 </>}
               </View>
-            ) : pendingSuggestion(change) ? (
+            ) : suggested ? android ? (
+              <MaterialButton dense variant="secondary" label="Review" accessibilityLabel={`Review suggestions in ${change.name}`} onPress={() => { void open(change) }} />
+            ) : (
               <Pressable accessibilityLabel={`Review suggestions in ${change.name}`} accessibilityRole="button" onPress={() => { void open(change) }} style={[styles.reviewButton, { backgroundColor: theme.fillStrong }]}>
                 <Text style={[styles.reviewLabel, { color: theme.blue }]}>Review</Text>
               </Pressable>
@@ -153,22 +212,26 @@ export function FileChangesCard({ namespace, responseId }: { namespace: string; 
           </View>
         )
       })}
-      {changes.length > COLLAPSED_ROWS ? (
+      {changes.length > COLLAPSED_ROWS ? android ? (
+        <View style={styles.androidMore}>
+          <MaterialButton dense variant="plain" label={expanded ? 'Show fewer' : `Show all ${changes.length}`} onPress={() => setExpanded((current) => !current)} />
+        </View>
+      ) : (
         <Pressable accessibilityRole="button" onPress={() => setExpanded((current) => !current)} style={styles.more}>
           <Text style={[styles.moreLabel, { color: theme.blue }]}>{expanded ? 'Show fewer' : `Show all ${changes.length}`}</Text>
         </Pressable>
       ) : null}
       {(pending.length || data.canUndo || data.canRedo) ? (
-        <View style={[styles.footer, { borderTopColor: theme.separator }]}>
+        <View style={[styles.footer, android && styles.androidFooter, { borderTopColor: theme.separator }]}>
           {pending.length ? <>
-            <FooterButton label="Reject All" color={theme.red} disabled={Boolean(busy)} onPress={() => Alert.alert('Reject all suggestions?', 'Suggested items are deleted, and suggested edits are removed from their documents.', [
+            <FooterButton label={android ? 'Reject all' : 'Reject All'} color={theme.red} disabled={Boolean(busy)} onPress={() => showAlert('Reject all suggestions?', 'Suggested items are deleted, and suggested edits are removed from their documents.', [
               { text: 'Cancel', style: 'cancel' },
-              { text: 'Reject All', style: 'destructive', onPress: () => { void apply('all', () => updateFileChanges(responseId, 'reject')) } },
+              { text: android ? 'Reject all' : 'Reject All', style: 'destructive', onPress: () => { void apply('all', () => updateFileChanges(responseId, 'reject')) } },
             ])} />
-            <FooterButton label="Accept All" color={theme.green} disabled={Boolean(busy)} onPress={() => { void apply('all', () => updateFileChanges(responseId, 'accept')) }} />
+            <FooterButton label={android ? 'Accept all' : 'Accept All'} color={theme.green} disabled={Boolean(busy)} onPress={() => { void apply('all', () => updateFileChanges(responseId, 'accept')) }} />
           </> : null}
-          {data.canUndo ? <FooterButton label="Undo Changes" color={theme.blue} disabled={Boolean(busy)} onPress={() => { void apply('all', () => updateFileChanges(responseId, 'undo'), 'undo') }} /> : null}
-          {data.canRedo ? <FooterButton label="Redo Changes" color={theme.blue} disabled={Boolean(busy)} onPress={() => { void apply('all', () => updateFileChanges(responseId, 'redo'), 'redo') }} /> : null}
+          {data.canUndo ? <FooterButton label={android ? 'Undo changes' : 'Undo Changes'} color={theme.blue} disabled={Boolean(busy)} onPress={() => { void apply('all', () => updateFileChanges(responseId, 'undo'), 'undo') }} /> : null}
+          {data.canRedo ? <FooterButton label={android ? 'Redo changes' : 'Redo Changes'} color={theme.blue} disabled={Boolean(busy)} onPress={() => { void apply('all', () => updateFileChanges(responseId, 'redo'), 'redo') }} /> : null}
         </View>
       ) : null}
       {conflicts ? <ConflictSheet action={conflicts.action} conflicts={conflicts.items} onClose={() => setConflicts(null)} /> : null}
@@ -177,6 +240,13 @@ export function FileChangesCard({ namespace, responseId }: { namespace: string; 
 }
 
 function FooterButton({ label, color, disabled, onPress }: { label: string; color: string; disabled?: boolean; onPress: () => void }) {
+  if (Platform.OS === 'android') {
+    return (
+      <View testID={`file-changes-${label.toLowerCase().replace(/\s+/g, '-')}`}>
+        <MaterialButton dense variant="plain" label={label} disabled={disabled} onPress={onPress} />
+      </View>
+    )
+  }
   return (
     <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.footerButton, (pressed || disabled) && { opacity: 0.5 }]} testID={`file-changes-${label.toLowerCase().replace(/\s+/g, '-')}`}>
       <Text style={[styles.footerLabel, { color }]}>{label}</Text>
@@ -202,6 +272,11 @@ const styles = StyleSheet.create({
   footer: { flexDirection: 'row', flexWrap: 'wrap', borderTopWidth: StyleSheet.hairlineWidth, marginTop: 4, paddingHorizontal: 6, paddingTop: 2 },
   footerButton: { paddingHorizontal: 8, paddingVertical: 10 },
   footerLabel: { fontSize: 15, fontWeight: '600' },
+  androidRow: { paddingRight: 4, gap: 0 },
+  androidRowActions: { flexDirection: 'row' },
+  androidBusy: { width: 96 },
+  androidMore: { paddingHorizontal: 4, alignItems: 'flex-start' },
+  androidFooter: { paddingHorizontal: 4, paddingVertical: 4, gap: 4 },
   sheetHeader: { minHeight: 56, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   sheetTitle: { fontSize: 17, fontWeight: '600' },
   sheetDone: { position: 'absolute', right: 16 },
