@@ -274,6 +274,8 @@ describe.skipIf(!enabled)('Office import, export, renditions, and originals', ()
       expect(await db.select().from(fileVersions).where(eq(fileVersions.nodeId, id))).toEqual([])
       expect(objects.has(objectKey)).toBe(false)
       await expect(getOriginalVersion(userId, id)).resolves.toBeNull()
+      await expect(originalContent(userId, id)).rejects.toMatchObject({ statusCode: 404 })
+      await expect(restoreOriginalVersion(userId, id)).rejects.toMatchObject({ statusCode: 404 })
     })
   })
 

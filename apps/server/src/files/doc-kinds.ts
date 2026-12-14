@@ -52,7 +52,7 @@ export interface DocImportContext {
   format: DocImportFormat
   /** Whether `bytes` came from the conversion service rather than the upload itself. */
   converted: boolean
-  /** True during `GET /import-preview`: skip expensive per-asset external conversions. */
+  /** True during `GET /import-preview`: skip expensive per-asset external conversions (e.g. metafile rasterisation). */
   dryRun?: boolean
   /** Aborted if the caller disconnects or cancels the import. */
   signal?: AbortSignal

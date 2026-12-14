@@ -38,9 +38,8 @@ function describe(row: OriginalRow): FileOriginalVersion {
   }
 }
 
-/** `GET /api/files/:id/original`. */
+/** `GET /api/files/:id/original`: an owned live document may have no upload, including after retention expires. */
 export async function getOriginalVersion(userId: string, nodeId: string): Promise<FileOriginalVersion | null> {
-  // The editor checks every live file, including new documents that never had an upload.
   const row = await findOriginal(userId, nodeId)
   return row ? describe(row) : null
 }
@@ -48,6 +47,7 @@ export async function getOriginalVersion(userId: string, nodeId: string): Promis
 /** `GET /api/files/:id/original/content`: the original bytes, streamed through the API. */
 export async function originalContent(userId: string, nodeId: string): Promise<{ original: FileOriginalVersion; objectKey: string }> {
   const row = await originalOf(userId, nodeId)
+  if (!row) throw notFound('Original file')
   return { original: describe(row), objectKey: row.objectKey }
 }
 
@@ -57,6 +57,7 @@ export async function originalContent(userId: string, nodeId: string): Promise<{
  */
 export async function restoreOriginalVersion(userId: string, nodeId: string): Promise<FileNode> {
   const row = await originalOf(userId, nodeId)
+  if (!row) throw notFound('Original file')
   const id = newId()
   const objectKey = `users/${userId}/files/${id}`
   await getBlobStore().copy(row.objectKey, objectKey)

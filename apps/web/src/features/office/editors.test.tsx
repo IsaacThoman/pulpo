@@ -82,10 +82,13 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+const BASE_MENUS = ['File', 'View']
+const PRESENTATION_MENUS = ['File', 'Edit', 'View', 'Insert', 'Format', 'Slide', 'Arrange', 'Tools']
+
 describe.each([
   ['document', 'Report', 'docx', 'Mode, Editing', ['File', 'Edit', 'View', 'Insert', 'Format', 'Tools', 'Help'], false],
-  ['spreadsheet', 'Budget', 'xlsx', 'Mode, Editing', ['File', 'View'], true],
-  ['presentation', 'Deck', 'pptx', 'Mode, Editing', ['File', 'View'], true],
+  ['spreadsheet', 'Budget', 'xlsx', 'Mode, Editing', BASE_MENUS, true],
+  ['presentation', 'Deck', 'pptx', 'Mode, Editing', PRESENTATION_MENUS, false],
 ] as const)('the %s editor', (kind, base, extension, mode, menus, placeholder) => {
   it('joins the session with its kind’s layout and shows the shared chrome', async () => {
     mount(kind)
@@ -99,8 +102,7 @@ describe.each([
     expect(within(root).getByText(extension)).toBeTruthy()
     expect(within(root).getByRole('button', { name: mode })).toBeTruthy()
     expect([...within(root).getByRole('menubar').querySelectorAll('[data-menu]')].map((element) => element.textContent)).toEqual(menus)
-    if (placeholder) expect(within(root).getByText(/This version of Pulpo can't show/)).toBeTruthy()
-    else expect(within(root).queryByText(/This version of Pulpo can't show/)).toBeNull()
+    expect(Boolean(within(root).queryByText(/This version of Pulpo can't show/))).toBe(placeholder)
     if (kind === 'document') expect(await within(root).findByRole('textbox', { name: 'Document body' })).toBeTruthy()
   })
 })

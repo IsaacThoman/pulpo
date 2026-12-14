@@ -48,7 +48,7 @@ export function OfficeHeader({
       view={view}
       title={node && (
         <div className="flex min-w-0 items-center gap-0.5">
-          <Icon aria-hidden className={cn('size-5 shrink-0', glyph.text, glyph.fill)} />
+          <Icon aria-hidden className={cn('size-5 shrink-0 @max-[20rem]/header:hidden', glyph.text, glyph.fill)} />
           <OfficeTitle node={node} kind={kind} inputRef={titleRef} />
         </div>
       )}

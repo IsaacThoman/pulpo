@@ -3,6 +3,7 @@ import * as Y from 'yjs'
 import { DOC_SCHEMA_VERSION } from '@pulpo/client-core/doc-schema'
 import { DOC_KINDS, OFFICE_SCHEMA_VERSIONS } from '@pulpo/contracts'
 import { updateRootNames } from '@pulpo/office/kinds'
+import { createInitialDeck, presentationModelHash, writeDeck } from '@pulpo/office/presentation'
 import {
   adapterOf,
   assertUpdateRoots,
@@ -71,7 +72,17 @@ describe('document kind adapters', () => {
     // Each new workbook gets its own sheet id.
     const other = ydocFromState(DOC_KIND_ADAPTERS.spreadsheet.initialState())
     expect(other.getArray<string>('sheetOrder').get(0)).not.toBe(order[0])
-    expect(updateRootNames(DOC_KIND_ADAPTERS.presentation.initialState()).size).toBe(0)
+  })
+
+  it('starts a presentation with the Pulpo theme, its layouts, and one Title slide', () => {
+    const state = DOC_KIND_ADAPTERS.presentation.initialState()
+    expect([...updateRootNames(state)].sort()).toEqual(['deck', 'deckLayouts', 'deckMasters', 'deckThemes', 'slides'])
+    const deck = ydocFromState(state)
+    expect(deck.getMap('slides').size).toBe(1)
+    expect(deck.getMap('deckLayouts').size).toBe(7)
+    expect(DOC_KIND_ADAPTERS.presentation.deriveText(deck)).toMatch(/^## Slide 1\n/)
+    // Every new deck is the same, so two editors starting one at once converge.
+    expect(presentationModelHash(ydocFromState(DOC_KIND_ADAPTERS.presentation.initialState()))).toBe(presentationModelHash(deck))
   })
 
   it('splits a fragment into its blocks, with nested blocks as lines', () => {
@@ -89,20 +100,17 @@ describe('document kind adapters', () => {
 
   it('projects a presentation to its slides in order with their text', () => {
     const doc = new Y.Doc()
-    const slides = doc.getMap<Y.Map<unknown>>('slides')
-    for (const [id, order, text] of [['b', 'a1', 'Second'], ['a', 'a2', 'Third'], ['c', 'a0', 'First']] as const) {
-      const slide = new Y.Map<unknown>()
-      slides.set(id, slide)
-      slide.set('order', order)
-      const shapes = new Y.Map<unknown>()
-      slide.set('shapes', shapes)
-      const fragment = new Y.XmlFragment()
-      shapes.set('title', fragment)
-      fragment.insert(0, [paragraph(text)])
-    }
-    slides.set('d', new Y.Map())
+    const deck = createInitialDeck()
+    const [first] = deck.slides
+    const text = (value: string) => ({ body: {}, listStyle: [], paragraphs: [{ props: {}, runs: [{ kind: 'text' as const, text: value, props: {} }] }] })
+    deck.slides = [
+      { ...first!, id: 'b', order: 'a1', elements: [{ id: '2', name: 'Title 1', z: 'a0', type: 'shape', placeholder: { type: 'title' }, text: text('Second') }] },
+      { ...first!, id: 'a', order: 'a2', elements: [{ id: '2', name: 'Title 1', z: 'a0', type: 'shape', placeholder: { type: 'title' }, text: text('Third') }] },
+      { ...first!, id: 'c', order: 'a0', elements: [{ id: '2', name: 'Title 1', z: 'a0', type: 'shape', placeholder: { type: 'title' }, text: text('First') }], notes: text('Say hi') },
+    ]
+    writeDeck(doc, deck)
     expect(DOC_KIND_ADAPTERS.presentation.deriveText(doc)).toBe(
-      '## Slide 1\n\nFirst\n\n## Slide 2\n\nSecond\n\n## Slide 3\n\nThird\n\n## Slide 4',
+      '## Slide 1\n[2 Title 1] First\n\nNotes:\nSay hi\n\n## Slide 2\n[2 Title 1] Second\n\n## Slide 3\n[2 Title 1] Third',
     )
   })
 
@@ -183,8 +191,9 @@ describe('kinds a stored state can be', () => {
     expect(stateDocKinds(stateWith((doc) => doc.getXmlFragment('default').insert(0, [paragraph('x')])))).toEqual(['markdown'])
     expect(stateDocKinds(DOC_KIND_ADAPTERS.spreadsheet.initialState())).toEqual(['spreadsheet'])
     expect(stateDocKinds(DOC_KIND_ADAPTERS.document.initialState())).toEqual(['document'])
+    expect(stateDocKinds(DOC_KIND_ADAPTERS.presentation.initialState())).toEqual(['presentation'])
     // An empty state could be any kind.
-    expect(stateDocKinds(DOC_KIND_ADAPTERS.presentation.initialState())).toEqual([...DOC_KINDS])
+    expect(stateDocKinds(Y.encodeStateAsUpdate(new Y.Doc()))).toEqual([...DOC_KINDS])
   })
 
   it('is no kind for mixed or unknown roots, or bytes that are not a state', () => {
