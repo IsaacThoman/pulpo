@@ -49,7 +49,7 @@ vi.mock('../files/availability', () => ({ useFilesEnabled: () => false }))
 vi.mock('../files/useFilesNamespace', () => ({ useFilesNamespace: () => '' }))
 vi.mock('../files/display', () => ({ filesErrorMessage: () => 'Failed' }))
 vi.mock('./export', () => ({ shareQuiz: vi.fn(), saveQuizToFiles: vi.fn() }))
-vi.mock('expo-haptics', () => ({ notificationAsync: vi.fn(), selectionAsync: vi.fn(), NotificationFeedbackType: { Success: 'success', Error: 'error' } }))
+vi.mock('../../platform/haptics', () => ({ Haptics: { notificationAsync: vi.fn(), selectionAsync: vi.fn(), NotificationFeedbackType: { Success: 'success', Error: 'error' } } }))
 vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => ({}) }))
 
 const { QuizCard } = await import('./QuizCard')

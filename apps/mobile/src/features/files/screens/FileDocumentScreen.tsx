@@ -3,7 +3,7 @@ import { describeHunkSummary } from '@pulpo/client-core/doc-editor/summary'
 import { sessionColor, type DocSessionSnapshot, type DocSyncStatus } from '@pulpo/client-core/doc-sync'
 import type { NativeStackHeaderItem, NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import * as Haptics from 'expo-haptics'
+import { Haptics } from '../../../platform/haptics'
 import * as WebBrowser from 'expo-web-browser'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ActivityIndicator, Alert, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
@@ -11,7 +11,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { SafeMarkdown } from '../../../components/SafeMarkdown'
 import { PageHeader } from '../../../mockup5/src/components/PrototypeUI'
-import { showActions } from '../../../platform/materialActions'
+import { showActions, showAlert } from '../../../platform/materialActions'
 import { MaterialIconButton } from '../../../platform/MaterialUI'
 import type { RootStackParamList } from '../../../mockup5/src/navigation'
 import { promptText } from '../../../platform/materialActions'
@@ -196,7 +196,7 @@ export function FileDocumentScreen({ navigation, route }: Props) {
   }, [editorState?.loaded, node, operations])
   const trash = useCallback(() => {
     if (!node) return
-    Alert.alert(`Move “${node.name}” to the trash?`, undefined, [
+    showAlert(`Move “${node.name}” to the trash?`, undefined, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Move to Trash', style: 'destructive', onPress: () => {
         void operations.trash([node]).then((done) => {
@@ -293,7 +293,7 @@ export function FileDocumentScreen({ navigation, route }: Props) {
           <SymbolView name="sparkles" size={16} tintColor={theme.green} />
           <Text style={[styles.flex, styles.bannerDetail, { color: theme.text }]}>The agent suggested this document.</Text>
           <Pressable accessibilityRole="button" onPress={() => { void operations.resolveSuggestion(node, 'accept').then(() => nodeQuery.refetch()) }}><Text style={[styles.bannerAction, { color: theme.blue }]}>Keep</Text></Pressable>
-          <Pressable accessibilityRole="button" onPress={() => Alert.alert(`Remove “${node.name}”?`, 'The agent suggested this document. Removing it deletes it.', [
+          <Pressable accessibilityRole="button" onPress={() => showAlert(`Remove “${node.name}”?`, 'The agent suggested this document. Removing it deletes it.', [
             { text: 'Cancel', style: 'cancel' },
             { text: 'Remove', style: 'destructive', onPress: () => { void operations.resolveSuggestion(node, 'reject').then((result) => { if (result === null) navigation.goBack() }) } },
           ])}><Text style={[styles.bannerAction, { color: theme.red }]}>Remove</Text></Pressable>
@@ -361,7 +361,7 @@ export function FileDocumentScreen({ navigation, route }: Props) {
           <Pressable accessibilityRole="button" disabled={!suggestions.active} onPress={() => { Haptics.selectionAsync(); editor.current?.review('accept') }} style={[styles.reviewButton, { backgroundColor: theme.fill, opacity: suggestions.active ? 1 : 0.4 }]} testID="doc-review-accept">
             <SymbolView name="checkmark" size={14} tintColor={theme.green} /><Text style={[styles.reviewButtonLabel, { color: theme.green }]}>Accept</Text>
           </Pressable>
-          <Pressable accessibilityLabel="Review all suggestions" accessibilityRole="button" onPress={() => Alert.alert('All suggestions', `${suggestions.count} ${suggestions.count === 1 ? 'suggestion' : 'suggestions'} in this document.`, [
+          <Pressable accessibilityLabel="Review all suggestions" accessibilityRole="button" onPress={() => showAlert('All suggestions', `${suggestions.count} ${suggestions.count === 1 ? 'suggestion' : 'suggestions'} in this document.`, [
             { text: 'Accept All', onPress: () => editor.current?.review('acceptAll') },
             { text: 'Reject All', style: 'destructive', onPress: () => editor.current?.review('rejectAll') },
             { text: 'Cancel', style: 'cancel' },

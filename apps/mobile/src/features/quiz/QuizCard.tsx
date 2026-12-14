@@ -1,6 +1,6 @@
 import { correctOptions, isCorrectAnswer, isSelectAllQuestion, quizFlashcards, quizResultsMessage, quizScore, type Quiz, type QuizAnswer, type QuizCard as Flashcard, type QuizQuestion } from '@pulpo/client-core/quiz'
 import { useQueryClient } from '@tanstack/react-query'
-import * as Haptics from 'expo-haptics'
+import { Haptics } from '../../platform/haptics'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { AccessibilityInfo, ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native'
 import Reanimated, { Easing, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated'

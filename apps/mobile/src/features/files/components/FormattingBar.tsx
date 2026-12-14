@@ -1,6 +1,7 @@
 import type { FormatCommand, FormattingState } from '@pulpo/client-core/doc-editor'
-import * as Haptics from 'expo-haptics'
-import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { AppPressable } from '../../../platform/AppPressable'
+import { Haptics } from '../../../platform/haptics'
+import { Platform, ScrollView, StyleSheet, View } from 'react-native'
 import { KeyboardStickyView } from 'react-native-keyboard-controller'
 import { showActions } from '../../../platform/materialActions'
 import { SymbolView } from '../../../platform/SymbolView'
@@ -71,7 +72,7 @@ export function FormattingBar({ formatting, visible, onCommand, onDismissKeyboar
             if ('menu' in item) {
               const on = item.options.some((option) => option.command !== 'paragraph' && active.has(option.command))
               return (
-                <Pressable
+                <AppPressable
                   key={item.menu}
                   accessibilityLabel={item.label}
                   accessibilityRole="button"
@@ -83,13 +84,13 @@ export function FormattingBar({ formatting, visible, onCommand, onDismissKeyboar
                   style={[styles.button, on && { backgroundColor: theme.fillStrong }]}
                 >
                   <SymbolView name={item.symbol as never} size={22} tintColor={on ? theme.blue : theme.text} />
-                </Pressable>
+                </AppPressable>
               )
             }
             const on = active.has(item.command)
             const off = disabled.has(item.command)
             return (
-              <Pressable
+              <AppPressable
                 key={item.command}
                 accessibilityLabel={item.label}
                 accessibilityRole="button"
@@ -100,13 +101,13 @@ export function FormattingBar({ formatting, visible, onCommand, onDismissKeyboar
                 testID={`formatting-${item.command}`}
               >
                 <SymbolView name={item.symbol as never} size={22} tintColor={on ? theme.blue : theme.text} />
-              </Pressable>
+              </AppPressable>
             )
           })}
         </ScrollView>
-        <Pressable accessibilityLabel="Hide keyboard" accessibilityRole="button" onPress={onDismissKeyboard} style={styles.button}>
+        <AppPressable accessibilityLabel="Hide keyboard" accessibilityRole="button" onPress={onDismissKeyboard} style={styles.button}>
           <SymbolView name="keyboard.chevron.compact.down" size={22} tintColor={theme.text} />
-        </Pressable>
+        </AppPressable>
       </View>
     </KeyboardStickyView>
   )

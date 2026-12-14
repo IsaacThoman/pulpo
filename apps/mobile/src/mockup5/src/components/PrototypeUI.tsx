@@ -1,4 +1,5 @@
 import { MaterialCard, MaterialButton, MaterialField, MaterialIconButton, MaterialRow, MaterialSegmented, MaterialSwitch } from '../../../platform/MaterialUI';
+import { AppPressable } from '../../../platform/AppPressable';
 import { promptText } from '../../../platform/materialActions';
 import { useEffect, type ReactNode } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps, type ViewStyle } from 'react-native';
@@ -54,7 +55,7 @@ export function Screen({ children, scroll = true, style }: { children: ReactNode
 export function PageHeader({ title, subtitle, onBack, right }: { title: string; subtitle?: string; onBack?: () => void; right?: ReactNode }) {
   const theme = useAppTheme();
   return <View style={styles.header}>
-    {onBack ? <GlassIconButton icon="chevron.left" label="Back" onPress={onBack} /> : <View style={styles.iconButtonPlaceholder} />}
+    {onBack ? <GlassIconButton icon={Platform.OS === 'ios' ? 'chevron.left' : 'arrow.left'} label="Back" onPress={onBack} /> : <View style={styles.iconButtonPlaceholder} />}
     <View style={styles.headerCenter}><Text accessibilityRole="header" maxFontSizeMultiplier={2} style={[styles.headerTitle, { color: theme.text }]}>{title}</Text>{subtitle ? <Text numberOfLines={3} style={[styles.headerSubtitle, { color: theme.secondary }]}>{subtitle}</Text> : null}</View>
     <View style={styles.headerRight}>{right}</View>
   </View>;
@@ -99,7 +100,7 @@ export function ListRow({ icon, iconColor, leading, title, detail, value, onPres
   </>;
   const baseStyle = [styles.row, !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.separator }];
   if (!onPress) return <View style={baseStyle}>{body}</View>;
-  return <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [baseStyle, pressed && { backgroundColor: theme.fill }]}>{body}</Pressable>;
+  return <AppPressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [baseStyle, pressed && { backgroundColor: theme.fill }]}>{body}</AppPressable>;
 }
 
 export function Field({ label, error, ...props }: TextInputProps & { label?: string; error?: string }) {

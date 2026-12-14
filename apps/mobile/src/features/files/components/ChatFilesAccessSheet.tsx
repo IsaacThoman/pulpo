@@ -1,6 +1,6 @@
 import { FILE_SCOPE_ROOT, fileReferenceHref, type FileNode } from '@pulpo/contracts'
 import { useQueries } from '@tanstack/react-query'
-import * as Haptics from 'expo-haptics'
+import { Haptics } from '../../../platform/haptics'
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { SymbolView } from '../../../platform/SymbolView'

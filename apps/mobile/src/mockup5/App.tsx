@@ -148,11 +148,12 @@ import {
   tint,
 } from '@expo/ui/swift-ui/modifiers';
 import { glassButtonStyle, liquidGlassAvailable } from '../platform/glass';
+import { Haptics, setHapticsEnabled } from '../platform/haptics';
+import { useSnackbarBottomInset } from '../platform/snackbar';
 import { GlassView, isGlassEffectAPIAvailable } from 'expo-glass-effect';
 import * as Clipboard from 'expo-clipboard';
 import * as Crypto from 'expo-crypto';
 import * as DocumentPicker from 'expo-document-picker';
-import * as ExpoHaptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
 import { useNetworkOffline } from '../providers/useNetworkOffline';
 import { StatusBar } from 'expo-status-bar';
@@ -464,19 +465,6 @@ const HEADER_CORNER_DROP = 6;
 const TEXT_BUTTON_HIT_SLOP = { top: 13, bottom: 13, left: 8, right: 8 };
 const COMPACT_DRAWER_HEIGHT = 700;
 
-let hapticsEnabled = true;
-
-const Haptics = {
-  ...ExpoHaptics,
-  impactAsync: (style: ExpoHaptics.ImpactFeedbackStyle = ExpoHaptics.ImpactFeedbackStyle.Medium) => (
-    hapticsEnabled ? ExpoHaptics.impactAsync(style) : Promise.resolve()
-  ),
-  notificationAsync: (type: ExpoHaptics.NotificationFeedbackType = ExpoHaptics.NotificationFeedbackType.Success) => (
-    hapticsEnabled ? ExpoHaptics.notificationAsync(type) : Promise.resolve()
-  ),
-  selectionAsync: () => hapticsEnabled ? ExpoHaptics.selectionAsync() : Promise.resolve(),
-};
-
 type AppTheme = 'System' | 'Light' | 'Dark';
 type AppTextSize = 'Default' | 'Large' | 'Extra Large';
 type AppPreferences = {
@@ -512,7 +500,7 @@ function AppPreferencesProvider({ children }: { children: ReactNode }) {
   const haptics = preferences.haptics;
 
   useEffect(() => {
-    hapticsEnabled = haptics;
+    setHapticsEnabled(haptics);
   }, [haptics]);
 
   const setTheme = useCallback((nextTheme: AppTheme) => {
@@ -524,7 +512,7 @@ function AppPreferencesProvider({ children }: { children: ReactNode }) {
   }, [setPreference]);
   const setShowReasoning = useCallback((enabled: boolean) => setPreference('showReasoning', enabled), [setPreference]);
   const setHaptics = useCallback((enabled: boolean) => {
-    hapticsEnabled = enabled;
+    setHapticsEnabled(enabled);
     setPreference('haptics', enabled);
   }, [setPreference]);
   const value = useMemo(() => ({
@@ -1674,7 +1662,7 @@ function responseFailedAnnouncement(error: unknown) {
 
 async function copyText(text: string, announcement = 'Copied') {
   await Clipboard.setStringAsync(text);
-  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
   AccessibilityInfo.announceForAccessibility(announcement);
 }
 
@@ -2068,7 +2056,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     announce(status === 'completed' ? 'Response complete'
       : status === 'failed' ? responseFailedAnnouncement(state.snapshots[responseId]?.error)
         : 'Response stopped');
-    if (status === 'completed') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    if (status === 'completed') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
   }), []);
 
   useEffect(() => {
@@ -5894,6 +5882,7 @@ const ChatView = memo(function ChatView({
     setComposerInput(next);
   }, [setComposerInput]);
   const composerScreenFocused = useIsFocused();
+  const reportComposerHeight = useSnackbarBottomInset(composerScreenFocused);
   const dictationEnabled = useSessionStore((state) => state.status === 'authenticated' && state.config?.capabilities.dictation === true);
   const dictationToken = useSessionStore((state) => state.token);
   const dictationInstance = useSessionStore((state) => state.instanceUrl);
@@ -7551,6 +7540,7 @@ const ChatView = memo(function ChatView({
             // padding. Let the keyboard controller lift only the additional height,
             // using the same at-end behavior for queue expansion and multiline drafts.
             composerPadding.value = Math.max(0, layout.height + CHAT_COMPOSER_MESSAGE_GAP - CHAT_COMPOSER_BOTTOM_PADDING);
+            reportComposerHeight(layout.height);
           }}
           style={[styles.composerWrap, styles.chatContent, { paddingHorizontal: Math.max(12, horizontalPadding - 6), paddingBottom: Math.max(insets.bottom, 10) }]}
         >

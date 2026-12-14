@@ -13,14 +13,13 @@ import {
   View,
   type LayoutChangeEvent,
 } from 'react-native'
-import * as Haptics from 'expo-haptics'
+import { Haptics } from '../../platform/haptics'
 import { Image } from 'expo-image'
 import { Eye, EyeOff, SendHorizontal } from 'lucide-react-native'
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler'
 import Reanimated, { runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import type { WorkspaceScreenInputEventInput } from '@pulpo/contracts'
-import { usePreferencesStore } from '../../store/preferences'
 import { useAppTheme, type AppTheme } from '../../theme'
 import { fetchWorkspaceScreenFrame, fetchWorkspaceScreenStatus, isNotControlledError, postWorkspaceScreenControl, postWorkspaceScreenInput } from './api'
 import { ControlSession } from './control'
@@ -282,7 +281,7 @@ function LiveScreen({ chatId, screen, onGone, theme }: { chatId: string; screen:
   const clickAt = useCallback((x: number, y: number, button: 'left' | 'right') => {
     const point = pointAt(x, y)
     if (!point) return
-    if (button === 'right' && usePreferencesStore.getState().haptics) void Haptics.selectionAsync()
+    if (button === 'right') void Haptics.selectionAsync(Haptics.AndroidHaptics.Context_Click)
     send({ type: 'click', x: point.x, y: point.y, button, count: 1 })
   }, [pointAt, send])
   const scrollAt = useCallback((x: number, y: number, dx: number, dy: number) => {

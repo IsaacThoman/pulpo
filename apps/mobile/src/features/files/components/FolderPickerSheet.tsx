@@ -1,7 +1,7 @@
 import type { FileNode } from '@pulpo/contracts'
 import { DEFAULT_FILE_SORT, sortFileNodes } from '@pulpo/client-core/files'
 import { useQuery } from '@tanstack/react-query'
-import * as Haptics from 'expo-haptics'
+import { Haptics } from '../../../platform/haptics'
 import { useMemo, useState } from 'react'
 import { ActivityIndicator, Alert, FlatList, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
@@ -133,7 +133,7 @@ export function FolderPickerSheet(props: Props) {
         <View style={styles.pathBar}>
           {path.length > 1 ? (
             <Pressable accessibilityLabel={`Back to ${path[path.length - 2]!.name}`} accessibilityRole="button" hitSlop={8} onPress={() => setPath((existing) => existing.slice(0, -1))} style={styles.back}>
-              <SymbolView name="chevron.left" size={15} tintColor={theme.blue} />
+              <SymbolView name={Platform.OS === 'ios' ? 'chevron.left' : 'arrow.left'} size={15} tintColor={theme.blue} />
               <Text numberOfLines={1} style={[styles.backLabel, { color: theme.blue }]}>{path[path.length - 2]!.name}</Text>
             </Pressable>
           ) : null}

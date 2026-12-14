@@ -1,4 +1,4 @@
-import { Alert, type AlertButton } from 'react-native';
+import { Alert, type AlertButton, type AlertOptions } from 'react-native';
 import type { Action, MenuAnchor, PromptOptions } from './MaterialUI.types';
 export function showActions(title: string, actions: Action[], _anchor?: MenuAnchor) { Alert.alert(title, undefined, actions.map((action) => ({text: action.label, onPress: action.onPress}))); }
 export function promptText(options: PromptOptions) {
@@ -9,3 +9,6 @@ export function promptText(options: PromptOptions) {
 }
 
 export function selectText(text: string) { Alert.alert('Select text', text); }
+
+/** `Alert.alert`; Android presents it as a Material 3 dialog instead. */
+export function showAlert(title: string, message?: string, buttons?: AlertButton[], options?: AlertOptions) { Alert.alert(title, message, buttons, options); }

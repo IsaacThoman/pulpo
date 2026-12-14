@@ -1,6 +1,6 @@
 import { Button as SwiftUIButton, Divider as SwiftUIDivider, Host as SwiftUIHost, Image as SwiftUIImage, Menu as SwiftUIMenu, Picker, Section, Text as SwiftUIText } from '@expo/ui/swift-ui'
 import { accessibilityLabel, frame, pickerStyle, tag } from '@expo/ui/swift-ui/modifiers'
-import * as Haptics from 'expo-haptics'
+import { Haptics } from '../../../platform/haptics'
 import { Platform, Pressable, type StyleProp, StyleSheet, Text, type TextStyle, View } from 'react-native'
 import { MaterialMenu, type Action } from '../../../platform/MaterialUI'
 import { SymbolView } from '../../../platform/SymbolView'
