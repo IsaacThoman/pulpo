@@ -10,6 +10,8 @@
  * filter is attack surface.
  */
 
+import { wordFileVersion } from './cfb.js'
+
 export type TargetFormat = 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'png'
 export type DocumentFamily = 'text' | 'spreadsheet' | 'presentation' | 'graphic'
 export type Signature = 'cfb' | 'zip' | 'rtf' | 'wpd' | 'emf' | 'wmf'
@@ -176,13 +178,27 @@ export class UnsupportedConversionError extends Error {
   }
 }
 
+/** The first Word binary format (`nFib`) of Word 97; Word 6 and 95 files are older and need their own filter. */
+const WORD_97_FILE_VERSION = 193
+
+/**
+ * Word 6 and Word 95 `.doc`/`.dot` files: LibreOffice's Word 97 filter refuses them, so they get the
+ * Word 95 filter (which reads Word 6 too). Null for every other file, which keeps its usual filter.
+ */
+function wordBinaryFilter(from: string, signature: Signature, bytes: Uint8Array): string | null {
+  if (signature !== 'cfb' || (from !== 'doc' && from !== 'dot')) return null
+  const version = wordFileVersion(bytes)
+  if (version === null || version >= WORD_97_FILE_VERSION) return null
+  return from === 'dot' ? 'MS Word 95 Vorlage' : 'MS Word 95'
+}
+
 /** How to convert these bytes, or why they cannot be converted. */
 export function planConversion(from: string, to: string, bytes: Uint8Array, options: ConversionOptions = {}): ConversionPlan {
   if (!supportsConversion(from, to)) throw new UnsupportedConversionError('unsupported_conversion', `Converting .${from.slice(0, 16)} files to .${to.slice(0, 16)} is not supported`)
   const format: InputFormat = INPUT_FORMATS[from as InputExtension]
   const target = to as TargetFormat
   const signature = sniffSignature(bytes)
-  const importFilter = signature ? format.filters[signature] : undefined
+  const importFilter = signature ? wordBinaryFilter(from, signature, bytes) ?? format.filters[signature] : undefined
   if (!signature || !importFilter) {
     throw new UnsupportedConversionError('unexpected_content', `This file does not contain a .${from} document`)
   }

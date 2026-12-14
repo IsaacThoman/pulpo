@@ -6,6 +6,7 @@ like any user file.
 | File | Source | License |
 | --- | --- | --- |
 | `SampleDoc.doc`, `SimpleMacro.doc`, `password_tika_binaryrc4.doc`, `sample.docx`, `test.dotx`, `protected_agile.docx`, `bug53475-password-is-pass.docx` | [Apache POI test-data](https://github.com/apache/poi/tree/trunk/test-data) (`document/`, `poifs/`), written by Microsoft Word | Apache-2.0 |
+| `Word95.doc` | Apache POI test-data (`document/`), a Word 6.0/95 document (`nFib` 101), which needs LibreOffice's Word 95 filter | Apache-2.0 |
 | `SampleSS.xls`, `password.xls`, `SampleSS.ods`, `test.xltx` | Apache POI test-data (`spreadsheet/`), written by Microsoft Excel (the `.ods` by OpenOffice) | Apache-2.0 |
 | `basic_test_ppt_file.ppt`, `Password_Protected-hello.ppt` | Apache POI test-data (`slideshow/`), written by Microsoft PowerPoint | Apache-2.0 |
 | `basic_test_ppt_file.pps` | A copy of `basic_test_ppt_file.ppt`: `.pps` files hold the same binary format | Apache-2.0 |

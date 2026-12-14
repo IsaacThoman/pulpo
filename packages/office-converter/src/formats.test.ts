@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { filterOptions, planConversion, sniffSignature, supportedConversions, supportsConversion, UnsupportedConversionError } from './formats.js'
 
@@ -74,6 +75,11 @@ describe('conversion formats', () => {
     expect(planConversion('pps', 'pptx', cfb)).toMatchObject({ importFilter: 'MS PowerPoint 97 AutoPlay' })
     expect(planConversion('ppsx', 'png', zip)).toMatchObject({ importFilter: 'Impress MS PowerPoint 2007 XML AutoPlay', exportFilter: 'png:impress_png_Export' })
     expect(planConversion('emf', 'png', emf)).toMatchObject({ family: 'graphic', importFilter: 'EMF - MS Windows Metafile', exportFilter: 'png:draw_png_Export' })
+    // Word 6 and 95 files are compound files too, which the Word 97 filter refuses.
+    const word95 = readFileSync(new URL('../fixtures/Word95.doc', import.meta.url))
+    expect(planConversion('doc', 'pdf', word95)).toMatchObject({ importFilter: 'MS Word 95' })
+    expect(planConversion('dot', 'docx', word95)).toMatchObject({ importFilter: 'MS Word 95 Vorlage' })
+    expect(planConversion('doc', 'pdf', readFileSync(new URL('../fixtures/SampleDoc.doc', import.meta.url)))).toMatchObject({ importFilter: 'MS Word 97' })
     // Encrypted Office Open XML packages are compound files.
     expect(planConversion('docx', 'pdf', cfb)).toMatchObject({ importFilter: 'MS Word 2007 XML' })
   })

@@ -145,6 +145,7 @@ describe.skipIf(!soffice)('LibreOffice conversions', () => {
   it.each([
     ['SampleDoc.doc', 'docx', 'This is page two'],
     ['SampleDoc.dot', 'docx', 'This is page two'],
+    ['Word95.doc', 'docx', 'The quick brown fox jumps over the lazy dog'],
     ['SampleDoc.rtf', 'docx', 'This is page two'],
     ['SampleDoc.odt', 'docx', 'This is page two'],
     ['SampleDoc.ott', 'docx', 'This is page two'],
