@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({ io: vi.fn(), me: vi.fn() }))
 vi.mock('react-native', () => ({ Platform: { OS: 'android' }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'client-id' }))
+vi.mock('expo-network', () => ({ addNetworkStateListener: () => ({ remove() {} }), getNetworkStateAsync: async () => ({}) }))
 vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => queryClient, onlineManager: { subscribe: () => () => {} } }))
 vi.mock('socket.io-client', () => ({ io: mocks.io }))
 vi.mock('../store/session', () => ({ useSessionStore: session }))
@@ -32,12 +33,14 @@ let container: HTMLDivElement
 let sockets: ReturnType<typeof fakeSocket>[]
 function fakeSocket() {
   const handlers = new Map<string, (...args: any[]) => void>()
-  return {
+  const socket = {
     connected: false,
     on: vi.fn((event: string, listener: (...args: any[]) => void) => { handlers.set(event, listener) }),
     emit: vi.fn(), connect: vi.fn(), disconnect: vi.fn(),
+    timeout: vi.fn((_ms: number): unknown => socket),
     fire(event: string, ...args: any[]) { handlers.get(event)?.(...args) },
   }
+  return socket
 }
 beforeEach(() => {
   vi.useFakeTimers()
