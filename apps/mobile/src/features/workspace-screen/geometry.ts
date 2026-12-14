@@ -19,6 +19,8 @@ export const SCROLL_NOTCH_PIXELS = 48
 /** The narrowest and the widest the controls beside the picture get on a phone held sideways. */
 export const SIDE_RAIL_MIN_WIDTH = 200
 export const SIDE_RAIL_MAX_WIDTH = 280
+/** About what the bar, the status and the keys take from the picture's height when they sit above and under it. */
+const STACKED_CONTROLS_HEIGHT = 190
 
 export function clampValue(value: number, minimum: number, maximum: number): number {
   'worklet'
@@ -41,6 +43,18 @@ export function fittedSize(viewport: Size, screen: Size): Size {
 export function sideRailWidth(area: Size, screen: Size): number {
   const free = area.width - area.height * screen.width / Math.max(1, screen.height)
   return clampValue(free, SIDE_RAIL_MIN_WIDTH, SIDE_RAIL_MAX_WIDTH)
+}
+
+/**
+ * Whether the controls belong beside the picture in a window of `area`: when that leaves the
+ * picture taller than it would be with them above and under it. So for a phone on its side, but
+ * not for a window that is only a little wider than tall (an unfolded phone, half a split screen),
+ * where a rail would take width the picture needs.
+ */
+export function sideRailSuits(area: Size, screen: Size): boolean {
+  const beside = fittedSize({ width: area.width - sideRailWidth(area, screen), height: area.height }, screen)
+  const stacked = fittedSize({ width: area.width, height: area.height - STACKED_CONTROLS_HEIGHT }, screen)
+  return beside.height > stacked.height
 }
 
 /** Keeps the zoomed picture covering the viewport where it can, and centred where it is smaller. */

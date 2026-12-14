@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clampTransform, fittedSize, keyboardTransform, MAX_ZOOM, pinchTransform, screenPoint, scrollNotches, SCROLL_NOTCH_PIXELS, SIDE_RAIL_MAX_WIDTH, SIDE_RAIL_MIN_WIDTH, sideRailWidth } from './geometry'
+import { clampTransform, fittedSize, keyboardTransform, MAX_ZOOM, pinchTransform, screenPoint, scrollNotches, SCROLL_NOTCH_PIXELS, SIDE_RAIL_MAX_WIDTH, SIDE_RAIL_MIN_WIDTH, sideRailSuits, sideRailWidth } from './geometry'
 
 const screen = { width: 1280, height: 800 }
 // A phone in portrait: the screen fits the width, 400 points wide and 250 tall.
@@ -27,6 +27,25 @@ describe('sideRailWidth', () => {
     expect(sideRailWidth({ width: 640, height: 336 }, screen)).toBe(SIDE_RAIL_MIN_WIDTH)
     expect(sideRailWidth({ width: 1280, height: 720 }, screen)).toBe(SIDE_RAIL_MIN_WIDTH)
     expect(sideRailWidth({ width: 960, height: 400 }, screen)).toBe(SIDE_RAIL_MAX_WIDTH)
+  })
+})
+
+describe('sideRailSuits', () => {
+  it('puts the controls beside the picture on a phone held sideways and on a wide tablet', () => {
+    expect(sideRailSuits({ width: 860, height: 390 }, screen)).toBe(true)
+    expect(sideRailSuits({ width: 640, height: 336 }, screen)).toBe(true)
+    expect(sideRailSuits({ width: 1280, height: 800 }, screen)).toBe(true)
+  })
+
+  it('keeps them under the picture in a tall window', () => {
+    expect(sideRailSuits({ width: 390, height: 860 }, screen)).toBe(false)
+    expect(sideRailSuits({ width: 800, height: 1280 }, screen)).toBe(false)
+  })
+
+  it('keeps them under the picture where a rail would cost it more than it gives', () => {
+    // An unfolded phone: 400 points of height beside a rail, over 500 without one.
+    expect(sideRailSuits({ width: 841, height: 701 }, screen)).toBe(false)
+    expect(sideRailSuits({ width: 884, height: 768 }, screen)).toBe(false)
   })
 })
 

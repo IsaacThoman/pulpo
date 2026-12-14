@@ -167,6 +167,22 @@ describe('startFrameLoop', () => {
     loop.stop()
     await loop.done
   })
+
+  it('does not report a lost connection for a request that is slow to end after being stopped', async () => {
+    vi.useFakeTimers()
+    const seen = callbacks()
+    const loop = startFrameLoop({
+      fetchFrame: () => new Promise(() => undefined),
+      onFrame: (frame) => seen.frames.push(frame.id),
+      onGone: () => { seen.gone += 1 },
+      onConnection: (connected) => seen.connection.push(connected),
+      waitMs: 5_000,
+    })
+    await vi.advanceTimersByTimeAsync(1_000)
+    loop.stop()
+    await vi.advanceTimersByTimeAsync(5_000 + FRAME_STALL_MARGIN_MS)
+    expect(seen.connection).toEqual([])
+  })
 })
 
 describe('frameRetryDelay', () => {

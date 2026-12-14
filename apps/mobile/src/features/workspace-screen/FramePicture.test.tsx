@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { FrameLoopOptions } from './frameLoop'
@@ -15,12 +15,19 @@ const native = vi.hoisted(() => ({
   stopListening: vi.fn(),
   written: 0,
   deleteFrame: vi.fn(),
+  /** Run once as the next change reaches the views, before the files no longer shown are deleted. */
+  onCommit: null as (() => void) | null,
 }))
 
 vi.mock('react-native', () => ({ Platform: { OS: 'android' }, StyleSheet: { absoluteFill: {}, create: <T,>(styles: T) => styles } }))
 vi.mock('expo-image', () => ({
   Image: (props: ImageProps) => {
     native.images.push(props)
+    useLayoutEffect(() => {
+      const run = native.onCommit
+      native.onCommit = null
+      run?.()
+    })
     return null
   },
 }))
@@ -67,6 +74,7 @@ beforeEach(() => {
   native.loop = null
   native.networkReturned = null
   native.written = 0
+  native.onCommit = null
 })
 afterEach(async () => {
   await act(async () => root.unmount())
@@ -100,6 +108,17 @@ it('drops a frame that a newer one overtook before it could load', async () => {
   expect(native.deleteFrame).toHaveBeenCalledWith('frame-2')
   await loaded(0)
   expect(views()).toEqual([{ uri: 'frame-1', hidden: false }, { uri: 'frame-3', hidden: true }])
+})
+
+it('keeps the file of a frame that arrives while the one before it is being shown', async () => {
+  await render(true)
+  await frame()
+  await loaded(0)
+  await frame()
+  native.onCommit = () => native.loop!.onFrame({ id: 'bbbbbbbb', bytes: new Uint8Array([2]) })
+  await loaded(1)
+  expect(native.deleteFrame.mock.calls).toEqual([['frame-1']])
+  expect(views()).toEqual([{ uri: 'frame-3', hidden: true }, { uri: 'frame-2', hidden: false }])
 })
 
 it('asks for the picture again when the network is back', async () => {

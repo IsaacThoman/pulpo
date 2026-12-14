@@ -1,9 +1,9 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Platform, StyleSheet } from 'react-native'
 import { Image } from 'expo-image'
 import { fetchWorkspaceScreenFrame } from './api'
 import { deleteFrame, writeFrame } from './frameFiles'
-import { addFrame, EMPTY_FRAME_LAYERS, frameFailed, frameInUse, frameLoaded } from './frameLayers'
+import { addFrame, EMPTY_FRAME_LAYERS, frameFailed, frameInUse, frameLoaded, type FrameLayers } from './frameLayers'
 import { startFrameLoop } from './frameLoop'
 import { onNetworkReturn } from './network'
 
@@ -27,11 +27,19 @@ export const FramePicture = memo(function FramePicture({ chatId, active, onConne
   onPicture: () => void
 }) {
   const [layers, setLayers] = useState(EMPTY_FRAME_LAYERS)
+  /** The layers as of the last change; the state catches up with them at the next render. */
+  const latest = useRef(layers)
+  const change = useCallback((next: (layers: FrameLayers) => FrameLayers) => {
+    latest.current = next(latest.current)
+    setLayers(latest.current)
+  }, [])
   const written = useRef(new Set<string>())
 
   useEffect(() => {
+    // Checked against the newest layers, not the ones just drawn: a frame that arrived since is
+    // in them already, and deleting its file would leave the picture one frame behind.
     for (const uri of written.current) {
-      if (frameInUse(layers, uri)) continue
+      if (frameInUse(latest.current, uri)) continue
       deleteFrame(uri)
       written.current.delete(uri)
     }
@@ -54,7 +62,7 @@ export const FramePicture = memo(function FramePicture({ chatId, active, onConne
           return
         }
         written.current.add(uri)
-        setLayers((current) => addFrame(current, uri))
+        change((current) => addFrame(current, uri))
       },
       onGone,
       onConnection,
@@ -65,7 +73,7 @@ export const FramePicture = memo(function FramePicture({ chatId, active, onConne
       loop.stop()
       onConnection(true)
     }
-  }, [active, chatId, onConnection, onGone])
+  }, [active, change, chatId, onConnection, onGone])
 
   return (
     <>
@@ -78,8 +86,8 @@ export const FramePicture = memo(function FramePicture({ chatId, active, onConne
             cachePolicy="none"
             contentFit="fill"
             key={KEEPS_VIEWS ? slot : uri ?? slot}
-            onError={() => { if (uri) setLayers((current) => frameFailed(current, uri)) }}
-            onLoad={() => { if (uri) setLayers((current) => frameLoaded(current, uri)) }}
+            onError={() => { if (uri) change((current) => frameFailed(current, uri)) }}
+            onLoad={() => { if (uri) change((current) => frameLoaded(current, uri)) }}
             source={uri ? { uri } : null}
             style={[StyleSheet.absoluteFill, slot !== layers.front && styles.hidden]}
             transition={0}

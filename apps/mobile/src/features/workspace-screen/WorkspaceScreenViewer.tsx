@@ -41,6 +41,7 @@ import {
   pinchTransform,
   screenPoint,
   scrollNotches,
+  sideRailSuits,
   sideRailWidth,
   type Point,
   type Size,
@@ -64,7 +65,10 @@ const SCREEN_ACTIONS_HINT = 'Acts where you last clicked, or in the middle of th
 
 const ANDROID = Platform.OS === 'android'
 const KEEP_AWAKE_TAG = 'workspace-screen'
-/** With no new picture and nothing done for this long, the phone may dim and lock again. */
+/**
+ * With no new picture and nothing done on the screen for this long, the phone may dim and lock
+ * again, in control or not: a phone left lying must not keep the agent off the screen for good.
+ */
 const KEEP_AWAKE_IDLE_MS = 5 * 60_000
 /** Back from another app within this long (copying a code, a password), control is taken up again. */
 const BACKGROUND_GRACE_MS = 60_000
@@ -140,7 +144,7 @@ export function WorkspaceScreenViewer({ chatId, onClose }: { chatId: string; onC
   // On Android the picture gets the room when the phone is on its side or the keyboard is up: the
   // bar goes, and the screen's own controls carry the way out.
   const dimensions = useWindowDimensions()
-  const landscape = ANDROID && dimensions.width > dimensions.height
+  const landscape = ANDROID && phase.kind === 'ready' && sideRailSuits(dimensions, phase.screen)
   const typing = useKeyboardOpen()
   const live = phase.kind === 'ready'
   const backHandler = useRef<(() => boolean) | null>(null)
@@ -268,7 +272,7 @@ function LiveScreen({ chatId, screen, onGone, onClose, backHandler, landscape, t
   onGone: () => void
   onClose: () => void
   backHandler: BackRequest
-  /** Android only: the window is wider than it is tall, so the controls sit beside the picture. */
+  /** Android only: the window is wide enough for the controls to sit beside the picture. */
   landscape: boolean
   /** Android only: the keyboard is up, so only what typing needs stays on screen. */
   typing: boolean
@@ -342,7 +346,8 @@ function LiveScreen({ chatId, screen, onGone, onClose, backHandler, landscape, t
     awaySince.current = null
     if (since === null) return
     if (control.isHeld && Date.now() - since > BACKGROUND_GRACE_MS) {
-      control.release()
+      // The server let it lapse long ago. Giving it back now could take it from another viewer.
+      control.lose()
       setNotice(CONTROL_AWAY_TEXT)
     } else control.renewNow()
   }, [control, foreground])
@@ -369,11 +374,12 @@ function LiveScreen({ chatId, screen, onGone, onClose, backHandler, landscape, t
     idleTimer.current = setTimeout(() => setIdle(true), KEEP_AWAKE_IDLE_MS)
     setIdle(false)
   }, [])
+  // Opening the viewer, coming back to it and taking control count as doing something.
   useEffect(() => {
     noteActivity()
     return () => { if (idleTimer.current) clearTimeout(idleTimer.current) }
-  }, [noteActivity])
-  useScreenAwake(foreground && (held || !idle))
+  }, [foreground, held, noteActivity])
+  useScreenAwake(foreground && !idle)
 
   const onPicture = useCallback(() => {
     setHasPicture(true)
@@ -917,8 +923,8 @@ const styles = StyleSheet.create({
   headerTrailing: { alignItems: 'flex-end' },
   headerTitle: { flex: 1, textAlign: 'center', fontSize: 17, fontWeight: '600' },
   headerButton: { fontSize: 17, fontWeight: '600' },
-  appBar: { minHeight: 64, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4, gap: 4 },
-  appBarTitle: { flex: 1, fontSize: 22 },
+  appBar: { minHeight: 64, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, gap: 8 },
+  appBarTitle: { flex: 1, fontSize: 24 },
   message: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 14 },
   messageText: { fontSize: 15, lineHeight: 21, textAlign: 'center' },
   viewport: { flex: 1, overflow: 'hidden' },

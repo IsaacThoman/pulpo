@@ -74,7 +74,10 @@ export function startFrameLoop(options: FrameLoopOptions): FrameLoop {
     while (!signal.aborted) {
       const current = new AbortController()
       attempt = current
-      const stalled = setTimeout(() => setConnected(false), waitMs + FRAME_STALL_MARGIN_MS)
+      const stalled = setTimeout(() => {
+        // A request that `stop` dropped may take a moment to end; that is not the connection failing.
+        if (!signal.aborted) setConnected(false)
+      }, waitMs + FRAME_STALL_MARGIN_MS)
       let answer: FrameAnswer
       try {
         answer = await options.fetchFrame(after, waitMs, current.signal)
