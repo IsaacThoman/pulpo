@@ -53,3 +53,17 @@ describe('opening Files items', () => {
     expect(fileOpenTarget(shortcut)).toEqual({ type: 'quiz', id: 'file', name: 'Capitals.quiz' })
   })
 })
+
+describe('Office targets', () => {
+  it.each(['docx', 'doc', 'odt', 'rtf', 'xlsx', 'xls', 'csv', 'ods', 'pptx', 'ppt', 'odp', 'pdf'])('previews an uploaded %s directly and through shortcuts', (ext) => {
+    const node = { id: 'item', name: 'File.' + ext.toUpperCase(), kind: 'blob', status: 'ready' } as FileNode
+    const shortcut = { kind: 'shortcut', target: { ...node, available: true } } as unknown as FileNode
+    for (const item of [node, shortcut]) expect(fileOpenTarget(item)).toEqual({ type: 'office', id: 'item', name: node.name })
+    expect(fileOpenTarget({ ...node, status: 'pending' })).toMatchObject({ type: 'unavailable' })
+  })
+  it('opens a live workbook directly and through shortcuts', () => {
+    const node = { id: 'book', kind: 'doc', docKind: 'spreadsheet', name: 'Book.xlsx' } as FileNode
+    const shortcut = { kind: 'shortcut', target: { ...node, available: true } } as unknown as FileNode
+    for (const item of [node, shortcut]) expect(fileOpenTarget(item)).toMatchObject({ type: 'document', id: 'book', kind: 'spreadsheet' })
+  })
+})

@@ -1,3 +1,4 @@
+import { importKindForName, type DocKind } from '@pulpo/contracts/doc-kinds'
 import type { FileNode } from '@pulpo/contracts'
 import { isMarkdownName } from '@pulpo/contracts'
 import { isQuizFileName } from '@pulpo/client-core/quiz'
@@ -87,7 +88,8 @@ export function trashItemActions(node: FileNode, context: { files: boolean; sele
 /** How an item opens: a folder in a new Files screen, a document in the editor, and so on. */
 export type FileOpenTarget =
   | { type: 'folder'; id: string; name: string }
-  | { type: 'document'; id: string; name: string }
+  | { type: 'document'; id: string; name: string; kind: DocKind }
+  | { type: 'office'; id: string; name: string }
   | { type: 'markdown'; id: string; name: string }
   /** A `.quiz` file, taken in the app. */
   | { type: 'quiz'; id: string; name: string }
@@ -103,14 +105,16 @@ export function fileOpenTarget(node: FileNode): FileOpenTarget {
     if (!target.available) return { type: 'unavailable', reason: `“${target.name}” is in the trash. Restore it to open this shortcut.` }
     if (target.kind === 'folder') return { type: 'folder', id: target.id, name: target.name }
     if (target.kind === 'chat') return { type: 'chat', id: target.id }
-    if (target.kind === 'doc') return { type: 'document', id: target.id, name: target.name }
+    if (target.kind === 'doc') return { type: 'document', id: target.id, name: target.name, kind: target.docKind ?? 'markdown' }
+    if (importKindForName(target.name) || /\.pdf$/i.test(target.name) || target.mimeType === 'application/pdf') return { type: 'office', id: target.id, name: target.name }
     if (isMarkdownName(target.name)) return { type: 'markdown', id: target.id, name: target.name }
     return isQuizFileName(target.name) ? { type: 'quiz', id: target.id, name: target.name } : { type: 'file', id: target.id }
   }
   if (node.status === 'pending') return { type: 'unavailable', reason: `“${node.name}” is still uploading.` }
   if (node.kind === 'folder') return { type: 'folder', id: node.id, name: node.name }
   if (node.kind === 'chat') return { type: 'chat', id: node.id }
-  if (node.kind === 'doc') return { type: 'document', id: node.id, name: node.name }
+  if (node.kind === 'doc') return { type: 'document', id: node.id, name: node.name, kind: node.docKind ?? 'markdown' }
+  if (importKindForName(node.name) || /\.pdf$/i.test(node.name) || node.mimeType === 'application/pdf') return { type: 'office', id: node.id, name: node.name }
   if (isMarkdownName(node.name)) return { type: 'markdown', id: node.id, name: node.name }
   if (isQuizFileName(node.name)) return { type: 'quiz', id: node.id, name: node.name }
   return { type: 'file', id: node.id, node }
