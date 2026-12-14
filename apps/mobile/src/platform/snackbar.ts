@@ -7,6 +7,11 @@ export interface SnackbarOptions {
   onAction?: () => void
   /** How long it stays up: 4 s by default, 7 s with an action, and 60 s with an action while a screen reader runs. */
   durationMs?: number
+  /**
+   * Called once when it goes without its action being pressed: it timed out, gave way to the next
+   * one, or was swiped or dismissed. An Undo whose change waits for this can never outlast its snackbar.
+   */
+  onHide?: () => void
 }
 
 export interface Snackbar extends SnackbarOptions {
@@ -46,11 +51,6 @@ export function snackbarDuration({ action, screenReader, durationMs }: { action:
   return screenReader ? SCREEN_READER_ACTION_SNACKBAR_MS : ACTION_SNACKBAR_MS
 }
 
-/** What a screen reader says when the snackbar appears. */
-export function snackbarAnnouncement(snackbar: Pick<Snackbar, 'message' | 'actionLabel'>): string {
-  return snackbar.actionLabel ? `${snackbar.message}, ${snackbar.actionLabel} available` : snackbar.message
-}
-
 function hideAt(time: number) {
   if (timer) clearTimeout(timer)
   hidesAt = time
@@ -77,7 +77,7 @@ function present() {
  */
 export function showSnackbar(options: SnackbarOptions): () => void {
   const last = queue.at(-1)
-  if (last && last.message === options.message && !last.actionLabel && !options.actionLabel) {
+  if (last && last.message === options.message && !last.actionLabel && !options.actionLabel && !last.onHide && !options.onHide) {
     if (queue.length === 1) present()
     return () => dismissSnackbar(last.id)
   }
@@ -89,12 +89,23 @@ export function showSnackbar(options: SnackbarOptions): () => void {
   return () => dismissSnackbar(snackbar.id)
 }
 
-export function dismissSnackbar(id: number) {
+function remove(id: number): Snackbar | undefined {
   const index = queue.findIndex((snackbar) => snackbar.id === id)
-  if (index < 0) return
+  if (index < 0) return undefined
+  const removed = queue[index]
   queue = queue.filter((snackbar) => snackbar.id !== id)
   if (index === 0) present()
   emit()
+  return removed
+}
+
+export function dismissSnackbar(id: number) {
+  remove(id)?.onHide?.()
+}
+
+/** The snackbar's action was pressed: it closes, then the action runs. */
+export function pressSnackbarAction(id: number) {
+  remove(id)?.onAction?.()
 }
 
 function currentSnackbar(): Snackbar | null {

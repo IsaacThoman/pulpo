@@ -1,13 +1,14 @@
+import { AppState, type NativeEventSubscription } from 'react-native'
 import { useSyncExternalStore } from 'react'
 
 /**
  * Suggested items rejected one at a time on Android are held back while the snackbar offers Undo:
- * rejecting deletes the item on the server, so the request is only sent once that chance has
- * passed. The holds live outside any component, so a card scrolled away or a chat left still
- * commits them.
+ * rejecting deletes the item on the server, so the request is only sent once the snackbar has gone
+ * without Undo, which `commitReject` reports. The holds live outside any component, so a card
+ * scrolled away or a chat left still commits them, and leaving the app sends them at once, before
+ * Android can stop it.
  */
 interface Hold {
-  timer: ReturnType<typeof setTimeout>
   commit: () => Promise<void>
 }
 
@@ -15,6 +16,7 @@ const holds = new Map<string, Hold>()
 /** Held, or committing and not yet answered: both show as rejected. */
 let rejecting: ReadonlySet<string> = new Set()
 const listeners = new Set<() => void>()
+let leaving: NativeEventSubscription | undefined
 
 function setRejecting(next: ReadonlySet<string>) {
   rejecting = next
@@ -29,27 +31,37 @@ function run(changeId: string, commit: () => Promise<void>): Promise<void> {
   })
 }
 
-/**
- * Holds a reject for `delayMs`, then runs `commit` unless it was taken back meanwhile. False when
- * that change is already being rejected.
- */
-export function holdReject(changeId: string, delayMs: number, commit: () => Promise<void>): boolean {
+/** Takes a hold out, and stops watching for the app going to the background once none is left. */
+function release(changeId: string): Hold | undefined {
+  const hold = holds.get(changeId)
+  holds.delete(changeId)
+  if (!holds.size) {
+    leaving?.remove()
+    leaving = undefined
+  }
+  return hold
+}
+
+/** Holds a reject until `commitReject` sends it or `undoReject` takes it back. False when that change is already being rejected. */
+export function holdReject(changeId: string, commit: () => Promise<void>): boolean {
   if (rejecting.has(changeId)) return false
-  const timer = setTimeout(() => {
-    holds.delete(changeId)
-    void run(changeId, commit)
-  }, delayMs)
-  holds.set(changeId, { timer, commit })
+  holds.set(changeId, { commit })
+  leaving ??= AppState.addEventListener('change', (state) => {
+    if (state === 'background') void flushRejects([...holds.keys()])
+  })
   setRejecting(new Set(rejecting).add(changeId))
   return true
 }
 
+/** Sends a held reject, once its Undo is no longer offered. One taken back or already sent is left alone. */
+export function commitReject(changeId: string): void {
+  const hold = release(changeId)
+  if (hold) void run(changeId, hold.commit)
+}
+
 /** Takes back a held reject; one already sent stays sent. */
 export function undoReject(changeId: string): void {
-  const hold = holds.get(changeId)
-  if (!hold) return
-  clearTimeout(hold.timer)
-  holds.delete(changeId)
+  if (!release(changeId)) return
   const next = new Set(rejecting)
   next.delete(changeId)
   setRejecting(next)
@@ -58,11 +70,8 @@ export function undoReject(changeId: string): void {
 /** Sends the held rejects among `changeIds` now, before an action on the whole reply. */
 export async function flushRejects(changeIds: readonly string[]): Promise<void> {
   const due = changeIds.flatMap((changeId) => {
-    const hold = holds.get(changeId)
-    if (!hold) return []
-    clearTimeout(hold.timer)
-    holds.delete(changeId)
-    return [run(changeId, hold.commit)]
+    const hold = release(changeId)
+    return hold ? [run(changeId, hold.commit)] : []
   })
   await Promise.all(due)
 }
