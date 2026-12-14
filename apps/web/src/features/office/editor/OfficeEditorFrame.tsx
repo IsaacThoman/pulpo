@@ -71,7 +71,7 @@ export function OfficeEditorFrame({ document, view, chrome, menus, toolbar, shor
         {toolbar && <div className="flex shrink-0 items-center gap-2 border-b bg-background/95 px-2 py-1 backdrop-blur sm:px-3">{toolbar}</div>}
       </TooltipProvider>
       <div className="relative min-h-0 flex-1">{children}</div>
-      <span className="sr-only" aria-live="polite">{peers.length ? uit`${peers.length} other sessions are editing` : ''}</span>
+      <span className="sr-only" aria-live="polite">{peers.length === 1 ? ui("1 other session is editing") : peers.length ? uit`${peers.length} other sessions are editing` : ''}</span>
     </div>
   )
 }

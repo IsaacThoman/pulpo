@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { univerValues } from './chart-host'
+import type { SheetBridge } from '../univer/bridge'
 import { chartOption, chartSpecFromRange, detectLayout, makeResolver } from './chart-option'
 
 const theme = { text: '#111', muted: '#444', grid: '#ccc', background: '#fff', fontFamily: 'Arial' }
@@ -17,6 +19,23 @@ describe('spreadsheet charts', () => {
     expect(chartOption(spec, read, theme)).toMatchObject({
       xAxis: { data: ['Jan', 'Feb'] },
       series: [{ name: 'Sales', data: [100, 80] }, { name: 'Tax', data: [5, 4], itemStyle: { color: '#112233' } }],
+    })
+  })
+
+  it('plots numeric currency and percentage cells while keeping formatted date labels', () => {
+    const worksheet = {
+      getRowCount: () => 1,
+      getColumnCount: () => 3,
+      getCell: (_row: number, col: number) => ({ v: ['Jan', '$1,200.00', '50%'][col] }),
+      getCellRaw: (_row: number, col: number) => ({ v: [45658, 1200, 0.5][col] }),
+    }
+    const bridge = { workbook: () => ({ getSheetBySheetName: () => worksheet }) } as unknown as SheetBridge
+    const spec = chartSpecFromRange('Data', { ...range, endRow: 0 }, { type: 'column', labels: true })
+    const option = chartOption(spec, makeResolver('Data', univerValues(bridge)), theme)
+    expect(option).toMatchObject({
+      grid: { outerBoundsMode: 'same', outerBoundsContain: 'all' },
+      xAxis: { data: ['Jan'] },
+      series: [{ data: [1200] }, { data: [0.5] }],
     })
   })
 

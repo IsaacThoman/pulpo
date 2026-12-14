@@ -116,7 +116,22 @@ function specFromDraft(draft: Draft, hostSheet: string, previous: ChartSpec | nu
   const base = sameSource ? { ...previous, type: draft.type } : chartSpecFromRange(parsed.sheet ?? hostSheet, parsed.range, { type: draft.type, seriesIn: draft.seriesIn, headers: draft.headers, labels: draft.labels }, previous ?? undefined)
   if (!base.series.length) return null
   const spec: ChartSpec = { ...base }
-  spec.series = base.series.map((series, index) => ({ ...series, color: draft.colors[index] ?? series.color }))
+  spec.series = base.series.map((series, index) => {
+    const next = { ...series, color: draft.colors[index] ?? series.color }
+    if (previous && previous.type !== draft.type) {
+      // A chart type change applies to every series, including imported combinations.
+      delete next.type
+      if (draft.type === 'scatter' || draft.type === 'bubble') {
+        if (next.categories) next.xValues = next.categories
+        delete next.categories
+      } else {
+        if (next.xValues) next.categories = next.xValues
+        delete next.xValues
+        delete next.sizes
+      }
+    }
+    return next
+  })
   if (draft.title.trim()) spec.title = { text: draft.title.trim() }
   else if (!previous?.title?.ref) delete spec.title
   if (draft.legend === 'auto') delete spec.legend
@@ -156,7 +171,18 @@ export function ChartDialog({ controller, target, onClose }: { controller: Sheet
     } else {
       const selection = controller.selection()
       const range = selection?.range ?? { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }
-      const anchor = sheet.anchorAt({ type: 'oneCell', from: { row: range.startRow, col: range.endColumn + 1, dx: 12, dy: 0 }, width: 480, height: 288 })
+      // Stagger repeated inserts so the previous chart's title and drag area stay accessible.
+      const axes = sheet.axes()
+      const col = Math.min(range.endColumn + 1, axes.colCount - 1)
+      const occupied = new Set<number>()
+      for (const [, drawing] of sheet.drawings()) {
+        if (drawing.hidden) continue
+        const from = sheet.drawingPosition(drawing, axes)?.from
+        if (from?.col === col) occupied.add(from.row)
+      }
+      let row = range.startRow
+      while (occupied.has(row) && row + 2 < axes.rowCount) row += 2
+      const anchor = sheet.anchorAt({ type: 'oneCell', from: { row, col, dx: 12, dy: 0 }, width: 480, height: 288 })
       sheet.addDrawing({ kind: 'chart', anchor, chart: spec, name: spec.title?.text ?? ui('Chart') })
     }
     controller.bridge.cutUndoStep()
@@ -174,7 +200,15 @@ export function ChartDialog({ controller, target, onClose }: { controller: Sheet
   const field = 'grid gap-1.5'
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md" data-testid="chart-dialog">
+      <DialogContent
+        className="sm:max-w-md"
+        data-testid="chart-dialog"
+        onCloseAutoFocus={(event) => {
+          // This dialog has no Radix trigger. Return keyboard shortcuts to this grid.
+          event.preventDefault()
+          controller.focusGrid()
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{target.id ? ui('Edit chart') : ui('Insert chart')}</DialogTitle>
           <DialogDescription>{ui('Choose the chart type, the data it plots, and how it looks.')}</DialogDescription>
@@ -183,7 +217,14 @@ export function ChartDialog({ controller, target, onClose }: { controller: Sheet
           <div className="grid grid-cols-2 gap-3">
             <div className={field}>
               <Label htmlFor="chart-type">{ui('Chart type')}</Label>
-              <Select value={draft.type} onValueChange={(value) => set('type', value as ChartType)}>
+              <Select value={draft.type} onValueChange={(value) => {
+                const type = value as ChartType
+                // For a numeric X/Y selection, use the first column for X by default.
+                const range = parseRangeReference(draft.range)?.range
+                const hasAxis = range && (draft.seriesIn === 'columns' ? range.endColumn > range.startColumn : range.endRow > range.startRow)
+                const labels = !target.id && hasAxis && (type === 'scatter' || type === 'bubble') ? true : draft.labels
+                setDraft({ ...draft, type, labels })
+              }}>
                 <SelectTrigger id="chart-type" aria-label={ui('Chart type')}><SelectValue /></SelectTrigger>
                 <SelectContent>{TYPES.map((type) => <SelectItem key={type.value} value={type.value}>{type.label()}</SelectItem>)}</SelectContent>
               </Select>
@@ -197,7 +238,9 @@ export function ChartDialog({ controller, target, onClose }: { controller: Sheet
           <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
             <label className="flex items-center gap-2"><Switch checked={draft.seriesIn === 'rows'} onCheckedChange={(rows) => set('seriesIn', rows ? 'rows' : 'columns')} />{ui('Series in rows')}</label>
             <label className="flex items-center gap-2"><Switch checked={draft.headers} onCheckedChange={(value) => set('headers', value)} />{draft.seriesIn === 'columns' ? ui('Use first row as headers') : ui('Use first column as headers')}</label>
-            <label className="flex items-center gap-2"><Switch checked={draft.labels} onCheckedChange={(value) => set('labels', value)} />{draft.seriesIn === 'columns' ? ui('Use first column as labels') : ui('Use first row as labels')}</label>
+            <label className="flex items-center gap-2"><Switch checked={draft.labels} onCheckedChange={(value) => set('labels', value)} />{draft.type === 'scatter' || draft.type === 'bubble'
+              ? draft.seriesIn === 'columns' ? ui('Use first column as X values') : ui('Use first row as X values')
+              : draft.seriesIn === 'columns' ? ui('Use first column as labels') : ui('Use first row as labels')}</label>
           </div>
           <div className={field}>
             <Label htmlFor="chart-title">{ui('Chart title')}</Label>

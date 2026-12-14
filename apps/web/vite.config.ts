@@ -14,6 +14,9 @@ export default defineConfig({
       '@': new URL('./src', import.meta.url).pathname,
     },
   },
+  // Scan the preview worker up front. Discovering its codec and formula dependencies
+  // on first upload otherwise invalidates the chunks of open editors in development.
+  optimizeDeps: { entries: ['index.html', 'sandbox.html', 'src/features/office/spreadsheet/preview/preview.worker.ts'] },
   worker: { format: 'es' },
   build: {
     rolldownOptions: {

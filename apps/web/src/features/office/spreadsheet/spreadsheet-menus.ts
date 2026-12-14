@@ -74,6 +74,8 @@ export function spreadsheetMenus(controller: SheetController | null, state: Shee
   const off = !controller
   const edit = off || readOnly
   const run = (id: string, params?: object) => () => void controller?.run(id, params)
+  // Univer requires a menu value. 1 opens a new rule for the selected cells.
+  const conditionalFormatting = run('sheet.operation.open.conditional.formatting.panel', { value: 1 })
   const freezeRows = (rows: number) => () => controller?.setFrozen(rows, state.frozenCols)
   const freezeCols = (cols: number) => () => controller?.setFrozen(state.frozenRows, cols)
   const rows = state.range ? state.range.endRow - state.range.startRow + 1 : 1
@@ -167,7 +169,7 @@ export function spreadsheetMenus(controller: SheetController | null, state: Shee
         { type: 'separator' },
         { id: 'link', label: ui('Link'), icon: Link, shortcut: sc('K'), disabled: edit, onSelect: run('sheet.operation.insert-hyper-link-toolbar') },
         { id: 'checkbox', label: ui('Checkbox'), icon: SquareCheck, disabled: edit, onSelect: () => controller && insertCheckbox(controller) },
-        { id: 'dropdown', label: ui('Dropdown'), disabled: edit, onSelect: run('data-validation.command.addRuleAndOpen') },
+        { id: 'dropdown', label: ui('Dropdown'), disabled: edit, onSelect: () => controller?.insertDropdown() },
         { type: 'separator' },
         { id: 'comment', label: ui('Comment'), icon: MessageSquarePlus, shortcut: sc('M', { mod: true, alt: true }), disabled: edit, onSelect: run('sheet.operation.show-comment-modal') },
         { id: 'note', label: ui('Note'), icon: StickyNote, shortcut: sc('F2', { mod: false, shift: true }), disabled: edit, onSelect: run('sheet.operation.add-note-popup') },
@@ -224,7 +226,7 @@ export function spreadsheetMenus(controller: SheetController | null, state: Shee
           ],
         },
         { type: 'separator' },
-        { id: 'conditional', label: ui('Conditional formatting'), disabled: edit, onSelect: run('sheet.operation.open.conditional.formatting.panel') },
+        { id: 'conditional', label: ui('Conditional formatting'), disabled: edit, onSelect: conditionalFormatting },
         { id: 'clear-format', label: ui('Clear formatting'), icon: Eraser, shortcut: sc('\\'), disabled: edit, onSelect: run('sheet.command.clear-selection-format') },
       ],
     },
@@ -239,7 +241,7 @@ export function spreadsheetMenus(controller: SheetController | null, state: Shee
         { id: 'filter', label: state.filterOn ? ui('Remove filter') : ui('Create a filter'), icon: Funnel, checked: state.filterOn, disabled: edit, onSelect: run('sheet.command.smart-toggle-filter') },
         { id: 'names', label: ui('Named ranges'), disabled: edit, onSelect: run('sidebar.operation.defined-name') },
         { id: 'validation', label: ui('Data validation'), disabled: edit, onSelect: run('data-validation.operation.open-validation-panel') },
-        { id: 'conditional-data', label: ui('Conditional formatting'), unsearchable: true, disabled: edit, onSelect: run('sheet.operation.open.conditional.formatting.panel') },
+        { id: 'conditional-data', label: ui('Conditional formatting'), unsearchable: true, disabled: edit, onSelect: conditionalFormatting },
       ],
     },
     {

@@ -41,18 +41,19 @@ const isDark = () => document.documentElement.classList.contains('dark')
 /** Rebuilds allowed within a minute before the surface gives up. */
 const MAX_REBUILDS = 3
 
-function cssToken(name: string, fallback: string): string {
+function cssToken(name: string, fallback: string, backdrop?: [number, number, number]): string {
   const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-  const rgb = value ? cssColorToRgb(value) : null
+  const rgb = value ? cssColorToRgb(value, backdrop) : null
   return rgb ? `rgb(${rgb.join(',')})` : fallback
 }
 
 function chartTheme(): ChartTheme {
+  const background = cssToken('--background', '#fff')
   return {
     text: cssToken('--foreground', '#111'),
     muted: cssToken('--muted-foreground', '#666'),
-    grid: cssToken('--border', '#ddd'),
-    background: cssToken('--background', '#fff'),
+    grid: cssToken('--border', '#ddd', cssColorToRgb(background) ?? undefined),
+    background,
     fontFamily: getComputedStyle(document.body).fontFamily || 'sans-serif',
   }
 }
@@ -65,7 +66,7 @@ interface Mounted {
   dispose: () => void
 }
 
-function mount(container: HTMLElement, props: SheetSurfaceProps, callbacks: { onBroken: (error: unknown) => void; chartListeners: Set<() => void> }): Mounted {
+function mount(container: HTMLElement, props: SheetSurfaceProps, callbacks: { activeSheet?: string; onBroken: (error: unknown) => void; chartListeners: Set<() => void> }): Mounted {
   const dark = isDark()
   // Each mount gets its own element: a previous Univer may still be tearing down in the old one.
   const host = document.createElement('div')
@@ -100,7 +101,7 @@ function connect(univer: Univer, api: FUniver, props: SheetSurfaceProps, callbac
   }
   const model = new Workbook(props.doc)
   const book = api.createWorkbook(workbookToUniver(model, 'Workbook'))
-  const active = model.root.get('activeSheet')
+  const active = callbacks.activeSheet ?? model.root.get('activeSheet')
   if (typeof active === 'string' && model.sheet(active)?.state === 'visible') {
     const sheet = book.getSheetBySheetId(active)
     if (sheet) book.setActiveSheet(sheet)
@@ -145,6 +146,7 @@ function connect(univer: Univer, api: FUniver, props: SheetSurfaceProps, callbac
   const command = ctl.onCommand((info) => {
     ctl.refresh()
     if (info.type === CommandType.MUTATION && info.id === 'formula.mutation.set-formula-calculation-result') notifyCharts()
+    if (info.id === 'sheet.operation.set-worksheet-active') queueMicrotask(() => bridge.measureRows())
     if (info.id === 'sheet.operation.set-selections' || info.id === 'sheet.operation.set-worksheet-active') publish()
   })
   publish()
@@ -231,6 +233,7 @@ export default function SheetSurface(props: SheetSurfaceProps) {
   const [mounted, setMounted] = useState<Mounted | null>(null)
   const latest = useRef(props)
   latest.current = props
+  const lastSheet = useRef<{ doc: Y.Doc; id: string } | null>(null)
   const rebuilds = useRef<number[]>([])
   const { doc, locale, readOnly } = props
 
@@ -258,7 +261,7 @@ export default function SheetSurface(props: SheetSurfaceProps) {
     // (two live instances on one page interfere), and after the previous one's teardown task.
     const timer = setTimeout(() => {
       try {
-        instance = mount(element, { ...latest.current, onEditChart: (sheetId, id) => latest.current.onEditChart(sheetId, id) }, { onBroken, chartListeners })
+        instance = mount(element, { ...latest.current, onEditChart: (sheetId, id) => latest.current.onEditChart(sheetId, id) }, { onBroken, chartListeners, activeSheet: lastSheet.current?.doc === doc ? lastSheet.current.id : undefined })
       } catch (error) {
         onBroken(error)
         return
@@ -268,6 +271,7 @@ export default function SheetSurface(props: SheetSurfaceProps) {
       // open the cell editor yet.
       void whenInteractive(current.univer).then(() => {
         if (disposed || broken) return
+        current.bridge.measureRows()
         setMounted(current)
         latest.current.onController(current.controller)
       })
@@ -276,6 +280,8 @@ export default function SheetSurface(props: SheetSurfaceProps) {
       disposed = true
       clearTimeout(timer)
       if (!instance) return
+      const id = instance.controller.activeSheetId()
+      lastSheet.current = id ? { doc, id } : null
       latest.current.onController(null)
       setMounted(null)
       instance.dispose()

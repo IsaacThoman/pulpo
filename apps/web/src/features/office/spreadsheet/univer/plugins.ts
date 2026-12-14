@@ -532,6 +532,8 @@ const DV: Collection<DataValidation, UDv> = {
       const record = rule as unknown as Record<string, unknown>
       const picked: UDv = { ranges: rule.ranges.map(plainRange) }
       for (const key of DV_KEYS) if (record[key] !== undefined && record[key] !== '') picked[key] = record[key]
+      // Univer serializes default dropdown colors as a comma-separated list of empty strings.
+      if (rule.type === DataValidationType.LIST && /^,+$/.test(rule.formula2 ?? '')) delete picked.formula2
       if (picked.allowBlank === undefined) picked.allowBlank = true
       if (picked.showDropDown === undefined) picked.showDropDown = true
       if (picked.showErrorMessage === undefined) picked.showErrorMessage = true
@@ -935,11 +937,20 @@ function setOf(map: WeakMap<SheetBridge, Set<string>>, bridge: SheetBridge): Set
 function walk(start: number, offset: number, distance: number, size: (index: number) => number, max: number): { index: number; offset: number } {
   let index = start
   let left = offset + distance
-  while (index < max - 1 && left > size(index)) {
+  while (index < max - 1 && left >= size(index)) {
     left -= size(index)
     index++
   }
   return { index, offset: Math.max(0, Math.round(left)) }
+}
+
+// Univer can express an edge as the end of one cell or the start of the next.
+// Compare both projections in the same coordinates so a repaint is not a resize.
+function drawingPoint(ctx: Ctx, point: UPoint): UPoint {
+  const { worksheet } = ctx
+  const row = walk(point.row, Math.round(point.rowOffset), 0, (r) => worksheet.getRowHeight(r), worksheet.getRowCount())
+  const col = walk(point.column, Math.round(point.columnOffset), 0, (c) => worksheet.getColumnWidth(c), worksheet.getColumnCount())
+  return { row: row.index, column: col.index, rowOffset: row.offset, columnOffset: col.offset }
 }
 
 function anchorToUniver(ctx: Ctx, anchor: DrawingAnchor): { from: UPoint; to: UPoint } | null {
@@ -963,12 +974,12 @@ function anchorToUniver(ctx: Ctx, anchor: DrawingAnchor): { from: UPoint; to: UP
     fromCol = ctx.axes.colIndex.get(anchor.from.col)
   }
   if (fromRow === undefined || fromCol === undefined) return null
-  const from = { row: fromRow, column: fromCol, rowOffset: Math.round(dy), columnOffset: Math.round(dx) }
+  const from = drawingPoint(ctx, { row: fromRow, column: fromCol, rowOffset: dy, columnOffset: dx })
   if (anchor.type === 'twoCell' && anchor.to) {
     const toRow = ctx.axes.rowIndex.get(anchor.to.row)
     const toCol = ctx.axes.colIndex.get(anchor.to.col)
     if (toRow === undefined || toCol === undefined) return null
-    return { from, to: { row: toRow, column: toCol, rowOffset: Math.round(anchor.to.dy), columnOffset: Math.round(anchor.to.dx) } }
+    return { from, to: drawingPoint(ctx, { row: toRow, column: toCol, rowOffset: anchor.to.dy, columnOffset: anchor.to.dx }) }
   }
   const r = walk(from.row, from.rowOffset, anchor.height ?? 200, rowSize, rows)
   const c = walk(from.column, from.columnOffset, anchor.width ?? 300, colSize, cols)
@@ -993,7 +1004,7 @@ const IMAGES: Collection<Drawing, UImage> = {
       if (!isSynced(drawing)) continue
       const position = drawing.sheetTransform ?? drawing.axisAlignSheetTransform
       if (!position?.from || !position?.to) continue
-      const point = (p: UPoint): UPoint => ({ row: p.row, column: p.column, rowOffset: Math.round(p.rowOffset), columnOffset: Math.round(p.columnOffset) })
+      const point = (p: UPoint) => drawingPoint(ctx, p)
       const z = Math.max(0, ordered.indexOf(id))
       if (drawing.drawingType === 0) {
         const source = String(drawing.source ?? '')
@@ -1066,9 +1077,9 @@ const IMAGES: Collection<Drawing, UImage> = {
     return { ...(base ?? {}), kind: 'image', image, anchor, z: value.z } satisfies ImageDrawing
   },
   write: (ctx, key, value) => writeEntry(ctx, 'drawings', key, value),
-  apply(ctx, changes) {
+  apply(ctx, changes, desired) {
     const bridge = ctx.bridge
-    const service = get<{ getDrawingData(u: string, s: string): Record<string, any> }>(bridge, ISheetDrawingService)
+    const service = get<ISheetDrawingService>(bridge, ISheetDrawingService)
     const existing = service?.getDrawingData(bridge.unitId, ctx.sheetId) ?? {}
     const removals = changes.remove.map(([key]) => existing[key]).filter(Boolean)
     if (removals.length) bridge.exec('sheet.mutation.set-drawing-apply', removeOp(bridge, ctx.sheetId, removals))
@@ -1114,6 +1125,17 @@ const IMAGES: Collection<Drawing, UImage> = {
     }
     if (inserts.length) bridge.exec('sheet.mutation.set-drawing-apply', addOp(bridge, ctx.sheetId, inserts))
     if (updates.length) bridge.exec('sheet.mutation.set-drawing-apply', updateOp(bridge, ctx.sheetId, updates))
+    // Batch adds can reverse the drawings and late image loads can interleave with
+    // charts. Restore their shared stacking order, preserving other Univer drawings.
+    if (!service) return
+    const order = service.getDrawingOrder(bridge.unitId, ctx.sheetId)
+    const sorted = order.filter((id) => desired.has(id)).sort((a, b) => desired.get(a)!.z - desired.get(b)!.z)
+    let index = 0
+    const next = order.map((id) => desired.has(id) ? sorted[index++]! : id)
+    if (!same(order, next)) {
+      service.setDrawingOrder(bridge.unitId, ctx.sheetId, next)
+      service.orderUpdateNotification({ unitId: bridge.unitId, subUnitId: ctx.sheetId, drawingIds: next })
+    }
   },
 }
 

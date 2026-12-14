@@ -4,6 +4,8 @@
  */
 import {
   BooleanNumber,
+  DataValidationRenderMode,
+  DataValidationType,
   HorizontalAlign,
   ICommandService,
   VerticalAlign,
@@ -16,7 +18,8 @@ import {
 import { ui } from '@/i18n/ui'
 import { DeviceInputEventType } from '@univerjs/engine-render'
 import type { FUniver } from '@univerjs/presets'
-import { KeyCode } from '@univerjs/ui'
+import { ILayoutService, KeyCode } from '@univerjs/ui'
+import { serializeListOptions } from '@univerjs/sheets'
 import { IEditorBridgeService } from '@univerjs/sheets-ui'
 import { columnName, formatRange, type CellRange } from '@pulpo/office/spreadsheet'
 import type { SheetBridge } from './bridge'
@@ -166,6 +169,23 @@ export class SheetController {
   redo(): void {
     this.bridge.redo()
     this.refresh()
+  }
+
+  focusGrid(): void {
+    this.univer.__getInjector().get(ILayoutService).focus(this.bridge.unitId)
+  }
+
+  insertDropdown(): void {
+    // The validation panel otherwise creates a numeric equality rule.
+    void this.run('data-validation.command.addRuleAndOpen', {
+      rule: {
+        type: DataValidationType.LIST,
+        operator: undefined,
+        formula1: serializeListOptions([ui('Option 1'), ui('Option 2')]),
+        formula2: '',
+        renderMode: DataValidationRenderMode.CUSTOM,
+      },
+    })
   }
 
   /** Freezes the first `rows` rows and `cols` columns of the active sheet (0 and 0 unfreezes). */

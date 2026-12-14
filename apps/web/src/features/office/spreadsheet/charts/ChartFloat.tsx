@@ -7,13 +7,12 @@ import { useEffect, useRef } from 'react'
 import * as echarts from 'echarts/core'
 import { BarChart, LineChart, PieChart, RadarChart, ScatterChart } from 'echarts/charts'
 import { GridComponent, LegendComponent, RadarComponent, TitleComponent, TooltipComponent } from 'echarts/components'
-import { LegacyGridContainLabel } from 'echarts/features'
 import { CanvasRenderer } from 'echarts/renderers'
 import { ui } from '@/i18n/ui'
 import { chartOption, makeResolver } from './chart-option'
 import { chartHosts, findChart, univerValues } from './chart-host'
 
-echarts.use([LegacyGridContainLabel, BarChart, LineChart, PieChart, RadarChart, ScatterChart, GridComponent, LegendComponent, RadarComponent, TitleComponent, TooltipComponent, CanvasRenderer])
+echarts.use([BarChart, LineChart, PieChart, RadarChart, ScatterChart, GridComponent, LegendComponent, RadarComponent, TitleComponent, TooltipComponent, CanvasRenderer])
 
 export function ChartFloat({ data }: { data?: { id?: string; host?: string; sheetId?: string } }) {
   const element = useRef<HTMLDivElement>(null)

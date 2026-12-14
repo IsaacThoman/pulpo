@@ -31,14 +31,13 @@ import {
   type IExecutionOptions,
   type IRange,
   type IStyleData,
-  type IUndoRedoItem,
   type Nullable,
   type Univer,
   type Workbook as UniverWorkbook,
   type Worksheet,
 } from '@univerjs/core'
 import { FormulaDataModel, IDefinedNamesService } from '@univerjs/engine-formula'
-import { SCOPE_WORKBOOK_VALUE_DEFINED_NAME } from '@univerjs/sheets'
+import { MarkDirtyRowAutoHeightOperation, SCOPE_WORKBOOK_VALUE_DEFINED_NAME } from '@univerjs/sheets'
 import {
   SHEET_FIELDS,
   SPREADSHEET_ROOTS,
@@ -139,6 +138,7 @@ export class SheetBridge {
   readonly undoManager: Y.UndoManager
   readonly stats: BridgeStats = { localFlushes: 0, remoteBatches: 0, unsynced: {}, errors: [] }
 
+  private readonly nativeHistory: IUndoRedoService
   private readonly commands: ICommandService
   private readonly instances: IUniverInstanceService
   private readonly formulaData: FormulaDataModel
@@ -154,6 +154,7 @@ export class SheetBridge {
   private flushScheduled = false
   private applyingRemote = 0
   private remote: { sheets: Map<string, RemoteSheet>; sheetList: boolean; names: boolean; calculation: boolean; defaultFont: boolean } | null = null
+  private measurementId = 0
   private disposed = false
 
   get assets(): SheetAssets | undefined {
@@ -176,10 +177,9 @@ export class SheetBridge {
     this.formulaData = injector.get(FormulaDataModel)
     this.definedNames = injector.get(IDefinedNamesService)
 
-    // Univer's own undo stack stays empty for the workbook; the cell editor keeps its own.
-    const undoRedo = injector.get(IUndoRedoService) as unknown as { pushUndoRedo: (item: IUndoRedoItem) => void }
-    const push = undoRedo.pushUndoRedo.bind(undoRedo)
-    undoRedo.pushUndoRedo = (item) => { if (item.unitID !== this.unitId) push(item) }
+    this.nativeHistory = injector.get(IUndoRedoService)
+    const push = this.nativeHistory.pushUndoRedo.bind(this.nativeHistory)
+    this.nativeHistory.pushUndoRedo = (item) => { if (item.unitID !== this.unitId) push(item) }
 
     this.undoManager = new Y.UndoManager(
       [doc.getMap(SPREADSHEET_ROOTS.workbook), doc.getArray(SPREADSHEET_ROOTS.sheetOrder), doc.getMap(SPREADSHEET_ROOTS.sheets), doc.getMap(SPREADSHEET_ROOTS.styles)],
@@ -306,6 +306,9 @@ export class SheetBridge {
     if (info.type === CommandType.COMMAND && !options?.fromCollab && this.commandDepth() <= 1) {
       if (info.id === 'univer.command.undo' || info.id === 'univer.command.redo') {
         if (this.instances.getFocusedUnit()?.getUnitId() === this.unitId) {
+          // Some plugins retain the native push method. Never let Univer replay a
+          // second edit after Yjs handles the key. Keep the cell editor's own stack.
+          this.nativeHistory.clearUndoRedo(this.unitId)
           if (info.id === 'univer.command.undo') this.undo()
           else this.redo()
         }
@@ -941,6 +944,10 @@ export class SheetBridge {
         if (entry.rowMeta.size || structural) this.applyAxisMeta(workbook, sheet, 'rows', structural ? null : entry.rowMeta)
         if (entry.colMeta.size || structural) this.applyAxisMeta(workbook, sheet, 'cols', structural ? null : entry.colMeta)
         if (entry.merges || structural) this.applyMerges(worksheet, sheet)
+        if (worksheet === workbook.getActiveSheet()) {
+          if (entry.colMeta.size || structural) this.measureRows()
+          else if (entry.cells.size) this.measureRows(entry.cells)
+        }
         const plugins = structural ? PLUGIN_SYNCS : PLUGIN_SYNCS.filter((plugin) => entry.plugins.has(plugin.id))
         for (const plugin of plugins) plugin.push(this, sheetId)
       }
@@ -1049,6 +1056,32 @@ export class SheetBridge {
     const style = this.model.style(sheet.peekMap('formats')?.get(key))
     if (!content && !link && !style) return null
     return { ...contentToUniver(content, gridLink(sheet, link)), s: style ? styleToUniver(style) : null } as ICellData
+  }
+
+  /**
+   * Automatic heights are local measurements, absent from Yjs. Univer schedules them
+   * for user commands but not when mounting a snapshot or applying remote mutations.
+   * Its idle queue batches rows and respects manually sized rows.
+   */
+  measureRows(changed?: Set<string>): void {
+    if (this.disposed) return
+    const worksheet = this.workbook()?.getActiveSheet()
+    const sheet = worksheet && this.sheet(worksheet.getSheetId())
+    if (!worksheet || !sheet) return
+    const axes = this.axes(sheet.id)
+    if (!axes) return
+    const formats = sheet.peekMap('formats')
+    const { rowData } = worksheet.getConfig()
+    const rows = new Set<number>()
+    for (const key of changed ?? formats?.keys() ?? []) {
+      const at = axes.position(key)
+      if (!at || rows.has(at.row)) continue
+      const style = this.model.style(formats?.get(key))
+      if (style?.alignment?.wrap || style?.alignment?.rotation || style?.font?.size || rowData[at.row]?.ah) rows.add(at.row)
+    }
+    if (!rows.size) return
+    const ranges = [...rows].map((row) => ({ startRow: row, endRow: row, startColumn: 0, endColumn: 0 }))
+    this.exec(MarkDirtyRowAutoHeightOperation.id, { unitId: this.unitId, subUnitId: sheet.id, id: `${this.hostId}-${++this.measurementId}`, ranges })
   }
 
   private applyCells(sheet: Sheet, keys: Set<string>): void {

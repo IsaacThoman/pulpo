@@ -15,6 +15,7 @@ import { createWorkbook } from '@pulpo/office/spreadsheet'
 import { importXlsx, writeXlsx } from '@pulpo/office/spreadsheet/xlsx'
 
 const root = new URL('..', import.meta.url).pathname
+const port = Number(process.env.PULPO_SPREADSHEET_TEST_PORT ?? 0)
 const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
 let server
 let browser
@@ -40,13 +41,13 @@ try {
     checkLazy(main)
     server = await preview({
       root, logLevel: 'error', build: { outDir },
-      preview: { host: '127.0.0.1', port: 0, headers: { 'Content-Security-Policy': csp } },
+      preview: { host: '127.0.0.1', port, strictPort: true, headers: { 'Content-Security-Policy': csp } },
     })
   } else {
     server = await createServer({
       root,
       logLevel: 'error',
-      server: { host: '127.0.0.1', port: 0 },
+      server: { host: '127.0.0.1', port, strictPort: true },
       // Univer is a lazy chunk: optimize its dependencies up front, not on first load.
       optimizeDeps: {
         entries: [
@@ -243,6 +244,13 @@ try {
   await dialog.getByLabel('Vertical axis title').fill('Amount')
   await dialog.getByRole('button', { name: 'Save' }).click()
   await until(b.page, () => window.__sheet.model.sheets()[0].drawings()[0]?.[1].chart.axes?.value?.title?.text === 'Amount', null, 'chart edits sync')
+  await settle(a.page)
+  await a.page.keyboard.press(`${mod}+z`)
+  await until(b.page, () => window.__sheet.model.sheets()[0].drawings()[0]?.[1].chart.title.text === 'Totals', null, 'keyboard undo works immediately after closing the chart dialog')
+  await settle(a.page, b.page)
+  assert.equal(await a.page.evaluate(() => window.__sheet.model.sheets()[0].validations().length), 1, 'Univer does not also undo the previous validation')
+  await a.page.keyboard.press(`${mod}+Shift+z`)
+  await until(b.page, () => window.__sheet.model.sheets()[0].drawings()[0]?.[1].chart.title.text === 'Totals by month', null, 'redo restores the chart edit')
   await a.page.getByRole('button', { name: 'Undo' }).click()
   await until(b.page, () => window.__sheet.model.sheets()[0].drawings()[0]?.[1].chart.title.text === 'Totals', null, 'chart edit is a separate undo step')
 
@@ -355,6 +363,28 @@ try {
     assert.deepEqual(await page.evaluate(() => window.__sheet.controller.bridge.stats.unsynced), {})
   }
 
+  await select('B18')
+  await menu('Insert', 'Dropdown')
+  await a.page.getByRole('button', { name: 'Done', exact: true }).click()
+  await until(b.page, () => window.__sheet.model.sheets()[0].validations().some(({ validation }) =>
+    validation.type === 'list' && validation.values?.join(',') === 'Option 1,Option 2'), null, 'Insert Dropdown creates a list on both peers')
+  for (const page of [a.page, b.page]) assert.deepEqual(await divergence(page), [])
+
+  await a.page.getByRole('button', { name: 'Close sidebar' }).click()
+  await select('C18:C19')
+  await menu('Data', 'Conditional formatting')
+  const sidebar = a.page.getByRole('complementary', { name: 'Sidebar panel' })
+  await sidebar.getByRole('textbox').fill('Blue')
+  await sidebar.getByRole('button', { name: 'Submit' }).click()
+  await until(b.page, () => window.__sheet.model.sheets()[0].conditionalFormats().length === 2, null, 'a rule added through the panel syncs')
+  await sidebar.getByRole('button', { name: 'Close sidebar' }).click()
+  await select('C20')
+  await a.page.getByRole('button', { name: 'Insert link', exact: true }).click()
+  await a.page.getByRole('textbox', { name: 'Enter label' }).fill('Example')
+  await a.page.getByRole('textbox', { name: 'Enter link' }).fill('https://example.com/')
+  await a.page.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await until(b.page, () => window.__sheet.model.sheets()[0].linkAt(19, 2)?.url === 'https://example.com/', null, 'a toolbar hyperlink syncs')
+
   // Sheets: add, rename, and see them on the other page.
   await a.page.evaluate(() => window.__sheet.controller.run('sheet.command.insert-sheet'))
   await until(b.page, () => window.__sheet.model.sheets().length === 2, null, 'the new sheet reaches page B')
@@ -381,12 +411,15 @@ try {
   await until(b.page, () => window.__sheet.controller.workbook().getSheets().length === 1, null, 'sheet deletion syncs')
   assert.deepEqual(await divergence(b.page), [])
 
-  // A broken bridge rebuilds the surface from the Y.Doc.
+  // A rebuild from the Y.Doc should keep the user's current tab.
+  await a.page.evaluate(() => window.__sheet.controller.run('sheet.command.insert-sheet'))
+  await until(a.page, () => window.__sheet.controller.activeSheetId() === window.__sheet.model.sheets()[1]?.id, null, 'second sheet selected')
   await a.page.evaluate(() => {
     window.__sheet.ready = false
     window.__sheet.controller.bridge.reportError(new Error('test: force a rebuild'))
   })
   await a.page.waitForFunction(() => window.__sheet?.ready && window.__sheet.cellBox(0, 0), null, { timeout: 60_000 })
+  assert.ok(await a.page.evaluate(() => window.__sheet.controller.activeSheetId() === window.__sheet.model.sheets()[1]?.id))
   assert.deepEqual(await cell(a.page, 3, 1), { v: 'edited on b' })
   assert.deepEqual(await divergence(a.page), [], 'the rebuilt surface matches the model')
 
@@ -425,7 +458,7 @@ try {
   const totals = workbook.sheets()[0]
   totals.setValues(0, 0, [['Region', 'Q1', 'Q2'], ['North', 1250.5, 980], ['South', 400, 610]])
   totals.setFormula(3, 1, 'SUM(B2:B3)')
-  totals.patchStyle({ startRow: 0, startColumn: 0, endRow: 0, endColumn: 2 }, { font: { bold: true } })
+  totals.patchStyle({ startRow: 0, startColumn: 0, endRow: 0, endColumn: 2 }, { font: { bold: true }, alignment: { rotation: 45, wrap: true } })
   totals.patchStyle({ startRow: 1, startColumn: 1, endRow: 3, endColumn: 2 }, { numFmt: '$#,##0.00' })
   totals.merge({ startRow: 5, startColumn: 0, endRow: 5, endColumn: 2 })
   totals.setValue(5, 0, 'Merged note')
@@ -434,18 +467,43 @@ try {
     kind: 'chart', anchor: totals.anchorAt({ type: 'oneCell', from: { row: 2, col: 4 }, width: 400, height: 260 }),
     chart: { type: 'line', title: { text: 'Imported' }, series: [{ values: 'Totals!B2:B3' }, { values: 'Totals!C2:C3' }] },
   })
+  totals.addDrawing({
+    kind: 'chart', anchor: totals.anchorAt({ type: 'oneCell', from: { row: 16, col: 4 }, width: 400, height: 252 }),
+    chart: { type: 'column', title: { text: 'Second chart' }, series: [{ values: 'Totals!B2:B3' }] },
+  })
   const bytes = await writeXlsx(book)
   const imported = importXlsx(bytes)
   await context.route('**/__fixture/import', (route) => route.fulfill({ body: Buffer.from(imported.update) }))
   const loaded = await open('import&room=loaded')
   await loaded.page.locator('[data-spreadsheet-chart] canvas').first().waitFor({ timeout: 10_000 })
-  await loaded.page.locator('[data-spreadsheet-chart]').first().dblclick()
+  await until(loaded.page, () => window.__sheet.controller.workbook().getActiveSheet().getRowHeight(0) > 21, null, 'rotated headers fit after import')
+  assert.equal(await loaded.page.locator('.pulpo-univer [data-u-comp^="ribbon-"]:visible').count(), 0)
+  assert.deepEqual(await divergence(loaded.page), [], 'multiple imported charts keep their order and anchors')
+  const firstId = await loaded.page.evaluate(() => window.__sheet.model.sheets()[0].drawings()[0][0])
+  await loaded.page.locator(`[data-spreadsheet-chart="${firstId}"]`).dblclick()
   const edit = loaded.page.getByTestId('chart-dialog')
   assert.equal(await edit.getByLabel('Chart title').inputValue(), 'Imported')
   await edit.getByLabel('Chart title').fill('Renamed')
   await edit.getByRole('button', { name: 'Save' }).click()
   await until(loaded.page, () => window.__sheet.model.sheets()[0].drawings()[0][1].chart.title.text === 'Renamed', null, 'imported chart edits')
   assert.equal(await loaded.page.evaluate(() => window.__sheet.model.sheets()[0].drawings()[0][1].chart.series.length), 2)
+  await loaded.page.evaluate(() => { window.__sheet.controller.api.getActiveWorkbook().getActiveSheet().getRange('B1:C3').activate() })
+  await loaded.page.getByRole('button', { name: 'Insert chart' }).click()
+  await edit.locator('#chart-type').click()
+  await loaded.page.getByRole('option', { name: 'Scatter', exact: true }).click()
+  assert.equal(await edit.getByRole('switch', { name: 'Use first column as X values' }).getAttribute('aria-checked'), 'true')
+  await edit.getByRole('button', { name: 'Insert' }).click()
+  await until(loaded.page, () => window.__sheet.model.sheets()[0].drawings().length === 3, null, 'scatter inserted')
+  const points = await loaded.page.evaluate(() => window.__sheet.model.sheets()[0].drawings().find(([, d]) => d.chart.type === 'scatter')[1].chart.series)
+  assert.equal(points.length, 1)
+  assert.equal(points[0].xValues, 'Totals!B2:B3')
+  assert.equal(points[0].values, 'Totals!C2:C3')
+  await loaded.page.evaluate(() => { window.__sheet.controller.api.getActiveWorkbook().getActiveSheet().getRange('B1:C3').activate() })
+  await loaded.page.getByRole('button', { name: 'Insert chart' }).click()
+  await edit.getByRole('button', { name: 'Insert' }).click()
+  await until(loaded.page, () => window.__sheet.model.sheets()[0].drawings().length === 4, null, 'second chart on the same selection')
+  const anchors = await loaded.page.evaluate(() => window.__sheet.model.sheets()[0].drawings().slice(-2).map(([, d]) => d.anchor.from))
+  assert.notDeepEqual(anchors[0], anchors[1], 'repeated inserts leave the previous chart accessible')
   assert.deepEqual(loaded.errors, [])
   await loaded.page.close()
   book.destroy()

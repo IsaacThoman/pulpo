@@ -18,7 +18,7 @@ import {
 export type ChartValue = number | string | boolean | null
 
 /** Reads a reference (`Sheet1!B2:B9`, or a range of the chart's own sheet) as rows of values. */
-export type RefResolver = (ref: string) => ChartValue[][] | null
+export type RefResolver = (ref: string, display?: boolean) => ChartValue[][] | null
 
 /** Excel's default series colors, so imported charts look as they did. */
 export const CHART_PALETTE = ['#4472C4', '#ED7D31', '#A5A5A5', '#FFC000', '#5B9BD5', '#70AD47', '#264478', '#9E480E', '#636363', '#997300']
@@ -104,7 +104,7 @@ function textOf(text: ChartText | undefined, resolve: RefResolver): string | und
   if (!text) return undefined
   if (text.text !== undefined) return text.text
   if (text.ref) {
-    const value = flat(resolve(text.ref))[0]
+    const value = flat(resolve(text.ref, true))[0]
     return value === null || value === undefined ? undefined : String(value)
   }
   return undefined
@@ -137,7 +137,7 @@ export function chartOption(spec: ChartSpec, resolve: RefResolver, theme: ChartT
   }
   const names = spec.series.map((series, index) => textOf(series.name, resolve) ?? ui('Series {{n}}', { n: index + 1 }))
   const first = spec.series[0]
-  const categories = first?.categories ? flat(resolve(first.categories)).map((value) => (value === null ? '' : String(value))) : undefined
+  const categories = first?.categories ? flat(resolve(first.categories, true)).map((value) => (value === null ? '' : String(value))) : undefined
   const labelShow = (series: ChartSeries) => Boolean((series.dataLabels ?? spec.dataLabels)?.value)
 
   if (spec.type === 'pie' || spec.type === 'doughnut') {
@@ -185,7 +185,8 @@ export function chartOption(spec: ChartSpec, resolve: RefResolver, theme: ChartT
       show: config?.visible !== false,
       name,
       nameLocation: 'middle',
-      nameGap: which === 'value' ? 40 : 28,
+      nameGap: 28,
+      nameMoveOverlap: true,
       nameTextStyle: { color: theme.muted },
       axisLabel: { color: theme.muted, hideOverlap: true },
       axisLine: { lineStyle: { color: theme.grid } },
@@ -232,7 +233,7 @@ export function chartOption(spec: ChartSpec, resolve: RefResolver, theme: ChartT
   const top = (title ? 36 : 12) + (legendPosition === 'top' ? 24 : 0)
   return {
     ...base,
-    grid: { left: legendPosition === 'left' ? 110 : 16, right: legendPosition === 'right' ? 110 : 20, top, bottom: legendPosition === 'bottom' ? 36 : 12, containLabel: true },
+    grid: { left: legendPosition === 'left' ? 110 : 16, right: legendPosition === 'right' ? 110 : 20, top, bottom: legendPosition === 'bottom' ? 36 : 12, outerBoundsMode: 'same', outerBoundsContain: 'all' },
     xAxis: horizontal ? valueAxes : categoryAxis,
     yAxis: horizontal ? categoryAxis : valueAxes,
     series,
@@ -240,10 +241,10 @@ export function chartOption(spec: ChartSpec, resolve: RefResolver, theme: ChartT
 }
 
 /** The values of `ref` on `sheets` (by name), via a cell reader; `host` is the chart's sheet. */
-export function makeResolver(host: string, read: (sheet: string, range: CellRange) => ChartValue[][] | null): RefResolver {
-  return (ref) => {
+export function makeResolver(host: string, read: (sheet: string, range: CellRange, display?: boolean) => ChartValue[][] | null): RefResolver {
+  return (ref, display) => {
     const parsed = parseRangeReference(ref)
     if (!parsed) return null
-    return read(parsed.sheet ?? host, parsed.range)
+    return read(parsed.sheet ?? host, parsed.range, display)
   }
 }

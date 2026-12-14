@@ -117,6 +117,8 @@ const strings: Record<string, string> = {
 
   // Menus
   "Named ranges": "Intervalos con nombre",
+  "Use first column as X values": "Usar la primera columna como valores de X",
+  "Use first row as X values": "Usar la primera fila como valores de X",
   "Series {{n}}": "Serie {{n}}",
   "Choose a range with data to plot.": "Elige un intervalo con datos para el gráfico.",
   "Insert": "Insertar",
@@ -157,6 +159,8 @@ const strings: Record<string, string> = {
   "Function": "Función",
   "Checkbox": "Casilla de verificación",
   "Dropdown": "Desplegable",
+  "Option 1": "Opción 1",
+  "Option 2": "Opción 2",
   "Comment": "Comentario",
   "Note": "Nota",
   "Alignment": "Alineación",

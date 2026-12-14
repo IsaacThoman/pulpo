@@ -29,7 +29,7 @@ export function findChart(bridge: SheetBridge, id: string, sheetId?: string): { 
 
 /** Reads computed values from Univer (formulas included). */
 export function univerValues(bridge: SheetBridge) {
-  return (sheetName: string, range: { startRow: number; endRow: number; startColumn: number; endColumn: number }): ChartValue[][] | null => {
+  return (sheetName: string, range: { startRow: number; endRow: number; startColumn: number; endColumn: number }, display = false): ChartValue[][] | null => {
     const worksheet = bridge.workbook()?.getSheetBySheetName(sheetName)
     if (!worksheet) return null
     const out: ChartValue[][] = []
@@ -39,7 +39,10 @@ export function univerValues(bridge: SheetBridge) {
     for (let row = range.startRow; row <= endRow && count < MAX_POINTS; row++) {
       const line: ChartValue[] = []
       for (let col = range.startColumn; col <= endColumn && count < MAX_POINTS; col++, count++) {
-        const cell = worksheet.getCell(row, col)
+        // getCell returns display text like "$1,200.00" or "50%". Plot the underlying
+        // number, including computed results. Spill cells may exist only in the view.
+        const raw = display ? null : worksheet.getCellRaw(row, col)
+        const cell = raw?.v != null || raw?.p ? raw : worksheet.getCell(row, col)
         const value = cell?.v ?? (cell?.p?.body?.dataStream ? cell.p.body.dataStream.replace(/\r?\n$/, '') : null)
         line.push(value === undefined ? null : (value as ChartValue))
       }
