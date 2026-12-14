@@ -11,15 +11,15 @@ import { createServer } from 'vite'
 const root = new URL('..', import.meta.url).pathname
 
 /** A PDF of `count` US Letter pages, each with a heading. */
-function buildPdf(count) {
+function buildPdf(count, landscape = false) {
   const objects = []
   const pageIds = Array.from({ length: count }, (_, index) => 4 + index * 2)
   objects.push('<< /Type /Catalog /Pages 2 0 R >>')
   objects.push(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${count} >>`)
   objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
   for (let index = 0; index < count; index++) {
-    const content = `BT /F1 24 Tf 72 700 Td (Quarterly report page ${index + 1}) Tj ET`
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageIds[index] + 1} 0 R >>`)
+    const content = `BT /F1 24 Tf 72 ${landscape ? 450 : 700} Td (Quarterly report page ${index + 1}) Tj ET`
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${landscape ? '960 540' : '612 792'}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageIds[index] + 1} 0 R >>`)
     objects.push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`)
   }
   let pdf = '%PDF-1.4\n'
@@ -67,7 +67,7 @@ try {
       return route.fulfill({ status: answer.status ?? 200, body: answer.body, headers: answer.headers ?? {} })
     })
     await page.goto(`${origin}tests/office-preview/index.html?${query}`)
-    await page.locator('[data-office-preview]').waitFor()
+    await page.locator(new URLSearchParams(query).has('chat') ? 'input[type=file]' : '[data-office-preview]').waitFor()
     return { page, errors, calls, context }
   }
   const pdfReadyAfter = (polls, extra = {}) => (_request, count) => ({ json: count < polls ? { status: 'pending' } : { status: 'ready', url: '/api/files/upload/rendition/pdf/content', ...extra } })
@@ -106,6 +106,67 @@ try {
     download = page.waitForEvent('download')
     await page.getByRole('menuitem', { name: /Microsoft Word/ }).click()
     assert.equal((await download).suggestedFilename(), 'Report.docx')
+    assert.deepEqual(errors, [])
+    await context.close()
+  }
+
+  // Losing the content request after a successful conversion can be retried in place.
+  {
+    const { page, context, calls, errors } = await open('name=Report.doc&converter', {
+      'GET /rendition?format=pdf': pdfReadyAfter(1),
+      'GET /rendition/pdf/content': (_request, count) => count === 1
+        ? { status: 503, json: { error: { code: 'office_converter_busy', message: 'busy' } } }
+        : pdfContent(),
+    })
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await page.locator('[data-page-index="0"] canvas').waitFor()
+    assert.equal(calls.filter((call) => call === 'GET /rendition/pdf/content').length, 2)
+    assert.deepEqual(errors, [])
+    await context.close()
+  }
+
+  // Short landscape pages in a narrow panel. Jumps must be relative to the PDF,
+  // including when several slides fit and the last slide cannot scroll to the top.
+  {
+    const { page, errors, context } = await open('name=Deck.ppt&converter&width=320&dark', {
+      'GET /rendition?format=pdf': pdfReadyAfter(1),
+      'GET /rendition/pdf/content': () => ({ ...pdfContent(), body: buildPdf(12, true) }),
+    })
+    const viewer = page.getByRole('document', { name: 'Deck.ppt' })
+    const toolbar = page.getByRole('toolbar', { name: 'PDF' })
+    await viewer.locator('canvas').first().waitFor()
+    assert.ok(await toolbar.evaluate((el) => el.scrollWidth <= el.clientWidth), 'all controls fit without horizontal scrolling')
+    const number = toolbar.getByLabel('Page number')
+    const jump = async (target) => {
+      await number.fill(String(target))
+      await number.press('Enter')
+      const slide = viewer.locator(`[data-page-index="${target - 1}"]`)
+      await slide.locator('canvas').waitFor()
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+      assert.equal(await number.inputValue(), String(target))
+      const box = await slide.boundingBox()
+      const frame = await viewer.boundingBox()
+      assert.ok(box.y >= frame.y && box.y + box.height <= frame.y + frame.height, `slide ${target} is fully visible`)
+    }
+    await jump(6)
+    await jump(12)
+    await jump(1)
+    const width = () => viewer.locator('[data-page-index="0"]').evaluate((el) => el.clientWidth)
+    const before = await width()
+    await toolbar.getByRole('button', { name: 'Zoom out' }).click()
+    assert.ok(await width() < before, 'Zoom out reduces even a narrow automatic fit')
+    await toolbar.getByTitle('Zoom', { exact: true }).click()
+    await page.getByRole('menuitemradio', { name: '400%' }).click()
+    await toolbar.getByRole('button', { name: 'Zoom in' }).click()
+    assert.ok(await width() > 4 * 1280)
+    await toolbar.getByTitle('Zoom', { exact: true }).click()
+    await page.getByRole('menuitemradio', { name: 'Fit page' }).click()
+    await page.getByRole('button', { name: 'Find in document' }).click()
+    const search = page.getByRole('search').getByRole('textbox')
+    await search.fill('report page 9')
+    await viewer.locator('[data-page-index="8"] .highlight.selected').waitFor()
+    await search.press('Escape')
+    await page.getByRole('search').waitFor({ state: 'detached' })
     assert.deepEqual(errors, [])
     await context.close()
   }
@@ -161,7 +222,10 @@ try {
     assert.equal(await dialog.isVisible(), true, 'nor closed with Escape')
     await dialog.waitFor({ state: 'detached' })
     assert.equal(imported, 1)
-    await page.getByRole('status').getByText('Converted to “Q3 Report.docx”').waitFor()
+    const confirmation = page.getByRole('status').getByText('Converted to “Q3 Report.docx”')
+    await confirmation.waitFor()
+    await page.setViewportSize({ width: 375, height: 667 })
+    assert.ok(await confirmation.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight), 'the converted name fits beside Download original')
     assert.equal(await page.getByRole('button', { name: 'Download original' }).isVisible(), true)
     assert.deepEqual(errors, [])
     await context.close()
@@ -261,6 +325,62 @@ try {
     const box = await dialog.boundingBox()
     assert.ok(box && box.x >= 0 && box.x + box.width <= 320, 'the dialog fits the width')
     await assertFits(page, 'narrow dialog')
+    assert.deepEqual(errors, [])
+    await context.close()
+  }
+
+  // Escape belongs to Find first, then the attachment dialog.
+  {
+    const { page, errors, context } = await open('chat&dark', {}, { viewport: { width: 375, height: 667 } })
+    const picker = page.locator('input[type=file]')
+    await picker.setInputFiles({ name: 'Report.pdf', mimeType: 'application/pdf', buffer: PDF })
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: 'Find in document' }).click()
+    const search = dialog.getByRole('search').getByRole('textbox')
+    await search.fill('quarterly')
+    await dialog.locator('.highlight.selected').waitFor()
+    await search.press('Escape')
+    await search.waitFor({ state: 'detached' })
+    assert.ok(await dialog.isVisible())
+    assert.equal(await dialog.locator('.highlight').count(), 0)
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'detached' })
+    await picker.setInputFiles({ name: 'Budget.xlsx', mimeType: 'application/octet-stream', buffer: Buffer.from('workbook') })
+    const title = dialog.getByRole('heading', { name: 'Budget.xlsx' })
+    assert.ok(await title.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the file name fits above the description')
+    assert.deepEqual(errors, [])
+    await context.close()
+  }
+
+  // Long unbroken names and an import error on a phone. The retry reason should
+  // be visible without scrolling back through the entire fidelity report.
+  {
+    const name = 'QuarterlyReportForInternationalOperationsAndCustomerSuccess2026.doc'
+    const { page, errors, context } = await open(`name=${name}&converter&dark`, {
+      'GET /rendition?format=pdf': pdfReadyAfter(1),
+      'GET /rendition/pdf/content': pdfContent,
+      'GET /import-preview': () => ({
+        json: {
+          kind: 'document', targetName: name + 'x', needsConverter: true, summary: '1 page',
+          warnings: [{ code: 'converted', message: 'c' }, { code: 'fonts_substituted', message: 'f' }],
+          unsupported: [{ code: 'shown_as_image', message: 'i' }],
+        },
+      }),
+      'POST /import': () => ({ status: 503, json: { error: { code: 'office_converter_busy', message: 'busy' } } }),
+    }, { viewport: { width: 375, height: 667 } })
+    await page.getByRole('button', { name: 'Edit' }).first().click()
+    const dialog = page.getByRole('dialog')
+    const note = dialog.getByText(/is kept for 30 days/)
+    await note.scrollIntoViewIfNeeded()
+    assert.ok(await note.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the original name wraps')
+    await dialog.getByRole('button', { name: 'Edit as document' }).click()
+    const alert = dialog.getByRole('alert')
+    await alert.waitFor()
+    assert.ok(await alert.evaluate((el) => {
+      const box = el.getBoundingClientRect()
+      const frame = el.parentElement.getBoundingClientRect()
+      return box.top >= frame.top && box.bottom <= frame.bottom
+    }), 'the error is in view')
     assert.deepEqual(errors, [])
     await context.close()
   }

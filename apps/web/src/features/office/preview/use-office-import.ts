@@ -2,8 +2,9 @@ import { useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { needsConverter, type FileImportPreview, type FileImportResult, type FileNode } from '@pulpo/contracts'
 import { ui, uit } from '@/i18n/ui'
+import { ApiError } from '@/lib/api'
 import { useAuth } from '@/stores/auth'
-import { downloadOriginalVersion, fetchImportPreview, filesQueryKey, importOfficeFile } from '@/features/files/api'
+import { downloadOriginalVersion, fetchImportPreview, fileNodeQueryKey, filesQueryKey, importOfficeFile } from '@/features/files/api'
 import { useFileToasts } from '@/features/files/browser/toasts'
 import { filesErrorMessage } from '@/features/files/file-display'
 
@@ -19,7 +20,15 @@ export type OfficeImportPhase =
   | { phase: 'checking'; startedAt: number }
   | { phase: 'review'; preview: FileImportPreview }
   | { phase: 'importing'; preview: FileImportPreview | null; startedAt: number }
-  | { phase: 'failed'; step: 'check' | 'import'; message: string; preview: FileImportPreview | null }
+  | { phase: 'failed'; step: 'check' | 'import' | null; message: string; preview: FileImportPreview | null }
+
+/** Some failures need a different upload or a server change before Edit can work. */
+function canRetryImport(error: unknown): boolean {
+  return !(error instanceof ApiError && [
+    'office_codec_unavailable', 'office_file_encrypted', 'office_file_unreadable', 'office_import_invalid',
+    'office_conversion_unsupported', 'file_not_importable', 'file_too_large_to_edit', 'office_file_too_large',
+  ].includes(error.code))
+}
 
 /** Whether the import changes anything the reader should hear about before it happens. */
 export function importChanges(preview: FileImportPreview, name: string): boolean {
@@ -41,6 +50,8 @@ export function useOfficeImport(node: FileNode) {
   const [state, setState] = useState<OfficeImportPhase>({ phase: 'idle' })
   // A dry run or import the reader has walked away from (cancelled) doesn't reopen the dialog.
   const run = useRef(0)
+  // A background refresh must never swap in different bytes after the report was shown.
+  const checkedChecksum = useRef(node.contentChecksum)
   const converted = needsConverter(node.name)
 
   const finish = async (result: FileImportResult) => {
@@ -66,17 +77,27 @@ export function useOfficeImport(node: FileNode) {
     const current = ++run.current
     setState({ phase: 'importing', preview, startedAt: Date.now() })
     try {
-      const result = await importOfficeFile(node.id, { expectedChecksum: node.contentChecksum ?? undefined })
+      const result = await importOfficeFile(node.id, { expectedChecksum: checkedChecksum.current ?? undefined })
       if (current !== run.current) return
       await finish(result)
       setState({ phase: 'idle' })
     } catch (cause) {
-      if (current === run.current) setState({ phase: 'failed', step: 'import', message: filesErrorMessage(cause), preview })
+      if (current !== run.current) return
+      const changed = cause instanceof ApiError && cause.code === 'file_changed'
+      if (changed) await queryClient.invalidateQueries({ queryKey: fileNodeQueryKey(userId, node.id), exact: true })
+      if (current !== run.current) return
+      setState({
+        phase: 'failed',
+        step: changed ? 'check' : canRetryImport(cause) ? 'import' : null,
+        message: filesErrorMessage(cause),
+        preview: changed ? null : preview,
+      })
     }
   }
 
   const start = async () => {
     const current = ++run.current
+    checkedChecksum.current = node.contentChecksum
     setState({ phase: 'checking', startedAt: Date.now() })
     try {
       const preview = await fetchImportPreview(node.id)
@@ -84,14 +105,14 @@ export function useOfficeImport(node: FileNode) {
       if (importChanges(preview, node.name)) setState({ phase: 'review', preview })
       else await confirm(preview)
     } catch (cause) {
-      if (current === run.current) setState({ phase: 'failed', step: 'check', message: filesErrorMessage(cause), preview: null })
+      if (current === run.current) setState({ phase: 'failed', step: canRetryImport(cause) ? 'check' : null, message: filesErrorMessage(cause), preview: null })
     }
   }
 
   const retry = () => {
     if (state.phase !== 'failed') return
     if (state.step === 'import') void confirm(state.preview)
-    else void start()
+    else if (state.step === 'check') void start()
   }
 
   /** Closes the dialog. An import already sent may still finish; the route follows it if it does. */
@@ -117,7 +138,7 @@ export function useOfficeImport(node: FileNode) {
     converted,
     start: () => void start(),
     confirm: () => void confirm(state.phase === 'review' ? state.preview : null),
-    retry,
+    retry: state.phase === 'failed' && state.step ? retry : undefined,
     cancel,
     dismiss: () => setState({ phase: 'idle' }),
   }

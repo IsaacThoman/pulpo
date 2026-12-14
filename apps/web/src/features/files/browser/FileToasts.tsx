@@ -46,7 +46,7 @@ function ToastItem({ toast }: { toast: FileToast }) {
       )}
     >
       {toast.pending && <Loader2 aria-hidden className="size-4 shrink-0 animate-spin text-muted-foreground" />}
-      <span className="min-w-0 flex-1 truncate">{toast.message}</span>
+      <span className={cn('min-w-0 flex-1', toast.action || toast.pending ? 'line-clamp-3 [overflow-wrap:anywhere]' : 'truncate')} title={toast.message}>{toast.message}</span>
       {toast.action && (
         <button
           type="button"

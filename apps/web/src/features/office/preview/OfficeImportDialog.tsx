@@ -11,9 +11,9 @@ import { ORIGINAL_KEPT_DAYS, type OfficeImportPhase } from './use-office-import'
 
 function introduction(kind: OfficeDocKind): string {
   switch (kind) {
-    case 'document': return ui("Pulpo opens this file as a document you can edit here, together with others and with agents. You can still download it as a Word file. The upload is kept as the original version.")
-    case 'spreadsheet': return ui("Pulpo opens this file as a spreadsheet you can edit here, together with others and with agents. You can still download it as an Excel file. The upload is kept as the original version.")
-    case 'presentation': return ui("Pulpo opens this file as a presentation you can edit here, together with others and with agents. You can still download it as a PowerPoint file. The upload is kept as the original version.")
+    case 'document': return ui("You can edit this document with agents in Pulpo and download it as a Word file.")
+    case 'spreadsheet': return ui("You can edit this spreadsheet with agents in Pulpo and download it as an Excel file.")
+    case 'presentation': return ui("You can edit this presentation with agents in Pulpo and download it as a PowerPoint file.")
   }
 }
 
@@ -59,14 +59,14 @@ function RenameRow({ from, to, kind }: { from: string; to: string; kind: OfficeD
   const glyph = DOC_KIND_GLYPHS[kind]
   const Icon = glyph.icon
   return (
-    <div aria-label={uit`Renamed from ${from} to ${to}`} role="group" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border bg-muted/30 px-3 py-2 text-sm">
+    <div aria-label={uit`Renamed from ${from} to ${to}`} role="group" className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 sm:gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-sm">
       <span className="flex min-w-0 max-w-full items-center gap-2 text-muted-foreground">
-        <Icon className={cn('size-4 shrink-0', glyph.text)} strokeWidth={1.75} />
+        <Icon className={cn('hidden size-4 shrink-0 sm:block', glyph.text)} strokeWidth={1.75} />
         <NameWithExtension name={from} />
       </span>
       <ArrowRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       <span className="flex min-w-0 max-w-full items-center gap-2">
-        <Icon className={cn('size-4 shrink-0', glyph.text, glyph.fill)} strokeWidth={1.75} />
+        <Icon className={cn('hidden size-4 shrink-0 sm:block', glyph.text, glyph.fill)} strokeWidth={1.75} />
         <NameWithExtension name={to} highlight />
       </span>
     </div>
@@ -158,38 +158,39 @@ export function OfficeImportDialog({ kind, name, open, state, converted, onCance
   converted: boolean
   onCancel: () => void
   onConfirm: () => void
-  onRetry: () => void
+  onRetry?: () => void
 }) {
   const preview = state.phase === 'review' || state.phase === 'importing' || state.phase === 'failed' ? state.preview : null
   const busy = state.phase === 'checking' || state.phase === 'importing'
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && state.phase !== 'importing') onCancel() }}>
       <DialogContent
-        className="flex max-h-[85dvh] flex-col gap-4 sm:max-w-lg"
+        className="flex max-h-[calc(100dvh-2rem)] flex-col gap-4 p-4 sm:max-h-[85dvh] sm:max-w-lg sm:p-6"
+        showCloseButton={state.phase !== 'importing'}
         data-import-phase={state.phase}
         // Closing with Escape mid-import would hide work that still finishes.
         onEscapeKeyDown={(event) => { if (state.phase === 'importing') event.preventDefault() }}
         onInteractOutside={(event) => { if (busy) event.preventDefault() }}
       >
         <DialogHeader>
-          <DialogTitle className="break-words">{uit`Edit “${name}” in Pulpo?`}</DialogTitle>
-          <DialogDescription>{introduction(kind)}</DialogDescription>
+          <DialogTitle className="line-clamp-4 px-5 leading-snug [overflow-wrap:anywhere] sm:pr-5 sm:pl-0" title={name}>{uit`Edit “${name}” in Pulpo?`}</DialogTitle>
         </DialogHeader>
-        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
-          {preview && state.phase !== 'importing' && <Report preview={preview} kind={kind} name={name} />}
-          {busy && <Progress state={state} name={name} targetName={preview?.targetName ?? null} converted={converted} />}
+        <div key={state.phase} className="flex min-h-0 flex-col gap-3 overflow-y-auto [overflow-wrap:anywhere] sm:gap-4">
           {state.phase === 'failed' && (
             <div role="alert" className="flex gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
               <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
               <span className="min-w-0 break-words">{state.message}</span>
             </div>
           )}
+          {busy && <Progress state={state} name={name} targetName={preview?.targetName ?? null} converted={converted} />}
+          <DialogDescription>{introduction(kind)}</DialogDescription>
+          {preview && state.phase !== 'importing' && <Report preview={preview} kind={kind} name={name} />}
           {state.phase !== 'failed' && <OriginalNote name={name} />}
         </div>
         <DialogFooter>
           <Button variant="outline" disabled={state.phase === 'importing'} onClick={onCancel}>{ui("Cancel")}</Button>
           {state.phase === 'failed' ? (
-            <Button onClick={onRetry}><RotateCcw /> {ui("Try again")}</Button>
+            onRetry && <Button onClick={onRetry}><RotateCcw /> {ui("Try again")}</Button>
           ) : (
             <Button disabled={state.phase !== 'review'} onClick={onConfirm}>
               {busy && <Loader2 className="animate-spin" />}

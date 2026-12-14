@@ -1,6 +1,7 @@
 /** Spanish strings for the office conversion work, merged into es-ES-ui. */
 const strings: Record<string, string> = {
   // Previews of uploads (Files) and of chat attachments.
+  "This file is too large to preview ({{0}}).": "Este archivo es demasiado grande para la vista previa ({{0}}).",
   "Document preview": "Vista previa del documento",
   "Spreadsheet preview": "Vista previa de la hoja de cálculo",
   "Presentation preview": "Vista previa de la presentación",
@@ -25,6 +26,8 @@ const strings: Record<string, string> = {
   "Pulpo can't show this file here. Download it to open it, or save it to Files and edit it there.": "Pulpo no puede mostrar este archivo aquí. Descárgalo para abrirlo, o guárdalo en Archivos y edítalo allí.",
 
   // Downloads of uploads and live documents.
+  "{{0}} (preview).pdf": "{{0}} (vista previa).pdf",
+  "The downloaded PDF contains only the first pages. Download the original file for the complete spreadsheet.": "El PDF descargado solo incluye las primeras páginas. Descarga el archivo original para ver la hoja de cálculo completa.",
   "This file is password-protected, so Pulpo can't convert it.": "Este archivo está protegido con contraseña, así que Pulpo no puede convertirlo.",
   "This file couldn't be converted. It may be damaged.": "No se ha podido convertir este archivo. Puede que esté dañado.",
   "This file is too large to convert.": "Este archivo es demasiado grande para convertirlo.",
@@ -38,6 +41,9 @@ const strings: Record<string, string> = {
   "Download original": "Descargar el original",
 
   // Edit: the fidelity report and the import's progress.
+  "You can edit this document with agents in Pulpo and download it as a Word file.": "Puedes editar este documento con agentes en Pulpo y descargarlo como archivo de Word.",
+  "You can edit this spreadsheet with agents in Pulpo and download it as an Excel file.": "Puedes editar esta hoja de cálculo con agentes en Pulpo y descargarla como archivo de Excel.",
+  "You can edit this presentation with agents in Pulpo and download it as a PowerPoint file.": "Puedes editar esta presentación con agentes en Pulpo y descargarla como archivo de PowerPoint.",
   "Edit “{{0}}” in Pulpo?": "¿Editar «{{0}}» en Pulpo?",
   "Renamed from {{0}} to {{1}}": "Cambia de nombre de {{0}} a {{1}}",
   "The original “{{0}}” is kept for {{1}} days. Download it or restore it from File › Original file.": "El original «{{0}}» se conserva durante {{1}} días. Puedes descargarlo o restaurarlo desde Archivo › Archivo original.",

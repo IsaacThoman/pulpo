@@ -13,11 +13,16 @@ import { withPendingToast } from './download-progress'
 import { waitForRendition } from './renditions'
 import { convertedFileName, uploadDownloadChoices, type UploadDownloadChoice } from './upload-downloads'
 
+export interface DownloadNotice {
+  message: string
+  tone: 'warning' | 'error'
+}
+
 /**
  * The header's Download button for an uploaded Office file: the original, the PDF, and (legacy
  * files) the current Office format. Copies are made by the server; a toast says so while it works.
  */
-export function UploadDownloadMenu({ node, onError }: { node: FileNode; onError: (message: string) => void }) {
+export function UploadDownloadMenu({ node, onNotice }: { node: FileNode; onNotice: (notice: DownloadNotice | null) => void }) {
   const queryClient = useQueryClient()
   const userId = useAuth((state) => state.user?.id)
   const conversionEnabled = useAuth((state) => state.officeConversionEnabled)
@@ -26,6 +31,7 @@ export function UploadDownloadMenu({ node, onError }: { node: FileNode; onError:
 
   const download = async (choice: UploadDownloadChoice) => {
     if (busy || choice.unavailable) return
+    onNotice(null)
     setBusy(choice.id)
     try {
       if (choice.id === 'original') {
@@ -34,10 +40,16 @@ export function UploadDownloadMenu({ node, onError }: { node: FileNode; onError:
       }
       const name = convertedFileName(node.name, choice.extension)
       const format = choice.id
-      const { blob } = await withPendingToast(uit`Preparing “${name}”…`, () => waitForRendition(queryClient, userId, node, format))
-      saveBlob(blob, name)
+      const { blob, truncated } = await withPendingToast(uit`Preparing “${name}”…`, () => waitForRendition(queryClient, userId, node, format))
+      if (format === 'pdf' && truncated) {
+        // Sheets can have thousands of printed pages. Keep the bounded PDF
+        // distinguishable from a complete export, even after leaving Files.
+        const base = name.slice(0, -choice.extension.length)
+        saveBlob(blob, uit`${base} (preview).pdf`)
+        onNotice({ tone: 'warning', message: ui("The downloaded PDF contains only the first pages. Download the original file for the complete spreadsheet.") })
+      } else saveBlob(blob, name)
     } catch (cause) {
-      onError(filesErrorMessage(cause, node.name))
+      onNotice({ tone: 'error', message: filesErrorMessage(cause, node.name) })
     } finally {
       setBusy(null)
     }
@@ -53,7 +65,7 @@ export function UploadDownloadMenu({ node, onError }: { node: FileNode; onError:
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
-        <TooltipContent side="bottom">{ui("Download")}</TooltipContent>
+        <TooltipContent side="top">{ui("Download")}</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" className="w-64">
         <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">{ui("Download as")}</DropdownMenuLabel>

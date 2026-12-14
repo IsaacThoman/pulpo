@@ -34,7 +34,7 @@ const MAX_SCALE = 8
  * as pdf.js's own viewer does.
  */
 const AUTO_MAX_SCALE = 1.25
-const ZOOM_LEVELS = [25, 50, 75, 100, 125, 150, 200, 300, 400]
+const ZOOM_LEVELS = [10, 15, 20, 25, 50, 75, 100, 125, 150, 200, 300, 400, 600, 800]
 /** Space around and between pages, in CSS pixels. */
 const PAGE_GAP = 12
 const THUMBNAIL_WIDTH = 112
@@ -45,7 +45,7 @@ interface PageSize { width: number; height: number }
 type LoadState =
   | { status: 'loading' }
   | { status: 'password'; incorrect: boolean }
-  | { status: 'error'; message: string }
+  | { status: 'error'; message: string; retryable: boolean }
   | { status: 'ready'; pdfjs: PdfJs; doc: PDFDocumentProxy; first: PageSize }
 
 /** Text items, not marked-content markers: the ones the text layer draws a span for, in order. */
@@ -154,7 +154,7 @@ const PdfPage = memo(function PdfPage({ pdfjs, doc, index, scale, rotation, size
   }, [pdfjs, doc, index, scale, rotation, visible, onSize])
 
   const revealed = useRef(0)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const current = text.current
     if (!current) return
     const selected = highlightMatches(current.divs, current.strings, current.page, matches, active)
@@ -319,12 +319,16 @@ function PdfDocumentView({ pdfjs, doc, first, name }: { pdfjs: PdfJs; doc: PDFDo
     return () => observer.disconnect()
   }, [count])
 
-  // The page at the top third of the view is the current one; zooming keeps it where it was.
+  // On short slides, the top third can already be several pages down. Keep the
+  // reference line within the first slide and preserve explicit jumps near the end.
+  const jump = useRef<number | null>(null)
   const anchor = useRef({ page: 0, fraction: 0 })
   const onScroll = () => {
     const element = scroller.current
     if (!element) return
-    const line = element.scrollTop + element.clientHeight / 3
+    if (jump.current === element.scrollTop) return
+    jump.current = null
+    const line = element.scrollTop + Math.min(element.clientHeight / 3, (pages.current[0]?.offsetHeight ?? 0) / 2)
     let low = 0
     let high = count - 1
     while (low < high) {
@@ -332,6 +336,7 @@ function PdfDocumentView({ pdfjs, doc, first, name }: { pdfjs: PdfJs; doc: PDFDo
       if ((pages.current[middle]?.offsetTop ?? 0) <= line) low = middle
       else high = middle - 1
     }
+    if (element.scrollTop > 0 && element.scrollTop + element.clientHeight >= element.scrollHeight - 1) low = count - 1
     setCurrent(low)
     const page = pages.current[low]
     if (page) anchor.current = { page: low, fraction: (element.scrollTop - page.offsetTop) / Math.max(1, page.offsetHeight) }
@@ -339,7 +344,10 @@ function PdfDocumentView({ pdfjs, doc, first, name }: { pdfjs: PdfJs; doc: PDFDo
   useLayoutEffect(() => {
     const element = scroller.current
     const page = pages.current[anchor.current.page]
-    if (element && page && (anchor.current.page > 0 || anchor.current.fraction > 0)) {
+    if (element && page && jump.current !== null) {
+      element.scrollTop = page.offsetTop - PAGE_GAP
+      jump.current = element.scrollTop
+    } else if (element && page && (anchor.current.page > 0 || anchor.current.fraction > 0)) {
       element.scrollTop = page.offsetTop + anchor.current.fraction * page.offsetHeight
     }
   }, [scale, rotation])
@@ -350,6 +358,8 @@ function PdfDocumentView({ pdfjs, doc, first, name }: { pdfjs: PdfJs; doc: PDFDo
     const element = scroller.current
     if (!page || !element) return
     element.scrollTop = page.offsetTop - PAGE_GAP
+    jump.current = element.scrollTop
+    anchor.current = { page: target, fraction: 0 }
     setCurrent(target)
   }
 
@@ -377,7 +387,8 @@ function PdfDocumentView({ pdfjs, doc, first, name }: { pdfjs: PdfJs; doc: PDFDo
   const currentRef = useRef(current)
   currentRef.current = current
   useEffect(() => {
-    if (!finding || !query.trim()) {
+    if (!finding) return
+    if (!query.trim()) {
       setMatches([])
       setActive(-1)
       setSearching(false)
@@ -439,7 +450,11 @@ function PdfDocumentView({ pdfjs, doc, first, name }: { pdfjs: PdfJs; doc: PDFDo
     window.setTimeout(() => { findInput.current?.focus(); findInput.current?.select() })
   }
   const closeFind = () => {
+    // Remove the page marks in the same commit as the search bar.
     setFinding(false)
+    setMatches([])
+    setActive(-1)
+    setSearching(false)
     scroller.current?.focus()
   }
   const zoomBy = (direction: 1 | -1) => setZoom(stepZoom(scale, direction))
@@ -461,7 +476,7 @@ function PdfDocumentView({ pdfjs, doc, first, name }: { pdfjs: PdfJs; doc: PDFDo
   return (
     <div className="@container/pdf flex h-full min-h-0 flex-col" onKeyDown={onKeyDown}>
       <div className="flex shrink-0 items-center gap-1 border-b bg-background/95 px-2 py-1 backdrop-blur">
-        <Toolbar label={ui("PDF")} className="flex-1">
+        <Toolbar label={ui("PDF")} className="flex-1 @max-[23rem]/pdf:gap-0 @max-[23rem]/pdf:[&>[role=separator]]:hidden">
           <ToolbarButton label={sidebar ? ui("Hide pages") : ui("Show pages")} active={sidebar} onClick={() => setSidebar(!sidebar)} className="@max-[36rem]/pdf:hidden"><PanelLeft /></ToolbarButton>
           <ToolbarSeparator />
           <form onSubmit={submitPage} className="flex shrink-0 items-center gap-1 text-sm text-muted-foreground">
@@ -479,6 +494,7 @@ function PdfDocumentView({ pdfjs, doc, first, name }: { pdfjs: PdfJs; doc: PDFDo
           <ToolbarSeparator />
           <ToolbarButton label={ui("Zoom out")} shortcut={{ label: shortcutLabel('-', { mod: true }) }} disabled={scale <= MIN_SCALE} onClick={() => zoomBy(-1)}><ZoomOut /></ToolbarButton>
           <ZoomSelect
+            className="@max-[23rem]/pdf:px-1"
             value={zoom}
             percent={scale * 100}
             onChange={(next) => setZoom(next as Zoom)}
@@ -492,7 +508,7 @@ function PdfDocumentView({ pdfjs, doc, first, name }: { pdfjs: PdfJs; doc: PDFDo
         <ToolbarButton label={ui("Find in document")} shortcut={{ label: shortcutLabel('F', { mod: true }) }} active={finding} onClick={() => finding ? closeFind() : openFind()}><Search /></ToolbarButton>
       </div>
       {finding && (
-        <div role="search" className="flex shrink-0 items-center gap-1 border-b bg-background px-2 py-1">
+        <div role="search" data-pdf-find className="flex shrink-0 items-center gap-1 border-b bg-background px-2 py-1">
           <Input
             ref={findInput}
             value={query}
@@ -528,7 +544,7 @@ function PdfDocumentView({ pdfjs, doc, first, name }: { pdfjs: PdfJs; doc: PDFDo
           role="document"
           aria-label={name}
           onScroll={onScroll}
-          className="min-w-0 flex-1 overflow-auto bg-muted/25 outline-none"
+          className="relative min-w-0 flex-1 overflow-auto bg-muted/25 outline-none"
         >
           <div className="flex w-max min-w-full flex-col items-center" style={{ gap: PAGE_GAP, padding: PAGE_GAP }}>
             {Array.from({ length: count }, (_, index) => (
@@ -565,6 +581,7 @@ const EMPTY_MATCHES: readonly PdfMatch[] = []
  */
 export function PdfViewer({ load, name }: { load: (signal: AbortSignal) => Promise<Blob>; name: string }) {
   const [state, setState] = useState<LoadState>({ status: 'loading' })
+  const [attempt, setAttempt] = useState(0)
   const [password, setPassword] = useState('')
   const answer = useRef<((password: string) => void) | null>(null)
 
@@ -575,7 +592,9 @@ export function PdfViewer({ load, name }: { load: (signal: AbortSignal) => Promi
     void (async () => {
       const [pdfjs, blob] = await Promise.all([loadPdfJs(), load(controller.signal)])
       if (controller.signal.aborted) return
-      task = pdfjs.getDocument(pdfDocumentOptions(pdfjs, new Uint8Array(await blob.arrayBuffer())))
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      if (controller.signal.aborted) return
+      task = pdfjs.getDocument(pdfDocumentOptions(pdfjs, bytes))
       task.onPassword = (update: (password: string) => void, reason: number) => {
         answer.current = update
         setPassword('')
@@ -586,13 +605,15 @@ export function PdfViewer({ load, name }: { load: (signal: AbortSignal) => Promi
       const viewport = page.getViewport({ scale: pdfjs.PixelsPerInch.PDF_TO_CSS_UNITS })
       if (!controller.signal.aborted) setState({ status: 'ready', pdfjs, doc, first: { width: viewport.width, height: viewport.height } })
     })().catch((error: unknown) => {
-      if (!controller.signal.aborted) setState({ status: 'error', message: loadErrorMessage(error) })
+      // A failed fetch or lazy import can be tried again. Reopening the same
+      // invalid bytes after parsing failed won't help.
+      if (!controller.signal.aborted) setState({ status: 'error', message: loadErrorMessage(error), retryable: task === null })
     })
     return () => {
       controller.abort()
       void task?.destroy()
     }
-  }, [load])
+  }, [load, attempt])
 
   if (state.status === 'ready') return <PdfDocumentView pdfjs={state.pdfjs} doc={state.doc} first={state.first} name={name} />
   return (
@@ -601,7 +622,8 @@ export function PdfViewer({ load, name }: { load: (signal: AbortSignal) => Promi
       {state.status === 'error' && (
         <div className="flex max-w-sm flex-col items-center gap-2 text-center text-sm text-muted-foreground">
           <TriangleAlert className="size-6 text-amber-500" />
-          <p>{state.message}</p>
+          <p role="alert">{state.message}</p>
+          {state.retryable && <Button variant="outline" size="sm" onClick={() => setAttempt((value) => value + 1)}>{ui("Try again")}</Button>}
         </div>
       )}
       {state.status === 'password' && (

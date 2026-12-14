@@ -4,6 +4,7 @@ import { useEffect } from 'react'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { OfficePreviewBodyProps } from '@/features/office/preview/types'
+import i18n from '@/i18n'
 import { AttachmentPreviewDialog } from './AttachmentPreview'
 
 vi.hoisted(() => {
@@ -61,6 +62,21 @@ describe('Office and PDF attachment previews', () => {
     const view = renderPreview('Report.docx', 'application/octet-stream')
     expect(await view.findByText('Preview unavailable')).toBeTruthy()
     expect(view.getByText(/save it to Files and edit it there/)).toBeTruthy()
+  })
+
+  it('explains the attachment size limit in Spanish', async () => {
+    await i18n.changeLanguage('es-ES')
+    try {
+      const view = render(
+        <AttachmentPreviewDialog
+          attachment={{ id: 'large', name: 'Large.docx', mimeType: 'application/octet-stream', type: 'file', size: 60 * 1024 * 1024 }}
+          open onOpenChange={() => undefined} onDownload={() => undefined}
+        />,
+      )
+      expect((await view.findByRole('alert')).textContent).toContain('Este archivo es demasiado grande para la vista previa (60 MiB).')
+    } finally {
+      await i18n.changeLanguage('en-US')
+    }
   })
 
   it('shows a PDF attachment in the PDF viewer instead of a frame', async () => {

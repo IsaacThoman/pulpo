@@ -10,7 +10,7 @@ import {
   previewSizeLimit,
   type AttachmentPreviewKind,
 } from '@/lib/attachment-previews'
-import { ui } from '@/i18n/ui'
+import { ui, uit } from '@/i18n/ui'
 import { mediaMimeType } from '@pulpo/client-core/files'
 import { importKindForName } from '@pulpo/contracts/doc-kinds'
 
@@ -60,7 +60,7 @@ export function usePreviewContent(
     if (attachment.size > previewSizeLimit(kind)) {
       setContent({
         status: 'error',
-        message: `This file is too large to preview (${formatBytes(attachment.size)}).`,
+        message: uit`This file is too large to preview (${formatBytes(attachment.size)}).`,
       })
       return
     }
@@ -86,7 +86,7 @@ export function usePreviewContent(
         if (cancelled) return
         if (!blob) throw new Error(ui("This preview could not be loaded."))
         if (blob.size > previewSizeLimit(kind)) {
-          throw new Error(`This file is too large to preview (${formatBytes(blob.size)}).`)
+          throw new Error(uit`This file is too large to preview (${formatBytes(blob.size)}).`)
         }
 
         if (kind === 'table') {
@@ -120,7 +120,7 @@ export function usePreviewContent(
       } catch (cause) {
         if (!cancelled) setContent({
           status: 'error',
-          message: cause instanceof Error ? cause.message : 'This preview could not be loaded.',
+          message: cause instanceof Error ? cause.message : ui("This preview could not be loaded."),
         })
       }
     })()

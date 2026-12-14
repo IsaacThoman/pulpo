@@ -1,4 +1,4 @@
-import { StrictMode } from 'react'
+import { StrictMode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -6,6 +6,7 @@ import { importKindForName, OFFICE_SCHEMA_VERSIONS, type FileNode } from '@pulpo
 import '../../src/index.css'
 import '../../src/i18n'
 import { TooltipProvider } from '../../src/components/ui/tooltip'
+import { AttachmentPreviewDialog } from '../../src/components/chat/AttachmentPreview'
 import { FileToasts } from '../../src/features/files/browser/FileToasts'
 import { PAGE_VIEW } from '../../src/features/files/file-view'
 import { OfficePreview } from '../../src/features/office/preview/OfficePreview'
@@ -31,13 +32,28 @@ const node = {
 } as unknown as FileNode
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
+export function ChatAttachment() {
+  const [file, setFile] = useState<File>()
+  return (
+    <>
+      <input type="file" onChange={(event) => setFile(event.target.files?.[0])} />
+      {file && (
+        <AttachmentPreviewDialog
+          attachment={{ id: 'attachment', name: file.name, mimeType: file.type, type: 'file', size: file.size }}
+          sourceFile={file} open onOpenChange={(open) => { if (!open) setFile(undefined) }} onDownload={() => undefined}
+        />
+      )}
+    </>
+  )
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <TooltipProvider>
           <div className="h-screen bg-background text-foreground" style={{ width: width ? `${width}px` : undefined }}>
-            <OfficePreview node={node} ancestors={[]} view={PAGE_VIEW} kind={kind} />
+            {params.has('chat') ? <ChatAttachment /> : <OfficePreview node={node} ancestors={[]} view={PAGE_VIEW} kind={kind} />}
           </div>
           <FileToasts />
         </TooltipProvider>

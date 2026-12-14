@@ -88,9 +88,11 @@ const preview = (extra: Partial<FileImportPreview> = {}): FileImportPreview => (
 let client: QueryClient
 function mount(node: FileNode, kind: 'document' | 'spreadsheet' | 'presentation' = 'document') {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}><MemoryRouter><TooltipProvider>
-    <OfficePreview node={node} ancestors={[]} view={PAGE_VIEW} kind={kind} />
-  </TooltipProvider></MemoryRouter></QueryClientProvider>)
+  const tree = (upload: FileNode) => <QueryClientProvider client={client}><MemoryRouter><TooltipProvider>
+    <OfficePreview node={upload} ancestors={[]} view={PAGE_VIEW} kind={kind} />
+  </TooltipProvider></MemoryRouter></QueryClientProvider>
+  const view = render(tree(node))
+  return { ...view, refresh: (latest: FileNode) => view.rerender(tree(latest)) }
 }
 const editButton = () => screen.getAllByRole('button', { name: 'Edit' })[0]!
 
@@ -275,7 +277,7 @@ describe('OfficePreview Edit', () => {
   it('shows a failed step in the dialog with Try again', async () => {
     auth.officeConversionEnabled = true
     api.fetchImportPreview.mockRejectedValueOnce(new ApiError(503, 'office_converter_busy', 'busy'))
-    mount(upload('Report.doc'))
+    const view = mount(upload('Report.doc'))
     await act(async () => { fireEvent.click(editButton()) })
     const dialog = screen.getByRole('dialog')
     expect(within(dialog).getByRole('alert').textContent).toBe('The converter is busy. Try again in a moment.')
@@ -283,12 +285,21 @@ describe('OfficePreview Edit', () => {
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' })) })
     expect(dialog.getAttribute('data-import-phase')).toBe('review')
 
+    // A background refresh while reviewing must not authorize the replacement.
+    view.refresh(upload('Report.doc', { contentChecksum: 'sha-2' }))
     api.importOfficeFile.mockRejectedValueOnce(new ApiError(409, 'file_changed', 'changed'))
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Edit as document' })) })
+    expect(api.importOfficeFile).toHaveBeenCalledWith('upload', { expectedChecksum: 'sha-1' })
     expect(within(dialog).getByRole('alert').textContent).toBe('This file changed while it was being opened. Try again.')
     api.importOfficeFile.mockResolvedValue({ node: upload('Report.docx'), warnings: [], unsupported: [] })
     await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' })) })
+    // A changed upload must be checked and reviewed again before importing.
+    expect(api.fetchImportPreview).toHaveBeenCalledTimes(3)
+    expect(api.importOfficeFile).toHaveBeenCalledTimes(1)
+    expect(dialog.getAttribute('data-import-phase')).toBe('review')
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Edit as document' })) })
     expect(api.importOfficeFile).toHaveBeenCalledTimes(2)
+    expect(api.importOfficeFile).toHaveBeenLastCalledWith('upload', { expectedChecksum: 'sha-2' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
@@ -301,13 +312,21 @@ describe('OfficePreview Edit', () => {
     expect(api.importOfficeFile).not.toHaveBeenCalled()
   })
 
+  it.each(['office_file_encrypted', 'office_codec_unavailable'])('does not offer a futile retry for %s', async (code) => {
+    api.fetchImportPreview.mockRejectedValueOnce(new ApiError(code === 'office_file_encrypted' ? 422 : 501, code, 'unavailable'))
+    mount(upload('Report.docx'))
+    await act(async () => { fireEvent.click(editButton()) })
+    expect(screen.getByRole('alert').textContent).toMatch(/password-protected|isn't available on this server/)
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
   it('reports a failed dry run of a modern file under the header, with Try again', async () => {
-    api.fetchImportPreview.mockRejectedValueOnce(new ApiError(422, 'office_file_encrypted', 'locked'))
+    api.fetchImportPreview.mockRejectedValueOnce(new ApiError(503, 'office_converter_busy', 'busy'))
     mount(upload('Report.docx'))
     await act(async () => { fireEvent.click(editButton()) })
     expect(screen.queryByRole('dialog')).toBeNull()
-    const alert = screen.getAllByRole('alert').find((element) => element.textContent?.includes('password-protected'))!
-    expect(alert.textContent).toContain('This file is password-protected.')
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toContain('The converter is busy.')
     api.fetchImportPreview.mockResolvedValue(preview())
     api.importOfficeFile.mockResolvedValue({ node: upload('Report.docx'), warnings: [], unsupported: [] })
     await act(async () => { fireEvent.click(within(alert).getByRole('button', { name: 'Try again' })) })
@@ -371,6 +390,17 @@ describe('OfficePreview Download', () => {
     auth.officeConversionEnabled = true
     mount(upload('data.csv'), 'spreadsheet')
     expect((await open()).map((item) => item.dataset.format)).toEqual(['original'])
+  })
+
+  it('labels a truncated PDF as a preview and clears the warning on the next download', async () => {
+    auth.officeConversionEnabled = true
+    server.renditions.pdf = [{ status: 'ready', url: '/pdf', truncated: true }]
+    mount(upload('Budget.xlsx'), 'spreadsheet')
+    await act(async () => { fireEvent.click((await open())[1]!) })
+    expect(api.saveBlob).toHaveBeenCalledWith(expect.anything(), 'Budget (preview).pdf')
+    expect(await screen.findByText(/The downloaded PDF contains only the first pages/)).toBeTruthy()
+    await act(async () => { fireEvent.click((await open())[0]!) })
+    expect(screen.queryByText(/The downloaded PDF/)).toBeNull()
   })
 
   it('reports a PDF the server can’t make', async () => {

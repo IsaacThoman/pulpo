@@ -273,15 +273,19 @@ export function AttachmentPreviewDialog({
       <DialogContent
         showCloseButton={false}
         data-testid="attachment-preview-dialog"
+        onEscapeKeyDown={(event) => {
+          // Radix handles Escape in capture, before the PDF find field can close itself.
+          if (event.target instanceof Element && event.target.closest('[data-pdf-find] input')) event.preventDefault()
+        }}
         className={cn(
           'flex max-w-none grid-rows-none flex-col gap-0 overflow-hidden rounded-2xl p-0 shadow-2xl sm:max-w-none',
           kind === 'audio' ? 'max-h-[80dvh] w-[min(calc(100vw-2rem),42rem)]' : 'h-[min(88dvh,52rem)] w-[min(calc(100vw-2rem),64rem)]',
         )}
       >
         <header className="flex min-w-0 shrink-0 items-center gap-3 border-b px-4 py-2">
-          <div className="flex min-w-0 flex-1 items-baseline gap-2">
-            <DialogTitle className="min-w-0 truncate text-sm">{attachment.name}</DialogTitle>
-            <DialogDescription className="shrink-0 whitespace-nowrap text-xs">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-2">
+            <DialogTitle className="min-w-0 truncate text-sm" title={attachment.name}>{attachment.name}</DialogTitle>
+            <DialogDescription className="truncate text-xs sm:shrink-0">
               {attachmentDescription(attachment, kind)}
             </DialogDescription>
           </div>

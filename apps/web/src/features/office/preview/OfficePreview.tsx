@@ -13,7 +13,7 @@ import { FileAlert, FileHeader, SuggestionBanner } from '@/features/files/FileVi
 import { useOfficeDocKinds } from '@/features/office/kinds'
 import { OfficeImportDialog } from './OfficeImportDialog'
 import { OfficePreviewBody } from './OfficePreviewBody'
-import { UploadDownloadMenu } from './UploadDownloadMenu'
+import { UploadDownloadMenu, type DownloadNotice } from './UploadDownloadMenu'
 import { useOfficeImport } from './use-office-import'
 
 /** Why Edit is unavailable for this upload here, or null when it can be edited. */
@@ -67,10 +67,13 @@ export function OfficePreview({ node, ancestors, view, kind }: {
 }) {
   const edit = useOfficeImport(node)
   const blocker = useEditBlocker(node, kind)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<DownloadNotice | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const editButton = useRef<HTMLButtonElement>(null)
-  const download = () => void downloadFile(node).catch((cause: unknown) => setNotice(filesErrorMessage(cause)))
+  const download = () => {
+    setNotice(null)
+    void downloadFile(node).catch((cause: unknown) => setNotice({ tone: 'error', message: filesErrorMessage(cause) }))
+  }
   const startEdit = () => {
     setNotice(null)
     edit.start()
@@ -89,23 +92,23 @@ export function OfficePreview({ node, ancestors, view, kind }: {
     return () => element.removeEventListener('keydown', onKey)
   }, [])
 
-  const failure = notice ?? edit.notice
+  const message = notice?.message ?? edit.notice
   return (
     <div ref={root} data-office-preview={kind} className="flex h-full min-h-0 flex-col">
-      <FileHeader node={node} ancestors={ancestors} view={view} download={<UploadDownloadMenu node={node} onError={setNotice} />}>
+      <FileHeader node={node} ancestors={ancestors} view={view} download={<UploadDownloadMenu node={node} onNotice={setNotice} />}>
         <span className={cn('text-xs text-muted-foreground', view.layout === 'panel' ? 'hidden' : 'hidden @[30rem]/header:inline')}>{ui("Read-only")}</span>
         <EditButton blocker={blocker} busy={edit.busy} onEdit={startEdit} buttonRef={editButton} />
       </FileHeader>
       <SuggestionBanner node={node} ancestors={ancestors} view={view} />
-      {failure && (
+      {message && (
         <FileAlert
-          tone="error"
+          tone={notice?.tone ?? 'error'}
           action={<>
-            {!notice && edit.notice && <Button size="sm" variant="outline" onClick={edit.retry}><RotateCcw /> {ui("Try again")}</Button>}
+            {!notice && edit.retry && <Button size="sm" variant="outline" onClick={edit.retry}><RotateCcw /> {ui("Try again")}</Button>}
             <Button size="icon-sm" variant="ghost" aria-label={ui("Dismiss")} onClick={() => { setNotice(null); edit.dismiss() }}><X /></Button>
           </>}
         >
-          {failure}
+          {message}
         </FileAlert>
       )}
       <div className="min-h-0 flex-1 overflow-hidden">
