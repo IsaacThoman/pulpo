@@ -6960,18 +6960,20 @@ const ChatView = memo(function ChatView({
   const chatHeadingRef = useRef<RNText>(null);
   // When the drawer closes, TalkBack starts again at the chat's heading, as at a destination's
   // title, instead of losing its place with the row that disappeared.
-  const drawerWasOpen = useRef(sidebarVisible);
+  // Only the modal drawer counts: a sidebar that turns into the closed drawer on rotation moves nothing.
+  const modalDrawerOpen = !persistentSidebar && sidebarVisible;
+  const drawerWasOpen = useRef(modalDrawerOpen);
   useEffect(() => {
-    const closed = drawerWasOpen.current && !sidebarVisible;
-    drawerWasOpen.current = sidebarVisible;
-    if (Platform.OS !== 'android' || persistentSidebar || !closed) return undefined;
+    const closed = drawerWasOpen.current && !modalDrawerOpen && !persistentSidebar;
+    drawerWasOpen.current = modalDrawerOpen;
+    if (Platform.OS !== 'android' || !closed) return undefined;
     // After the chat stops being hidden from screen readers and the slide settles.
     const timer = setTimeout(() => {
       const tag = composerScreenFocused ? findNodeHandle(chatHeadingRef.current) : null;
       if (tag) AccessibilityInfo.setAccessibilityFocus(tag);
     }, 400);
     return () => clearTimeout(timer);
-  }, [composerScreenFocused, persistentSidebar, sidebarVisible]);
+  }, [composerScreenFocused, modalDrawerOpen, persistentSidebar]);
 
   const { phase: dictationPhase, cancel: cancelDictation } = dictation;
   useEffect(() => {
