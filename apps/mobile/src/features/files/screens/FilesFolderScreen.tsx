@@ -356,7 +356,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       case 'save-to-gallery':
       case 'save-to-device':
         void saveFileItems([node], id === 'save-to-gallery' ? 'gallery' : 'device')
-          .then(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success), (error) => operations.fail(error, node.name))
+          .then((saved) => { if (saved) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success) }, (error) => operations.fail(error, node.name))
         return
       case 'accept-suggestion': void operations.resolveSuggestion(node, 'accept'); return
       case 'reject-suggestion':
@@ -548,7 +548,8 @@ export function FilesFolderScreen({ navigation, route }: Props) {
   )
 
   const saveSelection = (place: 'gallery' | 'device') => {
-    void saveFileItems(selectedNodes, place).then(() => {
+    void saveFileItems(selectedNodes, place).then((saved) => {
+      if (!saved) return
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
       exitSelection()
     }, (error) => operations.fail(error))

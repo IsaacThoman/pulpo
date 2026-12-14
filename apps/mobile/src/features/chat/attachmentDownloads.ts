@@ -1,26 +1,38 @@
 import { create } from 'zustand'
 
-/** Sent attachments being downloaded to open, share, save or copy, by attachment id, so their cards can show it. */
-export const useAttachmentDownloads = create<{ active: Readonly<Record<string, true>> }>(() => ({ active: {} }))
+/**
+ * Sent attachments being downloaded to open, share, save or copy, by attachment id (with how many
+ * actions are waiting for each), so their cards can show it.
+ */
+export const useAttachmentDownloads = create<{ active: Readonly<Record<string, number>> }>(() => ({ active: {} }))
 
-function setActive(id: string, active: boolean) {
+/** The actions waiting for a download, as `id`, NUL, action. */
+const running = new Set<string>()
+
+function changeActive(id: string, change: 1 | -1) {
   useAttachmentDownloads.setState((state) => {
     const next = { ...state.active }
-    if (active) next[id] = true
+    const count = (next[id] ?? 0) + change
+    if (count > 0) next[id] = count
     else delete next[id]
     return { active: next }
   })
 }
 
 /**
- * Runs `task`, which downloads attachment `id`, marking it active until it settles. Returns null,
- * running nothing, while the attachment is already being downloaded for another action, so a
- * repeated tap doesn't open or share it twice.
+ * Runs `task`, which downloads attachment `id` for `action`, marking the attachment active until it
+ * settles. Returns null, running nothing, while the same action is already waiting for it, so a
+ * repeated tap doesn't open or share it twice; a different action still goes ahead.
  */
-export function trackAttachmentDownload<T>(id: string, task: () => Promise<T>): Promise<T> | null {
-  if (useAttachmentDownloads.getState().active[id]) return null
-  setActive(id, true)
-  return task().finally(() => setActive(id, false))
+export function trackAttachmentDownload<T>(id: string, task: () => Promise<T>, action = 'open'): Promise<T> | null {
+  const key = `${id}\u0000${action}`
+  if (running.has(key)) return null
+  running.add(key)
+  changeActive(id, 1)
+  return task().finally(() => {
+    running.delete(key)
+    changeActive(id, -1)
+  })
 }
 
 /** How long a download runs before it is announced, so cached files open without a flash. */

@@ -10,7 +10,7 @@ describe('attachment downloads', () => {
   it('marks an attachment as downloading until its download settles', async () => {
     let finish!: (uri: string) => void
     const download = trackAttachmentDownload('a', () => new Promise<string>((resolve) => { finish = resolve }))
-    expect(useAttachmentDownloads.getState().active).toEqual({ a: true })
+    expect(useAttachmentDownloads.getState().active).toEqual({ a: 1 })
 
     finish('file:///a')
     await expect(download).resolves.toBe('file:///a')
@@ -28,6 +28,23 @@ describe('attachment downloads', () => {
     await expect(first).rejects.toThrow('offline')
     expect(useAttachmentDownloads.getState().active).toEqual({})
     await expect(trackAttachmentDownload('a', task)).resolves.toBe('again')
+  })
+
+  it('lets a different action wait for the same download, and keeps the card busy until both settle', async () => {
+    let finishOpen!: (uri: string) => void
+    let finishShare!: (uri: string) => void
+    const open = trackAttachmentDownload('a', () => new Promise<string>((resolve) => { finishOpen = resolve }))
+    const share = trackAttachmentDownload('a', () => new Promise<string>((resolve) => { finishShare = resolve }), 'share')
+    expect(share).not.toBeNull()
+    expect(trackAttachmentDownload('a', vi.fn(async () => 'twice'), 'share')).toBeNull()
+    expect(useAttachmentDownloads.getState().active).toEqual({ a: 2 })
+
+    finishOpen('file:///a')
+    await open
+    expect(useAttachmentDownloads.getState().active).toEqual({ a: 1 })
+    finishShare('file:///a')
+    await share
+    expect(useAttachmentDownloads.getState().active).toEqual({})
   })
 
   it('shows no notice for a download that finishes quickly', async () => {

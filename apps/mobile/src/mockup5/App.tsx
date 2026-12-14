@@ -4155,11 +4155,11 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
   const isVideo = Platform.OS === 'android' && Boolean(mediaMimeType(attachment.name, attachment.mimeType)?.startsWith('video/'));
   const canSaveToPhotos = hasFile && supportsSaveToPhotos && (attachment.kind === 'image' || isVideo);
   const canDownload = hasFile && supportsSaveToDevice;
-  /** The file on the device, downloading it first; null while it is already downloading for another action. */
-  const localFile = async (): Promise<string | null> => {
+  /** The file on the device, downloading it first; null while `action` already waits for that download. */
+  const localFile = async (action: string): Promise<string | null> => {
     if (attachment.uri) return attachment.uri;
     if (!serverId) throw new Error('The attachment is still uploading.');
-    const download = trackAttachmentDownload(serverId, () => downloadAttachment(serverId, attachment.name));
+    const download = trackAttachmentDownload(serverId, () => downloadAttachment(serverId, attachment.name), action);
     if (!download) return null;
     const file = Platform.OS === 'android'
       ? await withDelayedNotice(download, () => showSnackbar({ message: `Downloading “${attachment.name}”…`, durationMs: 120_000 }))
@@ -4171,14 +4171,14 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
     if (attachment.uri) void (Platform.OS === 'android' ? shareLocalFile(attachment.uri, attachment.name, attachment.mimeType) : Share.share({ message: attachment.name, url: attachment.uri })).catch(reportFailure('Couldn’t share attachment'));
     else if (serverId) {
       void (async () => {
-        const uri = await localFile();
+        const uri = await localFile('share');
         if (uri) await shareLocalFile(uri, attachment.name, attachment.mimeType);
       })().catch(reportFailure('Couldn’t share attachment'));
     }
   };
   const copy = () => {
     void (async () => {
-      const uri = await localFile();
+      const uri = await localFile('copy');
       if (!uri) return;
       await copyFile(uri, attachment.name);
       // Android 13 and later confirm every copy themselves.
@@ -4188,7 +4188,7 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
   };
   const saveToPhotos = () => {
     void (async () => {
-      const uri = await localFile();
+      const uri = await localFile('save-to-photos');
       if (!uri) return;
       await saveImageToPhotos(uri, attachment.name, attachment.mimeType);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -4198,7 +4198,7 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
   };
   const download = () => {
     void (async () => {
-      const uri = await localFile();
+      const uri = await localFile('save-to-device');
       if (!uri) return;
       const saved = await saveFileToDevice(uri, attachment.name, attachment.mimeType);
       if (!saved) return;
@@ -7454,7 +7454,18 @@ const ChatView = memo(function ChatView({
 
   const preparePickedFiles = useCallback((assets: DocumentPicker.DocumentPickerAsset[], importFile: NonNullable<typeof importPickedFile>) => {
     const scope = activeDraftRef.current?.scope ?? null;
-    const imports = pickedFileImports(assets, scope, () => `import:${Crypto.randomUUID()}`);
+    // Files past the limit are not copied at all, and are reported once, as addAttachments does.
+    const queued = preparingFilesRef.current.filter((placeholder) => placeholder.scope === scope).length;
+    const room = Math.max(0, MAX_COMPOSER_ATTACHMENTS - attachmentsRef.current.length - queued);
+    if (assets.length > room) {
+      const overflow = assets.length - room;
+      showAlert(
+        'Attachment limit reached',
+        `You can attach up to ${MAX_COMPOSER_ATTACHMENTS} items. ${overflow} ${overflow === 1 ? 'item was' : 'items were'} not added.`,
+      );
+    }
+    const imports = pickedFileImports(assets.slice(0, room), scope, () => `import:${Crypto.randomUUID()}`);
+    if (!imports.length) return;
     updatePreparingFiles((current) => [...current, ...imports.map(({ source: _source, ...placeholder }) => placeholder)]);
     let draftChanged = false;
     const wanted = (item: PreparingAttachment) => preparingFilesRef.current.some((placeholder) => placeholder.id === item.id);

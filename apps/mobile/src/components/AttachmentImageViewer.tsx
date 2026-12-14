@@ -365,9 +365,10 @@ function ZoomableImage({
         pagerDrag(pageOverflow.value)
       }
     })
-    .onEnd((event) => {
+    .onEnd((event, success) => {
       if (pagerRelease && pageOverflow.value !== 0) {
-        pagerRelease(pageOverflow.value, event.velocityX)
+        // A second finger cancels the drag: the page goes back rather than turning.
+        pagerRelease(success ? pageOverflow.value : 0, success ? event.velocityX : 0)
         pageOverflow.value = 0
         savedX.value = translateX.value
         savedY.value = translateY.value
@@ -417,9 +418,10 @@ function ZoomableImage({
       if (!pagerDrag || pinching.value) return
       pagerDrag(event.translationX)
     })
-    .onEnd((event) => {
+    .onEnd((event, success) => {
       if (!pagerRelease || pinching.value) return
-      pagerRelease(event.translationX, event.velocityX)
+      // A second finger cancels the drag: the page goes back rather than turning.
+      pagerRelease(success ? event.translationX : 0, success ? event.velocityX : 0)
     })
 
   const doubleTap = Gesture.Tap().numberOfTaps(2).onEnd((event) => {

@@ -89,14 +89,15 @@ export async function shareFileItem(node: FileNode, markdown?: string): Promise<
 /** Android: one share sheet for several uploaded files. */
 export async function shareFileItems(nodes: readonly FileNode[]): Promise<void> {
   const files = await Promise.all(nodes.map((node) => withDownload(node.id, () => downloadFile(node))))
-  await shareLocalFiles(files.map((file, index) => ({ uri: file.uri, name: nodes[index]!.name, mimeType: nodes[index]!.mimeType ?? undefined })), `Share ${nodes.length} files`)
+  const title = nodes.length === 1 ? nodes[0]!.name : `Share ${nodes.length} files`
+  await shareLocalFiles(files.map((file, index) => ({ uri: file.uri, name: nodes[index]!.name, mimeType: nodes[index]!.mimeType ?? undefined })), title)
 }
 
 /**
  * Android: keeps copies of uploaded files on the phone, in the gallery or in Downloads (or, before
- * Android 10, where the user picks), and says where with a snackbar.
+ * Android 10, where the user picks), and says where with a snackbar. Resolves how many were saved.
  */
-export async function saveFileItems(nodes: readonly FileNode[], place: 'gallery' | 'device'): Promise<void> {
+export async function saveFileItems(nodes: readonly FileNode[], place: 'gallery' | 'device'): Promise<number> {
   let saved = 0
   let opened: { uri: string; node: FileNode } | null = null
   for (const node of nodes) {
@@ -112,7 +113,7 @@ export async function saveFileItems(nodes: readonly FileNode[], place: 'gallery'
     saved += 1
     if (copy.place === 'downloads') opened = { uri: copy.uri, node }
   }
-  if (!saved) return
+  if (!saved) return 0
   const what = saved === 1 ? '' : ` ${saved} files`
   if (place === 'gallery') showSnackbar({ message: `Saved${what} to gallery` })
   else if (!opened) showSnackbar({ message: saved === 1 ? 'File saved' : `Saved ${saved} files` })
@@ -128,6 +129,7 @@ export async function saveFileItems(nodes: readonly FileNode[], place: 'gallery'
       },
     })
   }
+  return saved
 }
 
 /** Opens any Files item the way the web does: folders and documents in their screens, files in a viewer. */
