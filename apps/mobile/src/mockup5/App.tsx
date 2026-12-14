@@ -3521,7 +3521,9 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         else animatePanel(!panelOpen);
         break;
       case 'settings':
-        openSettingsFromHistory();
+        // From a screen above the chat, an open Settings is brought back rather than stacked again.
+        if (chatInFront) openSettingsFromHistory();
+        else navigation.navigate('Settings', undefined, { pop: true });
         break;
       case 'stop':
         if (chatInFront) stopGeneration();
