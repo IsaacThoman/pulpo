@@ -4,11 +4,12 @@ import * as Y from 'yjs'
 import { applyNodeToYDoc, docJSONToMarkdown, docSchema, docView, ydocToNode } from '@pulpo/client-core/doc-schema'
 import { fileDocs } from '../../database/schema.js'
 import type { FileNodeRow } from '../access.js'
-import { docKindOf } from '../doc-kinds.js'
+import { docAdapter, docKindOf } from '../doc-kinds.js'
 import { appendDocUpdateInTx, loadYDoc, readDocText, type DocUpdateOrigin } from '../doc-store.js'
 import { MAX_DOC_STATE_BYTES, mergedDocState } from '../doc-state.js'
 import type { CommitEffects, DatabaseTransaction } from './commit.js'
 import { FilesCommandError } from './scope.js'
+import type { DocKind } from '@pulpo/contracts'
 
 export type DocNode = ReturnType<typeof ydocToNode>
 
@@ -92,5 +93,29 @@ export async function writeDocInTx(tx: DatabaseTransaction, effects: CommitEffec
     nodeId: input.nodeId, actorUserId: input.actorUserId, update, origin: input.origin, maxBytes: MAX_DOC_STATE_BYTES,
   })
   effects.docUpdates.push({ nodeId: input.nodeId, update, pendingUpdates })
+  return true
+}
+
+/**
+ * Logs a pre-computed Yjs diff update for any live document kind (respecting its kind's state cap)
+ * and queues it for post-commit broadcast & compaction.
+ */
+export async function appendLiveDocUpdateInTx(tx: DatabaseTransaction, effects: CommitEffects, input: {
+  nodeId: string
+  kind: DocKind
+  update: Uint8Array
+  actorUserId: string
+  origin: DocUpdateOrigin
+}): Promise<boolean> {
+  if (!input.update.byteLength) return false
+  const adapter = docAdapter(input.kind)
+  const pendingUpdates = await appendDocUpdateInTx(tx, {
+    nodeId: input.nodeId,
+    actorUserId: input.actorUserId,
+    update: input.update,
+    origin: input.origin,
+    maxBytes: adapter.maxStateBytes,
+  })
+  effects.docUpdates.push({ nodeId: input.nodeId, update: input.update, pendingUpdates })
   return true
 }

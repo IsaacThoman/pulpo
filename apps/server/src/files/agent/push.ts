@@ -1,13 +1,14 @@
 import { eq } from 'drizzle-orm'
 import { formatAttachmentSizeLimit } from '@pulpo/client-core'
-import { FILE_DOC_MAX_MARKDOWN_LENGTH, isMarkdownName } from '@pulpo/contracts'
+import { docKindForName, FILE_DOC_MAX_MARKDOWN_LENGTH } from '@pulpo/contracts'
 import { db } from '../../database/client.js'
 import { applicationSettings } from '../../database/schema.js'
 import { parseAuthSettings } from '../../settings/application-settings.js'
 import type { FileNodeRow } from '../access.js'
+import { docKindOf } from '../doc-kinds.js'
 import { guardedReply, localWorkspacePath, readOnlyMessage, type CommandContext, type CommandOutput } from './command-context.js'
 import { createBlobChange, createDocChange, updateBlobChange, updateDocChange, type ContentResult } from './mutations.js'
-import { isOfficeDoc, officeDocUnsupported } from './docs.js'
+import { createOfficeDocChange, updateOfficeDocChange } from './office-mutations.js'
 import { failureMessage } from './failures.js'
 import { FilesCommandError, locateParent, locateOptional, modeFor } from './scope.js'
 import { agentBlobView, blobVersion, contentChecksum } from './versions.js'
@@ -72,6 +73,10 @@ async function readUpload(ctx: CommandContext, local: string, limits: PushLimits
   return readLocal(ctx, local, limits.fileBytes, limits, ` (uploaded files can be at most ${formatAttachmentSizeLimit(limits.fileBytes)})`)
 }
 
+async function readOfficeFile(ctx: CommandContext, local: string, limits: PushLimits): Promise<Uint8Array> {
+  return readLocal(ctx, local, WORKSPACE_FILE_MAX_BYTES, limits, ` (live Office files can be at most ${formatAttachmentSizeLimit(WORKSPACE_FILE_MAX_BYTES)})`)
+}
+
 function conflict(path: string, version?: string): Outcome {
   return {
     status: 'conflict', version,
@@ -84,21 +89,23 @@ function contentOutcome(result: ContentResult, path: string, nodeId: string): Ou
   if (status === 'conflict') return { ...conflict(path, version), nodeId }
   const messages = {
     updated: `Saved "${path}"`,
-    suggested: result.hunks === undefined
-      ? `Suggested new content for "${path}"; it waits for the user to accept it`
-      : result.hunks
-        ? `Suggested ${result.hunks} change${result.hunks === 1 ? '' : 's'} to "${path}"; they wait for the user to accept them`
-        : `Revised your suggested changes to "${path}"; they wait for the user to accept them`,
+    suggested: result.proposalSummary
+      ? `Suggested changes to "${path}" (${result.proposalSummary}); they wait for the user to accept them`
+      : result.hunks === undefined
+        ? `Suggested new content for "${path}"; it waits for the user to accept it`
+        : result.hunks
+          ? `Suggested ${result.hunks} change${result.hunks === 1 ? '' : 's'} to "${path}"; they wait for the user to accept them`
+          : `Revised your suggested changes to "${path}"; they wait for the user to accept them`,
     unchanged: `"${path}" already has this content`,
   }
-  return { status, message: messages[status], nodeId, version }
+  const noteSuffix = result.notes?.length ? ` (${result.notes.join('; ')})` : ''
+  return { status, message: `${messages[status]}${noteSuffix}`, nodeId, version }
 }
 
 async function pushExisting(ctx: CommandContext, node: FileNodeRow, path: string, local: string, item: PushItem, limits: PushLimits): Promise<Outcome> {
   const mode = await modeFor(ctx.scope, node.id)
   if (mode !== 'write' && mode !== 'suggest') return { status: 'denied', message: readOnlyMessage(path), nodeId: node.id }
   if (node.kind === 'folder') throw new FilesCommandError(`"${path}" is a folder; push the files inside it`)
-  if (isOfficeDoc(node)) throw officeDocUnsupported(path, 'push')
   if (!item.force) {
     if (!item.base) return { status: 'conflict', nodeId: node.id, message: `"${path}" already exists in Files. Pull it, make your change, and push; push with --force only to replace it` }
     if (item.base.nodeId !== node.id) return { status: 'conflict', nodeId: node.id, message: `"${path}" is now a different item than the one you pulled; pull it again` }
@@ -106,8 +113,13 @@ async function pushExisting(ctx: CommandContext, node: FileNodeRow, path: string
   const expected = item.force ? null : item.base!.version
   const reply = guardedReply(ctx, mode, (executor) => modeFor(ctx.scope, node.id, executor))
   if (node.kind === 'doc') {
-    const markdown = await readMarkdown(ctx, local, limits)
-    return contentOutcome(await updateDocChange(reply, node.id, markdown, mode, expected), path, node.id)
+    const kind = docKindOf(node)!
+    if (kind === 'markdown') {
+      const markdown = await readMarkdown(ctx, local, limits)
+      return contentOutcome(await updateDocChange(reply, node.id, markdown, mode, expected), path, node.id)
+    }
+    const bytes = await readOfficeFile(ctx, local, limits)
+    return contentOutcome(await updateOfficeDocChange(reply, node, bytes, mode, expected, ctx.signal), path, node.id)
   }
   // Settle what can be settled before storing a copy of the bytes.
   const view = await agentBlobView(db, ctx.chatId, node, async () => mode)
@@ -129,9 +141,12 @@ async function pushNew(ctx: CommandContext, local: string, item: PushItem, limit
   const mode = await modeFor(ctx.scope, parentId)
   if (mode !== 'write' && mode !== 'suggest') return { status: 'denied', message: readOnlyMessage(parent.path) }
   const reply = guardedReply(ctx, mode, (executor) => modeFor(ctx.scope, parentId, executor))
-  const created = isMarkdownName(name)
+  const liveKind = docKindForName(name)
+  const created = liveKind === 'markdown'
     ? await createDocChange(reply, parentId, name, await readMarkdown(ctx, local, limits), mode)
-    : await createBlobChange(reply, parentId, name, await readUpload(ctx, local, limits), mode)
+    : liveKind
+      ? await createOfficeDocChange(reply, parentId, name, liveKind, await readOfficeFile(ctx, local, limits), mode, ctx.signal)
+      : await createBlobChange(reply, parentId, name, await readUpload(ctx, local, limits), mode)
   const message = created.status === 'created' ? `Created "${path}"` : `Suggested the new file "${path}"; it waits for the user to accept it`
   return { status: created.status, message, nodeId: created.node.id, version: created.version }
 }

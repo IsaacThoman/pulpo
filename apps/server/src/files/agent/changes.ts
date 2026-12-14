@@ -1,16 +1,18 @@
 import { and, asc, count, eq, inArray, lt, ne, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { listSuggestions, ydocToNode } from '@pulpo/client-core/doc-schema'
-import type { FileChangeKind, FileChangeStatus, FileChangesResponse, FileChangeSummary } from '@pulpo/contracts'
+import type { FileChangeKind, FileChangeStatus, FileChangesResponse, FileChangeSummary, OfficeDocKind } from '@pulpo/contracts'
+import { documentModelHash, readDocumentModel, ydocToDocumentNode } from '@pulpo/office/document'
 import { db } from '../../database/client.js'
 import { fileChanges, fileNodes, fileVersions } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import type { FileExecutor, FileNodeRow } from '../access.js'
+import { docKindOf } from '../doc-kinds.js'
 import { loadYDoc } from '../doc-store.js'
 import { baseMarkdown } from './docs.js'
 import type { DatabaseTransaction } from './commit.js'
 import { filesPathOf } from './scope.js'
-import { deleteUnusedVersions, parseBlobSnapshot } from './versions.js'
+import { deleteUnusedVersions, isDocProposal, parseBlobSnapshot, parseDocChangeState } from './versions.js'
 
 export type FileChangeRow = typeof fileChanges.$inferSelect
 
@@ -98,12 +100,29 @@ export async function countFileChanges(responseId: string): Promise<number> {
  * in the editor: rejected when the document reads as it did before the suggestion, accepted
  * (at least in part) otherwise. Nothing when the document cannot be read.
  */
-async function docSuggestionState(nodeId: string, change: FileChangeRow): Promise<{ hunks: number; resolvedAs: FileChangeStatus } | undefined> {
+async function docSuggestionState(node: FileNodeRow, change: FileChangeRow): Promise<{ hunks: number; resolvedAs: FileChangeStatus } | undefined> {
+  const kind = docKindOf(node)
   try {
-    const doc = ydocToNode(await loadYDoc(nodeId))
-    const hunks = listSuggestions(doc).filter((hunk) => hunk.changeId === change.id).length
-    const before = (change.before as { markdown?: unknown } | null)?.markdown
-    return { hunks, resolvedAs: hunks ? 'pending' : typeof before === 'string' && baseMarkdown(doc) === before ? 'rejected' : 'accepted' }
+    const ydoc = await loadYDoc(node.id)
+    try {
+      if (kind === 'document') {
+        const body = ydocToDocumentNode(ydoc)
+        const hunks = listSuggestions(body).filter((hunk) => hunk.changeId === change.id).length
+        const baseHash = (change.before as { baseHash?: unknown } | null)?.baseHash
+        const resolvedAs: FileChangeStatus = hunks
+          ? 'pending'
+          : typeof baseHash === 'string' && documentModelHash(readDocumentModel(ydoc), 'base') === baseHash
+            ? 'rejected'
+            : 'accepted'
+        return { hunks, resolvedAs }
+      }
+      const doc = ydocToNode(ydoc)
+      const hunks = listSuggestions(doc).filter((hunk) => hunk.changeId === change.id).length
+      const before = (change.before as { markdown?: unknown } | null)?.markdown
+      return { hunks, resolvedAs: hunks ? 'pending' : typeof before === 'string' && baseMarkdown(doc) === before ? 'rejected' : 'accepted' }
+    } finally {
+      ydoc.destroy()
+    }
   } catch {
     return undefined
   }
@@ -130,12 +149,29 @@ function blobSummary(change: FileChangeRow, node: FileNodeRow, keptKeys: Set<str
   return { fromSizeBytes: before?.sizeBytes, toSizeBytes: after?.sizeBytes, available }
 }
 
+/** Checks whether compressed doc snapshots needed for undo/redo or pending review still exist. */
+function docSnapshotAvailable(change: FileChangeRow, keptKeys: Set<string>): boolean {
+  const beforeRef = parseDocChangeState(change.before)?.snapshot
+  const afterRef = parseDocChangeState(change.after)?.snapshot
+  if (change.mode === 'write') {
+    if (beforeRef && !keptKeys.has(beforeRef.objectKey)) return false
+    if (afterRef && !keptKeys.has(afterRef.objectKey)) return false
+    return true
+  }
+  if (change.status === 'pending' && isDocProposal(change.after)) {
+    return Boolean(beforeRef && afterRef && keptKeys.has(beforeRef.objectKey) && keptKeys.has(afterRef.objectKey))
+  }
+  return true
+}
+
 async function summarize(userId: string, { change, node }: ChangeWithNode, keptKeys: Set<string>): Promise<FileChangeSummary & { resolvedAs?: FileChangeStatus }> {
+  const docKind = node.kind === 'doc' ? (node.docKind as OfficeDocKind | null) : undefined
   const summary: FileChangeSummary = {
     id: change.id,
     nodeId: node.id,
     name: node.name,
     nodeKind: node.kind as FileChangeSummary['nodeKind'],
+    ...(docKind !== undefined ? { docKind } : {}),
     mimeType: node.mimeType,
     kind: change.kind as FileChangeKind,
     mode: change.mode as FileChangeSummary['mode'],
@@ -144,8 +180,19 @@ async function summarize(userId: string, { change, node }: ChangeWithNode, keptK
   }
   if (change.kind === 'move') Object.assign(summary, await movePaths(userId, change))
   if (change.kind === 'update' && node.kind === 'blob') Object.assign(summary, blobSummary(change, node, keptKeys))
+  if (node.kind === 'doc') {
+    summary.available = docSnapshotAvailable(change, keptKeys)
+  }
   if (change.kind === 'update' && node.kind === 'doc' && change.mode === 'suggest') {
-    const state = await docSuggestionState(node.id, change)
+    const proposal = isDocProposal(change.after) ? change.after : null
+    if (proposal) {
+      if (proposal.diffSummary) {
+        summary.proposalSummary = proposal.diffSummary.summary
+        summary.proposalCount = proposal.diffSummary.count
+      }
+      return summary
+    }
+    const state = await docSuggestionState(node, change)
     if (state) return { ...summary, pendingSuggestions: state.hunks, resolvedAs: state.resolvedAs }
   }
   return summary

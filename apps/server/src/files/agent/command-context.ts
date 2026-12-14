@@ -22,6 +22,8 @@ export interface CommandContext extends ReplyContext {
 export interface CommandOutput {
   output: string
   data?: unknown
+  /** Optional custom message appended when output exceeds the relay byte cap. */
+  truncateHint?: string
 }
 
 const commandError = (error: unknown) => error instanceof FilesCommandError ? error : new FilesCommandError(error instanceof Error ? error.message : String(error))

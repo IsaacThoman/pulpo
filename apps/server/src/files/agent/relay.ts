@@ -19,7 +19,14 @@ const localPath = z.string().min(1).max(4_096)
 export const relayCommandArgs = {
   ls: z.strictObject({ path: remotePath.optional(), recursive: z.boolean().optional() }),
   tree: z.strictObject({ path: remotePath.optional(), depth: z.number().int().min(1).transform((depth) => Math.min(depth, 8)).optional() }),
-  cat: z.strictObject({ path: remotePath }),
+  cat: z.strictObject({
+    path: remotePath,
+    sheet: z.string().min(1).max(200).optional(),
+    range: z.string().min(1).max(200).optional(),
+    slide: z.number().int().min(1).max(10_000).optional(),
+  }).refine((args) => args.slide === undefined || (args.sheet === undefined && args.range === undefined), {
+    message: 'Cannot combine --slide with --sheet or --range',
+  }),
   grep: z.strictObject({ pattern: z.string().min(1).max(1_000), path: remotePath.optional(), ignoreCase: z.boolean().optional(), fixed: z.boolean().optional() }),
   pull: z.strictObject({ path: remotePath, dest: localPath }),
   push: z.strictObject({
@@ -84,9 +91,9 @@ function isRelayCommand(command: string): command is RelayCommand {
   return Object.hasOwn(relayCommandArgs, command)
 }
 
-function truncatedOutput(output: string, maxBytes: number): string {
+function truncatedOutput(output: string, maxBytes: number, hint?: string): string {
   const kept = truncateUtf8(output, maxBytes)
-  return kept === output ? output : `${kept}\n[Output truncated; pull the file or narrow the command to see the rest.]`
+  return kept === output ? output : `${kept}\n${hint ?? '[Output truncated; pull the file or narrow the command to see the rest.]'}`
 }
 
 /**
@@ -141,7 +148,7 @@ export function createFilesRelay(input: {
       ctx = { userId: input.userId, chatId: input.chatId, responseId: input.responseId, scope, workspace: input.workspace, signal, changed: false }
       const handler = handlers[command] as (ctx: CommandContext, args: unknown) => Promise<CommandOutput>
       const result = await handler(ctx, parsed.data)
-      return { ok: true, output: truncatedOutput(result.output, input.maxOutputBytes), ...result.data === undefined ? {} : { data: result.data } }
+      return { ok: true, output: truncatedOutput(result.output, input.maxOutputBytes, result.truncateHint), ...result.data === undefined ? {} : { data: result.data } }
     } catch (error) {
       return { ok: false, error: truncatedOutput(failureMessage(error), input.maxOutputBytes) }
     } finally {

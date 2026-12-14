@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
+import type { Readable } from 'node:stream'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import type { FileAccessMode } from '@pulpo/contracts'
+import { DOC_KINDS, type FileAccessMode } from '@pulpo/contracts'
 import { mimeTypeFromName } from '../../attachments/generated.js'
 import { canonicalUploadedMimeType } from '../../attachments/policy.js'
 import { db } from '../../database/client.js'
@@ -27,6 +29,67 @@ export function blobSnapshot(node: FileNodeRow): BlobSnapshot {
 
 export function parseBlobSnapshot(value: unknown): BlobSnapshot | null {
   return blobSnapshotSchema.safeParse(value).data ?? null
+}
+
+/** MIME type for gzip-compressed live document undo/proposal snapshots stored in `file_versions`. */
+export const DOC_SNAPSHOT_MIME = 'application/x-pulpo-doc-snapshot'
+
+/** Reference to a gzip-compressed document model snapshot stored in `file_versions`. */
+export const docSnapshotRefSchema = z.object({
+  objectKey: z.string().min(1),
+  sizeBytes: z.number().int().nonnegative(),
+})
+export type DocSnapshotRef = z.infer<typeof docSnapshotRefSchema>
+
+/** Structured diff summary attached to a spreadsheet or presentation suggest-mode proposal. */
+export const docProposalSummarySchema = z.object({
+  summary: z.string(),
+  count: z.number().int().nonnegative(),
+})
+export type DocProposalSummary = z.infer<typeof docProposalSummarySchema>
+
+/** Document change state stored in `file_changes.before` / `file_changes.after` for large or Office docs. */
+export const docChangeStateSchema = z.object({
+  hash: z.string().min(1),
+  snapshot: docSnapshotRefSchema,
+  docKind: z.enum(DOC_KINDS).optional(),
+  proposal: z.boolean().optional(),
+  diffSummary: docProposalSummarySchema.optional(),
+  assetDigests: z.array(z.string()).optional(),
+})
+export type DocChangeState = z.infer<typeof docChangeStateSchema>
+
+export function parseDocChangeState(value: unknown): DocChangeState | null {
+  return docChangeStateSchema.safeParse(value).data ?? null
+}
+
+export function isDocProposal(value: unknown): value is DocChangeState & { proposal: true } {
+  const parsed = parseDocChangeState(value)
+  return Boolean(parsed?.proposal)
+}
+
+/** Gzip-compresses a JSON document snapshot and stores it in object storage for `file_versions`. */
+export async function storeDocSnapshot(userId: string, payload: unknown): Promise<BlobSnapshot> {
+  const compressed = gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'))
+  const snapshot: BlobSnapshot = {
+    objectKey: `users/${userId}/files/${newId()}`,
+    sizeBytes: compressed.byteLength,
+    checksum: contentChecksum(compressed),
+    mimeType: DOC_SNAPSHOT_MIME,
+  }
+  await getBlobStore().put(snapshot.objectKey, compressed, { contentType: DOC_SNAPSHOT_MIME, contentLength: compressed.byteLength })
+  return snapshot
+}
+
+/** Loads and decompresses a stored JSON document snapshot from object storage. */
+export async function loadDocSnapshot<T = unknown>(objectKey: string): Promise<T> {
+  const chunks: Buffer[] = []
+  for await (const chunk of await getBlobStore().getStream(objectKey) as Readable) chunks.push(Buffer.from(chunk as Uint8Array))
+  return JSON.parse(gunzipSync(Buffer.concat(chunks)).toString('utf8')) as T
+}
+
+export function toDocSnapshotRef(snapshot: BlobSnapshot): DocSnapshotRef {
+  return { objectKey: snapshot.objectKey, sizeBytes: snapshot.sizeBytes }
 }
 
 /** The checksum Files keeps for uploaded bytes (see `inspectAttachmentStream`). */
@@ -91,13 +154,63 @@ export async function hasVersion(executor: FileExecutor, objectKey: string): Pro
 
 /**
  * Change rows that still need an object: Write-mode rows keep both sides for undo and redo,
- * and pending suggestions keep what they propose.
+ * and pending suggestions keep what they propose (including base+proposed snapshots for 3-way merge).
  */
 function referencesObject(objectKey: string | typeof fileVersions.objectKey) {
   return sql`(
-    (${fileChanges.mode} = 'write' and (${fileChanges.before}->>'objectKey' = ${objectKey} or ${fileChanges.after}->>'objectKey' = ${objectKey}))
-    or (${fileChanges.status} = 'pending' and ${fileChanges.after}->>'objectKey' = ${objectKey})
+    (${fileChanges.mode} = 'write' and (
+      ${fileChanges.before}->>'objectKey' = ${objectKey}
+      or ${fileChanges.after}->>'objectKey' = ${objectKey}
+      or ${fileChanges.before}->'snapshot'->>'objectKey' = ${objectKey}
+      or ${fileChanges.after}->'snapshot'->>'objectKey' = ${objectKey}
+    ))
+    or (${fileChanges.status} = 'pending' and (
+      ${fileChanges.after}->>'objectKey' = ${objectKey}
+      or ${fileChanges.before}->'snapshot'->>'objectKey' = ${objectKey}
+      or ${fileChanges.after}->'snapshot'->>'objectKey' = ${objectKey}
+    ))
   )`
+}
+
+/**
+ * Releases a stored document snapshot object if no active change row still references it.
+ * Used when a write row's `after` snapshot is replaced or a proposal is accepted/rejected/superseded.
+ */
+export async function releaseDocSnapshot(
+  tx: DatabaseTransaction,
+  effects: CommitEffects,
+  nodeId: string,
+  ref: DocSnapshotRef,
+): Promise<void> {
+  const [needed] = await tx.select({ id: fileChanges.id }).from(fileChanges)
+    .where(and(eq(fileChanges.nodeId, nodeId), referencesObject(ref.objectKey))).limit(1)
+  if (needed) return
+  await dropVersion(tx, ref.objectKey)
+  effects.deletedKeys.push(ref.objectKey)
+}
+
+/** This chat's pending proposal for a live spreadsheet or presentation, if any. */
+export async function pendingDocProposal(
+  executor: FileExecutor,
+  chatId: string,
+  nodeId: string,
+): Promise<{ id: string; responseId: string; before: DocChangeState; after: DocChangeState } | null> {
+  const [row] = await executor.select({
+    id: fileChanges.id,
+    responseId: fileChanges.responseId,
+    before: fileChanges.before,
+    after: fileChanges.after,
+  }).from(fileChanges).where(and(
+    eq(fileChanges.chatId, chatId),
+    eq(fileChanges.nodeId, nodeId),
+    eq(fileChanges.kind, 'update'),
+    eq(fileChanges.mode, 'suggest'),
+    eq(fileChanges.status, 'pending'),
+  )).orderBy(desc(fileChanges.seq)).limit(1)
+  if (!row) return null
+  const before = parseDocChangeState(row.before)
+  const after = parseDocChangeState(row.after)
+  return before && after?.proposal ? { id: row.id, responseId: row.responseId, before, after } : null
 }
 
 /**

@@ -1,16 +1,33 @@
 import { and, asc, eq, inArray } from 'drizzle-orm'
+import * as Y from 'yjs'
 import { Transform } from '@tiptap/pm/transform'
 import { resolveSuggestions, ydocToNode, type SuggestionAction } from '@pulpo/client-core/doc-schema'
 import type { FileChangeKind, FileChangesResponse, FileNode } from '@pulpo/contracts'
+import { applyDocumentNode } from '@pulpo/office/document'
+import { applyDeckDiff, mergeDecksThreeWay, readDeck, type Deck } from '@pulpo/office/presentation'
+import { applyWorkbookDiff, mergeWorkbooksThreeWay, workbookSnapshot, type WorkbookSnapshot } from '@pulpo/office/spreadsheet'
 import { fileChanges, fileNodes } from '../../database/schema.js'
 import { AppError, notFound } from '../../lib/errors.js'
 import { resolveFileAccess, type FileNodeRow } from '../access.js'
+import { docKindOf } from '../doc-kinds.js'
 import { moveNodeInTx, topLevelIds, toFileNode, trashNodeInTx } from '../tree-service.js'
 import { listFileChanges, parsePlace, setChangeStatus, type FileChangeRow } from './changes.js'
 import { mutateAgentFiles, TREE_AND_CHAT_SCOPES, type CommitEffects, type DatabaseTransaction } from './commit.js'
-import { isOfficeDoc, loadDocInTx, lockDocs, writeDocInTx } from './docs.js'
+import { appendLiveDocUpdateInTx, loadDocInTx, lockDocs, writeDocInTx } from './docs.js'
 import { purgeSuggestedInTx } from './mutations.js'
-import { blobSnapshot, dropVersion, parseBlobSnapshot, releaseBlob, setBlobContent } from './versions.js'
+import { resolveOfficeDocSuggestionsNode } from './office-doc-merge.js'
+import {
+  blobSnapshot,
+  dropVersion,
+  hasVersion,
+  isDocProposal,
+  loadDocSnapshot,
+  parseBlobSnapshot,
+  parseDocChangeState,
+  releaseBlob,
+  releaseDocSnapshot,
+  setBlobContent,
+} from './versions.js'
 
 interface Review {
   tx: DatabaseTransaction
@@ -25,11 +42,85 @@ const stale = (message: string) => new AppError(409, 'file_suggestion_stale', me
 
 /** Accepting keeps the suggestion's insertions and drops its deletions; rejecting does the reverse. */
 async function reviewDoc({ tx, effects, userId, row, node, action }: Review): Promise<void> {
-  // Inline suggestions exist only in Markdown documents.
-  if (node.kind !== 'doc' || isOfficeDoc(node)) return
+  if (node.kind !== 'doc') return
+  const kind = docKindOf(node)
+  if (kind !== 'markdown' && kind !== 'document') return
   const doc = await loadDocInTx(tx, node.id)
-  const resolved = resolveSuggestions(new Transform(ydocToNode(doc)), (ref) => ref.changeId === row.id, action)
-  if (resolved.docChanged) await writeDocInTx(tx, effects, { nodeId: node.id, doc, node: resolved.doc, actorUserId: userId, origin: 'client' })
+  try {
+    if (kind === 'document') {
+      const resolved = resolveOfficeDocSuggestionsNode(doc, row.id, action)
+      if (!resolved) return
+      const vector = Y.encodeStateVector(doc)
+      applyDocumentNode(doc, resolved, 'client')
+      const update = Y.encodeStateAsUpdate(doc, vector)
+      await appendLiveDocUpdateInTx(tx, effects, { nodeId: node.id, kind: 'document', update, actorUserId: userId, origin: 'client' })
+      return
+    }
+    const resolved = resolveSuggestions(new Transform(ydocToNode(doc)), (ref) => ref.changeId === row.id, action)
+    if (resolved.docChanged) await writeDocInTx(tx, effects, { nodeId: node.id, doc, node: resolved.doc, actorUserId: userId, origin: 'client' })
+  } finally {
+    doc.destroy()
+  }
+}
+
+/**
+ * Reviews a spreadsheet or presentation proposal: rejecting drops its snapshots; accepting runs a
+ * 3-way cell/slide-level merge against the current live doc (preserving concurrent user edits)
+ * and broadcasts the minimal Yjs diff.
+ */
+async function reviewOfficeProposal({ tx, effects, userId, row, node, action }: Review): Promise<void> {
+  const beforeState = parseDocChangeState(row.before)
+  const afterState = parseDocChangeState(row.after)
+  if (!beforeState || !afterState) return
+  try {
+    if (action === 'reject') return
+    if (node.kind !== 'doc') throw stale(`"${node.name}" is no longer a live document, so the suggested changes cannot be applied`)
+    const kind = docKindOf(node)
+    if (kind !== 'spreadsheet' && kind !== 'presentation') {
+      throw stale(`"${node.name}" changed type, so the suggested changes cannot be applied`)
+    }
+    if (!await hasVersion(tx, beforeState.snapshot.objectKey) || !await hasVersion(tx, afterState.snapshot.objectKey)) {
+      throw stale(`The suggested changes to "${node.name}" are no longer available`)
+    }
+    const ydoc = await loadDocInTx(tx, node.id)
+    try {
+      const vector = Y.encodeStateVector(ydoc)
+      if (kind === 'spreadsheet') {
+        const base = await loadDocSnapshot<WorkbookSnapshot>(beforeState.snapshot.objectKey)
+        const proposed = await loadDocSnapshot<WorkbookSnapshot>(afterState.snapshot.objectKey)
+        const { snapshot: merged } = mergeWorkbooksThreeWay(base, proposed, workbookSnapshot(ydoc))
+        const applied = applyWorkbookDiff(ydoc, merged, { origin: 'client', mode: 'merge' })
+        if (applied.changed) {
+          await appendLiveDocUpdateInTx(tx, effects, {
+            nodeId: node.id,
+            kind: 'spreadsheet',
+            update: Y.encodeStateAsUpdate(ydoc, vector),
+            actorUserId: userId,
+            origin: 'client',
+          })
+        }
+      } else {
+        const base = await loadDocSnapshot<Deck>(beforeState.snapshot.objectKey)
+        const proposed = await loadDocSnapshot<Deck>(afterState.snapshot.objectKey)
+        const merged = mergeDecksThreeWay(base, proposed, readDeck(ydoc))
+        const applied = applyDeckDiff(ydoc, merged, { origin: 'client', mode: 'merge' })
+        if (applied.changed) {
+          await appendLiveDocUpdateInTx(tx, effects, {
+            nodeId: node.id,
+            kind: 'presentation',
+            update: Y.encodeStateAsUpdate(ydoc, vector),
+            actorUserId: userId,
+            origin: 'client',
+          })
+        }
+      }
+    } finally {
+      ydoc.destroy()
+    }
+  } finally {
+    await releaseDocSnapshot(tx, effects, node.id, beforeState.snapshot)
+    await releaseDocSnapshot(tx, effects, node.id, afterState.snapshot)
+  }
 }
 
 /** The proposed content becomes the file's (the replaced content is not kept), or is dropped. */
@@ -74,7 +165,11 @@ async function reviewTrash({ tx, effects, userId, node, action }: Review): Promi
 
 const REVIEWS: Record<FileChangeKind, (review: Review) => Promise<void>> = {
   create: (review) => reviewCreation(review.tx, review.effects, review.userId, review.row.id, review.action),
-  update: (review) => review.row.after ? reviewBlob(review) : reviewDoc(review),
+  update: (review) => isDocProposal(review.row.after)
+    ? reviewOfficeProposal(review)
+    : review.row.after
+      ? reviewBlob(review)
+      : reviewDoc(review),
   move: reviewMove,
   trash: reviewTrash,
 }
