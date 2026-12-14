@@ -375,6 +375,7 @@ import { useVerticalBar, useVerticalFold } from '../providers/displayGeometryCon
 
 const CHAT_COMPOSER_BOTTOM_PADDING = 156;
 const CHAT_COMPOSER_MESSAGE_GAP = 12;
+const SCROLL_LANDING_BOTTOM_PADDING = 220;
 
 type ChatScrollViewProps = ScrollViewProps & {
   inverted?: boolean;
@@ -6046,6 +6047,11 @@ const ChatView = memo(function ChatView({
   const landingPaddingAnimatedStyle = useAnimatedStyle(() => (
     Platform.OS === 'android' ? { paddingBottom: composerHeight.value + CHAT_COMPOSER_MESSAGE_GAP } : {}
   ));
+  // The scrolling landing keeps its fixed reserve, and adds room when a long draft makes the
+  // composer taller, so its last suggestions can still scroll above it.
+  const scrollLandingSpacerAnimatedStyle = useAnimatedStyle(() => ({
+    height: Math.max(0, composerHeight.value + CHAT_COMPOSER_MESSAGE_GAP - SCROLL_LANDING_BOTTOM_PADDING),
+  }));
   const suggestionsAnimatedStyle = useAnimatedStyle(() => {
     const progress = resolveKeyboardLayoutProgress(keyboardProgress.value, keyboardLayoutEnabled);
     return {
@@ -7531,6 +7537,7 @@ const ChatView = memo(function ChatView({
             style={[styles.flex, styles.chatContent]}
           >
             {emptyLandingContent}
+            {Platform.OS === 'android' ? <Reanimated.View style={scrollLandingSpacerAnimatedStyle} /> : null}
           </ScrollView>
         ) : (
           // Normal-size landing stays outside a scroll view so keyboard focus
@@ -8819,7 +8826,7 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   conversation: { width: '100%', minWidth: 0, paddingBottom: CHAT_COMPOSER_BOTTOM_PADDING },
   transcriptColumn: { width: '100%', minWidth: 0, maxWidth: CHAT_CONTENT_MAX, alignSelf: 'center' },
   emptyConversation: { flex: 1, justifyContent: 'center', paddingBottom: 156 },
-  emptyConversationAccessible: { flexGrow: 1, justifyContent: 'flex-start', paddingBottom: 220 },
+  emptyConversationAccessible: { flexGrow: 1, justifyContent: 'flex-start', paddingBottom: SCROLL_LANDING_BOTTOM_PADDING },
   emptyState: { width: '100%', maxWidth: 720, alignSelf: 'center', alignItems: 'center' },
   emptyIdentity: { alignItems: 'center' },
   emptyModelLineWrap: { position: 'relative', alignItems: 'center' },

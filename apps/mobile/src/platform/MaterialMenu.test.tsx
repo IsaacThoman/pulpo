@@ -101,6 +101,10 @@ describe('native Android menu interactions', () => {
     windowSize.fontScale = 2
     await act(async () => root.render(<MaterialMenu label="Options" text="Low · Fast" compact icon="chevron.down" />))
     expect(hostStyle()).toMatchObject({ width: 300, maxWidth: '100%', minHeight: 48, flexShrink: 1 })
+    await act(async () => root.render(<MaterialMenu label="Model" text="GPT-5" centered icon="chevron.down" />))
+    expect(hostStyle()).toMatchObject({ width: 345, minHeight: 48 })
+    await act(async () => root.render(<MaterialMenu label="Voice" text="Alloy" icon="chevron.down" />))
+    expect(hostStyle()).toMatchObject({ width: 230, minHeight: 48 })
     await act(async () => root.render(<MaterialMenu label="Add attachment" icon="plus" />))
     expect(hostStyle()).toMatchObject({ width: 48, height: 48 })
   })
