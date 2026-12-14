@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
-import { Loader2 } from 'lucide-react'
-import type { AssetRef, Deck, Slide } from '@pulpo/office/presentation'
-import { fontsForDeck, mountSlide, type MountedSlide } from '@pulpo/office/presentation/render'
-import { ui } from '@/i18n/ui'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { ChevronLeft, ChevronRight, EyeOff, Loader2 } from 'lucide-react'
+import { paragraphText, type AssetRef, type Deck, type Slide } from '@pulpo/office/presentation'
+import { fontsForDeck } from '@pulpo/office/presentation/render'
+import { Button } from '@/components/ui/button'
+import { ui, uit } from '@/i18n/ui'
+import { cn } from '@/lib/utils'
 import type { OfficePreviewBodyProps } from '../preview/types'
 import { loadSlideFonts } from './fonts'
+import { needsConversion } from './preview-support'
+import { SlideCanvas } from './stage/SlideCanvas'
 
 /** Picture formats a browser can draw. */
 const DRAWABLE = /^image\/(png|jpeg|gif|webp|bmp|svg\+xml|avif)$/
@@ -15,71 +19,19 @@ interface LoadedDeck {
 }
 
 function notesText(slide: Slide): string {
-  return (slide.notes?.paragraphs ?? [])
-    .map((paragraph) => paragraph.runs.map((run) => (run.kind === 'break' ? '\n' : run.text)).join(''))
-    .join('\n')
-    .trim()
+  return (slide.notes?.paragraphs ?? []).map((paragraph) => paragraphText(paragraph)).join('\n').trim()
 }
 
-/** One slide, drawn when it comes near the viewport. */
-function SlideFrame({ deck, slide, number, assetUrl }: { deck: Deck; slide: Slide; number: number; assetUrl: LoadedDeck['assetUrl'] }) {
-  const holder = useRef<HTMLDivElement>(null)
-  const [visible, setVisible] = useState(false)
-
-  useEffect(() => {
-    const element = holder.current
-    if (!element) return
-    if (typeof IntersectionObserver === 'undefined') {
-      setVisible(true)
-      return
-    }
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        setVisible(true)
-        observer.disconnect()
-      }
-    }, { rootMargin: '800px 0px' })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [])
-
-  useEffect(() => {
-    const element = holder.current
-    if (!element || !visible) return
-    let mounted: MountedSlide | undefined
-    try {
-      mounted = mountSlide(element, deck, slide, { assetUrl, slideNumber: number })
-    } catch {
-      element.replaceChildren()
-    }
-    return () => mounted?.destroy()
-  }, [visible, deck, slide, number, assetUrl])
-
-  const notes = notesText(slide)
-  const aspect = `${deck.size.cx} / ${deck.size.cy}`
-  return (
-    <figure className="m-0 flex flex-col gap-2" aria-label={ui('Slide {{number}}', { number })} data-slide-preview={slide.id}>
-      <div className="flex items-baseline gap-2 text-xs text-muted-foreground">
-        <span className="tabular-nums">{number}</span>
-        {slide.hidden && <span>{ui('Hidden slide')}</span>}
-      </div>
-      <div
-        ref={holder}
-        className="w-full overflow-hidden rounded-md border bg-white shadow-sm"
-        style={{ aspectRatio: aspect }}
-      />
-      {notes && (
-        <figcaption className="rounded-md bg-muted/40 px-3 py-2 text-sm whitespace-pre-wrap text-muted-foreground">
-          <span className="sr-only">{ui('Speaker notes')}: </span>{notes}
-        </figcaption>
-      )}
-    </figure>
-  )
-}
-
-/** Read-only client-side preview of an uploaded presentation file: every slide, drawn as PowerPoint would. */
+/**
+ * Read-only client-side preview of an uploaded presentation: the slides as a list beside the slide
+ * being shown, with its speaker notes, drawn as PowerPoint would. The file is parsed lazily (the
+ * parser is its own chunk). Decks this preview can't draw well (mostly EMF, WMF, or OLE pictures)
+ * fall back to the converter's rendition.
+ */
 export default function PresentationPreview({ loadFile, onUnsupported }: OfficePreviewBodyProps) {
   const [loaded, setLoaded] = useState<LoadedDeck | null>(null)
+  const [index, setIndex] = useState(0)
+  const list = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -91,6 +43,10 @@ export default function PresentationPreview({ loadFile, onUnsupported }: OfficeP
         if (cancelled) return
         if (!parsed.deck.slides.length) {
           onUnsupported('empty')
+          return
+        }
+        if (needsConversion(parsed)) {
+          onUnsupported('needs_conversion')
           return
         }
         const bySha = new Map<string, string>()
@@ -115,6 +71,10 @@ export default function PresentationPreview({ loadFile, onUnsupported }: OfficeP
     }
   }, [loadFile, onUnsupported])
 
+  useEffect(() => {
+    list.current?.querySelector<HTMLElement>(`[data-preview-index="${index}"]`)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [index])
+
   if (!loaded) {
     return (
       <div className="grid h-full min-h-64 place-items-center" role="status">
@@ -123,12 +83,70 @@ export default function PresentationPreview({ loadFile, onUnsupported }: OfficeP
     )
   }
 
-  const start = loaded.deck.firstSlideNumber ?? 1
+  const { deck, assetUrl } = loaded
+  const count = deck.slides.length
+  const current = deck.slides[Math.min(index, count - 1)]!
+  const start = deck.firstSlideNumber ?? 1
+  const notes = notesText(current)
+  const go = (next: number) => setIndex(Math.max(0, Math.min(count - 1, next)))
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = { ArrowDown: 1, ArrowRight: 1, PageDown: 1, ' ': 1, ArrowUp: -1, ArrowLeft: -1, PageUp: -1 }[event.key]
+    if (step) {
+      event.preventDefault()
+      go(index + step)
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault()
+      go(event.key === 'Home' ? 0 : count - 1)
+    }
+  }
+
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 p-4 sm:p-6" data-presentation-preview="">
-      {loaded.deck.slides.map((slide, index) => (
-        <SlideFrame key={slide.id} deck={loaded.deck} slide={slide} number={start + index} assetUrl={loaded.assetUrl} />
-      ))}
+    <div className="@container/preview flex h-full min-h-0 flex-col @[40rem]/preview:flex-row" data-presentation-preview="" onKeyDown={onKeyDown}>
+      <div
+        ref={list}
+        role="listbox"
+        aria-label={ui("Slides")}
+        tabIndex={0}
+        aria-activedescendant={`preview-slide-${index}`}
+        className="flex shrink-0 gap-2 overflow-auto border-b bg-muted/20 p-2 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @[40rem]/preview:w-44 @[40rem]/preview:flex-col @[40rem]/preview:border-r @[40rem]/preview:border-b-0"
+      >
+        {deck.slides.map((slide, at) => (
+          <div
+            key={slide.id}
+            id={`preview-slide-${at}`}
+            role="option"
+            aria-selected={at === index}
+            aria-label={[ui('Slide {{number}}', { number: start + at }), slide.hidden ? ui('Hidden slide') : ''].filter(Boolean).join(', ')}
+            data-preview-index={at}
+            data-slide-preview={slide.id}
+            onClick={() => setIndex(at)}
+            className="flex w-28 shrink-0 cursor-pointer items-start gap-1.5 @[40rem]/preview:w-auto"
+          >
+            <span className="flex w-4 shrink-0 flex-col items-end gap-1 pt-0.5 text-xs text-muted-foreground tabular-nums">
+              {start + at}
+              {slide.hidden && <EyeOff className="size-3" aria-hidden="true" />}
+            </span>
+            <SlideCanvas deck={deck} slide={slide} assetUrl={assetUrl} number={start + at} lazy className={cn('rounded-[3px] ring-1 ring-border', at === index && 'ring-2 ring-sky-500', slide.hidden && 'opacity-50')} />
+          </div>
+        ))}
+      </div>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1 overflow-auto bg-muted/25 p-4 sm:p-6">
+          <figure className="m-0 mx-auto w-full max-w-5xl" aria-label={ui('Slide {{number}}', { number: start + index })} data-preview-current={current.id}>
+            <SlideCanvas key={current.id} deck={deck} slide={current} assetUrl={assetUrl} number={start + index} liveCharts className="rounded-sm shadow-sm ring-1 ring-black/5" />
+          </figure>
+        </div>
+        <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5">
+          <Button size="icon-sm" variant="ghost" aria-label={ui("Previous slide")} disabled={index === 0} onClick={() => go(index - 1)}><ChevronLeft /></Button>
+          <span className="text-sm text-muted-foreground tabular-nums">{uit`${index + 1} of ${count}`}</span>
+          <Button size="icon-sm" variant="ghost" aria-label={ui("Next slide")} disabled={index >= count - 1} onClick={() => go(index + 1)}><ChevronRight /></Button>
+        </div>
+        {notes && (
+          <div className="max-h-40 shrink-0 overflow-y-auto border-t px-4 py-3 text-sm whitespace-pre-wrap text-muted-foreground" data-preview-notes="">
+            <span className="sr-only">{ui('Speaker notes')}: </span>{notes}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

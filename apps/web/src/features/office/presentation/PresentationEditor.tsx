@@ -1,23 +1,73 @@
+import { useEffect, useMemo } from 'react'
+import type * as Y from 'yjs'
 import type { OfficeEditMode } from '@/features/office/chrome/modes'
+import { mergeOfficeMenus } from '@/features/office/chrome/menu-model'
 import { OfficeEditorFrame } from '@/features/office/editor/OfficeEditorFrame'
-import { OfficeEditorPlaceholder } from '@/features/office/editor/OfficeEditorPlaceholder'
 import type { OfficeEditorProps } from '@/features/office/editor/types'
-import { useOfficeEditorChrome } from '@/features/office/editor/use-office-chrome'
-import { useOfficeDocument } from '@/features/office/editor/use-office-document'
+import { useOfficeEditorChrome, type OfficeEditorChrome } from '@/features/office/editor/use-office-chrome'
+import { useOfficeDocument, type OfficeDocumentState } from '@/features/office/editor/use-office-document'
+import { OfficeBodySkeleton } from '@/features/office/OfficeEditorLoading'
+import { sessionColor, sessionLabel } from '@/features/files/editor/presence'
+import { ServerAssetStore } from './assets'
+import { usePresentationWorkspace } from './use-presentation-workspace'
 
 /** Presentations have no suggestion mode; a proposal from an agent is reviewed on its own. */
 const PRESENTATION_MODES: readonly OfficeEditMode[] = ['editing', 'viewing']
 
 /**
- * A live presentation (lazy-loaded by `FileRoute`): its session with the presentation layout, inside the
- * shared Office chrome. The body is the presentation engine's surface.
+ * A live presentation (lazy-loaded by `FileRoute`): its session, inside the shared Office chrome,
+ * with the presentation workspace (filmstrip, stage, notes, slide show) as its body.
  */
 export function PresentationEditor({ userId, docId, view }: OfficeEditorProps) {
   const document = useOfficeDocument(userId, docId, 'presentation')
   const chrome = useOfficeEditorChrome(document, view, { modes: PRESENTATION_MODES })
+  if (!document.session || !document.ready) {
+    return (
+      <OfficeEditorFrame document={document} view={view} chrome={chrome}>
+        <OfficeBodySkeleton kind="presentation" />
+      </OfficeEditorFrame>
+    )
+  }
+  return <LivePresentation key={docId} document={document} chrome={chrome} doc={document.session.doc} docId={docId} view={view} />
+}
+
+function LivePresentation({ document, chrome, doc, docId, view }: {
+  document: OfficeDocumentState
+  chrome: OfficeEditorChrome
+  doc: Y.Doc
+  docId: string
+  view: OfficeEditorProps['view']
+}) {
+  const assets = useMemo(() => new ServerAssetStore(docId), [docId])
+  useEffect(() => () => assets.destroy(), [assets])
+  const editable = document.editable && chrome.mode === 'editing'
+  const session = document.session
+  const workspace = usePresentationWorkspace({
+    doc,
+    docId,
+    assets,
+    awareness: session?.provider.awareness ?? null,
+    user: { name: sessionLabel(), color: sessionColor(doc.clientID) },
+    editable,
+    onNotice: chrome.setNotice,
+  })
+  // A document made before the server wrote presentations' first slide gets it now.
+  const { controller } = workspace
+  const synced = document.status.state === 'synced'
+  useEffect(() => {
+    if (document.editable && synced) controller.initializeIfEmpty()
+  }, [controller, document.editable, synced])
   return (
-    <OfficeEditorFrame document={document} view={view} chrome={chrome}>
-      <OfficeEditorPlaceholder document={document} chrome={chrome} />
+    <OfficeEditorFrame
+      document={document}
+      view={view}
+      chrome={chrome}
+      menus={mergeOfficeMenus(chrome.baseMenus, workspace.menus)}
+      toolbar={workspace.toolbar}
+      shortcuts={workspace.shortcuts}
+      headerActions={workspace.headerActions}
+    >
+      {workspace.body}
     </OfficeEditorFrame>
   )
 }

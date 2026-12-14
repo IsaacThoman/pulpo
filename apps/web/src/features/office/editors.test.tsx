@@ -82,11 +82,14 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+const BASE_MENUS = ['File', 'View']
+const PRESENTATION_MENUS = ['File', 'Edit', 'View', 'Insert', 'Format', 'Slide', 'Arrange', 'Tools']
+
 describe.each([
-  ['document', 'Report', 'docx', 'Mode, Editing'],
-  ['spreadsheet', 'Budget', 'xlsx', 'Mode, Editing'],
-  ['presentation', 'Deck', 'pptx', 'Mode, Editing'],
-] as const)('the %s editor', (kind, base, extension, mode) => {
+  ['document', 'Report', 'docx', 'Mode, Editing', BASE_MENUS, true],
+  ['spreadsheet', 'Budget', 'xlsx', 'Mode, Editing', BASE_MENUS, true],
+  ['presentation', 'Deck', 'pptx', 'Mode, Editing', PRESENTATION_MENUS, false],
+] as const)('the %s editor', (kind, base, extension, mode, menus, placeholder) => {
   it('joins the session with its kind’s layout and shows the shared chrome', async () => {
     mount(kind)
     const root = await waitFor(() => {
@@ -98,8 +101,8 @@ describe.each([
     expect((await within(root).findByRole<HTMLInputElement>('textbox', { name: 'Document name' })).value).toBe(base)
     expect(within(root).getByText(extension)).toBeTruthy()
     expect(within(root).getByRole('button', { name: mode })).toBeTruthy()
-    expect([...within(root).getByRole('menubar').querySelectorAll('[data-menu]')].map((element) => element.textContent)).toEqual(['File', 'View'])
-    expect(within(root).getByText(/This version of Pulpo can't show/)).toBeTruthy()
+    expect([...within(root).getByRole('menubar').querySelectorAll('[data-menu]')].map((element) => element.textContent)).toEqual(menus)
+    expect(Boolean(within(root).queryByText(/This version of Pulpo can't show/))).toBe(placeholder)
   })
 })
 
@@ -122,11 +125,11 @@ describe('Office editor modules', () => {
   })
 
   it('downloads the native format from the body', async () => {
-    const view = mount('presentation')
-    const button = await view.findByRole('button', { name: 'Download (.pptx)' })
+    const view = mount('document')
+    const button = await view.findByRole('button', { name: 'Download (.docx)' })
     await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false))
     await act(async () => { fireEvent.click(button) })
-    expect(api.downloadDocExport).toHaveBeenCalledWith(expect.objectContaining({ id: 'doc' }), 'presentation', 'native', { sheet: undefined })
+    expect(api.downloadDocExport).toHaveBeenCalledWith(expect.objectContaining({ id: 'doc' }), 'document', 'native', { sheet: undefined })
   })
 
   it('offers the upload a document was imported from while the server keeps it', async () => {

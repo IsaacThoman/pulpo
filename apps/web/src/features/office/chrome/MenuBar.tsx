@@ -43,7 +43,7 @@ function useSelection(): { chose: MutableRefObject<boolean>; choose: (run: () =>
  * A menu's entries. `inline` (the folded menu of a narrow view) lists a submenu's items under its
  * name instead of in a flyout, which has no room to open beside the menu there.
  */
-function MenuEntries({ entries, choose, inline = false, disabled = false }: {
+export function MenuEntries({ entries, choose, inline = false, disabled = false }: {
   entries: readonly OfficeMenuEntry[]
   choose: (run: () => void) => () => void
   inline?: boolean
