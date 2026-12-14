@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clampTransform, fittedSize, MAX_ZOOM, pinchTransform, screenPoint, scrollNotches, SCROLL_NOTCH_PIXELS } from './geometry'
+import { clampTransform, fittedSize, keyboardTransform, MAX_ZOOM, pinchTransform, screenPoint, scrollNotches, SCROLL_NOTCH_PIXELS, SIDE_RAIL_MAX_WIDTH, SIDE_RAIL_MIN_WIDTH, sideRailSuits, sideRailWidth } from './geometry'
 
 const screen = { width: 1280, height: 800 }
 // A phone in portrait: the screen fits the width, 400 points wide and 250 tall.
@@ -15,6 +15,37 @@ describe('fittedSize', () => {
 
   it('is empty before the viewport is laid out', () => {
     expect(fittedSize({ width: 0, height: 0 }, screen)).toEqual({ width: 0, height: 0 })
+  })
+})
+
+describe('sideRailWidth', () => {
+  it('takes what the picture leaves free at full height', () => {
+    expect(sideRailWidth({ width: 860, height: 390 }, screen)).toBe(236)
+  })
+
+  it('stays wide enough to use on a short phone and no wider than it needs on a long one', () => {
+    expect(sideRailWidth({ width: 640, height: 336 }, screen)).toBe(SIDE_RAIL_MIN_WIDTH)
+    expect(sideRailWidth({ width: 1280, height: 720 }, screen)).toBe(SIDE_RAIL_MIN_WIDTH)
+    expect(sideRailWidth({ width: 960, height: 400 }, screen)).toBe(SIDE_RAIL_MAX_WIDTH)
+  })
+})
+
+describe('sideRailSuits', () => {
+  it('puts the controls beside the picture on a phone held sideways and on a wide tablet', () => {
+    expect(sideRailSuits({ width: 860, height: 390 }, screen)).toBe(true)
+    expect(sideRailSuits({ width: 640, height: 336 }, screen)).toBe(true)
+    expect(sideRailSuits({ width: 1280, height: 800 }, screen)).toBe(true)
+  })
+
+  it('keeps them under the picture in a tall window', () => {
+    expect(sideRailSuits({ width: 390, height: 860 }, screen)).toBe(false)
+    expect(sideRailSuits({ width: 800, height: 1280 }, screen)).toBe(false)
+  })
+
+  it('keeps them under the picture where a rail would cost it more than it gives', () => {
+    // An unfolded phone: 400 points of height beside a rail, over 500 without one.
+    expect(sideRailSuits({ width: 841, height: 701 }, screen)).toBe(false)
+    expect(sideRailSuits({ width: 884, height: 768 }, screen)).toBe(false)
   })
 })
 
@@ -79,6 +110,37 @@ describe('pinchTransform', () => {
   it('moves the picture with the fingers', () => {
     const start = { scale: 3, x: 0, y: 0 }
     expect(pinchTransform(start, { x: 200, y: 300 }, { x: 150, y: 330 }, 1, viewport, fitted)).toEqual({ scale: 3, x: -50, y: 30 })
+  })
+})
+
+describe('keyboardTransform', () => {
+  // A phone on its side: the picture is 640 by 400 points until the keyboard leaves 100 of them.
+  const wide = { width: 640, height: 400 }
+  const covered = { width: 640, height: 100 }
+
+  it('keeps the picture its size and brings the clicked point into what is left', () => {
+    const focus = { x: 640, y: 700 }
+    const next = keyboardTransform(identity, wide, covered, screen, focus)
+    expect(next).toEqual({ scale: 4, x: 0, y: -150 })
+    // The clicked point is where it was drawn before the keyboard, moved to the middle of the strip.
+    expect(screenPoint({ x: 320, y: 50 }, next, covered, screen)).toEqual(focus)
+  })
+
+  it('stops at the edge of the picture for a point near it', () => {
+    expect(keyboardTransform(identity, wide, covered, screen, { x: 640, y: 20 })).toEqual({ scale: 4, x: 0, y: 150 })
+  })
+
+  it('shows the part it showed before when nothing was clicked', () => {
+    const next = keyboardTransform({ scale: 2, x: 30, y: -40 }, viewport, { width: 400, height: 200 }, screen, null)
+    expect(next).toEqual({ scale: 2.5, x: 30, y: -40 })
+  })
+
+  it('zooms no further than the viewer allows', () => {
+    expect(keyboardTransform(identity, viewport, { width: 400, height: 40 }, screen, null).scale).toBe(MAX_ZOOM)
+  })
+
+  it('leaves the view alone when there is nothing to fit into', () => {
+    expect(keyboardTransform({ scale: 2, x: 0, y: 0 }, viewport, { width: 400, height: 0 }, screen, null)).toEqual({ scale: 2, x: 0, y: 0 })
   })
 })
 

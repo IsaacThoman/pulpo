@@ -13,6 +13,8 @@ export interface InputQueueOptions {
   send: (events: WorkspaceScreenInputEventInput[]) => Promise<void>
   /** A request failed; what was still waiting has been dropped, since it followed on from it. */
   onError: (error: unknown) => void
+  /** Requests started going out (true), or everything has been sent (false). */
+  onBusy?: (busy: boolean) => void
   now?: () => number
 }
 
@@ -85,6 +87,7 @@ export class InputQueue {
   private async flush(): Promise<void> {
     if (this.sending) return
     this.sending = true
+    this.options.onBusy?.(true)
     try {
       while (this.queue.length) {
         const generation = this.generation
@@ -99,6 +102,7 @@ export class InputQueue {
       }
     } finally {
       this.sending = false
+      this.options.onBusy?.(false)
     }
   }
 }
