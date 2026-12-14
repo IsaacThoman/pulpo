@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ActivityIndicator, Button, Modal, ScrollView, Share, StyleSheet, Switch, Text, View } from 'react-native'
+import { ActivityIndicator, Button, Modal, Platform, ScrollView, Share, StyleSheet, Switch, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { closeSharePreview as close, useShareTarget as useTarget, type ShareTarget as Target } from './shareTarget'
 import { activeShares, prepareShare, type SharePreview, type ShareRecord, type SharedChat } from '@pulpo/contracts'
@@ -71,7 +71,8 @@ function Preview({ chatId, responseId }: Target) {
     if (useTarget.getState().target === target) close()
   }
 
-  return <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={close}>
+  // Android Back leaves a link's review before it closes the sheet; iOS swipes the sheet away.
+  return <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={Platform.OS === 'android' && review ? () => setReview(undefined) : close}>
     <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
       <View style={styles.container}>
         <View style={styles.row}>

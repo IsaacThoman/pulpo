@@ -29,4 +29,6 @@ export type RootStackParamList = {
   AudioPreview: { uri: string; name: string; mimeType: string };
   /** A quiz to take: a `.quiz` file in Files, or one already on the device (a chat attachment). */
   FileQuiz: { fileId: string; name?: string } | { uri: string; name: string };
+  /** A public shared chat opened from a link, over the app (Android; features/chat/shareLinks). */
+  SharedChat: { token: string };
 };

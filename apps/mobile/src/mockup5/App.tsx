@@ -83,6 +83,7 @@ import {
   DynamicColorIOS,
   findNodeHandle,
   FlatList,
+  I18nManager,
   Image,
   Keyboard,
   Linking,
@@ -182,7 +183,7 @@ import {
   Wrench,
   XCircle,
 } from 'lucide-react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector, PointerType } from 'react-native-gesture-handler';
 import {
   KeyboardChatScrollView,
   KeyboardController,
@@ -232,6 +233,10 @@ import { queryKeys } from '../data/queries';
 import { enqueueCacheWrite } from '../data/writeBehind';
 import { openSharePreview } from '../features/chat/shareTarget';
 import { SharePreviewModal } from '../features/chat/SharePreviewModal';
+import { useShareLinkInbox } from '../features/chat/shareLinks';
+import { drawerPanDecision } from '../features/chat/drawerGesture';
+import { LAST_LOCATION_RESTORE_DEADLINE_MS, forgetLastLocation, lastLocationScreen, rememberLastLocation, takeLastLocation, type LastLocation } from '../features/chat/lastLocation';
+import { useSubpageBack } from '../platform/useSubpageBack';
 import { activateBranch as activateServerBranch, answerFilesPermission, cancelResponse, continuePastCostLimit, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, uploadAttachment } from '../features/chat/api';
 import { attachmentUploadErrorMessage } from '../features/chat/attachmentUploadError';
 import { subscribeToResponse, useRealtimeStore } from '../providers/realtimeStore';
@@ -248,7 +253,7 @@ import { QuizComposerContext } from '../features/quiz/composer';
 import { isQuizFileName } from '@pulpo/client-core/quiz';
 import { ModelWarningBanner } from './src/components/ModelWarningBanner';
 import { AttachmentImageViewer, type AttachmentImagePreviewItem, type AttachmentImageTransitionOrigin } from '../components/AttachmentImageViewer';
-import { useFilesCapabilityRefresh, useFilesEnabled } from '../features/files/availability';
+import { filesCapability, useFilesCapabilityRefresh, useFilesEnabled } from '../features/files/availability';
 import { openFilesLinkInApp, parseFilesLink, useFilesLinkInbox } from '../features/files/links';
 import { trashFolderRef } from '../features/trash/folder';
 import { FILE_ACCESS_MODES, FILE_CHANGE_MODE_LABELS, useChatFilesAccess } from '../features/files/chatScope';
@@ -465,6 +470,9 @@ const HEADER_CORNER_DROP = 6;
 // Extends a small text button's touch target to at least 44 points.
 const TEXT_BUTTON_HIT_SLOP = { top: 13, bottom: 13, left: 8, right: 8 };
 const COMPACT_DRAWER_HEIGHT = 700;
+// Material's modal drawer scrim: black at 32% over the content once the drawer is fully open.
+const DRAWER_SCRIM_OPACITY = 0.32;
+const TOUCH_POINTER = PointerType.TOUCH;
 
 type AppTheme = 'System' | 'Light' | 'Dark';
 type AppTextSize = 'Default' | 'Large' | 'Extra Large';
@@ -1766,6 +1774,7 @@ const getFileDocumentScreen = () => (require('../features/files/screens/FileDocu
 const getFileMarkdownScreen = () => (require('../features/files/screens/FileMarkdownScreen') as typeof import('../features/files/screens/FileMarkdownScreen')).FileMarkdownScreen;
 const getAudioPreviewScreen = () => (require('../features/files/screens/AudioPreviewScreen') as typeof import('../features/files/screens/AudioPreviewScreen')).AudioPreviewScreen;
 const getFileQuizScreen = () => (require('../features/files/screens/FileQuizScreen') as typeof import('../features/files/screens/FileQuizScreen')).FileQuizScreen;
+const getSharedChatScreen = () => (require('../features/chat/SharedChatView') as typeof import('../features/chat/SharedChatView')).SharedChatScreen;
 
 function LazyAuthExperience() {
   const { AuthExperience } = require('./src/screens/AuthExperience') as typeof import('./src/screens/AuthExperience');
@@ -1801,12 +1810,15 @@ function PrototypeRoot() {
   const appearance = useColorScheme();
   const themePreference = usePrototypeStore((state) => state.preferences.theme);
   const [keyboardHandedOffToken, setKeyboardHandedOffToken] = useState<string | null>(null);
-  const authKeyboardHandoffPending = productionStatus === 'authenticated'
+  // Android lands on the chat with the keyboard closed, so the login keyboard needs no handoff.
+  const authKeyboardHandoffPending = Platform.OS !== 'android'
+    && productionStatus === 'authenticated'
     && productionToken !== null
     && keyboardHandedOffToken !== productionToken
     && systemKeyboardIsVisible();
   const isDark = themePreference === 'dark' || (themePreference === 'system' && appearance !== 'light');
   const theme = useAppTheme();
+  const [quietRoute, setQuietRoute] = useState<keyof RootStackParamList | null>(null);
   const navigationTheme = useMemo(() => {
     const base = isDark ? NavigationDarkTheme : NavigationLightTheme;
     // Android screens paint the Material surface, so the stack behind them must match it or a
@@ -1880,16 +1892,23 @@ function PrototypeRoot() {
   }, [authKeyboardHandoffPending, keyboardHandedOffToken, productionStatus, productionToken]);
   if (productionStatus === 'hydrating') return null;
   // Pending-account sign-out/deletion must discard the earlier signup form.
-  if (status !== 'signed-in') return <LazyAuthExperience key={status === 'pending' ? 'pending' : 'auth'} />;
+  if (status !== 'signed-in') return (
+    <>
+      <LazyAuthExperience key={status === 'pending' ? 'pending' : 'auth'} />
+      <SignedOutSharedChat />
+    </>
+  );
   // Retain the focused auth input until its keyboard is fully gone. The chat
   // input can then mount and auto-focus against a clean keyboard state.
   if (authKeyboardHandoffPending) return <LazyAuthExperience key="auth" />;
   // Each signed-in account gets a fresh navigator, screens, and local state.
   return (
+    <QuietRouteContext.Provider value={setQuietRoute}>
     <NavigationContainer key={productionUser?.id} theme={navigationTheme} onStateChange={() => speechPlayback.stop()}>
       <RootStack.Navigator
         initialRouteName="Chat"
-        screenOptions={{ animation: 'default', contentStyle: { backgroundColor: navigationTheme.colors.background }, headerShown: false, headerShadowVisible: false }}
+        screenOptions={({ route }) => ({ animation: route.name === quietRoute ? 'none' : 'default', contentStyle: { backgroundColor: navigationTheme.colors.background }, headerShown: false, headerShadowVisible: false })}
+        screenListeners={({ route }) => ({ transitionEnd: () => setQuietRoute((current) => current === route.name ? null : current) })}
       >
         <RootStack.Screen name="Chat" component={AppContent} />
         <RootStack.Screen name="Settings" getComponent={getMemberSettingsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Settings' }} />
@@ -1911,9 +1930,24 @@ function PrototypeRoot() {
         <RootStack.Screen name="FileMarkdown" getComponent={getFileMarkdownScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Markdown' }} />
         <RootStack.Screen name="AudioPreview" getComponent={getAudioPreviewScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Audio preview' }} />
         <RootStack.Screen name="FileQuiz" getComponent={getFileQuizScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Quiz' }} />
+        {Platform.OS !== 'ios' && <RootStack.Screen name="SharedChat" getComponent={getSharedChatScreen} options={{ headerShown: false, title: 'Shared chat' }} />}
       </RootStack.Navigator>
     </NavigationContainer>
+    </QuietRouteContext.Provider>
   );
+}
+
+/** Opens a screen without the push animation: reopening where the user left the app is not a navigation. */
+const QuietRouteContext = createContext<(routeName: keyof RootStackParamList) => void>(() => undefined);
+
+/** A shared-chat link opened while signed out shows over the sign-in screen, which stays as it was. */
+function SignedOutSharedChat() {
+  const token = useShareLinkInbox((state) => state.pending);
+  const close = useCallback(() => { useShareLinkInbox.getState().take(); }, []);
+  useSubpageBack(Boolean(token), close);
+  if (!token) return null;
+  const { SharedChatView } = require('../features/chat/SharedChatView') as typeof import('../features/chat/SharedChatView');
+  return <View style={StyleSheet.absoluteFill}><SharedChatView token={token} onClose={close} /></View>;
 }
 
 function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParamList, 'Chat'>) {
@@ -1933,11 +1967,14 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   // Half open, the sidebar and the chat each keep their side of the fold clear.
   const foldMargin = persistentSidebar && fold && sidebarWidth === fold.center ? fold.end - fold.center : 0;
   // A resting 38pt radius matches the iPhone display's own corners, so it is
-  // invisible there. Android displays don't share that shape (and screenshots
-  // are square), so the chat panel only rounds while the drawer is opening.
-  const compactDrawerCorners = Platform.OS === 'android' || height <= COMPACT_DRAWER_HEIGHT;
+  // invisible there; shorter iPhones only round the chat panel while the drawer opens.
+  const compactDrawerCorners = height <= COMPACT_DRAWER_HEIGHT;
   const drawerWidth = Math.min(Math.max(width - DRAWER_TRAILING_PEEK, 0), DRAWER_MAX_WIDTH);
   const openOffset = drawerWidth;
+  // Android's drawer only slides, under a scrim, and opens from the start edge in either layout
+  // direction; the iOS drawer keeps its scaled, rounded card.
+  const materialDrawer = Platform.OS === 'android';
+  const drawerDirection = materialDrawer && I18nManager.isRTL ? -1 : 1;
 
   const slideX = useSharedValue(0);
   const measuredMotion = useSharedValue<{ chatId: string; origin: number } | null>(null);
@@ -1959,13 +1996,20 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   const timedSelection = useRef<string | null>(null);
   const revealChatFrame = useRef<number | null>(null);
   const [wideSidebarVisible, setWideSidebarVisible] = useState(true);
+  // On Android the persistent sidebar keeps its width while it slides, so the chat beside it
+  // re-wraps once (when the sidebar starts to show, or once it has hidden) instead of every frame.
+  const [wideSidebarFrameOpen, setWideSidebarFrameOpen] = useState(true);
+  const drawerPanStart = useSharedValue({ x: 0, y: 0, armed: false });
+  const historyBackAction = useRef<(() => boolean) | null>(null);
   const composerInputRef = useRef<TextInput>(null);
   const [composerFocusSuppressed, setComposerFocusSuppressed] = useState(false);
   const composerFocusRevision = useRef(0);
+  // Android opens the app, and an account after sign-in, with the keyboard closed; only an
+  // explicit new chat focuses the composer.
   const [composerFocusRequest, setComposerFocusRequest] = useState<{
     revision: number;
     target: 'composer' | 'content';
-  }>({ revision: 0, target: 'composer' });
+  }>({ revision: 0, target: Platform.OS === 'android' ? 'content' : 'composer' });
   const storedChats = usePrototypeStore((state) => state.chats);
   const defaultModelId = usePrototypeStore((state) => state.defaultModelId);
   const automaticChatExpiration = usePrototypeStore((state) => state.preferences.automaticChatExpiration);
@@ -2180,30 +2224,24 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     });
   }, [drawerTransition, measuredMotion, openOffset, persistentSidebar, reduceMotion, slideX]);
 
-  useEffect(() => {
-    if (Platform.OS !== 'android' || !panelOpen) return;
-    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (!navigation.isFocused()) return false;
-      animatePanel(false);
-      return true;
-    });
-    return () => subscription.remove();
-  }, [animatePanel, navigation, panelOpen]);
-
-
   const animateWideSidebar = useCallback((visible: boolean, velocity = 0) => {
     setWideSidebarVisible(visible);
     if (!visible) Keyboard.dismiss();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const target = visible ? 1 : 0;
+    const closesFrame = materialDrawer && !visible;
+    if (materialDrawer && visible) setWideSidebarFrameOpen(true);
+    if (closesFrame && reduceMotion) setWideSidebarFrameOpen(false);
     wideSidebarProgress.value = reduceMotion ? target : withSpring(target, {
       velocity: velocity / sidebarWidth,
       damping: 26,
       stiffness: 240,
       mass: 0.9,
       overshootClamping: true,
-    });
-  }, [reduceMotion, sidebarWidth, wideSidebarProgress]);
+    }, closesFrame ? (finished) => {
+      if (finished) runOnJS(setWideSidebarFrameOpen)(false);
+    } : undefined);
+  }, [materialDrawer, reduceMotion, sidebarWidth, wideSidebarProgress]);
 
   const togglePanel = useCallback(() => {
     if (persistentSidebar) {
@@ -2240,51 +2278,83 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     runOnJS(finishPanelGesture)(open);
   }, [finishPanelGesture, openOffset, reduceMotion, slideX]);
 
-  const openPanelGesture = useMemo(() => Gesture.Pan()
-    .enabled(!persistentSidebar && !panelOpen)
-    .activeOffsetX(10)
-    .failOffsetY([-12, 12])
-    .onStart(() => {
-      cancelAnimation(slideX);
-      runOnJS(interruptDrawerTransition)();
-      gestureStartX.value = slideX.value;
-      runOnJS(dismissKeyboard)();
+  // Android starts a drawer pan only for a clearly horizontal finger drag (see drawerPanDecision),
+  // never for a mouse or stylus drag, which selects text.
+  const withMaterialDrawerActivation = useCallback((pan: ReturnType<typeof Gesture.Pan>, opening: boolean) => pan
+    .manualActivation(true)
+    .onTouchesDown((event, manager) => {
+      'worklet';
+      const touch = event.changedTouches[0];
+      if (event.pointerType !== TOUCH_POINTER || event.numberOfTouches > 1 || !touch) {
+        manager.fail();
+        return;
+      }
+      drawerPanStart.value = { x: touch.absoluteX, y: touch.absoluteY, armed: false };
     })
-    .onUpdate((event) => {
-      slideX.value = Math.max(0, Math.min(openOffset, gestureStartX.value + event.translationX));
-    })
-    .onEnd((event) => settlePanelGesture(event.velocityX)), [
-      dismissKeyboard,
-      gestureStartX,
-      interruptDrawerTransition,
-      openOffset,
-      panelOpen,
-      persistentSidebar,
-      settlePanelGesture,
-      slideX,
-    ]);
+    .onTouchesMove((event, manager) => {
+      'worklet';
+      const touch = event.allTouches[0];
+      if (!touch) return;
+      const start = drawerPanStart.value;
+      const decision = drawerPanDecision(drawerDirection * (touch.absoluteX - start.x), touch.absoluteY - start.y, opening, start.armed);
+      if (decision === 'activate') manager.activate();
+      else if (decision === 'fail') manager.fail();
+      else if (decision === 'arm') drawerPanStart.value = { ...start, armed: true };
+    }), [drawerDirection, drawerPanStart]);
 
-  const closePanelGesture = useMemo(() => Gesture.Pan()
-    .enabled(!persistentSidebar && panelOpen)
-    .activeOffsetX([-10, 10])
-    .failOffsetY([-12, 12])
-    .onStart(() => {
-      cancelAnimation(slideX);
-      runOnJS(interruptDrawerTransition)();
-      gestureStartX.value = slideX.value;
-    })
-    .onUpdate((event) => {
-      slideX.value = Math.max(0, Math.min(openOffset, gestureStartX.value + event.translationX));
-    })
-    .onEnd((event) => settlePanelGesture(event.velocityX)), [
-      gestureStartX,
-      interruptDrawerTransition,
-      openOffset,
-      panelOpen,
-      persistentSidebar,
-      settlePanelGesture,
-      slideX,
-    ]);
+  const openPanelGesture = useMemo(() => {
+    const pan = Gesture.Pan()
+      .enabled(!persistentSidebar && !panelOpen)
+      .onStart(() => {
+        cancelAnimation(slideX);
+        runOnJS(interruptDrawerTransition)();
+        gestureStartX.value = slideX.value;
+        runOnJS(dismissKeyboard)();
+      })
+      .onUpdate((event) => {
+        slideX.value = Math.max(0, Math.min(openOffset, gestureStartX.value + drawerDirection * event.translationX));
+      })
+      .onEnd((event) => settlePanelGesture(drawerDirection * event.velocityX));
+    return materialDrawer ? withMaterialDrawerActivation(pan, true) : pan.activeOffsetX(10).failOffsetY([-12, 12]);
+  }, [
+    dismissKeyboard,
+    drawerDirection,
+    gestureStartX,
+    interruptDrawerTransition,
+    materialDrawer,
+    openOffset,
+    panelOpen,
+    persistentSidebar,
+    settlePanelGesture,
+    slideX,
+    withMaterialDrawerActivation,
+  ]);
+
+  const closePanelGesture = useMemo(() => {
+    const pan = Gesture.Pan()
+      .enabled(!persistentSidebar && panelOpen)
+      .onStart(() => {
+        cancelAnimation(slideX);
+        runOnJS(interruptDrawerTransition)();
+        gestureStartX.value = slideX.value;
+      })
+      .onUpdate((event) => {
+        slideX.value = Math.max(0, Math.min(openOffset, gestureStartX.value + drawerDirection * event.translationX));
+      })
+      .onEnd((event) => settlePanelGesture(drawerDirection * event.velocityX));
+    return materialDrawer ? withMaterialDrawerActivation(pan, false) : pan.activeOffsetX([-10, 10]).failOffsetY([-12, 12]);
+  }, [
+    drawerDirection,
+    gestureStartX,
+    interruptDrawerTransition,
+    materialDrawer,
+    openOffset,
+    panelOpen,
+    persistentSidebar,
+    settlePanelGesture,
+    slideX,
+    withMaterialDrawerActivation,
+  ]);
 
   const finishWideSidebarGesture = useCallback((visible: boolean) => {
     setWideSidebarVisible(visible);
@@ -2309,8 +2379,10 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     runOnJS(finishWideSidebarGesture)(visible);
   }, [finishWideSidebarGesture, reduceMotion, sidebarWidth, wideSidebarProgress]);
 
+  // Android tablets show and hide the sidebar from the toolbar button only: a swipe anywhere would
+  // also catch drags over tables, code and text selection.
   const wideSidebarGesture = useMemo(() => Gesture.Pan()
-    .enabled(persistentSidebar)
+    .enabled(persistentSidebar && !materialDrawer)
     .activeOffsetX([-10, 10])
     .failOffsetY([-12, 12])
     .onStart(() => {
@@ -2326,6 +2398,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     })
     .onEnd((event) => settleWideSidebarGesture(event.velocityX)), [
       dismissKeyboard,
+      materialDrawer,
       persistentSidebar,
       settleWideSidebarGesture,
       sidebarWidth,
@@ -2348,6 +2421,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         transform: [{ translateX: 0 }, { scale: 1 }],
       };
     }
+    if (materialDrawer) return { transform: [{ translateX: drawerDirection * slideX.value }] };
     const progress = openOffset > 0 ? slideX.value / openOffset : 0;
     const drawerCornerRadius = compactDrawerCorners
       ? interpolate(progress, [0, 1], [0, 38])
@@ -2360,28 +2434,39 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         { scale: reduceMotion ? 1 : interpolate(progress, [0, 1], [1, 0.965]) },
       ],
     };
-  }, [compactDrawerCorners, openOffset, persistentSidebar, reduceMotion]);
+  }, [compactDrawerCorners, drawerDirection, materialDrawer, openOffset, persistentSidebar, reduceMotion]);
+  const scrimAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: openOffset > 0 ? interpolate(slideX.value, [0, openOffset], [0, DRAWER_SCRIM_OPACITY], 'clamp') : 0,
+  }), [openOffset]);
   const panelAnimatedStyle = useAnimatedStyle(() => ({
     // Keep the virtualized list measured before the first swipe frame.
     // Interaction and accessibility are gated on the enclosing view.
     opacity: (persistentSidebar ? wideSidebarProgress.value : slideX.value) === 0 ? 0 : 1,
-    transform: [{ translateX: persistentSidebar ? 0 : reduceMotion ? 0 : interpolate(slideX.value, [0, openOffset], [-36, 0]) }],
-  }), [openOffset, persistentSidebar, reduceMotion, wideSidebarProgress]);
-  const sidebarFrameAnimatedStyle = useAnimatedStyle(() => ({
-    width: persistentSidebar
-      ? interpolate(wideSidebarProgress.value, [0, 1], [0, sidebarWidth])
-      : drawerWidth,
-    borderRightWidth: persistentSidebar
-      ? interpolate(wideSidebarProgress.value, [0, 1], [0, StyleSheet.hairlineWidth])
-      : 0,
-  }), [drawerWidth, persistentSidebar, sidebarWidth, wideSidebarProgress]);
+    transform: [{ translateX: persistentSidebar ? 0 : reduceMotion ? 0 : drawerDirection * interpolate(slideX.value, [0, openOffset], [-36, 0]) }],
+  }), [drawerDirection, openOffset, persistentSidebar, reduceMotion, wideSidebarProgress]);
+  const sidebarFrameAnimatedStyle = useAnimatedStyle(() => {
+    if (persistentSidebar && materialDrawer) {
+      return {
+        width: wideSidebarFrameOpen ? sidebarWidth : 0,
+        borderRightWidth: wideSidebarFrameOpen ? StyleSheet.hairlineWidth : 0,
+      };
+    }
+    return {
+      width: persistentSidebar
+        ? interpolate(wideSidebarProgress.value, [0, 1], [0, sidebarWidth])
+        : drawerWidth,
+      borderRightWidth: persistentSidebar
+        ? interpolate(wideSidebarProgress.value, [0, 1], [0, StyleSheet.hairlineWidth])
+        : 0,
+    };
+  }, [drawerWidth, materialDrawer, persistentSidebar, sidebarWidth, wideSidebarFrameOpen, wideSidebarProgress]);
   const sidebarContentAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{
       translateX: persistentSidebar
-        ? interpolate(wideSidebarProgress.value, [0, 1], [-sidebarWidth, 0])
+        ? drawerDirection * interpolate(wideSidebarProgress.value, [0, 1], [-sidebarWidth, 0])
         : 0,
     }],
-  }), [persistentSidebar, sidebarWidth, wideSidebarProgress]);
+  }), [drawerDirection, persistentSidebar, sidebarWidth, wideSidebarProgress]);
   const historyVisible = persistentSidebar ? wideSidebarVisible : panelOpen;
   const historyChats = useMemo(() => projectHistory(storedChats), [projectHistory, storedChats]);
   const loadHistoryPreview = useCallback((chatId: string) => {
@@ -2680,6 +2765,68 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       }
     })();
   }, [assistantLink, productionScopeReady, productionUserId, queryClient]);
+
+  // Shared-chat links open over the app on Android (see shareLinks), so Back returns here as it was.
+  const sharedChatLink = useShareLinkInbox((state) => state.pending);
+  useEffect(() => {
+    if (!sharedChatLink || Platform.OS === 'ios') return;
+    const token = useShareLinkInbox.getState().take();
+    if (!token) return;
+    animatePanel(false);
+    Keyboard.dismiss();
+    navigation.push('SharedChat', { token });
+  }, [animatePanel, navigation, sharedChatLink]);
+
+  // Android reopens the chat (and Settings or My files above it) when the app returns within half
+  // an hour of leaving it: after the system ended the process in the background, or recreated the
+  // activity. The location is kept per account as the app leaves the foreground and dropped as it
+  // comes back, so an ordinary launch, sign-in or account switch starts fresh.
+  const quietRoute = useContext(QuietRouteContext);
+  const [launchLocation, setLaunchLocation] = useState<{ namespace: string; location: LastLocation; deadline: number } | null>(null);
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !productionUserId) return undefined;
+    const namespace = cacheNamespace(productionInstanceUrl, productionUserId);
+    const launchedAt = Date.now();
+    let mounted = true;
+    void takeLastLocation(namespace, launchedAt).then((location) => {
+      if (mounted && location) setLaunchLocation({ namespace, location, deadline: launchedAt + LAST_LOCATION_RESTORE_DEADLINE_MS });
+    });
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'background') {
+        const chat = usePrototypeStore.getState().chats.find((item) => item.id === activeChatIdRef.current && item.deletedAt === null);
+        void rememberLastLocation(namespace, {
+          chatId: chat && !chat.temporary ? chat.id : null,
+          screen: lastLocationScreen(navigation.getState().routes.map((route) => route.name)),
+        }, Date.now());
+      } else if (state === 'active') {
+        void forgetLastLocation(namespace);
+      }
+    });
+    return () => {
+      mounted = false;
+      subscription.remove();
+    };
+  }, [navigation, productionInstanceUrl, productionUserId]);
+  useEffect(() => {
+    if (!launchLocation || !productionScopeReady || !productionUserId) return;
+    setLaunchLocation(null);
+    const { namespace, location, deadline } = launchLocation;
+    if (namespace !== cacheNamespace(productionInstanceUrl, productionUserId) || Date.now() > deadline) return;
+    // Anything opened since launch (by the user, a link, a shared file or a shortcut) stays.
+    if (activeChatIdRef.current || panelOpen || navigation.getState().routes.length > 1
+      || pendingImports.some((item) => item.namespace === namespace)) return;
+    const chat = location.chatId
+      ? usePrototypeStore.getState().chats.find((item) => item.id === location.chatId && item.deletedAt === null && !item.temporary)
+      : undefined;
+    if (chat) navigation.setParams({ chatId: chat.id });
+    if (location.screen === 'Settings') {
+      quietRoute('Settings');
+      navigation.navigate('Settings');
+    } else if (location.screen === 'Files' && filesCapability(useSessionStore.getState().config).enabled) {
+      quietRoute('FilesFolder');
+      navigation.navigate('FilesFolder', { folderId: null });
+    }
+  }, [launchLocation, navigation, panelOpen, pendingImports, productionInstanceUrl, productionScopeReady, productionUserId, quietRoute]);
 
   const newChatFromHistory = useCallback(() => {
     newChat();
@@ -3260,6 +3407,30 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     setComposerFocusRequest({ revision: composerFocusRevision.current, target: 'composer' });
   }, [activeChatTemporary, newChat]);
 
+  // Android Back on the chat screen: clears the history search, then closes the drawer, then goes
+  // from an open chat to a new one, and only then leaves the app. A temporary chat stays open (a
+  // new chat would discard it). Screens above the chat and modes inside it register later, so
+  // they handle Back first.
+  const chatScreenBack = useRef<() => boolean>(() => false);
+  chatScreenBack.current = () => {
+    if (!navigation.isFocused()) return false;
+    if (historyVisible && historyBackAction.current?.()) return true;
+    if (!persistentSidebar && panelOpen) {
+      animatePanel(false);
+      return true;
+    }
+    if (activeChatId && !(activePrototypeChat?.temporary ?? newChatTemporary)) {
+      newChat();
+      return true;
+    }
+    return false;
+  };
+  useEffect(() => {
+    if (Platform.OS !== 'android') return undefined;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => chatScreenBack.current());
+    return () => subscription.remove();
+  }, []);
+
   return (
     <GestureDetector gesture={panelGesture}>
       <View style={styles.root}>
@@ -3294,6 +3465,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
               onOpenFileItem={openFileItemFromHistory}
               onOpenNewDocument={openNewDocumentFromHistory}
               onPreviewRequest={loadHistoryPreview}
+              backActionRef={historyBackAction}
             />
           </Reanimated.View>
         </Reanimated.View>
@@ -3349,6 +3521,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             onNewChat={handleNewChatFromHeader}
           />
           </View>
+          {materialDrawer && !persistentSidebar ? <Reanimated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.drawerScrim, scrimAnimatedStyle]} /> : null}
           {/* Tap catcher while the panel is open */}
           {!persistentSidebar && panelOpen && (
             <Pressable accessibilityLabel="Close chats" accessibilityRole="button" style={StyleSheet.absoluteFill} onPress={() => animatePanel(false)} />
@@ -6107,6 +6280,10 @@ const ChatView = memo(function ChatView({
     restoreComposer();
     Haptics.selectionAsync();
   }, [attachments, cleanupEditUploads, messageEdit, restoreComposer, sending, queueBusy, queueClient, isDictationBusy]);
+  // Android Back cancels an edit before it leaves the chat, while the chat is in front with the
+  // drawer closed (keyboard layout is off only while the drawer is open).
+  const cancelMessageEditOnBack = useCallback(() => { void cancelMessageEdit(); }, [cancelMessageEdit]);
+  useSubpageBack(Boolean(messageEdit) && composerScreenFocused && keyboardLayoutEnabled, cancelMessageEditOnBack);
 
   const activeDraftSnapshot = useCallback(() => ({
     body: preservedComposerRef.current?.input ?? inputStore.get(),
@@ -8126,7 +8303,7 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
   );
 });
 
-const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpen, loading, onSelectChat, onNewChat, onOpenSettings, onOpenFiles, onOpenFilesFolder, onOpenFileItem, onOpenNewDocument, onPreviewRequest }: {
+const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpen, loading, onSelectChat, onNewChat, onOpenSettings, onOpenFiles, onOpenFilesFolder, onOpenFileItem, onOpenNewDocument, onPreviewRequest, backActionRef }: {
   chats: HistoryChatSummary[];
   activeChatId: string | null;
   drawerOpen: boolean;
@@ -8141,6 +8318,8 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
   /** Opens a document just created from the drawer, ready to write in. */
   onOpenNewDocument: (node: FileNode) => void;
   onPreviewRequest: (chatId: string) => void;
+  /** Set to what Android Back does in the drawer before it closes (true when it did something). */
+  backActionRef: RefObject<(() => boolean) | null>;
 }) {
   const { styles, COLORS } = useChatStyles();
   const filesEnabled = useFilesEnabled();
@@ -8251,6 +8430,16 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     // Closing history must not dismiss a keyboard now owned by the composer.
     if (!drawerOpen) blurSearch();
   }, [blurSearch, drawerOpen]);
+  // Back in an active search clears and leaves it before it closes the drawer.
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !searchActive) return undefined;
+    backActionRef.current = () => {
+      setSearch('');
+      dismissSearch();
+      return true;
+    };
+    return () => { backActionRef.current = null; };
+  }, [backActionRef, dismissSearch, searchActive]);
   useEffect(() => {
     // The composer keyboard must not collapse controls in the persistent sidebar.
     searchActiveProgress.value = withTiming(searchActive ? 1 : 0, { duration: 180 });
@@ -8665,6 +8854,7 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   flex: { flex: 1 },
   root: { flex: 1, flexDirection: 'row', backgroundColor: COLORS.panel },
   drawerPanel: { position: 'absolute', top: 0, bottom: 0, left: 0 },
+  drawerScrim: { backgroundColor: '#000000' },
   persistentPanel: { borderRightColor: COLORS.lineSoft, overflow: 'hidden' },
   historyPanelContent: { flex: 1 },
   historyLoading: { alignItems: 'center', gap: 8, paddingVertical: 20 },

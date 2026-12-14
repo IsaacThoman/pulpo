@@ -169,11 +169,13 @@ export function FilesFolderScreen({ navigation, route }: Props) {
   useEffect(() => {
     if (Platform.OS !== 'android' || !selecting) return
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      // A folder under another screen (a document opened while selecting) leaves Back to that screen.
+      if (!navigation.isFocused()) return false
       exitSelection()
       return true
     })
     return () => subscription.remove()
-  }, [exitSelection, selecting])
+  }, [exitSelection, navigation, selecting])
 
   const newFolder = useCallback(() => promptName('New Folder', 'Untitled folder', 'Create', (name) => {
     void operations.createFolder(folderId, name).then((created) => { if (created) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success) })
