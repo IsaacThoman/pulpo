@@ -1,17 +1,18 @@
 import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Keyboard, KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text as RNText, View, useWindowDimensions } from 'react-native';
+import { Keyboard, KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text as RNText, View, useWindowDimensions, type AlertButton } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   AlertDialog, Box, Button, Card, Column, DropdownMenu, DropdownMenuItem, FilledIconButton,
   FilledTonalButton, FilledTonalIconButton, Host, HorizontalDivider, Icon, IconButton, ListItem, Spacer,
-  LoadingIndicator, OutlinedTextField, RNHostView, Row,
+  LoadingIndicator, OutlinedTextField, RadioButton, RNHostView, Row,
   SegmentedButton, Shape, SingleChoiceSegmentedButtonRow, Switch, Text, TextButton, TextField, type TextFieldRef,
   useMaterialColors, useNativeState,
 } from '@expo/ui/jetpack-compose';
-import { clickable, defaultMinSize, fillMaxWidth, height, padding, semantics, size, toggleable, verticalScroll, weight, width, wrapContentWidth } from '@expo/ui/jetpack-compose/modifiers';
-import { getMaterialOverlay, showActions, subscribe, update } from './materialActions.android';
-import { androidDialogBodyHeight } from './androidLayout';
+import { clickable, defaultMinSize, fillMaxWidth, height, padding, selectable, selectableGroup, semantics, size, toggleable, verticalScroll, weight, width, wrapContentWidth } from '@expo/ui/jetpack-compose/modifiers';
+import { closeAlert, getMaterialAlert, getMaterialOverlay, showActions, subscribe, update, type MaterialAlert } from './materialActions.android';
+import { androidDialogBodyHeight, clampMenuAnchor } from './androidLayout';
+import { Haptics } from './haptics';
 import { materialTint } from './materialTint';
 import { materialIcon } from './materialIcons';
 import { materialSelectionColors } from './selectionColors';
@@ -116,12 +117,12 @@ export function MaterialRow({ title, detail, detailLines, value, image, icon, de
   const colors = useMaterialColors();
   const { fontScale, width: windowWidth } = useWindowDimensions();
   const stackedValue = Boolean(value && (value.length > 20 || fontScale >= 1.5 || windowWidth < 360));
-  return <Host matchContents={{ vertical: true }} style={{ width: '100%' }}><ListItem modifiers={onPress ? [clickable(onPress)] : []}
+  return <Host matchContents={{ vertical: true }} style={{ width: '100%' }}><ListItem modifiers={!onPress ? [] : selected === undefined ? [clickable(onPress)] : [selectable(selected, onPress, 'radioButton')]}
     colors={{ containerColor: selected ? colors.secondaryContainer : colors.surfaceContainerLow, contentColor: destructive ? colors.error : colors.onSurface }}>
     <ListItem.HeadlineContent><Text style={{ typography: 'bodyLarge' }}>{title}</Text></ListItem.HeadlineContent>
     {detail || stackedValue ? <ListItem.SupportingContent><Text maxLines={detailLines} overflow="ellipsis">{[detail, stackedValue ? value : undefined].filter(Boolean).join('\n')}</Text></ListItem.SupportingContent> : null}
     {image || icon ? <ListItem.LeadingContent><Icon source={image ?? materialIcon(icon!)} tint={image ? null : undefined} size={24} /></ListItem.LeadingContent> : null}
-    {(value && !stackedValue) || selected ? <ListItem.TrailingContent>{selected ? <Icon source={materialIcon('checkmark')} size={24} /> : <Text>{value}</Text>}</ListItem.TrailingContent> : null}
+    {(value && !stackedValue) || selected ? <ListItem.TrailingContent>{selected ? <Icon source={materialIcon('checkmark')} size={24} contentDescription={onPress ? undefined : 'Selected'} /> : <Text>{value}</Text>}</ListItem.TrailingContent> : null}
   </ListItem></Host>;
 }
 
@@ -195,21 +196,52 @@ export function MaterialDialog({ visible, title, onClose, children, contentHeigh
 }
 export function MaterialLoading() { return <Host style={{ width: 48, height: 48 }}><LoadingIndicator /></Host>; }
 
+// Long enough that a tap on a button inside the wrapped view shows only its own ripple.
+const CONTEXT_PRESS_FEEDBACK_DELAY_MS = 150;
+// Mounted only while shown, so the many wrapped views of a transcript never resolve colors.
+function ContextStateLayer() {
+  const colors = useMaterialColors();
+  return <View pointerEvents="none" style={{ position: 'absolute', top: -4, right: -4, bottom: -4, left: -4, borderRadius: 20, backgroundColor: colors.onSurface, opacity: 0.12 }} />;
+}
 export function MaterialContextMenu({ title, actions, children, style }: ContextMenuProps) {
-  const trigger = useRef<View>(null);
   const menu = useRef({ title, actions });
   menu.current = { title, actions };
+  const [pressed, setPressed] = useState(false);
+  const [shown, setShown] = useState<Action[] | null>(null);
+  const pressTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   // A Pressable would take the JS responder on touch down, and on Fabric the
   // responder view then intercepts every later move from its native children.
   // That cancels horizontal scrollers inside messages (display math, tables)
   // unless the drag outruns the responder grant. A native long-press gesture
-  // yields to those scrollers instead.
-  const longPress = useMemo(() => Gesture.LongPress().runOnJS(true).onStart((event) => {
-    showActions(menu.current.title, menu.current.actions, { x: event.absoluteX, y: event.absoluteY });
-  }), []);
-  const openForAccessibility = () => trigger.current?.measureInWindow((x, y, width, height) => showActions(title, actions, { x: x + width / 2, y: y + height / 2 }));
+  // yields to those scrollers instead, so the press feedback a native
+  // long-clickable view gives is supplied here: a state layer and the tick.
+  const longPress = useMemo(() => Gesture.LongPress().minDuration(400).runOnJS(true)
+    .onBegin(() => { if (menu.current.actions.length) pressTimer.current = setTimeout(() => setPressed(true), CONTEXT_PRESS_FEEDBACK_DELAY_MS); })
+    .onStart((event) => {
+      const current = menu.current;
+      if (!current.actions.length) return;
+      void Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Long_Press);
+      setShown(current.actions);
+      setPressed(false);
+      showActions(current.title, current.actions, { x: event.absoluteX, y: event.absoluteY });
+    })
+    .onFinalize(() => { clearTimeout(pressTimer.current); setPressed(false); }), []);
+  useEffect(() => () => clearTimeout(pressTimer.current), []);
+  // The wrapped view stays highlighted for as long as its own menu is open.
+  useEffect(() => {
+    if (!shown) return;
+    const sync = () => { const overlay = getMaterialOverlay(); if (overlay?.kind !== 'actions' || overlay.actions !== shown) setShown(null); };
+    sync();
+    return subscribe(sync);
+  }, [shown]);
+  // The wrapper is deliberately not an accessibility element: TalkBack would
+  // read everything inside it as one item and hide its links. Screen reader
+  // users reach the same actions on an accessible child, or by double-tap-and-hold.
   return <GestureDetector gesture={longPress}>
-    <View ref={trigger} collapsable={false} accessible style={style} accessibilityActions={[{name: 'longpress', label: 'Show actions'}]} onAccessibilityAction={openForAccessibility}>{children}</View>
+    <View collapsable={false} style={style}>
+      {children}
+      {pressed || shown ? <ContextStateLayer /> : null}
+    </View>
   </GestureDetector>;
 }
 function MenuItems({ actions, onDismiss, onSelect }: { actions: Action[]; onDismiss?: () => void; onSelect?: (action: Action) => void }) {
@@ -217,7 +249,7 @@ function MenuItems({ actions, onDismiss, onSelect }: { actions: Action[]; onDism
   return <>{actions.map((action) => <DropdownMenuItem key={action.id ?? action.label} modifiers={[defaultMinSize({ minWidth: 200 })]} enabled={!action.disabled} onClick={() => { if (onSelect) onSelect(action); else { onDismiss?.(); action.onPress(); } }}>
     <DropdownMenuItem.Text><Column><Text style={{ typography: 'bodyLarge' }} color={action.destructive ? colors.error : undefined}>{action.label}</Text>{action.detail ? <Text color={colors.onSurfaceVariant} style={{ typography: 'bodySmall' }}>{action.detail}</Text> : null}</Column></DropdownMenuItem.Text>
     {action.image || action.icon ? <DropdownMenuItem.LeadingIcon><Icon source={action.image ?? materialIcon(action.icon!)} tint={action.image ? null : undefined} size={24} /></DropdownMenuItem.LeadingIcon> : null}
-    {action.selected || action.submenu ? <DropdownMenuItem.TrailingIcon><Icon source={materialIcon(action.submenu ? 'chevron.right' : 'checkmark')} size={20} /></DropdownMenuItem.TrailingIcon> : null}
+    {action.selected || action.submenu ? <DropdownMenuItem.TrailingIcon><Icon source={materialIcon(action.submenu ? 'chevron.right' : 'checkmark')} size={20} contentDescription={action.submenu ? undefined : 'Selected'} /></DropdownMenuItem.TrailingIcon> : null}
   </DropdownMenuItem>)}</>;
 }
 
@@ -232,32 +264,59 @@ function Prompt({ options }: {options: PromptOptions}) {
     <AlertDialog.ConfirmButton><TextButton enabled={Boolean(text.trim()) || Boolean(options.optional)} onClick={submit}><Text>{options.confirmLabel ?? 'Save'}</Text></TextButton></AlertDialog.ConfirmButton>
   </AlertDialog>;
 }
-export function MaterialOverlays() {
+function AlertOverlay({ alert }: { alert: MaterialAlert }) {
+  const colors = useMaterialColors();
+  const button = (item: AlertButton, index: number) => <TextButton key={index} colors={item.style === 'destructive' ? { contentColor: colors.error } : undefined} onClick={() => { closeAlert(alert.id); item.onPress?.(); }}><Text>{item.text || 'OK'}</Text></TextButton>;
+  const dismissive = alert.buttons.slice(0, -1);
+  return <Host style={{ position: 'absolute', width: 1, height: 1 }} ignoreSafeAreaKeyboardInsets>
+    <AlertDialog onDismissRequest={() => { closeAlert(alert.id); alert.onDismiss?.(); }} properties={{ dismissOnBackPress: alert.cancelable, dismissOnClickOutside: alert.cancelable }}>
+      {alert.title ? <AlertDialog.Title><Text style={{ typography: 'headlineSmall' }}>{alert.title}</Text></AlertDialog.Title> : null}
+      {alert.message ? <AlertDialog.Text><Column modifiers={[verticalScroll()]}><Text>{alert.message}</Text></Column></AlertDialog.Text> : null}
+      {dismissive.length ? <AlertDialog.DismissButton>{dismissive.map(button)}</AlertDialog.DismissButton> : null}
+      <AlertDialog.ConfirmButton>{alert.buttons.slice(-1).map(button)}</AlertDialog.ConfirmButton>
+    </AlertDialog>
+  </Host>;
+}
+function ActionsOverlay() {
   const state = useSyncExternalStore(subscribe, getMaterialOverlay);
   const colors = useMaterialColors();
+  const window = useWindowDimensions();
   if (!state) return null;
   const dismiss = () => update(null);
   if (state.kind === 'selection') return <MaterialDialog visible fullScreen title="Select text" onClose={dismiss}><ScrollView><RNText selectable selectionColor={materialSelectionColors(colors.primary)?.highlight} style={{ color: colors.onSurface, fontSize: 16, lineHeight: 24, paddingBottom: 24 }}>{state.text}</RNText></ScrollView></MaterialDialog>;
-  if (state.kind === 'actions' && state.anchor) return <Host key="anchored-actions" style={{ position: 'absolute', left: state.anchor.x, top: state.anchor.y, width: 1, height: 1 }} ignoreSafeAreaKeyboardInsets>
-    <DropdownMenu expanded onDismissRequest={dismiss}>
-      <DropdownMenu.Trigger><Column modifiers={[size(1, 1)]} /></DropdownMenu.Trigger>
-      <DropdownMenu.Items><MenuItems actions={state.actions} onDismiss={dismiss} /></DropdownMenu.Items>
-    </DropdownMenu>
-  </Host>;
+  if (state.kind === 'actions' && state.anchor) {
+    const anchor = clampMenuAnchor(state.anchor, window);
+    return <Host key="anchored-actions" style={{ position: 'absolute', left: anchor.x, top: anchor.y, width: 1, height: 1 }} ignoreSafeAreaKeyboardInsets>
+      <DropdownMenu expanded onDismissRequest={dismiss}>
+        <DropdownMenu.Trigger><Column modifiers={[size(1, 1)]} /></DropdownMenu.Trigger>
+        <DropdownMenu.Items><MenuItems actions={state.actions} onDismiss={dismiss} /></DropdownMenu.Items>
+      </DropdownMenu>
+    </Host>;
+  }
+  // A list made only of plain choices is a single-choice dialog, with radio buttons.
+  const choices = state.kind === 'actions' && state.actions.every((action) => action.selected !== undefined && !action.icon && !action.image);
   // Separate host identities prevent Compose props from being reset to null when
   // React batches dismissal of an anchored menu with opening its prompt.
   return <Host key={state.kind} style={{ position: 'absolute', width: 1, height: 1 }} ignoreSafeAreaKeyboardInsets>{state.kind === 'prompt' ? <Prompt options={state.options} /> : <AlertDialog onDismissRequest={dismiss}>
     <AlertDialog.Title><Text style={{ typography: 'headlineSmall' }}>{state.title}</Text></AlertDialog.Title>
-    <AlertDialog.Text><Column modifiers={[fillMaxWidth(), verticalScroll()]}>
-      {state.actions.map((action) => <ListItem key={action.label} modifiers={action.disabled ? [] : [clickable(() => { dismiss(); action.onPress(); })]} colors={{ containerColor: colors.surfaceContainerHigh, contentColor: action.disabled ? colors.outline : action.destructive ? colors.error : colors.onSurface }}>
-        <ListItem.HeadlineContent><Text style={{ typography: 'bodyLarge' }}>{action.label}</Text></ListItem.HeadlineContent>
-        {action.detail ? <ListItem.SupportingContent><Text>{action.detail}</Text></ListItem.SupportingContent> : null}
-        {action.image || action.icon ? <ListItem.LeadingContent><Icon source={action.image ?? materialIcon(action.icon!)} tint={action.image ? null : undefined} size={24} /></ListItem.LeadingContent> : null}
-        {action.selected ? <ListItem.TrailingContent><Icon source={materialIcon('checkmark')} size={24} /></ListItem.TrailingContent> : null}
-      </ListItem>)}
+    <AlertDialog.Text><Column modifiers={[fillMaxWidth(), verticalScroll(), ...(choices ? [selectableGroup()] : [])]}>
+      {state.actions.map((action) => {
+        const press = () => { dismiss(); action.onPress(); };
+        return <ListItem key={action.label} modifiers={action.disabled ? [] : action.selected === undefined ? [clickable(press)] : [selectable(action.selected, press, choices ? 'radioButton' : undefined)]} colors={{ containerColor: colors.surfaceContainerHigh, contentColor: action.disabled ? colors.outline : action.destructive ? colors.error : colors.onSurface }}>
+          <ListItem.HeadlineContent><Text style={{ typography: 'bodyLarge' }}>{action.label}</Text></ListItem.HeadlineContent>
+          {action.detail ? <ListItem.SupportingContent><Text>{action.detail}</Text></ListItem.SupportingContent> : null}
+          {choices ? <ListItem.LeadingContent><RadioButton selected={Boolean(action.selected)} /></ListItem.LeadingContent> : null}
+          {action.image || action.icon ? <ListItem.LeadingContent><Icon source={action.image ?? materialIcon(action.icon!)} tint={action.image ? null : undefined} size={24} /></ListItem.LeadingContent> : null}
+          {action.selected && !choices ? <ListItem.TrailingContent><Icon source={materialIcon('checkmark')} size={24} /></ListItem.TrailingContent> : null}
+        </ListItem>;
+      })}
     </Column></AlertDialog.Text>
     <AlertDialog.ConfirmButton><TextButton onClick={dismiss}><Text>Cancel</Text></TextButton></AlertDialog.ConfirmButton>
   </AlertDialog>}</Host>;
+}
+export function MaterialOverlays() {
+  const alert = useSyncExternalStore(subscribe, getMaterialAlert);
+  return <><ActionsOverlay />{alert ? <AlertOverlay key={alert.id} alert={alert} /> : null}</>;
 }
 
 // Compose owns the button shape, ripple, semantics and text measurement.
@@ -327,11 +386,16 @@ export function MaterialNavigationRow({ title, icon, value, expanded, onPress }:
 
 export function MaterialToggleRow({ title, detail, value, onChange }: { title: string; detail?: string; value: boolean; onChange: (value: boolean) => void }) {
   const colors = useMaterialColors();
-  return <Host matchContents={{ vertical: true }} style={{ width: '100%' }} ignoreSafeAreaKeyboardInsets>
-    <ListItem colors={{ containerColor: colors.surfaceContainerLow }} modifiers={[toggleable(value, () => onChange(!value), { role: 'switch' })]}>
+  // The row and its Switch are separate Compose toggles, which TalkBack would
+  // visit one after the other; this view stands in for both as one switch.
+  return <View accessible accessibilityRole="switch" accessibilityLabel={detail ? `${title}, ${detail}` : title} accessibilityState={{ checked: value }}
+    accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={() => onChange(!value)} onAccessibilityTap={() => onChange(!value)}>
+    <View importantForAccessibility="no-hide-descendants"><Host matchContents={{ vertical: true }} style={{ width: '100%' }} ignoreSafeAreaKeyboardInsets>
+      <ListItem colors={{ containerColor: colors.surfaceContainerLow }} modifiers={[toggleable(value, () => onChange(!value), { role: 'switch' })]}>
         <ListItem.HeadlineContent><Text style={{ typography: 'bodyLarge' }}>{title}</Text></ListItem.HeadlineContent>
         {detail ? <ListItem.SupportingContent><Text color={colors.onSurfaceVariant} style={{ typography: 'bodyMedium' }}>{detail}</Text></ListItem.SupportingContent> : null}
         <ListItem.TrailingContent><Switch value={value} onCheckedChange={onChange} /></ListItem.TrailingContent>
-    </ListItem>
-  </Host>;
+      </ListItem>
+    </Host></View>
+  </View>;
 }

@@ -1,7 +1,7 @@
 import { FILE_IMPORT_URL_MAX_LENGTH, type FileNode, type MobileConfig } from '@pulpo/contracts'
 import { normalizeImportUrl } from '@pulpo/client-core/files'
 import type { QueryClient } from '@tanstack/react-query'
-import * as Haptics from 'expo-haptics'
+import { Haptics } from '../../platform/haptics'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { ApiError, apiRequest } from '../../api/client'

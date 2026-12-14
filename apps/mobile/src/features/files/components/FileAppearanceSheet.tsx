@@ -1,5 +1,5 @@
 import type { FileColor, FileIcon, FileNode } from '@pulpo/contracts'
-import * as Haptics from 'expo-haptics'
+import { Haptics } from '../../../platform/haptics'
 import { useState, type ReactNode } from 'react'
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'

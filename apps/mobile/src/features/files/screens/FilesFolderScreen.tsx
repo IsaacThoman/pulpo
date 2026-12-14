@@ -2,7 +2,7 @@ import type { FileNode, TrashItem } from '@pulpo/contracts'
 import { DEFAULT_FILE_SORT, parseFileSort, sortFileNodes, type FileSort, type FileSortKey } from '@pulpo/client-core/files'
 import type { NativeStackHeaderItem, NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import * as Haptics from 'expo-haptics'
+import { Haptics } from '../../../platform/haptics'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { ActivityIndicator, Alert, BackHandler, FlatList, Platform, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -15,7 +15,7 @@ import { TRASH_FOLDER_ID, trashFolderNode, trashFolderRef, trashLocation } from 
 import { useTrashOperations } from '../../trash/operations'
 import { usePreferencesStore } from '../../../store/preferences'
 import { PageHeader, Screen } from '../../../mockup5/src/components/PrototypeUI'
-import { showActions, promptText } from '../../../platform/materialActions'
+import { showActions, promptText, showAlert } from '../../../platform/materialActions'
 import { MaterialIconButton, MaterialSearchField } from '../../../platform/MaterialUI'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
@@ -466,7 +466,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       accessibilityLabel={`${upload.name}, ${upload.state === 'failed' ? `upload failed: ${upload.error}` : upload.state === 'offline' ? 'waiting for a connection' : 'uploading'}`}
       onPress={() => {
         if (upload.state !== 'failed' && upload.state !== 'offline') return
-        Alert.alert(upload.name, upload.error ?? 'Waiting for a connection.', [
+        showAlert(upload.name, upload.error ?? 'Waiting for a connection.', [
           { text: 'Remove', style: 'destructive', onPress: () => { void cancelUpload(upload.id) } },
           { text: 'Try Again', onPress: () => retryUpload(upload.id) },
           { text: 'Close', style: 'cancel' },

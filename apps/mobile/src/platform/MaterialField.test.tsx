@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 const native = vi.hoisted(() => ({ dismiss: vi.fn(), done: () => {}, next: () => {}, focus: (_focused: boolean) => {}, requestFocus: vi.fn(async () => {}), options: {} as { imeAction?: string; keyboardType?: string }, transformation: '' }))
 vi.mock('react-native', () => ({ Keyboard: { dismiss: native.dismiss } }))
 vi.mock('./materialIcons', () => ({ materialIcon: (name: string) => name }))
+vi.mock('./haptics', () => ({ Haptics: {} }))
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: () => null }))
 vi.mock('react-native-gesture-handler', () => ({ Gesture: {}, GestureDetector: () => null }))
 vi.mock('@expo/ui/jetpack-compose/modifiers', () => ({ fillMaxWidth: () => ({}), semantics: () => ({}) }))

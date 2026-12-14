@@ -17,9 +17,9 @@ import {
   type LayoutChangeEvent,
 } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
-import * as Haptics from 'expo-haptics'
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake'
 import { StatusBar } from 'expo-status-bar'
+import { Haptics } from '../../platform/haptics'
 import { Eye, EyeOff, SendHorizontal } from 'lucide-react-native'
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler'
 import Reanimated, { cancelAnimation, runOnJS, useAnimatedReaction, useAnimatedStyle, useSharedValue, withDecay, withDelay, withTiming } from 'react-native-reanimated'
@@ -27,7 +27,6 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { WorkspaceScreenInputEventInput } from '@pulpo/contracts'
 import { useAccessibilityAnnouncement } from '../../platform/accessibilityAnnouncement'
 import { MaterialIconButton } from '../../platform/MaterialUI'
-import { usePreferencesStore } from '../../store/preferences'
 import { useAppTheme, type AppTheme } from '../../theme'
 import { fetchWorkspaceScreenStatus, isControlRefusedError, isNotControlledError, postWorkspaceScreenControl, postWorkspaceScreenInput } from './api'
 import { ControlSession } from './control'
@@ -478,7 +477,7 @@ function LiveScreen({ chatId, screen, onGone, onClose, backHandler, landscape, t
   }, [control, input, noteActivity])
   const clickScreen = useCallback((point: Point, button: 'left' | 'right') => {
     lastPoint.current = point
-    if (button === 'right' && usePreferencesStore.getState().haptics) void Haptics.selectionAsync()
+    if (button === 'right') void Haptics.selectionAsync(Haptics.AndroidHaptics.Context_Click)
     send({ type: 'click', x: point.x, y: point.y, button, count: 1 })
   }, [send])
   const clickAt = useCallback((x: number, y: number, button: 'left' | 'right') => {

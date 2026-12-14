@@ -2,6 +2,7 @@ import { listenForShortcutLinks } from '../shortcuts/inbox'
 import { listenForFilesLinks } from '../features/files/links'
 import { listenForAssistantLinks } from '../features/assistant/links'
 import { MaterialOverlays } from '../platform/MaterialUI'
+import { SnackbarHost } from '../platform/SnackbarHost'
 import { setNavigationBarTheme } from '../../modules/pulpo-device-tools'
 import { useEffect, useRef } from 'react'
 import { AppState, Keyboard, Linking, Platform, View } from 'react-native'
@@ -114,7 +115,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
         <KeyboardStateReconciler>
           <DisplayGeometryProvider>
             <QueryClientProvider client={queryClient}>
-              <ConnectivityProvider><Bootstrap><RealtimeProvider>{children}<MaterialOverlays /><AppStoreTransactionObserver /></RealtimeProvider></Bootstrap></ConnectivityProvider>
+              <ConnectivityProvider><Bootstrap><RealtimeProvider>{children}<SnackbarHost /><MaterialOverlays /><AppStoreTransactionObserver /></RealtimeProvider></Bootstrap></ConnectivityProvider>
             </QueryClientProvider>
           </DisplayGeometryProvider>
         </KeyboardStateReconciler>
