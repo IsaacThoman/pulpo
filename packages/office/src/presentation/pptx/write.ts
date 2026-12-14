@@ -770,7 +770,14 @@ function writePresentation(pkg: PackageWriter, deck: Deck, plan: PresentationPla
   }
   const hasRel = (type: string) => rels.list().some((rel) => rel.type === type || rel.type.endsWith(`/${type.slice(type.lastIndexOf('/') + 1)}`))
   const masterIds = plan.masters.map((master) => el('p:sldMasterId', { id: plan.allocateId(), 'r:id': rels.add(REL.slideMaster, plan.masterPath.get(master.id)!) }))
-  const notesMaster = plan.notesMasterPath ? `<p:notesMasterIdLst>${el('p:notesMasterId', { 'r:id': rels.add(REL.notesMaster, pkg.resolve({ type: REL.notesMaster, target: plan.notesMasterPath })?.path ?? plan.notesMasterPath) })}</p:notesMasterIdLst>` : ''
+  // PowerPoint can reflow title placeholders if an implicit notes master becomes explicit.
+  // Keep the package relationship either way, including for files created by python-pptx.
+  let notesMaster = ''
+  if (plan.notesMasterPath) {
+    const target = pkg.resolve({ type: REL.notesMaster, target: plan.notesMasterPath })?.path ?? plan.notesMasterPath
+    const id = rels.add(REL.notesMaster, target)
+    if (!deck.kept?.implicitNotesMaster) notesMaster = `<p:notesMasterIdLst>${el('p:notesMasterId', { 'r:id': id })}</p:notesMasterIdLst>`
+  }
   const handout = plan.handoutMasterPath && pkg.resolve({ type: REL.handoutMaster, target: plan.handoutMasterPath })
     ? `<p:handoutMasterIdLst>${el('p:handoutMasterId', { 'r:id': rels.add(REL.handoutMaster, plan.handoutMasterPath) })}</p:handoutMasterIdLst>`
     : ''

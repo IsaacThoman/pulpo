@@ -14,7 +14,7 @@ import {
   blipFillXml, fillXml, geometryXml, hyperlinkXml, lineXml, styleRefsXml, textBodyXml, xfrmXml, type DrawingContext,
 } from './write-drawingml.js'
 import { localName, parseXmlTree, toXml, type XNode } from './xml.js'
-import { angle, el, int, ordered } from './xml-out.js'
+import { el, int, ordered, rotation } from './xml-out.js'
 
 /** What writing a shape tree needs from the part being written. */
 export interface TreeContext extends DrawingContext {
@@ -250,7 +250,7 @@ function patchElement(node: XNode, element: SlideElement, id: number | undefined
   if (off) Object.assign(off.a, { x: String(int(xfrm.x)), y: String(int(xfrm.y)) })
   else target.c.unshift({ n: prefix === 'p:' ? 'a:off' : `${prefix}off`, a: { x: String(int(xfrm.x)), y: String(int(xfrm.y)) }, c: [], t: '' })
   if (ext) Object.assign(ext.a, { cx: String(Math.max(0, int(xfrm.w))), cy: String(Math.max(0, int(xfrm.h))) })
-  setAttr(target, 'rot', angle(xfrm.rot)?.toString())
+  setAttr(target, 'rot', rotation(xfrm.rot)?.toString())
   setAttr(target, 'flipH', xfrm.flipH ? '1' : undefined)
   setAttr(target, 'flipV', xfrm.flipV ? '1' : undefined)
 }

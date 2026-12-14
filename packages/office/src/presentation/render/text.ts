@@ -155,9 +155,11 @@ function bulletNode(bullet: Bullet, first: RunProps, ctx: TextContext, scale: Te
   const props: RunProps = { ...first, size, underline: undefined, strike: undefined, link: undefined, baseline: undefined, highlight: undefined }
   if (face) props.latin = face
   if (bullet.color && bullet.color !== 'text') props.fill = { kind: 'solid', color: bullet.color }
-  const style: Styles = { ...runStyle(props, ctx, scale, defaults), 'text-decoration-line': 'none' }
+  const style: Styles = { ...runStyle(props, ctx, scale, defaults), 'text-decoration-line': 'none', 'white-space': 'nowrap' }
   // A hanging indent gives the bullet its own column; otherwise it is followed by a small gap.
-  if (indentPx < 0) Object.assign(style, { display: 'inline-block', width: `${round(-indentPx)}px`, 'text-indent': '0' })
+  // Large numbers can be wider than the hanging indent. Keep the marker on
+  // one line and make room for it instead of overlapping the first word.
+  if (indentPx < 0) Object.assign(style, { display: 'inline-block', 'min-width': `${round(-indentPx)}px`, 'box-sizing': 'border-box', 'padding-right': '0.15em', 'text-indent': '0' })
   else style['padding-right'] = '0.4em'
   const url = picture ? ctx.assetUrl(picture) : undefined
   if (url) {

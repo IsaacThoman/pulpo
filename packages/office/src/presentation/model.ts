@@ -709,6 +709,8 @@ export interface KeptPackage {
    * points at a slide (custom shows, action buttons) can follow it to where it is written.
    */
   slides?: Record<string, string>
+  /** The source linked its notes master by relationship only, without p:notesMasterIdLst. */
+  implicitNotesMaster?: boolean
 }
 
 export interface Deck {

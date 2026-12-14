@@ -103,6 +103,24 @@ describe('writePptx round trip', () => {
     expect(Buffer.from(write(second).bytes).equals(Buffer.from(written.bytes))).toBe(true)
   })
 
+  it('preserves negative rotations of grouped presets for LibreOffice', () => {
+    const written = write(parse('poi-sample_pptx_grouping_issues.pptx'))
+    const slide = textOf(written.bytes, 'ppt/slides/slide1.xml')
+    expect(slide).toContain('rot="-5400000"')
+    expect(slide).not.toContain('rot="16200000"')
+  })
+
+  it('keeps an implicit notes master implicit when adding a slide', () => {
+    const parsed = parse('02-shapes-16x9.pptx')
+    expect(parsed.deck.kept?.implicitNotesMaster).toBe(true)
+    const deck = clone(parsed.deck)
+    deck.slides.push({ ...deck.slides[0]!, id: 'extra', sldId: 999, order: 'z', elements: [] })
+    const written = write(parsed, deck)
+    expect(textOf(written.bytes, 'ppt/presentation.xml')).not.toContain('notesMasterIdLst')
+    expect(textOf(written.bytes, 'ppt/_rels/presentation.xml.rels')).toContain('/notesMaster"')
+    expect(parsePptx(written.bytes).deck.kept?.implicitNotesMaster).toBe(true)
+  })
+
   it('keeps unedited themes, masters, and layouts byte for byte', () => {
     const parsed = parse('01-layouts-4x3.pptx')
     const original = readZip(new Uint8Array(readFileSync(new URL('01-layouts-4x3.pptx', FIXTURES))))

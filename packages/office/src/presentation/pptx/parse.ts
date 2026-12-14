@@ -1032,6 +1032,9 @@ export function parsePptx(bytes: Uint8Array, options: { limits?: Partial<PptxLim
       asset, parts: kept, media: Object.fromEntries(pkg.mediaParts),
       slides: Object.fromEntries(slideEntries.filter((entry) => deck.slides.some((slide) => slide.id === entry.id)).map((entry) => [entry.part, entry.id])),
     }
+    if (!kid(presentation, 'p:notesMasterIdLst') && [...presentationRels.values()].some((rel) => rel.kind === 'notesMaster' && !rel.external)) {
+      keptPackage.implicitNotesMaster = true
+    }
     deck.kept = keptPackage
   }
 

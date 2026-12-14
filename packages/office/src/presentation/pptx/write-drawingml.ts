@@ -8,7 +8,7 @@ import type {
   Rect, Run, RunProps, Spacing, StyleRefs, TextBody, Xfrm,
 } from '../model.js'
 import { escapeXmlText as escape } from '../../ooxml/xml.js'
-import { angle, attrs as attrsOf, el, int, ordered, type Attrs, type Child } from './xml-out.js'
+import { angle, attrs as attrsOf, el, int, ordered, rotation, type Attrs, type Child } from './xml-out.js'
 
 /** What writing DrawingML needs from the part being written. */
 export interface DrawingContext {
@@ -246,7 +246,7 @@ function bodyPropsXml(body: BodyProps | undefined, always = true): string {
   const b = body ?? {}
   const values: Attrs = {
     ...b.extra?.attrs,
-    rot: angle(b.rot),
+    rot: rotation(b.rot),
     vertOverflow: b.vertOverflow,
     horzOverflow: b.horzOverflow,
     vert: b.vert,
@@ -285,7 +285,7 @@ export function textBodyXml(tag: string, text: TextBody, ctx: DrawingContext): s
 
 export function xfrmXml(tag: string, xfrm: Xfrm | undefined, child?: { x: number; y: number; w: number; h: number }): string {
   const x = xfrm ?? { x: 0, y: 0, w: 0, h: 0 }
-  return el(tag, { rot: angle(x.rot), flipH: x.flipH || undefined, flipV: x.flipV || undefined },
+  return el(tag, { rot: rotation(x.rot), flipH: x.flipH || undefined, flipV: x.flipV || undefined },
     el('a:off', { x: int(x.x), y: int(x.y) }),
     el('a:ext', { cx: Math.max(0, int(x.w)), cy: Math.max(0, int(x.h)) }),
     child ? el('a:chOff', { x: int(child.x), y: int(child.y) }) : '',

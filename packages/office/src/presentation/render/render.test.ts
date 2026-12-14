@@ -152,8 +152,9 @@ describe('drawing slides', () => {
     const shrunk = deck.slides[0]!.elements.find((element) => element.type === 'shape' && element.text?.body.autofit?.kind === 'normal' && element.text.body.autofit.fontScale === 62_500)!
     expect(paragraphsIn(byElement(slide.node, shrunk.id))[0]!.style!['font-size']).toBe('20px')
     // Numbered paragraphs count per level and scheme.
-    const bullets = find(slide.node, (node) => node.attrs?.['data-bullet'] !== undefined).map((node) => textContent(node))
-    expect(bullets).toEqual(expect.arrayContaining(['1.', '2.', 'a)', 'b)', 'I.']))
+    const bullets = find(slide.node, (node) => node.attrs?.['data-bullet'] !== undefined)
+    expect(bullets.every((node) => node.style?.['white-space'] === 'nowrap')).toBe(true)
+    expect(bullets.map((node) => textContent(node))).toEqual(expect.arrayContaining(['1.', '2.', 'a)', 'b)', 'I.']))
   })
 
   it('keeps an empty paragraph and a trailing line break one line tall', () => {

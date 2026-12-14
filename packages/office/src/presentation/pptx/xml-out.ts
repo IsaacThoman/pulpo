@@ -57,11 +57,15 @@ export const int = (value: number | undefined, fallback = 0): number => {
   return Object.is(n, -0) ? 0 : n
 }
 
-/** Degrees → 60,000ths of a degree, normalised to [0, 360°). */
+/** DrawingML rotations are signed. Impress draws some grouped presets differently at -90° and 270°. */
+export function rotation(degrees: number | undefined): number | undefined {
+  return int(degrees === undefined ? 0 : degrees * 60_000) % 21_600_000 || undefined
+}
+
+/** Gradient angles, unlike shape rotations, must be in [0, 360°). */
 export function angle(degrees: number | undefined): number | undefined {
-  if (!degrees) return undefined
-  const value = int(degrees * 60_000) % 21_600_000
-  return value < 0 ? value + 21_600_000 : value || undefined
+  const value = rotation(degrees)
+  return value !== undefined && value < 0 ? value + 21_600_000 : value
 }
 
 /* ------------------------------------------------------------------ kept XML */
