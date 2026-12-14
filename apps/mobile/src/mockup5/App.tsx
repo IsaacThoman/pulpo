@@ -5,6 +5,7 @@ import { saveSpeechToFiles, shareSpeechAudio } from '../features/speech/save';
 import { SPEECH_SEEK_SECONDS, nextSpeechRate, speechRateLabel, speechTimeLabel, type SpeechProgress } from '@pulpo/client-core';
 import { INITIAL_TRANSCRIPT_ROWS, hasLargeInitialMessage, transcriptListMessages, usesBottomAnchoredTranscript } from '../features/chat/transcriptWindow';
 import { createReaderAnchor, type ReaderAnchor } from '../features/chat/readerAnchor';
+import { reportChatFailure } from '../features/chat/failureNotice';
 import { hasChatSelectionObserver, recordChatSelection, hasTranscriptPositionObserver, recordTranscriptPosition } from '../features/chat/selectionTiming';
 import { isOutOfUsageMessage, isUsageLimitMessage, isUsageLimitRejection, responseErrorMessage, usageLimitNoticeText } from '../features/usage-limits/errors';
 import { SignupPromoChatAction } from '../features/credits/SignupPromoChatAction';
@@ -255,10 +256,11 @@ import { useShareLinkInbox } from '../features/chat/shareLinks';
 import { drawerPanDecision } from '../features/chat/drawerGesture';
 import { LAST_LOCATION_RESTORE_DEADLINE_MS, forgetLastLocation, lastLocationScreen, rememberLastLocation, takeLastLocation, type LastLocation } from '../features/chat/lastLocation';
 import { useSubpageBack } from '../platform/useSubpageBack';
-import { activateBranch as activateServerBranch, answerFilesPermission, cancelResponse, continuePastCostLimit, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, cachedAttachmentThumbnailUri, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, uploadAttachment } from '../features/chat/api';
+import { activateBranch as activateServerBranch, answerFilesPermission, continuePastCostLimit, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, cachedAttachmentThumbnailUri, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, stopResponse, uploadAttachment } from '../features/chat/api';
 import { attachmentUploadErrorMessage } from '../features/chat/attachmentUploadError';
 import { subscribeToResponse, useRealtimeStore } from '../providers/realtimeStore';
-import { shouldShowConnectionBanner } from '../providers/realtimeConnection';
+import { shouldShowConnectionBanner, visibleSyncError } from '../providers/realtimeConnection';
+import { ConnectionStatus } from '../features/chat/ConnectionStatus';
 import { existingChatFocusTarget, startComposerFocusTransition } from '../providers/composerAutoFocus';
 import { usePreferencesStore } from '../store/preferences';
 import { FAVORITES_SECTION, resolveModelMenu } from '../features/chat/modelMenu';
@@ -1649,7 +1651,8 @@ function AndroidTemporaryChatHeaderControl(props: TemporaryChatHeaderControlProp
         icon={props.leadingAction === 'save' ? 'bookmark' : 'hourglass'}
         label={props.leadingAction === 'save' ? props.saving ? 'Saving chat' : 'Save chat' : props.expirationEnabled ? 'Disable automatic expiration' : 'Enable automatic expiration'}
         disabled={!visible || (props.leadingAction === 'save' && (props.saving || props.saveDisabled))}
-        color={props.leadingAction === 'expiration' && props.expirationEnabled ? '#14B8A6' : undefined}
+        selected={props.leadingAction === 'expiration' && props.expirationEnabled}
+        color={props.leadingAction === 'expiration' && props.expirationEnabled ? COLORS.expiry : undefined}
         onPress={props.leadingAction === 'save' ? props.onSave : props.onToggleExpiration} />
     </Reanimated.View>
     <MaterialIconButton icon={props.trailingAction === 'ghost' ? 'ghost' : 'square.and.pencil'}
@@ -2995,7 +2998,8 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     const chat = usePrototypeStore.getState().chats.find((candidate) => candidate.id === activeChatId);
     if (!chat?.temporary) return;
     if (chat.expired) {
-      showAlert('Temporary chat expired', 'This conversation can no longer be saved.');
+      if (Platform.OS === 'android') showSnackbar({ message: 'Temporary chat expired. It can no longer be saved.' });
+      else showAlert('Temporary chat expired', 'This conversation can no longer be saved.');
       return;
     }
     setSavingTemporaryChatId(activeChatId);
@@ -3027,7 +3031,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         ]);
       }
       AccessibilityInfo.announceForAccessibility('Chat saved to history');
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
     } catch (error) {
       if (error instanceof ApiError && (error.code === 'temporary_chat_expired' || error.status === 404)) {
         usePrototypeStore.setState((state) => ({
@@ -3381,9 +3385,11 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       activeResponseSubscription.current = null;
       rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: false });
       setAssistantStatus('idle');
-      showAlert('Couldn’t regenerate response', error instanceof Error ? error.message : undefined);
+      reportChatFailure('Couldn’t regenerate response', error, () => regenerateMessageRef.current(message));
     });
   }, [activeChatId, agentAvailable, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, selectedPrototypeModel?.agentEnabled, trackActiveResponse]);
+  const regenerateMessageRef = useRef(regenerateMessage);
+  regenerateMessageRef.current = regenerateMessage;
 
   // Try again on a turn refused for a usage limit sends it again; other failed turns regenerate.
   const sendMessageRef = useRef(sendMessage);
@@ -3399,7 +3405,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     if (!rejected) return regenerateMessage(message);
     if (currentAssistantStatus(message.chatId ?? activeChatId) !== 'idle') return;
     void sendMessageRef.current(rejected.value, rejected.attachments, rejected.options)
-      .catch((error) => showAlert('Couldn’t send message', error instanceof Error ? error.message : undefined));
+      .catch((error) => reportChatFailure('Couldn’t send message', error));
   }, [activeChatId, currentAssistantStatus, regenerateMessage]);
 
   const editMessage = useCallback(async (
@@ -3461,7 +3467,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       activeResponseSubscription.current = null;
       rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: false });
       setAssistantStatus('idle');
-      showAlert(message.role === 'user' ? 'Couldn’t edit message' : 'Couldn’t edit response', error instanceof Error ? error.message : undefined);
+      reportChatFailure(message.role === 'user' ? 'Couldn’t edit message' : 'Couldn’t edit response', error);
       return false;
     }
   }, [activeChatId, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, trackActiveResponse]);
@@ -3502,7 +3508,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         : Object.entries(store.messagesByChatId).find(([, list]) => list.some((message) => message.id === responseId))?.[0]
           ?? store.chats.find((candidate) => candidate.messages.some((message) => message.id === responseId))?.id;
       if (targetChatId) store.updateMessage(targetChatId, responseId, { status: 'stopped' });
-      void cancelResponse(responseId).catch(() => undefined).finally(() => {
+      void stopResponse(responseId).catch(() => undefined).finally(() => {
         if (activeResponseId.current === responseId) activeResponseId.current = null;
       });
     }
@@ -3825,7 +3831,7 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
         onSubmit: (context) => {
           void reportServerMessage(message.id, context.trim())
             .then(() => {
-              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
               if (Platform.OS === 'android') showSnackbar({ message: 'Report sent. An admin will review this chat.' });
               else showAlert('Report sent', 'An admin will review this chat.');
             })
@@ -4128,7 +4134,7 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
   const saveToPhotos = () => {
     void (async () => {
       await saveImageToPhotos(await localFile(), attachment.name, attachment.mimeType);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
       if (Platform.OS === 'android') showSnackbar({ message: 'Saved to gallery' });
       else AccessibilityInfo.announceForAccessibility('Saved to Photos');
     })().catch(reportFailure('Couldn’t save image'));
@@ -4137,7 +4143,7 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
     void (async () => {
       const saved = await saveFileToDevice(await localFile(), attachment.name, attachment.mimeType);
       if (!saved) return;
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
       if (Platform.OS !== 'android') AccessibilityInfo.announceForAccessibility('File saved');
       else if (saved.place === 'downloads') {
         showSnackbar({
@@ -4153,7 +4159,7 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
     if (!serverId) return;
     void saveAttachmentToFiles(serverId, { parentId: folderId }).then(({ node }) => {
       if (filesNamespace) void queryClient.invalidateQueries({ queryKey: filesQueryKeys.all(filesNamespace) });
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
       const show = () => navigation.push('FilesFolder', { folderId, name: folderName });
       if (Platform.OS === 'android') showSnackbar({ message: `Saved to ${folderName}`, actionLabel: 'Show', onAction: show });
       else showAlert('Saved to My Files', `“${node.name}” is in ${folderName}.`, [
@@ -5644,7 +5650,7 @@ function SpeechSaveButton({ ready }: { ready: boolean }) {
   const run = (action: 'share' | 'files') => {
     setPreparing(true);
     const task = action === 'share' ? shareSpeechAudio() : saveSpeechToFiles(namespace, queryClient).then(() => {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
       AccessibilityInfo.announceForAccessibility('Saving to My files');
     });
     void task
@@ -5906,11 +5912,12 @@ const EMPTY_MESSAGES: Message[] = [];
 const DRAFT_SAVE_DEBOUNCE_MS = 450;
 
 function notifyExpiredTemporaryChat(): void {
-  showAlert('Temporary chat expired', 'This conversation is read-only.');
+  if (Platform.OS === 'android') showSnackbar({ message: 'Temporary chat expired. It’s read-only now.' });
+  else showAlert('Temporary chat expired', 'This conversation is read-only.');
 }
 
 async function notifyExpiredTemporaryChatAsync(): Promise<void> {
-  showAlert('Temporary chat expired', 'This conversation is read-only.');
+  notifyExpiredTemporaryChat();
 }
 
 function messageKeyExtractor(message: Message): string {
@@ -6620,8 +6627,9 @@ const ChatView = memo(function ChatView({
   const landingBadge = resolveChatLandingBadge(temporary, autoExpire, expirationPeriod);
   const expirationBadgeProgress = useSharedValue(landingBadge?.kind === 'expiration' ? 1 : 0);
   const realtimeConnectionPhase = useRealtimeStore((state) => state.connectionPhase);
-  const syncError = useRealtimeStore((state) => state.syncError);
+  const storedSyncError = useRealtimeStore((state) => state.syncError);
   const networkOffline = useNetworkOffline();
+  const syncError = visibleSyncError(storedSyncError, networkOffline);
   const connectionState = networkOffline
     ? 'offline'
     : realtimeConnectionPhase === 'connected' ? 'online' : realtimeConnectionPhase;
@@ -7216,7 +7224,7 @@ const ChatView = memo(function ChatView({
       const uri = await resolvePreviewImageUri(item);
       if (supportsSaveToPhotos) await saveImageToPhotos(uri, item.name);
       else if (!(await saveFileToDevice(uri, item.name))) return false;
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
       AccessibilityInfo.announceForAccessibility(supportsSaveToPhotos ? 'Saved to gallery' : 'Image saved');
       return true;
     } catch (error) {
@@ -7263,7 +7271,7 @@ const ChatView = memo(function ChatView({
     const result = selectAttachmentBatch(attachmentsRef.current, coordinated);
     if (result.accepted.length) {
       setAttachments((current) => [...current, ...result.accepted].slice(0, MAX_COMPOSER_ATTACHMENTS));
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
     }
     if (result.overflowCount > 0) {
       showAlert(
@@ -7771,7 +7779,8 @@ const ChatView = memo(function ChatView({
     } catch (error) {
       settleStart(startToken);
       if (followSnapshot) restoreSubmittedTurnFollow(followSnapshot);
-      showAlert('Couldn’t send message', error instanceof Error ? error.message : 'Your complete draft was restored. Please try again.');
+      if (error instanceof Error) reportChatFailure('Couldn’t send message', error, stableSubmitMessage);
+      else showAlert('Couldn’t send message', 'Your complete draft was restored. Please try again.');
     } finally {
       sendingRef.current = false;
       setSending(false);
@@ -7788,7 +7797,7 @@ const ChatView = memo(function ChatView({
     }).catch((error) => {
       settleStart(startToken);
       restoreSubmittedTurnFollow(followSnapshot);
-      showAlert('Couldn’t send message', error instanceof Error ? error.message : undefined);
+      reportChatFailure('Couldn’t send message', error);
     });
   }, [activeAgentEnabled, armSubmittedTurnFollow, autoExpire, onSend, presetSelections, restoreSubmittedTurnFollow, temporary, isDictationBusy]);
 
@@ -8170,8 +8179,10 @@ const ChatView = memo(function ChatView({
   // A hardware keyboard's Enter sends only when the send button would; it never stops a reply.
   const keyboardSubmitAllowed = useRef(false);
   keyboardSubmitAllowed.current = canSendWithoutTextCheck && !shelfBusy;
-  const submitFromKeyboard = useCallback(() => {
-    if (keyboardSubmitAllowed.current && (inputStore.getHasText() || attachmentsRef.current.length > 0)) stableSubmitMessage();
+  const submitFromKeyboard = useCallback((): boolean => {
+    if (!keyboardSubmitAllowed.current || (!inputStore.getHasText() && attachmentsRef.current.length === 0)) return false;
+    stableSubmitMessage();
+    return true;
   }, [inputStore, stableSubmitMessage]);
   const stopShortcutAvailable = stopShortcutEnabled && assistantStatus !== 'idle' && !messageEdit;
   useEffect(() => {
@@ -8183,7 +8194,8 @@ const ChatView = memo(function ChatView({
   const stableTransferShelf = useCallback(() => { void transferShelfRef.current(); }, []);
   // iOS ignores alert roles and live regions, so the status and errors shown here are spoken explicitly.
   useAccessibilityAnnouncement(assistantStatus !== 'idle' && `${model.name} is responding`);
-  useAccessibilityAnnouncement(showConnectionBanner && (syncError ?? (connectionState === 'offline' ? 'Offline. Messages will send when Pulpo reconnects.' : 'Reconnecting to Pulpo')));
+  // Android's connection status is a live region, and its one-off sync failures are snackbars.
+  useAccessibilityAnnouncement(Platform.OS === 'ios' && showConnectionBanner && (syncError ?? (connectionState === 'offline' ? 'Offline. Messages will send when Pulpo reconnects.' : 'Reconnecting to Pulpo')));
   useAccessibilityAnnouncement(expired && 'This temporary chat expired and is now read-only.');
   useAccessibilityAnnouncement(attachmentUploadError);
   useAccessibilityAnnouncement(agentRestriction?.message);
@@ -8227,7 +8239,7 @@ const ChatView = memo(function ChatView({
             pointerEvents="none"
             style={[styles.temporaryLabel, Platform.OS === 'android' && styles.androidLandingBadge, expirationLabelAnimatedStyle]}
           >
-            {Platform.OS === 'android' ? <Icon name="hourglass" size={18} color="#14B8A6" /> : <Hourglass color={colorScheme === 'dark' ? '#14B8A6' : '#0F766E'} size={14} strokeWidth={2} />}
+            {Platform.OS === 'android' ? <Icon name="hourglass" size={18} color={COLORS.expiry} /> : <Hourglass color={colorScheme === 'dark' ? '#14B8A6' : '#0F766E'} size={14} strokeWidth={2} />}
             <Text style={styles.expirationLabelText}>
               {`Expires in ${expirationPeriod === 'disabled' ? '' : expirationPeriod}`}
             </Text>
@@ -8343,7 +8355,7 @@ const ChatView = memo(function ChatView({
           </Reanimated.View>
         </AppHeader>
 
-        {showConnectionBanner && (
+        {Platform.OS === 'android' ? <ConnectionStatus phase={realtimeConnectionPhase} offline={networkOffline} syncError={syncError} /> : showConnectionBanner && (
           <View style={[styles.connectionBanner, (connectionState === 'offline' || syncError) && styles.connectionBannerOffline]}>
             <Icon name={syncError ? 'exclamationmark.triangle' : connectionState === 'offline' ? 'wifi.slash' : 'arrow.triangle.2.circlepath'} size={12} color={connectionState === 'offline' || syncError ? COLORS.warning : COLORS.muted} />
             <Text style={styles.connectionBannerText}>{syncError ?? (connectionState === 'offline' ? 'Offline · messages will send when Pulpo reconnects' : 'Reconnecting to Pulpo…')}</Text>
@@ -8743,9 +8755,14 @@ const ChatView = memo(function ChatView({
         onChangeText={handleComposerTextChange}
         onFocus={handleComposerFocus}
         onBlur={handleComposerBlur}
+        onPasteFiles={pasteFiles}
+        pasteContext={pasteContext}
+        onSubmitKey={() => { if (submitFromKeyboard()) setComposerExpanded(false); }}
         onClose={(selection) => {
           setComposerExpanded(false);
           inputStore.setNativeSelection(selection);
+          // Back in the composer with the keyboard up, ready to carry on or send.
+          requestAnimationFrame(() => composerInputRef.current?.focus());
         }}
       /> : null}
       {filesAccessOpen && filesAccess.available && filesAccess.saved ? (

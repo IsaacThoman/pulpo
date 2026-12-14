@@ -93,7 +93,7 @@ vi.mock('../../store/session', () => ({
 }))
 
 import { UPLOAD_STALL_TIMEOUT_MS } from './nativeUpload'
-import { cachedAttachmentThumbnailUri, downloadAttachmentThumbnail, cacheUploadedAttachment, deleteUnreferencedAttachment, editMessage, persistChat, regenerateResponse, safeAttachmentFilename, sendMessage, startChat, uploadAttachment } from './api'
+import { cachedAttachmentThumbnailUri, downloadAttachmentThumbnail, cacheUploadedAttachment, deleteUnreferencedAttachment, editMessage, persistChat, regenerateResponse, safeAttachmentFilename, sendMessage, startChat, stopResponse, uploadAttachment } from './api'
 
 beforeEach(() => {
   mocks.apiRequest.mockReset().mockRejectedValue(new TypeError('offline'))
@@ -484,5 +484,50 @@ describe('thumbnail downloads', () => {
     expect(cachedAttachmentThumbnailUri('remembered')).toBeUndefined()
     mocks.thumbnailExists = true
     expect(cachedAttachmentThumbnailUri('remembered')).toBeUndefined()
+  })
+})
+
+describe('stopping a response', () => {
+  it('cancels a response Pulpo already has', async () => {
+    const snapshot = { responseId: 'response-1', status: 'cancelled' }
+    mocks.apiRequest.mockResolvedValueOnce(snapshot)
+    await stopResponse('response-1')
+    expect(mocks.apiRequest).toHaveBeenCalledWith('/api/responses/response-1/cancel', { method: 'POST' })
+    expect(mocks.receiveSnapshot).toHaveBeenCalledWith(snapshot)
+    expect(mocks.queueOfflineMutation).not.toHaveBeenCalled()
+  })
+
+  it('queues the cancel behind a turn that was queued offline', async () => {
+    await sendMessage({ clientId: 'response-1', chatId: 'chat-1', content: 'Hello', modelId: 'model-1' })
+    await stopResponse('response-1')
+    expect(mocks.queueOfflineMutation.mock.calls.map(([mutation]) => [mutation.entityKey, mutation.path])).toEqual([
+      ['response:response-1', '/api/chats/chat-1/responses'],
+      ['response-cancel:response-1', '/api/responses/response-1/cancel'],
+    ])
+  })
+
+  it('waits for a start still on its way so the cancel is queued after it', async () => {
+    let failStart: (error: Error) => void = () => undefined
+    mocks.apiRequest.mockImplementationOnce(() => new Promise((_resolve, reject) => { failStart = reject }))
+    const sending = startChat({ chatId: 'chat-1', responseId: 'response-1', content: 'Hello', modelId: 'model-1', title: 'Hello' })
+    const stopping = stopResponse('response-1')
+    await Promise.resolve()
+    expect(mocks.apiRequest).toHaveBeenCalledOnce()
+    failStart(new TypeError('offline'))
+    await sending
+    await stopping
+    expect(mocks.queueOfflineMutation.mock.calls.map(([mutation]) => mutation.entityKey)).toEqual(['response:response-1', 'response-cancel:response-1'])
+  })
+
+  it('does nothing more when the start failed and was never queued', async () => {
+    let failStart: (error: Error) => void = () => undefined
+    mocks.apiRequest.mockImplementationOnce(() => new Promise((_resolve, reject) => { failStart = reject }))
+    const sending = sendMessage({ clientId: 'response-1', chatId: 'chat-1', content: 'Hello', modelId: 'model-1', temporary: true })
+    const stopping = stopResponse('response-1')
+    failStart(new TypeError('offline'))
+    await expect(sending).rejects.toThrow('offline')
+    await stopping
+    expect(mocks.apiRequest).toHaveBeenCalledOnce()
+    expect(mocks.queueOfflineMutation).not.toHaveBeenCalled()
   })
 })

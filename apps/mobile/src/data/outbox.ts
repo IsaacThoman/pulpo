@@ -96,6 +96,12 @@ async function performReplay(namespace: string, client: QueryClient | undefined,
       await completeOutbox(row.id)
       replayed += 1
     } catch (error) {
+      // A stop queued for a turn that Pulpo never created has nothing left to cancel.
+      if (error instanceof ApiError && error.status === 404 && row.entityKey.startsWith('response-cancel:')) {
+        await completeOutbox(row.id)
+        replayed += 1
+        continue
+      }
       if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
         if (row.entityKey.startsWith('queued-message:')) await settleQueuedSubmission(namespace, row.id, row.path, null, error.message, client)
         await completeOutbox(row.id)
