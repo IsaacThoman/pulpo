@@ -8,7 +8,7 @@ import { PageHeader } from '../../mockup5/src/components/PrototypeUI'
 import { useAppTheme } from '../../theme'
 import { CHAT_CONTENT_MAX } from '../../responsive'
 import type { RootStackParamList } from '../../mockup5/src/navigation'
-import { SharedTranscript } from './SharedTranscript'
+import { SharedTranscript, SharedTranscriptList } from './SharedTranscript'
 
 /** A public shared chat, read from the default instance. `onClose` leaves it. */
 export function SharedChatView({ token, onClose }: { token: string; onClose: () => void }) {
@@ -36,9 +36,11 @@ export function SharedChatView({ token, onClose }: { token: string; onClose: () 
       : <View style={styles.header}><GlassIconButton icon="xmark" label="Close" onPress={onClose} /><Text accessibilityRole="header" style={[styles.headerTitle, { color: theme.text }]}>Shared Chat</Text><GlassIconButton icon="square.and.arrow.up" label="Share link" onPress={share} /></View>}
     {!data && !error ? <View style={styles.center}><ActivityIndicator /></View> : null}
     {error ? <View style={styles.center}><Text style={[styles.errorTitle, { color: theme.text }]}>Link unavailable</Text><Text style={[styles.error, { color: theme.secondary }]}>{error}</Text></View> : null}
-    {data ? <ScrollView contentContainerStyle={styles.content}>
-      <SharedTranscript data={data} />
-    </ScrollView> : null}
+    {data ? Platform.OS === 'android'
+      ? <SharedTranscriptList data={data} contentContainerStyle={styles.content} />
+      : <ScrollView contentContainerStyle={styles.content}>
+        <SharedTranscript data={data} />
+      </ScrollView> : null}
   </SafeAreaView>
 }
 
