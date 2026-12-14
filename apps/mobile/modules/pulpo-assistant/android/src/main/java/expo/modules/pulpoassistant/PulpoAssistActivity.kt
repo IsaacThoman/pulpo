@@ -39,7 +39,7 @@ class PulpoAssistActivity : ComponentActivity(), AssistantPanelHost {
     setContentView(
       ComposeView(this).apply {
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-        setContent { AssistantPanelRoot(AssistantPanelController.model, AssistantPanelController) }
+        setContent { AssistantPanelRoot(AssistantPanelController.model, AssistantPanelController, window) }
       },
     )
     AssistantPanelController.onHostShown(this, sourceOf(intent))

@@ -11,8 +11,9 @@ const native = vi.hoisted(() => ({
   os: 'android', events: [] as string[],
   focus: { acquire: vi.fn(async () => true), release: vi.fn(async () => {}) },
   setActive: vi.fn(async (_active: boolean) => {}),
+  screenReader: false,
 }))
-vi.mock('react-native', () => ({ Platform: { get OS() { return native.os } }, AppState: {
+vi.mock('react-native', () => ({ Platform: { get OS() { return native.os } }, AccessibilityInfo: { isScreenReaderEnabled: async () => native.screenReader }, AppState: {
   get currentState() { return native.currentState },
   addEventListener: (_event: string, listener: (state: string) => void) => {
     native.listeners.add(listener); return { remove: () => native.listeners.delete(listener) }
@@ -29,7 +30,7 @@ vi.mock('expo-audio', () => ({
       getStatus = () => ({ isRecording: true, metering: native.metering })
     },
   },
-  RecordingPresets: { HIGH_QUALITY: { android: {}, ios: {} } }, setAudioModeAsync: native.audioMode,
+  RecordingPresets: { HIGH_QUALITY: { extension: '.m4a', sampleRate: 44_100, numberOfChannels: 2, bitRate: 128_000, android: { outputFormat: 'mpeg4', audioEncoder: 'aac' }, ios: { audioQuality: 127 } } }, setAudioModeAsync: native.audioMode,
   setIsAudioActiveAsync: native.setActive,
 }))
 vi.mock('../../../modules/pulpo-audio-focus', () => ({ default: native.focus }))
@@ -38,12 +39,16 @@ vi.mock('expo-file-system', () => ({ File: class extends Blob {
   exists = true; delete = native.remove
 } }))
 vi.mock('../../api/client', () => ({ apiRequest: native.request }))
+vi.mock('expo-keep-awake', () => ({ activateKeepAwakeAsync: async () => {}, deactivateKeepAwake: async () => {} }))
+vi.mock('../../platform/haptics', () => ({ Haptics: { AndroidHaptics: {}, performAndroidHapticsAsync: async () => {} } }))
+vi.mock('../../platform/snackbar', () => ({ showSnackbar: () => () => {} }))
+vi.mock('../../platform/accessibilityAnnouncement', () => ({ announce: () => {} }))
 import { createDictationAudioMode, createNativeDictation } from './useDictation'
 
 async function settle() { for (let i = 0; i < 20; i++) await Promise.resolve() }
 afterEach(() => {
   vi.clearAllMocks(); vi.useRealTimers(); native.currentState = 'active'; native.listeners.clear(); native.recorderOptions.length = 0; native.metering = -24
-  native.os = 'android'; native.events.length = 0
+  native.os = 'android'; native.events.length = 0; native.screenReader = false
 })
 function trackAudioEvents() {
   native.focus.acquire.mockImplementation(async () => { native.events.push('focus'); return true })
@@ -137,5 +142,35 @@ describe('SDK 57 native dictation adapter', () => {
     expect(native.setActive).toHaveBeenCalledTimes(2)
     await audioMode(false)
     expect(native.setActive).toHaveBeenCalledTimes(2)
+  })
+  it('records speech-sized mono audio from the voice recognition source on Android', async () => {
+    const controller = createNativeDictation(); const run = controller.start(vi.fn()); await settle()
+    expect(native.recorderOptions[0]).toMatchObject({
+      sampleRate: 16_000, numberOfChannels: 1, bitRate: 32_000, isMeteringEnabled: true,
+      outputFormat: 'mpeg4', audioEncoder: 'aac', audioSource: 'voice_recognition',
+    })
+    controller.cancel(); await run
+  })
+  it('keeps the high quality preset on iOS', async () => {
+    native.os = 'ios'
+    const controller = createNativeDictation(); const run = controller.start(vi.fn()); await settle()
+    expect(native.recorderOptions[0]).toMatchObject({ sampleRate: 44_100, numberOfChannels: 2, audioQuality: 127, isMeteringEnabled: true })
+    controller.cancel(); await run
+  })
+  it('waits for TalkBack to finish speaking before opening the microphone on Android', async () => {
+    vi.useFakeTimers(); native.screenReader = true
+    const controller = createNativeDictation(); const run = controller.start(vi.fn()); await settle()
+    expect(native.prepare).toHaveBeenCalled()
+    expect(native.record).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(native.record).toHaveBeenCalledOnce()
+    controller.cancel(); await run
+  })
+  it('stops waiting for TalkBack as soon as dictation is cancelled', async () => {
+    vi.useFakeTimers(); native.screenReader = true
+    const controller = createNativeDictation(); const run = controller.start(vi.fn()); await settle()
+    controller.cancel(); await run
+    expect(native.record).not.toHaveBeenCalled()
+    expect(controller.busy).toBe(false)
   })
 })

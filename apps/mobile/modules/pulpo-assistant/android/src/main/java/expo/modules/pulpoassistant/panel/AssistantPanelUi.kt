@@ -3,6 +3,7 @@ package expo.modules.pulpoassistant.panel
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import android.view.Window
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.annotation.DrawableRes
@@ -64,6 +65,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -86,6 +88,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -119,6 +122,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -127,6 +132,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.Image
 import expo.modules.pulpoassistant.R
 import kotlin.coroutines.cancellation.CancellationException
@@ -138,14 +144,18 @@ import kotlinx.coroutines.withContext
 
 // region Theme
 
+/** Whether the panel draws dark, following the app's appearance preference. */
+@Composable
+private fun panelIsDark(theme: String): Boolean = when (theme) {
+  PanelConfig.THEME_DARK -> true
+  PanelConfig.THEME_LIGHT -> false
+  else -> isSystemInDarkTheme()
+}
+
 /** Material You (dynamic colors on API 31+) in the app's light/dark preference. */
 @Composable
 internal fun PulpoAssistantTheme(theme: String, content: @Composable () -> Unit) {
-  val dark = when (theme) {
-    PanelConfig.THEME_DARK -> true
-    PanelConfig.THEME_LIGHT -> false
-    else -> isSystemInDarkTheme()
-  }
+  val dark = panelIsDark(theme)
   val context = LocalContext.current
   val scheme = when {
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
@@ -158,9 +168,19 @@ internal fun PulpoAssistantTheme(theme: String, content: @Composable () -> Unit)
 
 // endregion
 
-/** Root of the assistant panel, shared by the voice session and the assist activity. */
+/**
+ * Root of the assistant panel, shared by the voice session and the assist activity. [window] is the
+ * host window, whose navigation bar icons are kept readable over the sheet in the panel's theme.
+ */
 @Composable
-internal fun AssistantPanelRoot(model: PanelUiModel, actions: AssistantPanelActions) {
+internal fun AssistantPanelRoot(model: PanelUiModel, actions: AssistantPanelActions, window: Window? = null) {
+  val dark = panelIsDark(model.panel.config.theme)
+  val view = LocalView.current
+  if (window != null && !LocalInspectionMode.current) {
+    SideEffect {
+      WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !dark
+    }
+  }
   PulpoAssistantTheme(model.panel.config.theme) {
     key(model.sessionKey) {
       AssistantPanelSheet(model, actions)
@@ -249,12 +269,18 @@ private fun AssistantPanelSheet(model: PanelUiModel, actions: AssistantPanelActi
             indication = null,
             onClickLabel = "Close Pulpo",
             onClick = requestDismiss,
-          ),
+          )
+          // Like a Material sheet's scrim: named, and reached after everything in the sheet.
+          .semantics {
+            contentDescription = "Close Pulpo"
+            traversalIndex = 1f
+          },
       )
 
       Surface(
         modifier = Modifier
           .align(Alignment.BottomCenter)
+          .semantics { paneTitle = "Pulpo assistant" }
           .windowInsetsPadding(WindowInsets.statusBars)
           .widthIn(max = 640.dp)
           .fillMaxWidth()
@@ -406,7 +432,11 @@ private fun Conversation(model: PanelUiModel, actions: AssistantPanelActions, mo
   // Stop following while the user drags; resume once they settle at the bottom again.
   LaunchedEffect(listState) {
     listState.interactionSource.interactions.collect { interaction ->
-      if (interaction is DragInteraction.Start) followBottom = false
+      if (interaction is DragInteraction.Start) {
+        followBottom = false
+        // Reading back through the conversation counts as using the panel.
+        actions.keepAlive()
+      }
     }
   }
   LaunchedEffect(listState) {
@@ -474,7 +504,10 @@ private fun TurnItem(turn: PanelTurn, actions: AssistantPanelActions) {
       }
     }
     if (turn.text.isNotBlank()) {
-      MarkdownText(turn.text, Modifier.fillMaxWidth())
+      // Long-press selects and copies, as in the app.
+      SelectionContainer {
+        MarkdownText(turn.text, Modifier.fillMaxWidth())
+      }
     } else if (turn.isPending && turn.confirmation == null && turn.costLimit == null) {
       TypingIndicator()
     }
@@ -679,6 +712,14 @@ private fun ConfirmationCard(confirmation: PanelConfirmation, actions: Assistant
         )
       } else {
         Spacer(Modifier.height(8.dp))
+        Text(
+          text = "Timed out. Ask again if you still want this.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = colors.onSurfaceVariant,
+          modifier = Modifier
+            .padding(bottom = 8.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        )
       }
     }
   }
@@ -813,7 +854,10 @@ private fun ListeningArea(model: PanelUiModel, actions: AssistantPanelActions) {
       .padding(horizontal = 24.dp, vertical = 8.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
+    // What is on screen can be attached while speaking, not only after switching to the keyboard.
+    ContextChips(model, actions, offerSave = false, modifier = Modifier.padding(bottom = 8.dp))
     val heard = model.partialTranscript
+    // Not a live region: TalkBack reading each partial transcript aloud would be heard by the microphone.
     Text(
       text = heard.ifBlank { "Listening…" },
       style = MaterialTheme.typography.headlineSmall,
@@ -823,8 +867,7 @@ private fun ListeningArea(model: PanelUiModel, actions: AssistantPanelActions) {
       overflow = TextOverflow.Ellipsis,
       modifier = Modifier
         .fillMaxWidth()
-        .animateContentSize()
-        .semantics { liveRegion = LiveRegionMode.Polite },
+        .animateContentSize(),
     )
     Spacer(Modifier.height(12.dp))
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -903,11 +946,6 @@ private fun ListeningOrb(level: Float, onClick: () -> Unit) {
 
 @Composable
 private fun BottomBar(model: PanelUiModel, actions: AssistantPanelActions) {
-  val panel = model.panel
-  val screen = panel.screenContext
-  val chat = panel.chat
-  val showSave = chat.temporary && chat.id != null
-  val photo = panel.photo
   Column(
     Modifier
       .fillMaxWidth()
@@ -915,76 +953,91 @@ private fun BottomBar(model: PanelUiModel, actions: AssistantPanelActions) {
       .padding(top = 4.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    if (screen.available || showSave || photo != null) {
-      Row(
-        Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        if (photo != null) {
-          FilterChip(
-            selected = true,
-            onClick = { actions.sendIntent(PanelIntents.removePhoto()) },
-            label = { Text("Photo attached", maxLines = 1) },
-            leadingIcon = { PhotoThumbnail(photo.path, Modifier.size(FilterChipDefaults.IconSize)) },
-            trailingIcon = {
-              Icon(
-                painter = painterResource(R.drawable.pulpo_assistant_ic_close),
-                contentDescription = "Remove photo",
-                modifier = Modifier.size(FilterChipDefaults.IconSize),
-              )
-            },
-          )
-        }
-        if (screen.available) {
-          FilterChip(
-            selected = screen.included,
-            onClick = { actions.sendIntent(PanelIntents.toggleScreenContext()) },
-            label = {
-              Text(
-                text = if (screen.label != null) "Ask about this screen · ${screen.label}" else "Ask about this screen",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 260.dp),
-              )
-            },
-            leadingIcon = {
-              Icon(
-                painter = painterResource(
-                  if (screen.included) R.drawable.pulpo_assistant_ic_check else R.drawable.pulpo_assistant_ic_phone,
-                ),
-                contentDescription = null,
-                modifier = Modifier.size(FilterChipDefaults.IconSize),
-              )
-            },
-          )
-        }
-        if (showSave) {
-          FilterChip(
-            selected = chat.saved,
-            onClick = {
-              if (!chat.saved && !chat.saving) actions.sendIntent(PanelIntents.saveChat())
-            },
-            label = { Text(if (chat.saved) "Saved" else "Save chat") },
-            leadingIcon = {
-              when {
-                chat.saving -> CircularProgressIndicator(
-                  modifier = Modifier.size(FilterChipDefaults.IconSize),
-                  strokeWidth = 2.dp,
-                )
-                else -> Icon(
-                  painter = painterResource(
-                    if (chat.saved) R.drawable.pulpo_assistant_ic_check else R.drawable.pulpo_assistant_ic_bookmark,
-                  ),
-                  contentDescription = null,
-                  modifier = Modifier.size(FilterChipDefaults.IconSize),
-                )
-              }
-            },
-          )
-        }
-      }
-    }
+    ContextChips(model, actions, offerSave = true)
     InputPill(model, actions)
+  }
+}
+
+/** The attached photo, "Ask about this screen" and (when [offerSave]) "Save chat" chips. */
+@Composable
+private fun ContextChips(
+  model: PanelUiModel,
+  actions: AssistantPanelActions,
+  offerSave: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  val panel = model.panel
+  val screen = panel.screenContext
+  val chat = panel.chat
+  val showSave = offerSave && chat.temporary && chat.id != null
+  val photo = panel.photo
+  if (!screen.available && !showSave && photo == null) return
+  Row(
+    modifier.horizontalScroll(rememberScrollState()),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    if (photo != null) {
+      FilterChip(
+        selected = true,
+        onClick = { actions.sendIntent(PanelIntents.removePhoto()) },
+        label = { Text("Photo attached", maxLines = 1) },
+        leadingIcon = { PhotoThumbnail(photo.path, Modifier.size(FilterChipDefaults.IconSize)) },
+        trailingIcon = {
+          Icon(
+            painter = painterResource(R.drawable.pulpo_assistant_ic_close),
+            contentDescription = "Remove photo",
+            modifier = Modifier.size(FilterChipDefaults.IconSize),
+          )
+        },
+      )
+    }
+    if (screen.available) {
+      FilterChip(
+        selected = screen.included,
+        onClick = { actions.sendIntent(PanelIntents.toggleScreenContext()) },
+        label = {
+          Text(
+            text = if (screen.label != null) "Ask about this screen · ${screen.label}" else "Ask about this screen",
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 260.dp),
+          )
+        },
+        leadingIcon = {
+          Icon(
+            painter = painterResource(
+              if (screen.included) R.drawable.pulpo_assistant_ic_check else R.drawable.pulpo_assistant_ic_phone,
+            ),
+            contentDescription = null,
+            modifier = Modifier.size(FilterChipDefaults.IconSize),
+          )
+        },
+      )
+    }
+    if (showSave) {
+      FilterChip(
+        selected = chat.saved,
+        onClick = {
+          if (!chat.saved && !chat.saving) actions.sendIntent(PanelIntents.saveChat())
+        },
+        label = { Text(if (chat.saved) "Saved" else "Save chat") },
+        leadingIcon = {
+          when {
+            chat.saving -> CircularProgressIndicator(
+              modifier = Modifier.size(FilterChipDefaults.IconSize),
+              strokeWidth = 2.dp,
+            )
+            else -> Icon(
+              painter = painterResource(
+                if (chat.saved) R.drawable.pulpo_assistant_ic_check else R.drawable.pulpo_assistant_ic_bookmark,
+              ),
+              contentDescription = null,
+              modifier = Modifier.size(FilterChipDefaults.IconSize),
+            )
+          }
+        },
+      )
+    }
   }
 }
 

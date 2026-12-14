@@ -347,6 +347,17 @@ async function writeLauncherShortcutResources(projectRoot, resRoot, packageName,
   }
 }
 
+// Android 12+ draws the system splash on expo-splash-screen's splashscreen_background.
+// Pointing it at the wallpaper-tinted surface hands over to the first frame without
+// a colour jump; older versions keep the static app.config colours.
+const SPLASH_BACKGROUND_QUALIFIERS = ['values-v31', 'values-night-v31'];
+async function writeSplashBackgroundResources(resRoot) {
+  for (const qualifier of SPLASH_BACKGROUND_QUALIFIERS) {
+    await fs.mkdir(path.join(resRoot, qualifier), { recursive: true });
+    await fs.writeFile(path.join(resRoot, qualifier, 'pulpo_splash.xml'), '<resources>\n  <color name="splashscreen_background">@color/pulpo_surface</color>\n</resources>\n');
+  }
+}
+
 function applyPulpoAndroidManifest(androidManifest) {
   const activity = AndroidConfig.Manifest.getMainActivityOrThrow(androidManifest);
   keepThroughConfigChanges(activity);
@@ -485,6 +496,7 @@ module.exports = function withPulpoAndroid(config) {
       await fs.mkdir(path.join(root, qualifier), { recursive: true });
       await fs.writeFile(path.join(root, qualifier, 'pulpo_colors.xml'), '<resources>\n' + Object.entries(colors).map(([name, value]) => `  <color name="pulpo_${name}">${value}</color>`).join('\n') + '\n</resources>\n');
     }
+    await writeSplashBackgroundResources(root);
     await fs.mkdir(path.join(root, 'drawable'), { recursive: true });
     await fs.writeFile(path.join(root, 'drawable', `${ALERT_DIALOG_BACKGROUND}.xml`), ALERT_DIALOG_BACKGROUND_XML);
     await writeLauncherShortcutResources(config.modRequest.projectRoot, root, config.android?.package, config.android?.adaptiveIcon?.backgroundColor ?? '#FFFFFF');
@@ -499,5 +511,6 @@ module.exports.keepTapsFromFocusingText = keepTapsFromFocusingText;
 module.exports.applyPulpoAndroidManifest = applyPulpoAndroidManifest;
 module.exports.applyPulpoAlertDialogTheme = applyPulpoAlertDialogTheme;
 module.exports.writeLauncherShortcutResources = writeLauncherShortcutResources;
+module.exports.writeSplashBackgroundResources = writeSplashBackgroundResources;
 module.exports.OPENABLE_MIME_TYPES = OPENABLE_MIME_TYPES;
 module.exports.LAUNCHER_SHORTCUTS = LAUNCHER_SHORTCUTS;

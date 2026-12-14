@@ -171,6 +171,8 @@ export type AssistantPanelIntent =
   | { type: 'open_settings' }
   /** "Open Pulpo" from the signed-out state. */
   | { type: 'open_app' }
+  /** The user is reading or typing in the panel (sent at most every 30 seconds), so it is not idle. */
+  | { type: 'keep_alive' }
 
 export interface AssistantPanelIntentEvent {
   /** JSON-encoded `AssistantPanelIntent`. */

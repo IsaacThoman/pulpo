@@ -7,4 +7,6 @@
   android:canPerformGestures="true"
   android:canRetrieveWindowContent="true"
   android:canTakeScreenshot="true"
+  android:description="@string/pulpo_screen_control_description"
+  android:summary="@string/pulpo_screen_control_summary"
   android:notificationTimeout="100" />

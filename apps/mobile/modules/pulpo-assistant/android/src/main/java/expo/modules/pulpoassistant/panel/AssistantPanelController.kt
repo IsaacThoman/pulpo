@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -15,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import expo.modules.pulpoassistant.AssistContextStore
+import expo.modules.pulpoassistant.ListeningAudioFocus
 import expo.modules.pulpoassistant.PanelSpeechRecognizer
 import expo.modules.pulpoassistant.PulpoAssistantModule
 import expo.modules.pulpoassistant.PulpoPhotoPickerActivity
@@ -59,6 +61,8 @@ internal interface AssistantPanelActions {
   fun openAppDirectly()
   /** Opens the system photo picker; the chosen image is attached to the next message. */
   fun pickPhoto()
+  /** The user is reading or typing, so the session must not end as idle. */
+  fun keepAlive()
 }
 
 internal data class PendingEcho(
@@ -99,6 +103,11 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   private const val ECHO_FALLBACK_MS = 4_000L
   private const val MAX_QUEUE = 64
   private const val RECENT_CAPTURE_MS = 2_000L
+  /** How long a tap on the orb waits for the recognizer's final result before sending the last partial. */
+  private const val FINISH_FALLBACK_MS = 700L
+  /** With TalkBack on, the panel opens the microphone only after TalkBack has announced it. */
+  private const val SCREEN_READER_LISTEN_DELAY_MS = 1_500L
+  private const val KEEP_ALIVE_INTERVAL_MS = 30_000L
 
   const val BOOT_FAILED_MESSAGE = "Pulpo couldn't start. Open the app and try again."
   private const val PHOTO_FAILED_MESSAGE = "Couldn't attach that photo. Try another one."
@@ -124,6 +133,10 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   private var lastRevision = -1L
   private var lastDraftRevision = Long.MIN_VALUE
   private var speech: PanelSpeechRecognizer? = null
+  private var listeningFocus: ListeningAudioFocus? = null
+  /** The orb was tapped: the recognizer is finishing and its final result is sent. */
+  private var finishing = false
+  private var lastKeepAliveAt = 0L
 
   // `replyRequest` from JS: each id is acted on once, after read-aloud has ended.
   private var pendingReplyRequest: PanelReplyRequest? = null
@@ -157,6 +170,22 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   private val releaseHold = Runnable {
     holdDelivery = false
     flush()
+  }
+
+  /** The final result did not arrive in time: send what was heard so far. */
+  private val finishFallback = Runnable {
+    if (!finishing || !model.listening) return@Runnable
+    val heard = model.partialTranscript.trim()
+    // Nothing heard: the recognizer still ends with a result or a no-match error.
+    if (heard.isEmpty()) return@Runnable
+    stopSpeech()
+    submit(heard, voice = true)
+  }
+
+  private val delayedAutoListen = Runnable {
+    if (!sessionActive || host == null || model.listening || model.bootFailed) return@Runnable
+    if (model.panel.phase == AssistantPanelState.PHASE_SIGNED_OUT || model.input.text.isNotBlank()) return@Runnable
+    startListening()
   }
 
   private val isAttached: Boolean get() = attachedModule?.get() != null
@@ -237,6 +266,7 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     pendingReplyRequest = null
     main.removeCallbacks(bootTimeout)
     main.removeCallbacks(releaseHold)
+    main.removeCallbacks(delayedAutoListen)
     holdDelivery = false
     enqueue(PanelIntents.sessionEnd())
   }
@@ -355,10 +385,18 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   }
 
   override fun updateInput(value: TextFieldValue) {
-    if (model.listening && value.text != model.input.text) {
-      stopSpeech()
+    if (value.text != model.input.text) {
+      if (model.listening) stopSpeech()
+      keepAlive()
     }
     model.input = value
+  }
+
+  override fun keepAlive() {
+    val now = SystemClock.elapsedRealtime()
+    if (!sessionActive || now - lastKeepAliveAt < KEEP_ALIVE_INTERVAL_MS) return
+    lastKeepAliveAt = now
+    enqueue(PanelIntents.keepAlive())
   }
 
   override fun submitInput() {
@@ -378,9 +416,16 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
       return
     }
     val recognizer = speech ?: PanelSpeechRecognizer(ctx, this).also { speech = it }
+    finishing = false
+    main.removeCallbacks(finishFallback)
     model.partialTranscript = ""
     model.level = 0f
+    // Media pauses while the user speaks instead of being heard by the recognizer. Taken before the
+    // recognizer starts, so a recognizer that takes focus itself stacks on top of it.
+    val focus = listeningFocus ?: ListeningAudioFocus(ctx).also { listeningFocus = it }
+    focus.acquire()
     if (!recognizer.start(model.panel.config.speechLocale)) {
+      focus.release()
       model.listening = false
       model.localNotice = PanelNotice(SpeechSupport.UNAVAILABLE_MESSAGE, PanelNotice.TONE_INFO)
       model.focusInputRequest++
@@ -394,14 +439,13 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   }
 
   override fun finishListening() {
-    val heard = model.partialTranscript.trim()
-    if (heard.isNotEmpty()) {
-      stopSpeech()
-      submit(heard, voice = true)
-    } else {
-      // Let the recognizer finish; it delivers a final result or a no-match error.
-      speech?.stop()
-    }
+    if (!model.listening || finishing) return
+    finishing = true
+    // Stop capturing and send the recognizer's final result, which has the last words that the
+    // partial results lag behind; fall back to the last partial if it is slow.
+    speech?.stop()
+    main.removeCallbacks(finishFallback)
+    main.postDelayed(finishFallback, FINISH_FALLBACK_MS)
   }
 
   override fun cancelListening() {
@@ -417,8 +461,8 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
         // Messages waiting for a photo belonged to the old conversation.
         heldSubmits.clear()
       }
-      // A tap answered the confirmation the panel may be listening for.
-      "confirm" -> if (model.listening) stopSpeech()
+      // A tap answered the confirmation or spending pause the panel may be listening for.
+      "confirm", "cost_limit" -> if (model.listening) stopSpeech()
     }
     enqueue(json)
   }
@@ -509,8 +553,7 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   override fun onSpeechFinal(text: String) {
     val requested = requestedListening
     requestedListening = false
-    model.listening = false
-    model.level = 0f
+    endListening()
     val trimmed = text.trim()
     if (trimmed.isEmpty()) {
       // Nothing heard after the panel reopened the mic by itself: just go back to idle.
@@ -523,8 +566,13 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   override fun onSpeechError(code: Int) {
     val requested = requestedListening
     requestedListening = false
-    model.listening = false
-    model.level = 0f
+    val heardBeforeTap = if (finishing) model.partialTranscript.trim() else ""
+    endListening()
+    // The orb was tapped after speaking: a recognizer that fails to finalize still sends what it heard.
+    if (heardBeforeTap.isNotEmpty()) {
+      submit(heardBeforeTap, voice = true)
+      return
+    }
     val heardNothing = code == android.speech.SpeechRecognizer.ERROR_NO_MATCH ||
       code == android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT
     if (requested && heardNothing) return
@@ -551,6 +599,8 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
 
   private fun resetForNewSession() {
     stopSpeech()
+    main.removeCallbacks(delayedAutoListen)
+    lastKeepAliveAt = 0L
     pendingReplyRequest = null
     pickingPhoto = false
     externalObscureCount = 0
@@ -580,6 +630,13 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
       model.focusInputRequest++
       return
     }
+    val accessibility = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+    if (accessibility?.isTouchExplorationEnabled == true) {
+      // TalkBack announces the panel as it opens; recording that would put its words in the query.
+      main.removeCallbacks(delayedAutoListen)
+      main.postDelayed(delayedAutoListen, SCREEN_READER_LISTEN_DELAY_MS)
+      return
+    }
     startListening()
   }
 
@@ -589,8 +646,10 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
       return
     }
     model.localNotice = null
-    // A spoken answer to a confirmation card ("yes") is a decision, not a new message: no echo.
-    val answersConfirmation = voice && model.panel.turns.lastOrNull()?.confirmation != null
+    // A spoken answer to a confirmation or spending-pause card ("yes") is a decision, not a new
+    // message: no echo.
+    val last = model.panel.turns.lastOrNull()
+    val answersConfirmation = voice && (last?.confirmation != null || last?.costLimit != null)
     if (!answersConfirmation) {
       val baseline = model.panel.turns.count { it.userText.trim() == text }
       model.echoes = model.echoes + PendingEcho(
@@ -632,8 +691,15 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
   private fun stopSpeech() {
     speech?.destroy()
     requestedListening = false
+    endListening()
+  }
+
+  private fun endListening() {
     model.listening = false
     model.level = 0f
+    finishing = false
+    main.removeCallbacks(finishFallback)
+    listeningFocus?.release()
   }
 
   private fun ensureHeadlessTask() {

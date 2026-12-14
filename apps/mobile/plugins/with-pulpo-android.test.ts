@@ -16,6 +16,7 @@ const {
   keepTapsFromFocusingText,
   unclipDropdownMenu,
   writeLauncherShortcutResources,
+  writeSplashBackgroundResources,
 } = require('./with-pulpo-android.js')
 const { ASSIST_ACTIVITY_CONFIG_CHANGES } = require('./with-pulpo-assistant.js')
 // Expo UI 57's android/src/main/java/expo/modules/ui/menu/DropdownMenu.kt
@@ -409,5 +410,20 @@ describe('Android launcher shortcut resources', () => {
 
   it('refuses to write shortcuts that target no app', async () => {
     await expect(writeLauncherShortcutResources(path.join(import.meta.dirname, '..'), os.tmpdir(), undefined, '#FFFFFF')).rejects.toThrow(/android\.package/)
+  })
+})
+
+describe('Android splash background', () => {
+  it('draws the Android 12+ splash on the dynamic surface, in light and dark', async () => {
+    const res = await fs.mkdtemp(path.join(os.tmpdir(), 'pulpo-splash-'))
+    try {
+      await writeSplashBackgroundResources(res)
+      for (const qualifier of ['values-v31', 'values-night-v31']) {
+        expect(await fs.readFile(path.join(res, qualifier, 'pulpo_splash.xml'), 'utf8')).toContain('<color name="splashscreen_background">@color/pulpo_surface</color>')
+      }
+      await expect(fs.access(path.join(res, 'values', 'pulpo_splash.xml'))).rejects.toThrow()
+    } finally {
+      await fs.rm(res, { recursive: true, force: true })
+    }
   })
 })

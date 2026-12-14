@@ -306,6 +306,8 @@ function applyPulpoAssistantManifest(androidManifest) {
       'android:name': 'expo.modules.pulpoassistant.PulpoAssistantTileService',
       'android:exported': 'true',
       'android:label': 'Ask Pulpo',
+      // A monochrome glyph; without one, Quick Settings tints the whole adaptive app icon into a blob.
+      'android:icon': '@drawable/pulpo_assistant_ic_mic',
       'android:permission': 'android.permission.BIND_QUICK_SETTINGS_TILE',
     },
     'intent-filter': [
