@@ -1,6 +1,6 @@
 import * as Clipboard from 'expo-clipboard'
 import { Linking, Platform, Share } from 'react-native'
-import { openInCustomTab } from '../native/customTab'
+import { openInCustomTab, openInHandlingApp } from '../native/customTab'
 import { Haptics } from '../platform/haptics'
 import { showActions } from '../platform/materialActions'
 import { showSnackbar } from '../platform/snackbar'
@@ -24,8 +24,8 @@ export async function copyWithConfirmation(text: string, confirmation: string): 
 }
 
 /**
- * Opens a web page in a Custom Tab over the app, in the app's colors, and a contact or map link in
- * the app that handles it.
+ * Opens a contact or map link in the app that handles it, and a web page in the app that handles
+ * its site (YouTube, Maps) or else in a Custom Tab over the app, in the app's colors.
  */
 export function openMarkdownLink(target: OpenableTarget) {
   const openElsewhere = () => Linking.openURL(target.url).catch(() => {
@@ -35,8 +35,11 @@ export function openMarkdownLink(target: OpenableTarget) {
     void openElsewhere()
     return
   }
-  // Without a browser that supports Custom Tabs, the page opens in the default browser instead.
-  void openInCustomTab(target.url).catch(openElsewhere)
+  void (async () => {
+    if (await openInHandlingApp(target.url).catch(() => false)) return
+    // Without a browser that supports Custom Tabs, the page opens in the default browser instead.
+    await openInCustomTab(target.url).catch(openElsewhere)
+  })()
 }
 
 /** The menu a long press on a link opens: open it, copy it, or share a web link. */

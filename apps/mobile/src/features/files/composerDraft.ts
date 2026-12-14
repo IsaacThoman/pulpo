@@ -1,4 +1,5 @@
 import { composerReferences, withComposerReferences } from '@pulpo/client-core/files'
+import { quoteDraftText } from '../chat/replyQuote'
 import { appendDraftText } from '../quiz/composer'
 
 /**
@@ -15,6 +16,12 @@ export function withComposerText(draft: string, text: string): string {
 export function appendComposerText(draft: string, text: string): string {
   const { text: typed, references } = composerReferences(draft)
   return withComposerReferences(appendDraftText(typed, text), references)
+}
+
+/** The draft with `quote` above what was typed, before its references. */
+export function quoteComposerText(draft: string, quote: string): string {
+  const { text: typed, references } = composerReferences(draft)
+  return withComposerReferences(quoteDraftText(typed, quote), references)
 }
 
 /** Where the field's text ends, for placing the cursor at the end of a draft. */

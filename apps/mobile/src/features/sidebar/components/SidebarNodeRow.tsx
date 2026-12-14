@@ -2,6 +2,7 @@ import type { FileNode } from '@pulpo/contracts'
 import { memo } from 'react'
 import { Platform, type StyleProp, StyleSheet, Text, type TextStyle, useWindowDimensions, View, type ViewStyle } from 'react-native'
 import { AppPressable, SCROLL_PRESS_DELAY } from '../../../platform/AppPressable'
+import { longPressDuration } from '../../../platform/longPress'
 import { ItemContextMenuView, itemContextMenuAvailable, type ContextMenuAction } from '../../../native/ItemContextMenuView'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
@@ -106,7 +107,7 @@ export const SidebarNodeRow = memo(function SidebarNodeRow({ node, depth, styles
       accessibilityRole="button"
       accessibilityHint={hint}
       accessibilityState={{ expanded: folder?.expanded, selected: active }}
-      delayLongPress={350 - (SCROLL_PRESS_DELAY ?? 0)}
+      delayLongPress={longPressDuration(350) - (SCROLL_PRESS_DELAY ?? 0)}
       unstable_pressDelay={SCROLL_PRESS_DELAY}
       onLongPress={(event) => onLongPress(node, { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })}
       onPress={() => onPress(node)}

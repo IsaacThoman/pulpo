@@ -2,7 +2,9 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
 import { ScrollView } from 'react-native-gesture-handler'
 import { usePrototypeStore } from '../mockup5/src/store/prototypeStore'
+import { TapFocusGuard } from '../native/TapFocusGuard'
 import { MaterialIconButton } from '../platform/MaterialUI'
+import { materialSelectionColors } from '../platform/selectionColors'
 import { TEXT_SIZE_SCALE } from '../store/preferenceMapping'
 import { useAppTheme } from '../theme'
 import { highlightCode, type CodeTokenKind } from './codeHighlight'
@@ -13,9 +15,10 @@ const COPIED_MS = 2_000
 /**
  * A fenced code block in a reply: its language and a Copy button above code that scrolls sideways
  * rather than wrapping. Gesture handler's scroll view takes part in gesture arbitration, so a
- * sideways drag scrolls the code instead of opening the chat drawer or the message menu.
+ * sideways drag scrolls the code instead of opening the chat drawer or the message menu. Like the
+ * reply's text around it, the code can be selected with a long press.
  */
-export const CodeBlockCard = memo(function CodeBlockCard({ code, language, selectable = false }: {
+export const CodeBlockCard = memo(function CodeBlockCard({ code, language, selectable = true }: {
   code: string
   language: string
   selectable?: boolean
@@ -26,6 +29,7 @@ export const CodeBlockCard = memo(function CodeBlockCard({ code, language, selec
   const copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(copiedTimer.current), [])
   const tokens = useMemo(() => highlightCode(code, language), [code, language])
+  const selectionColor = useMemo(() => materialSelectionColors(theme.accent)?.highlight, [theme.accent])
   const tokenColors: Record<Exclude<CodeTokenKind, 'plain'>, string> = {
     keyword: theme.blue, string: theme.green, number: theme.orange, comment: theme.secondary,
   }
@@ -44,15 +48,18 @@ export const CodeBlockCard = memo(function CodeBlockCard({ code, language, selec
         <MaterialIconButton color={theme.secondary} icon={copied ? 'checkmark' : 'doc.on.doc'} label={copied ? 'Copied' : 'Copy code'} onPress={copy} />
       </View>
       <ScrollView contentContainerStyle={styles.content} horizontal>
-        <Text
-          maxFontSizeMultiplier={2}
-          selectable={selectable}
-          style={[styles.code, { color: theme.text, fontSize: 14 * textScale, lineHeight: 21 * textScale }]}
-        >
-          {tokens.map((token, index) => token.kind === 'plain'
-            ? token.text
-            : <Text key={index} style={[{ color: tokenColors[token.kind] }, token.kind === 'comment' && styles.comment]}>{token.text}</Text>)}
-        </Text>
+        <TapFocusGuard>
+          <Text
+            maxFontSizeMultiplier={2}
+            selectable={selectable}
+            selectionColor={selectionColor}
+            style={[styles.code, { color: theme.text, fontSize: 14 * textScale, lineHeight: 21 * textScale }]}
+          >
+            {tokens.map((token, index) => token.kind === 'plain'
+              ? token.text
+              : <Text key={index} style={[{ color: tokenColors[token.kind] }, token.kind === 'comment' && styles.comment]}>{token.text}</Text>)}
+          </Text>
+        </TapFocusGuard>
       </ScrollView>
     </View>
   )

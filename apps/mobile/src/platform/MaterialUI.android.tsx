@@ -14,6 +14,7 @@ import { clickable, defaultMinSize, fillMaxSize, fillMaxWidth, imePadding, paddi
 import { closeAlert, getMaterialAlert, getMaterialOverlay, showActions, subscribe, update, type MaterialAlert } from './materialActions.android';
 import { androidDialogBodyHeight, clampMenuAnchor } from './androidLayout';
 import { Haptics } from './haptics';
+import { longPressDuration } from './longPress';
 import { materialTint } from './materialTint';
 import { materialIcon } from './materialIcons';
 import type { Action, ButtonProps, CardProps, SearchFieldProps, SuggestionButtonProps, NavigationRowProps, ContextMenuProps, FieldProps, IconButtonProps, PromptOptions, RowProps, DialogProps, MenuProps, MenuSection } from './MaterialUI.types';
@@ -234,7 +235,7 @@ export function MaterialContextMenu({ title, actions, children, style }: Context
   // long-clickable view gives is supplied here: a state layer and the tick.
   // Without actions the gesture stays out of the way, so a long press reaches the native view.
   const enabled = actions.length > 0;
-  const longPress = useMemo(() => Gesture.LongPress().minDuration(400).runOnJS(true).enabled(enabled)
+  const longPress = useMemo(() => Gesture.LongPress().minDuration(longPressDuration(400)).runOnJS(true).enabled(enabled)
     .onBegin(() => { if (menu.current.actions.length) pressTimer.current = setTimeout(() => setPressed(true), CONTEXT_PRESS_FEEDBACK_DELAY_MS); })
     .onStart((event) => {
       const current = menu.current;

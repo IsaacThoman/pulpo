@@ -26,20 +26,28 @@ function unclipDropdownMenu(source) {
     .replace(call, `      onDismissRequest = onDismissRequest,\n      ${DROPDOWN_MENU_PROPERTIES}\n    ) {`);
 }
 
-// Display math scrolls horizontally inside the chat, where the drawer's pan
-// gesture and the vertical list both watch the same drag. The gesture handler
-// sees each move before the math view does, so a normal-speed drag across wide
-// math could open the drawer instead of scrolling. Claim the gesture on touch
-// down when the equation overflows, and hand it back once the drag turns out
-// to be vertical so the chat still scrolls.
-const MATH_CONTAINER_SOURCE = 'android/src/math/java/com/swmansion/enriched/markdown/views/MathContainerView.kt';
-const MATH_SCROLL_VIEW = `
-private class MathScrollView(
+// Display math and wide tables scroll horizontally inside the chat, where the
+// drawer's pan gesture and the vertical list both watch the same drag. Once a
+// drag over one that overflows has moved past the touch slop, mostly sideways,
+// it claims the drag, which also cancels the drawer's pan: that pan waits one
+// more move after its own threshold to leave scrollers this chance. Claiming
+// any earlier, on touch down, would cancel every gesture-handler gesture under
+// the finger, the message long-press menu among them, before the touch has
+// turned out to be a drag at all.
+function horizontalScrollView(name, reclaimAfterChildren) {
+  const dispatch = reclaimAfterChildren
+    ? `    val handled = super.dispatchTouchEvent(event)
+    if (claimed) parent?.requestDisallowInterceptTouchEvent(true)
+    return handled`
+    : '    return super.dispatchTouchEvent(event)';
+  return `
+private class ${name}(
   context: Context,
 ) : HorizontalScrollView(context) {
   private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
   private var downX = 0f
   private var downY = 0f
+  private var deciding = false
   private var claimed = false
 
   override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -47,89 +55,104 @@ private class MathScrollView(
       MotionEvent.ACTION_DOWN -> {
         downX = event.x
         downY = event.y
-        claimed = canScrollHorizontally(1) || canScrollHorizontally(-1)
-        if (claimed) parent?.requestDisallowInterceptTouchEvent(true)
+        claimed = false
+        deciding = canScrollHorizontally(1) || canScrollHorizontally(-1)
       }
-      MotionEvent.ACTION_MOVE -> if (claimed) {
+      MotionEvent.ACTION_MOVE -> if (deciding) {
         val dx = abs(event.x - downX)
         val dy = abs(event.y - downY)
         if (dx > touchSlop || dy > touchSlop) {
-          claimed = false
-          if (dy > dx) parent?.requestDisallowInterceptTouchEvent(false)
+          deciding = false
+          claimed = dx > dy
+          if (claimed) parent?.requestDisallowInterceptTouchEvent(true)
         }
       }
     }
-    return super.dispatchTouchEvent(event)
+${dispatch}
   }
 }
 `;
+}
+
+// Adds an import line before `before` unless the source has it.
+function ensureImport(source, line, before) {
+  return source.includes(line) ? source : source.replace(before, `${line}${before}`);
+}
+
+// An earlier prebuild may have patched the file already: its scroll view class
+// (appended last) is replaced, so a rebuild takes the current one.
+function withoutAppendedClass(source, name) {
+  const start = source.indexOf(`\nprivate class ${name}(`);
+  return start === -1 ? source : `${source.slice(0, start).trimEnd()}\n`;
+}
+
+const MATH_CONTAINER_SOURCE = 'android/src/math/java/com/swmansion/enriched/markdown/views/MathContainerView.kt';
+const MATH_SCROLL_VIEW = horizontalScrollView('MathScrollView', false);
 function claimMathScrollGestures(source) {
-  if (source.includes('class MathScrollView')) return source;
+  if (source.includes(MATH_SCROLL_VIEW)) return source;
   const field = '  private val scrollView = HorizontalScrollView(context)\n';
-  if (!source.includes(field) || !source.includes('import android.view.View\n') || !source.includes('import kotlin.math.ceil\n')) {
+  const patchedField = '  private val scrollView: HorizontalScrollView = MathScrollView(context)\n';
+  let next = withoutAppendedClass(source, 'MathScrollView');
+  const imports = ['import android.view.View\n', 'import android.widget.HorizontalScrollView\n', 'import kotlin.math.ceil\n'];
+  if (!(next.includes(field) || next.includes(patchedField)) || !imports.every((line) => next.includes(line))) {
     throw new Error(`react-native-enriched-markdown's ${MATH_CONTAINER_SOURCE} changed; update withPulpoAndroid's math scroll patch.`);
   }
-  return source
-    .replace('import android.view.View\n', 'import android.view.MotionEvent\nimport android.view.View\nimport android.view.ViewConfiguration\n')
-    .replace('import kotlin.math.ceil\n', 'import kotlin.math.abs\nimport kotlin.math.ceil\n')
-    .replace(field, '  private val scrollView: HorizontalScrollView = MathScrollView(context)\n')
-    .trimEnd() + '\n' + MATH_SCROLL_VIEW;
+  next = ensureImport(next, 'import android.view.MotionEvent\n', 'import android.view.View\n');
+  next = ensureImport(next, 'import android.view.ViewConfiguration\n', 'import android.widget.');
+  next = ensureImport(next, 'import kotlin.math.abs\n', 'import kotlin.math.ceil\n');
+  return next.replace(field, patchedField).trimEnd() + '\n' + MATH_SCROLL_VIEW;
 }
 
-// A wide table scrolls horizontally in the chat like display math, and competes
-// for the drag in the same way, so it claims the gesture as the math view does.
-// One difference: a table cell lets its parents intercept again as soon as a
-// touch on it turns out not to be a link tap, which also drops this claim, so
-// the claim is restored after every event until the drag turns vertical.
+// A table cell lets its parents intercept again as soon as a touch on it turns
+// out not to be a link tap, which would also drop the table's claim, so a table
+// restores its claim after its cells have seen each event.
 const TABLE_CONTAINER_SOURCE = 'android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt';
-const TABLE_SCROLL_VIEW = `
-private class TableScrollView(
-  context: Context,
-) : HorizontalScrollView(context) {
-  private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-  private var downX = 0f
-  private var downY = 0f
-  private var claimed = false
-  private var decided = false
-
-  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-    when (event.actionMasked) {
-      MotionEvent.ACTION_DOWN -> {
-        downX = event.x
-        downY = event.y
-        claimed = canScrollHorizontally(1) || canScrollHorizontally(-1)
-        decided = false
-      }
-      MotionEvent.ACTION_MOVE -> if (claimed && !decided) {
-        val dx = abs(event.x - downX)
-        val dy = abs(event.y - downY)
-        if (dx > touchSlop || dy > touchSlop) {
-          decided = true
-          if (dy > dx) {
-            claimed = false
-            parent?.requestDisallowInterceptTouchEvent(false)
-          }
-        }
-      }
-    }
-    val handled = super.dispatchTouchEvent(event)
-    if (claimed) parent?.requestDisallowInterceptTouchEvent(true)
-    return handled
-  }
-}
-`;
+const TABLE_SCROLL_VIEW = horizontalScrollView('TableScrollView', true);
 function claimTableScrollGestures(source) {
-  if (source.includes('class TableScrollView')) return source;
+  if (source.includes(TABLE_SCROLL_VIEW)) return source;
   const field = '  private val scrollView =\n    HorizontalScrollView(context).apply {\n';
-  const imports = ['import android.view.MotionEvent\n', 'import android.view.View\n', 'import kotlin.math.ceil\n'];
-  if (!source.includes(field) || !imports.every((line) => source.includes(line))) {
+  const patchedField = '  private val scrollView: HorizontalScrollView =\n    TableScrollView(context).apply {\n';
+  let next = withoutAppendedClass(source, 'TableScrollView');
+  const imports = ['import android.view.MotionEvent\n', 'import android.view.View\n', 'import android.widget.HorizontalScrollView\n', 'import kotlin.math.ceil\n'];
+  if (!(next.includes(field) || next.includes(patchedField)) || !imports.every((line) => next.includes(line))) {
     throw new Error(`react-native-enriched-markdown's ${TABLE_CONTAINER_SOURCE} changed; update withPulpoAndroid's table scroll patch.`);
   }
-  return source
-    .replace('import android.view.View\n', 'import android.view.View\nimport android.view.ViewConfiguration\n')
-    .replace('import kotlin.math.ceil\n', 'import kotlin.math.abs\nimport kotlin.math.ceil\n')
-    .replace(field, '  private val scrollView: HorizontalScrollView =\n    TableScrollView(context).apply {\n')
-    .trimEnd() + '\n' + TABLE_SCROLL_VIEW;
+  next = ensureImport(next, 'import android.view.ViewConfiguration\n', 'import android.widget.');
+  next = ensureImport(next, 'import kotlin.math.abs\n', 'import kotlin.math.ceil\n');
+  return next.replace(field, patchedField).trimEnd() + '\n' + TABLE_SCROLL_VIEW;
+}
+
+// Markdown text is selectable, and Android lets a tap focus selectable text.
+// That takes input from the field being typed in, though the keyboard stays up,
+// and the chat scrolls to show the text. Only a selection focuses the text now:
+// a long press or double tap starts one before the finger lifts, and a mouse
+// drag has made one by then. A plain tap leaves focus where it was.
+const MARKDOWN_TEXT_VIEW_SOURCE = 'android/src/main/java/com/swmansion/enriched/markdown/accessibility/AccessibleMarkdownTextView.kt';
+const TAP_FOCUS_OVERRIDES = `    private var tapEnding = false
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+      tapEnding = event.actionMasked == MotionEvent.ACTION_UP && !hasSelection()
+      try {
+        return super.onTouchEvent(event)
+      } finally {
+        tapEnding = false
+      }
+    }
+
+    override fun requestFocus(
+      direction: Int,
+      previouslyFocusedRect: Rect?,
+    ): Boolean = !tapEnding && super.requestFocus(direction, previouslyFocusedRect)
+
+`;
+function keepTapsFromFocusingText(source) {
+  if (source.includes('private var tapEnding = false')) return source;
+  const anchor = '    override fun onFocusChanged(\n';
+  const imports = ['import android.graphics.Rect\n', 'import android.view.MotionEvent\n'];
+  if (!source.includes(anchor) || !imports.every((line) => source.includes(line)) || source.includes('override fun onTouchEvent(') || source.includes('override fun requestFocus(')) {
+    throw new Error(`react-native-enriched-markdown's ${MARKDOWN_TEXT_VIEW_SOURCE} changed; update withPulpoAndroid's tap focus patch.`);
+  }
+  return source.replace(anchor, `${TAP_FOCUS_OVERRIDES}${anchor}`);
 }
 
 // A list item's span sets the font of all its text, and Android applies spans in
@@ -438,6 +461,10 @@ module.exports = function withPulpoAndroid(config) {
     const tableSource = await fs.readFile(table, 'utf8');
     const claimedTable = claimTableScrollGestures(tableSource);
     if (claimedTable !== tableSource) await fs.writeFile(table, claimedTable);
+    const textView = path.join(markdown, MARKDOWN_TEXT_VIEW_SOURCE);
+    const textViewSource = await fs.readFile(textView, 'utf8');
+    const tapFocus = keepTapsFromFocusingText(textViewSource);
+    if (tapFocus !== textViewSource) await fs.writeFile(textView, tapFocus);
     const listItem = path.join(markdown, LIST_ITEM_RENDERER_SOURCE);
     const listItemSource = await fs.readFile(listItem, 'utf8');
     const listItemCodeFont = keepListItemCodeFont(listItemSource);
@@ -463,6 +490,7 @@ module.exports.unclipDropdownMenu = unclipDropdownMenu;
 module.exports.claimMathScrollGestures = claimMathScrollGestures;
 module.exports.claimTableScrollGestures = claimTableScrollGestures;
 module.exports.keepListItemCodeFont = keepListItemCodeFont;
+module.exports.keepTapsFromFocusingText = keepTapsFromFocusingText;
 module.exports.applyPulpoAndroidManifest = applyPulpoAndroidManifest;
 module.exports.applyPulpoAlertDialogTheme = applyPulpoAlertDialogTheme;
 module.exports.writeLauncherShortcutResources = writeLauncherShortcutResources;

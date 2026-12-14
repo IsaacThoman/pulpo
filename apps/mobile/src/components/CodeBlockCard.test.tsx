@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ copy: vi.fn(async (_text: string, _confirmation: string) => true) }))
 vi.mock('react-native', () => ({
+  Platform: { OS: 'android' },
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
   View: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
-  Text: ({ children, style }: { children?: ReactNode; style?: unknown }) => createElement('span', { 'data-style': JSON.stringify(style) }, children),
+  Text: ({ children, style, selectable, selectionColor }: { children?: ReactNode; style?: unknown; selectable?: boolean; selectionColor?: string }) =>
+    createElement('span', { 'data-style': JSON.stringify(style), 'data-selectable': selectable === undefined ? undefined : String(selectable), 'data-selection-color': selectionColor }, children),
 }))
 vi.mock('react-native-gesture-handler', () => ({
   ScrollView: ({ children, horizontal }: { children?: ReactNode; horizontal?: boolean }) => createElement('section', { 'data-horizontal': String(horizontal) }, children),
@@ -16,7 +18,7 @@ vi.mock('../platform/MaterialUI', () => ({
   MaterialIconButton: ({ label, icon, onPress }: { label: string; icon: string; onPress: () => void }) =>
     createElement('button', { 'aria-label': label, 'data-icon': icon, onClick: onPress }),
 }))
-vi.mock('../theme', () => ({ useAppTheme: () => ({ text: '#111', secondary: '#666', blue: '#00f', green: '#0f0', orange: '#f80', elevated: '#fff', separator: '#ddd' }) }))
+vi.mock('../theme', () => ({ useAppTheme: () => ({ text: '#111', secondary: '#666', blue: '#00f', green: '#0f0', orange: '#f80', elevated: '#fff', separator: '#ddd', accent: '#4455FF' }) }))
 vi.mock('../mockup5/src/store/prototypeStore', () => ({
   usePrototypeStore: (select: (state: { preferences: { textSize: string } }) => unknown) => select({ preferences: { textSize: 'default' } }),
 }))
@@ -63,5 +65,17 @@ describe('code block card', () => {
     await act(async () => root.render(<CodeBlockCard code="x" language="" />))
     await act(async () => container.querySelector('button')!.click())
     expect(container.querySelector('button')!.getAttribute('aria-label')).toBe('Copy code')
+  })
+
+  it('lets the code be selected like the reply around it, in the Material selection color', async () => {
+    await act(async () => root.render(<CodeBlockCard code="ls -la" language="sh" />))
+    const code = container.querySelector('span[data-selectable]')
+    expect(code?.getAttribute('data-selectable')).toBe('true')
+    expect(code?.getAttribute('data-selection-color')).toBe('#4455FF66')
+  })
+
+  it('keeps the code unselectable where its message is', async () => {
+    await act(async () => root.render(<CodeBlockCard code="ls -la" language="sh" selectable={false} />))
+    expect(container.querySelector('span[data-selectable]')?.getAttribute('data-selectable')).toBe('false')
   })
 })

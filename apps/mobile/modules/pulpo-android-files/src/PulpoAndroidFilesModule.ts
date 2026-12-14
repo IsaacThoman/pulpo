@@ -18,6 +18,11 @@ declare class PulpoAndroidFilesModule extends NativeModule {
    * dark or light scheme; rejects with `ERR_NO_CUSTOM_TABS` when no browser supports them.
    */
   openCustomTab(url: string, barColor: string, dark: boolean): Promise<void>
+  /**
+   * Opens a web link in the installed app that handles its site (Android 11+), never a browser or
+   * Pulpo itself. Resolves whether an app opened it.
+   */
+  openInHandlingApp(url: string): Promise<boolean>
 }
 
 /** Null on iOS. */
