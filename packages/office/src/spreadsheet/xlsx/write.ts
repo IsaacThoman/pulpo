@@ -12,17 +12,18 @@ import * as Y from 'yjs'
 import { CONTENT_TYPES_PART, NS, REL_TYPES, serializeContentTypes, serializeRelationships, type ContentTypes, type Relationship } from '../../ooxml/opc.js'
 import { escapeXmlAttribute, escapeXmlText, XML_DECLARATION } from '../../ooxml/xml.js'
 import { writeZip, type ZipWriteEntry } from '../../ooxml/zip.js'
-import { formatCellAddress, formatRange, MAX_COLUMNS, MAX_ROWS, parseRangeReference, quoteSheetName, type CellRange } from '../address.js'
+import { formatCellAddress, formatRange, MAX_COLUMNS, MAX_ROWS, parseRangeReference, quoteSheetName, sanitizeExternalUrl, type CellRange } from '../address.js'
 import { scalarText } from '../csv.js'
 import { positionKey, type ComputedValue, type ComputedValues } from '../projection.js'
 import { workbookSnapshot, type SheetSnapshot, type SnapshotCell, type SnapshotDrawing, type WorkbookSnapshot } from '../snapshot.js'
 import type { Cfvo, CellStyle, ConditionalRule, DataValidation, FilterCriteria, FontStyle, ProtectionPassword, RichTextRun } from '../types.js'
 import { isValidDefinedName } from '../workbook.js'
 import { chartSpecHash, writeChart, type ChartData, type ChartDataLookup } from './chart.js'
+import { argb, safeHexColor } from './colors.js'
 import { guidFor, PERSON_REL, THREADED_COMMENT_REL, VML_DRAWING_REL, writeLegacyComments, writePersons, writeThreadedComments, excelText, type NoteWrite } from './comments.js'
 import { formulaToFile } from './formula-text.js'
 import { IMAGE_EXTENSIONS } from './images.js'
-import { CHART_COLORS_REL, CHART_STYLE_REL } from './read-drawing.js'
+import { CHART_COLORS_REL, CHART_STYLE_REL, isSafeXmlPart } from './read-drawing.js'
 import { pixelsToColumnWidth } from './read-sheet.js'
 import { fontXml, SPREADSHEETML_NS, StyleTable } from './styles.js'
 import { themeXml } from './theme.js'
@@ -94,18 +95,19 @@ function clipText(text: string): string {
   return text.length > MAX_CELL_TEXT ? text.slice(0, MAX_CELL_TEXT) : text
 }
 
-/** A safe external hyperlink target: percent-encoded where needed, or null when unusable. */
+/** A safe external hyperlink target: explicit https/http/mailto scheme, percent-encoded where needed, or null when unusable. */
 function hyperlinkTarget(url: string): string | null {
-  const trimmed = url.trim()
-  if (!trimmed || trimmed.length > 2080) return null
-  let decoded = trimmed
+  const safe = sanitizeExternalUrl(url)
+  if (!safe) return null
+  let decoded = safe
   try {
-    decoded = decodeURI(trimmed)
+    decoded = decodeURI(safe)
   } catch {
     // Already malformed escapes: encode what is there.
   }
   try {
-    return encodeURI(decoded).replace(/%25([0-9A-Fa-f]{2})/g, '%$1')
+    const encoded = encodeURI(decoded).replace(/%25([0-9A-Fa-f]{2})/g, '%$1')
+    return sanitizeExternalUrl(encoded)
   } catch {
     return null
   }
@@ -215,6 +217,7 @@ interface ExportContext {
   counters: { drawing: number; chart: number; comments: number; threads: number; image: number }
   persons: Map<string, string>
   usesDynamicArrays: boolean
+  chartDataLookup?: ChartDataLookup
 }
 
 /** Writes a workbook (a document or its snapshot) as `.xlsx` bytes. */
@@ -316,12 +319,16 @@ function workbookXml(snapshot: WorkbookSnapshot, relIds: string[]): string {
     names.push(`<definedName name="${escapeXmlAttribute(name.name)}"${attr('localSheetId', local)}${attr('hidden', name.hidden ? '1' : undefined)}${attr('comment', name.comment)}>${escapeXmlText(formulaToFile(name.ref))}</definedName>`)
   }
   const calc = snapshot.calc
-  const calcXml = `<calcPr calcId="191029" fullCalcOnLoad="1"${attr('calcMode', calc.mode && calc.mode !== 'auto' ? calc.mode : undefined)}${attr('iterate', calc.iterate ? '1' : undefined)}${attr('iterateCount', calc.iterate ? calc.iterateCount : undefined)}${attr('iterateDelta', calc.iterate ? calc.iterateDelta : undefined)}${attr('fullPrecision', calc.fullPrecision === false ? '0' : undefined)}/>`
+  const calcMode = calc.mode === 'manual' || calc.mode === 'autoNoTable' ? calc.mode : undefined
+  const iterateCount = calc.iterate && typeof calc.iterateCount === 'number' && Number.isFinite(calc.iterateCount) ? calc.iterateCount : undefined
+  const iterateDelta = calc.iterate && typeof calc.iterateDelta === 'number' && Number.isFinite(calc.iterateDelta) ? calc.iterateDelta : undefined
+  const calcXml = `<calcPr calcId="191029" fullCalcOnLoad="1"${attr('calcMode', calcMode)}${attr('iterate', calc.iterate ? '1' : undefined)}${attr('iterateCount', iterateCount)}${attr('iterateDelta', iterateDelta)}${attr('fullPrecision', calc.fullPrecision === false ? '0' : undefined)}/>`
+  const safeState = (state: SheetSnapshot['state']) => state === 'hidden' || state === 'veryHidden' ? state : undefined
   return `${XML_DECLARATION}<workbook xmlns="${SPREADSHEETML_NS}" xmlns:r="${NS.relationships}">`
     + `<workbookPr${attr('date1904', snapshot.calc.date1904 ? '1' : undefined)} defaultThemeVersion="166925"/>`
     + protectionXml
     + `<bookViews><workbookView xWindow="0" yWindow="0" windowWidth="28800" windowHeight="16000"${attr('firstSheet', firstSheet || undefined)}${attr('activeTab', active || undefined)}/></bookViews>`
-    + `<sheets>${sheets.map((sheet, index) => `<sheet name="${escapeXmlAttribute(sheet.name)}" sheetId="${index + 1}"${attr('state', states[index] !== 'visible' ? states[index] : undefined)} r:id="${relIds[index]}"/>`).join('')}</sheets>`
+    + `<sheets>${sheets.map((sheet, index) => `<sheet name="${escapeXmlAttribute(sheet.name)}" sheetId="${index + 1}"${attr('state', safeState(states[index]!))} r:id="${escapeXmlAttribute(relIds[index]!)}"/>`).join('')}</sheets>`
     + (names.length ? `<definedNames>${names.join('')}</definedNames>` : '')
     + calcXml
     + '</workbook>'
@@ -506,7 +513,8 @@ async function writeSheet(sheet: SheetSnapshot, index: number, context: ExportCo
   const dimension = maxRow >= 0 ? rangeRef({ startRow: minRow, startColumn: minCol, endRow: maxRow, endColumn: maxCol }) : 'A1'
 
   let xml = `${XML_DECLARATION}<worksheet xmlns="${SPREADSHEETML_NS}" xmlns:r="${NS.relationships}">`
-  const tab = sheet.tabColor ? `<tabColor rgb="FF${sheet.tabColor.replace('#', '').toUpperCase()}"/>` : ''
+  const tabHex = safeHexColor(sheet.tabColor)
+  const tab = tabHex ? `<tabColor rgb="FF${tabHex}"/>` : ''
   if (tab || sheet.filter) xml += `<sheetPr${sheet.filter && sheet.filter.columns.length ? ' filterMode="1"' : ''}>${tab}</sheetPr>`
   xml += `<dimension ref="${dimension}"/>`
   xml += `<sheetViews>${sheetView}</sheetViews>`
@@ -541,7 +549,8 @@ async function writeSheet(sheet: SheetSnapshot, index: number, context: ExportCo
 }
 
 function sheetViewXml(sheet: SheetSnapshot, active: boolean): string {
-  const zoom = sheet.zoom !== 100 ? ` zoomScale="${Math.round(sheet.zoom)}" zoomScaleNormal="${Math.round(sheet.zoom)}"` : ''
+  const safeZoom = typeof sheet.zoom === 'number' && Number.isFinite(sheet.zoom) ? Math.max(10, Math.min(400, Math.round(sheet.zoom))) : 100
+  const zoom = safeZoom !== 100 ? ` zoomScale="${safeZoom}" zoomScaleNormal="${safeZoom}"` : ''
   const head = `<sheetView${active ? ' tabSelected="1"' : ''}${sheet.showGridlines ? '' : ' showGridLines="0"'}${sheet.rightToLeft ? ' rightToLeft="1"' : ''}${zoom} workbookViewId="0">`
   const rows = Math.min(sheet.frozenRows, MAX_ROWS - 1)
   const cols = Math.min(sheet.frozenCols, MAX_COLUMNS - 1)
@@ -571,6 +580,8 @@ function protectionXml(sheet: SheetSnapshot): string {
   return xml
 }
 
+const CUSTOM_FILTER_OPERATORS = new Set(['equal', 'notEqual', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual'])
+
 function customFilterXml(condition: { operator: string; value: string }): string {
   const value = condition.value
   switch (condition.operator) {
@@ -582,7 +593,10 @@ function customFilterXml(condition: { operator: string; value: string }): string
     case 'between':
     case 'notBetween':
       return `<customFilter val="${escapeXmlAttribute(value)}"/>`
-    default: return `<customFilter operator="${condition.operator}" val="${escapeXmlAttribute(value)}"/>`
+    default:
+      return CUSTOM_FILTER_OPERATORS.has(condition.operator)
+        ? `<customFilter operator="${escapeXmlAttribute(condition.operator)}" val="${escapeXmlAttribute(value)}"/>`
+        : `<customFilter val="${escapeXmlAttribute(value)}"/>`
   }
 }
 
@@ -593,14 +607,15 @@ function filterColumnXml(criteria: FilterCriteria & { col: number }, start: numb
   } else if (criteria.conditions?.length) {
     inner = `<customFilters${criteria.and ? ' and="1"' : ''}>${criteria.conditions.slice(0, 2).map(customFilterXml).join('')}</customFilters>`
   } else if (criteria.top) {
-    inner = `<top10${criteria.top.bottom ? ' top="0"' : ''}${criteria.top.percent ? ' percent="1"' : ''} val="${criteria.top.count}"/>`
+    const count = typeof criteria.top.count === 'number' && Number.isFinite(criteria.top.count) ? Math.max(1, criteria.top.count) : 10
+    inner = `<top10${criteria.top.bottom ? ' top="0"' : ''}${criteria.top.percent ? ' percent="1"' : ''} val="${count}"/>`
   } else if (criteria.dynamic) {
     inner = `<dynamicFilter type="${escapeXmlAttribute(criteria.dynamic)}"/>`
   } else if (criteria.color) {
     const dxf = styles.dxf(criteria.color.font ? { font: { color: criteria.color.color } } : { fill: { color: criteria.color.color } })
     inner = `<colorFilter dxfId="${dxf}"${criteria.color.font ? ' cellColor="0"' : ''}/>`
   }
-  return inner ? `<filterColumn colId="${criteria.col - start}">${inner}</filterColumn>` : ''
+  return inner ? `<filterColumn colId="${Math.max(0, Math.trunc(criteria.col - start))}">${inner}</filterColumn>` : ''
 }
 
 function filterXml(filter: NonNullable<SheetSnapshot['filter']>, styles: StyleTable): string {
@@ -620,12 +635,18 @@ function sortXml(sort: NonNullable<SheetSnapshot['sort']>): string {
 }
 
 const BASE_ICON_SETS = new Set(['3Arrows', '3ArrowsGray', '3Flags', '3TrafficLights1', '3TrafficLights2', '3Signs', '3Symbols', '3Symbols2', '4Arrows', '4ArrowsGray', '4RedToBlack', '4Rating', '4TrafficLights', '5Arrows', '5ArrowsGray', '5Rating', '5Quarters'])
+const CFVO_TYPES = new Set<Cfvo['type']>(['min', 'max', 'num', 'percent', 'percentile', 'formula', 'autoMin', 'autoMax'])
+const COMPARISON_OPERATORS = new Set(['between', 'notBetween', 'equal', 'notEqual', 'greaterThan', 'lessThan', 'greaterThanOrEqual', 'lessThanOrEqual'])
+const TIME_PERIODS = new Set(['today', 'yesterday', 'tomorrow', 'last7Days', 'thisWeek', 'lastWeek', 'nextWeek', 'thisMonth', 'lastMonth', 'nextMonth'])
+const VALIDATION_TYPES = new Set(['none', 'list', 'whole', 'decimal', 'date', 'time', 'textLength', 'custom'])
+const ERROR_STYLES = new Set(['stop', 'warning', 'information'])
 
 function cfvoXml(cfvo: Cfvo): string {
-  const needsValue = cfvo.type === 'num' || cfvo.type === 'percent' || cfvo.type === 'percentile' || cfvo.type === 'formula'
-  const type = cfvo.type === 'autoMin' ? 'min' : cfvo.type === 'autoMax' ? 'max' : cfvo.type
-  const value = needsValue ? (cfvo.type === 'formula' ? formulaToFile(cfvo.value ?? '0') : cfvo.value ?? '0') : undefined
-  return `<cfvo type="${type}"${attr('val', value)}${cfvo.gte === false ? ' gte="0"' : ''}/>`
+  const safeRaw = CFVO_TYPES.has(cfvo.type) ? cfvo.type : 'num'
+  const needsValue = safeRaw === 'num' || safeRaw === 'percent' || safeRaw === 'percentile' || safeRaw === 'formula'
+  const type = safeRaw === 'autoMin' ? 'min' : safeRaw === 'autoMax' ? 'max' : safeRaw
+  const value = needsValue ? (safeRaw === 'formula' ? formulaToFile(cfvo.value ?? '0') : cfvo.value ?? '0') : undefined
+  return `<cfvo type="${escapeXmlAttribute(type)}"${attr('val', value)}${cfvo.gte === false ? ' gte="0"' : ''}/>`
 }
 
 const quoteFormulaText = (text: string) => `"${text.replace(/"/g, '""')}"`
@@ -646,13 +667,14 @@ function timePeriodFormula(period: string, cell: string): string {
 }
 
 function ruleXml(rule: ConditionalRule, priority: number, stopIfTrue: boolean, anchor: string, styles: StyleTable): string {
-  const head = (type: string, extra = '', dxf = true) => `<cfRule type="${type}"${dxf && 'style' in rule ? ` dxfId="${styles.dxf(rule.style)}"` : ''} priority="${priority}"${stopIfTrue ? ' stopIfTrue="1"' : ''}${extra}>`
+  const head = (type: string, extra = '', dxf = true) => `<cfRule type="${escapeXmlAttribute(type)}"${dxf && 'style' in rule ? ` dxfId="${styles.dxf(rule.style)}"` : ''} priority="${priority}"${stopIfTrue ? ' stopIfTrue="1"' : ''}${extra}>`
   const formula = (text: string) => `<formula>${escapeXmlText(formulaToFile(text))}</formula>`
   switch (rule.type) {
     case 'cellIs': {
+      if (!COMPARISON_OPERATORS.has(rule.operator)) return ''
       const formulas = rule.formulas.slice(0, rule.operator === 'between' || rule.operator === 'notBetween' ? 2 : 1)
       if (!formulas.length) return ''
-      return `${head('cellIs', ` operator="${rule.operator}"`)}${formulas.map(formula).join('')}</cfRule>`
+      return `${head('cellIs', attr('operator', rule.operator))}${formulas.map(formula).join('')}</cfRule>`
     }
     case 'expression':
       return `${head('expression')}${formula(rule.formula)}</cfRule>`
@@ -666,7 +688,8 @@ function ruleXml(rule: ConditionalRule, priority: number, stopIfTrue: boolean, a
         beginsWith: `LEFT(${anchor},LEN(${text}))=${text}`,
         endsWith: `RIGHT(${anchor},LEN(${text}))=${text}`,
       }
-      return `${head(types[rule.operator], ` operator="${operators[rule.operator]}" text="${escapeXmlAttribute(rule.text)}"`)}<formula>${escapeXmlText(expressions[rule.operator])}</formula></cfRule>`
+      if (!(rule.operator in types)) return ''
+      return `${head(types[rule.operator], `${attr('operator', operators[rule.operator])}${attr('text', rule.text)}`)}<formula>${escapeXmlText(expressions[rule.operator])}</formula></cfRule>`
     }
     case 'blanks': return `${head('containsBlanks')}<formula>${escapeXmlText(`LEN(TRIM(${anchor}))=0`)}</formula></cfRule>`
     case 'noBlanks': return `${head('notContainsBlanks')}<formula>${escapeXmlText(`LEN(TRIM(${anchor}))>0`)}</formula></cfRule>`
@@ -674,24 +697,29 @@ function ruleXml(rule: ConditionalRule, priority: number, stopIfTrue: boolean, a
     case 'noErrors': return `${head('notContainsErrors')}<formula>NOT(ISERROR(${anchor}))</formula></cfRule>`
     case 'duplicates': return `${head('duplicateValues')}</cfRule>`
     case 'unique': return `${head('uniqueValues')}</cfRule>`
-    case 'top10':
-      return `${head('top10', `${rule.percent ? ' percent="1"' : ''}${rule.bottom ? ' bottom="1"' : ''} rank="${Math.max(1, Math.min(1000, Math.round(rule.rank)))}"`)}</cfRule>`
-    case 'aboveAverage':
-      return `${head('aboveAverage', `${rule.below ? ' aboveAverage="0"' : ''}${rule.equal ? ' equalAverage="1"' : ''}${rule.stdDev ? ` stdDev="${rule.stdDev}"` : ''}`)}</cfRule>`
+    case 'top10': {
+      const rank = typeof rule.rank === 'number' && Number.isFinite(rule.rank) ? Math.max(1, Math.min(1000, Math.round(rule.rank))) : 10
+      return `${head('top10', `${rule.percent ? ' percent="1"' : ''}${rule.bottom ? ' bottom="1"' : ''} rank="${rank}"`)}</cfRule>`
+    }
+    case 'aboveAverage': {
+      const stdDev = typeof rule.stdDev === 'number' && Number.isFinite(rule.stdDev) && rule.stdDev > 0 ? Math.trunc(rule.stdDev) : undefined
+      return `${head('aboveAverage', `${rule.below ? ' aboveAverage="0"' : ''}${rule.equal ? ' equalAverage="1"' : ''}${stdDev ? ` stdDev="${stdDev}"` : ''}`)}</cfRule>`
+    }
     case 'timePeriod':
-      return `${head('timePeriod', ` timePeriod="${rule.period}"`)}<formula>${escapeXmlText(timePeriodFormula(rule.period, anchor))}</formula></cfRule>`
+      if (!TIME_PERIODS.has(rule.period)) return ''
+      return `${head('timePeriod', attr('timePeriod', rule.period))}<formula>${escapeXmlText(timePeriodFormula(rule.period, anchor))}</formula></cfRule>`
     case 'colorScale': {
       const points = rule.points.slice(0, 3)
       if (points.length < 2) return ''
-      return `${head('colorScale', '', false)}<colorScale>${points.map(cfvoXml).join('')}${points.map((point) => `<color rgb="FF${point.color.replace('#', '').toUpperCase()}"/>`).join('')}</colorScale></cfRule>`
+      return `${head('colorScale', '', false)}<colorScale>${points.map(cfvoXml).join('')}${points.map((point) => `<color rgb="${argb(point.color)}"/>`).join('')}</colorScale></cfRule>`
     }
     case 'dataBar':
-      return `${head('dataBar', '', false)}<dataBar${rule.showValue === false ? ' showValue="0"' : ''}>${cfvoXml(rule.min)}${cfvoXml(rule.max)}<color rgb="FF${rule.color.replace('#', '').toUpperCase()}"/></dataBar></cfRule>`
+      return `${head('dataBar', '', false)}<dataBar${rule.showValue === false ? ' showValue="0"' : ''}>${cfvoXml(rule.min)}${cfvoXml(rule.max)}<color rgb="${argb(rule.color)}"/></dataBar></cfRule>`
     case 'iconSet': {
       const set = BASE_ICON_SETS.has(rule.iconSet) ? rule.iconSet : '3TrafficLights1'
       const count = Number(set[0])
       const thresholds = rule.thresholds.length === count ? rule.thresholds : Array.from({ length: count }, (_, i) => ({ type: 'percent' as const, value: String(Math.round((i * 100) / count)) }))
-      return `${head('iconSet', '', false)}<iconSet iconSet="${set}"${rule.reverse ? ' reverse="1"' : ''}${rule.showValue === false ? ' showValue="0"' : ''}>${thresholds.map(cfvoXml).join('')}</iconSet></cfRule>`
+      return `${head('iconSet', '', false)}<iconSet iconSet="${escapeXmlAttribute(set)}"${rule.reverse ? ' reverse="1"' : ''}${rule.showValue === false ? ' showValue="0"' : ''}>${thresholds.map(cfvoXml).join('')}</iconSet></cfRule>`
     }
   }
 }
@@ -731,11 +759,14 @@ function validationXml(validation: Omit<DataValidation, 'ranges'> & { ranges: Ce
   } else if (type === 'any') {
     type = 'none'
   }
+  if (!VALIDATION_TYPES.has(type)) return ''
   if ((type !== 'none') && formula1 === undefined) return ''
-  const operator = type === 'list' || type === 'custom' || type === 'none' ? undefined : validation.operator ?? 'between'
+  const rawOperator = type === 'list' || type === 'custom' || type === 'none' ? undefined : validation.operator ?? 'between'
+  const operator = rawOperator && COMPARISON_OPERATORS.has(rawOperator) ? rawOperator : (type === 'list' || type === 'custom' || type === 'none' ? undefined : 'between')
   if ((operator === 'between' || operator === 'notBetween') && formula2 === undefined) return ''
-  return `<dataValidation${type === 'none' ? '' : ` type="${type}"`}`
-    + attr('errorStyle', validation.errorStyle && validation.errorStyle !== 'stop' ? validation.errorStyle : undefined)
+  const errorStyle = validation.errorStyle && ERROR_STYLES.has(validation.errorStyle) && validation.errorStyle !== 'stop' ? validation.errorStyle : undefined
+  return `<dataValidation${type === 'none' ? '' : attr('type', type)}`
+    + attr('errorStyle', errorStyle)
     + attr('operator', operator && operator !== 'between' ? operator : undefined)
     + (validation.allowBlank ? ' allowBlank="1"' : '')
     + (type === 'list' && validation.showDropdown === false ? ' showDropDown="1"' : '')
@@ -777,7 +808,7 @@ function sheetGeometry(sheet: SheetSnapshot) {
   }
 }
 
-const emu = (px: number) => Math.max(0, Math.round(px * 9525))
+const emu = (px: number) => Number.isFinite(px) ? Math.max(0, Math.round(px * 9525)) : 0
 
 function anchorXml(drawing: SnapshotDrawing, sheet: SheetSnapshot, geometry: ReturnType<typeof sheetGeometry>, body: (size: { width: number; height: number }) => string): string {
   const { anchor } = drawing
@@ -832,19 +863,20 @@ async function writeDrawing(sheet: SheetSnapshot, sheetRels: Rels, context: Expo
       let chartXml: string | Uint8Array | null = null
       const original = drawing.original
       if (original && original.specHash === chartSpecHash(drawing.chart)) {
-        chartXml = await context.readAsset(original.part)
-        if (chartXml) {
+        const rawChart = await context.readAsset(original.part)
+        if (rawChart && isSafeXmlPart(rawChart)) {
+          chartXml = rawChart
           for (const [kind, sha] of [['style', original.style], ['colors', original.colors]] as const) {
             if (!sha) continue
             const bytes = await context.readAsset(sha)
-            if (!bytes) continue
+            if (!bytes || !isSafeXmlPart(bytes)) continue
             const partPath = `xl/charts/${kind}${chartNumber}.xml`
             pkg.part(partPath, bytes, kind === 'style' ? MAIN_TYPES.chartStyle : MAIN_TYPES.chartColors)
             chartRels.add(kind === 'style' ? CHART_STYLE_REL : CHART_COLORS_REL, `${kind}${chartNumber}.xml`)
           }
         }
       }
-      chartXml ??= writeChart(drawing.chart, chartLookup(context))
+      chartXml ??= writeChart(drawing.chart, (context.chartDataLookup ??= chartLookup(context)))
       pkg.part(chartPath, chartXml, MAIN_TYPES.chart)
       if (chartRels.size) pkg.part(`xl/charts/_rels/chart${chartNumber}.xml.rels`, chartRels.toXml())
       const rid = rels.add(REL_TYPES.chart, `../charts/chart${chartNumber}.xml`)
@@ -876,6 +908,15 @@ async function mediaPart(sha256: string, mimeType: string, context: ExportContex
 /** Cached values for chart references, from the snapshot and computed values. */
 function chartLookup(context: ExportContext): ChartDataLookup {
   const { snapshot } = context
+  const sheetCells = new Map<string, Map<string, SnapshotCell>>()
+  const cellsFor = (sheet: SheetSnapshot) => {
+    let map = sheetCells.get(sheet.id)
+    if (!map) {
+      map = new Map(sheet.cells.map((cell) => [positionKey(cell.row, cell.col), cell]))
+      sheetCells.set(sheet.id, map)
+    }
+    return map
+  }
   return (text: string): ChartData | null => {
     const reference = parseRangeReference(text.replace(/\$/g, ''))
     if (!reference) return null
@@ -884,7 +925,7 @@ function chartLookup(context: ExportContext): ChartDataLookup {
     const range = reference.range
     const count = (range.endRow - range.startRow + 1) * (range.endColumn - range.startColumn + 1)
     if (count > 10_000 || count <= 0) return null
-    const cells = new Map(sheet.cells.map((cell) => [positionKey(cell.row, cell.col), cell]))
+    const cells = cellsFor(sheet)
     const values = context.values?.get(sheet.id)
     const out: Array<string | number | null> = []
     let numeric = true

@@ -19,7 +19,7 @@ import type {
   FillStyle,
   FontStyle,
 } from '../types.js'
-import { argb, DEFAULT_INDEXED_COLORS, spreadsheetColor, type ColorContext } from './colors.js'
+import { argb, DEFAULT_INDEXED_COLORS, safeHexColor, spreadsheetColor, type ColorContext } from './colors.js'
 import { builtinNumberFormat, builtinNumberFormatId, FIRST_CUSTOM_NUMBER_FORMAT_ID } from './numfmt.js'
 import { boolAttr, child, children, flag, numAttr, type XNode } from './xml.js'
 
@@ -57,6 +57,25 @@ export interface ReadStyles {
 const UNDERLINES: Record<string, FontStyle['underline']> = {
   single: 'single', double: 'double', singleAccounting: 'singleAccounting', doubleAccounting: 'doubleAccounting',
 }
+
+const FILL_PATTERNS = new Set<FillPattern>([
+  'solid', 'darkGray', 'mediumGray', 'lightGray', 'gray125', 'gray0625',
+  'darkHorizontal', 'darkVertical', 'darkDown', 'darkUp', 'darkGrid', 'darkTrellis',
+  'lightHorizontal', 'lightVertical', 'lightDown', 'lightUp', 'lightGrid', 'lightTrellis',
+])
+
+const BORDER_STYLES = new Set<BorderSide['style']>([
+  'thin', 'medium', 'thick', 'dashed', 'dotted', 'double', 'hair', 'mediumDashed',
+  'dashDot', 'mediumDashDot', 'dashDotDot', 'mediumDashDotDot', 'slantDashDot',
+])
+
+const HORIZONTAL_ALIGNMENTS = new Set<NonNullable<AlignmentStyle['horizontal']>>([
+  'left', 'center', 'right', 'fill', 'justify', 'centerContinuous', 'distributed',
+])
+
+const VERTICAL_ALIGNMENTS = new Set<NonNullable<AlignmentStyle['vertical']>>([
+  'top', 'middle', 'justify', 'distributed',
+])
 
 function readFont(node: XNode, colors: ColorContext, nameTag = 'name'): RawFont {
   const font: RawFont = {}
@@ -109,6 +128,7 @@ function readFill(node: XNode, colors: ColorContext, differential: boolean): Fil
       const color = differential ? bg ?? fg : fg ?? bg
       return color ? { color } : undefined
     }
+    if (!FILL_PATTERNS.has(type as FillPattern)) return undefined
     return { pattern: type as FillPattern, ...(fg ? { color: fg } : {}), ...(bg ? { background: bg } : {}) }
   }
   const gradient = child(node, 'gradientFill')
@@ -131,7 +151,7 @@ function readBorder(node: XNode, colors: ColorContext): BorderStyle | undefined 
   const border: BorderStyle = {}
   const side = (element: XNode | null): BorderSide | undefined => {
     const style = element?.attrs.style
-    if (!element || !style || style === 'none') return undefined
+    if (!element || !style || style === 'none' || !BORDER_STYLES.has(style as BorderSide['style'])) return undefined
     const color = spreadsheetColor(child(element, 'color'), colors)
     return { style: style as BorderSide['style'], ...(color ? { color } : {}) }
   }
@@ -156,7 +176,9 @@ function readAlignment(node: XNode | null): AlignmentStyle | undefined {
   if (!node) return undefined
   const alignment: AlignmentStyle = {}
   const horizontal = node.attrs.horizontal
-  if (horizontal && horizontal !== 'general') alignment.horizontal = horizontal as AlignmentStyle['horizontal']
+  if (horizontal && horizontal !== 'general' && HORIZONTAL_ALIGNMENTS.has(horizontal as NonNullable<AlignmentStyle['horizontal']>)) {
+    alignment.horizontal = horizontal as AlignmentStyle['horizontal']
+  }
   const vertical = node.attrs.vertical
   if (vertical === 'center') alignment.vertical = 'middle'
   else if (vertical === 'top' || vertical === 'justify' || vertical === 'distributed') alignment.vertical = vertical
@@ -273,7 +295,8 @@ const attr = (name: string, value: string | number | undefined | null | false) =
   value === undefined || value === null || value === false ? '' : ` ${name}="${escapeXmlAttribute(String(value))}"`
 
 function colorXml(tag: string, color: string | undefined): string {
-  return color ? `<${tag} rgb="${argb(color)}"/>` : ''
+  const hex = safeHexColor(color)
+  return hex ? `<${tag} rgb="${argb(hex)}"/>` : ''
 }
 
 /** `<font>` (or `<rPr>` with `rFont`) children in Excel's order. */
@@ -282,12 +305,13 @@ export function fontXml(font: FontStyle & { family?: number; scheme?: string }, 
   if (font.bold) xml += '<b/>'
   if (font.italic) xml += '<i/>'
   if (font.strike) xml += '<strike/>'
-  if (font.underline) xml += font.underline === 'single' ? '<u/>' : `<u val="${font.underline}"/>`
-  if (font.vertAlign) xml += `<vertAlign val="${font.vertAlign}"/>`
-  if (font.size !== undefined) xml += `<sz val="${font.size}"/>`
-  xml += font.color ? colorXml('color', font.color) : nameTag === 'name' ? '<color theme="1"/>' : ''
+  const underline = font.underline ? UNDERLINES[font.underline] : undefined
+  if (underline) xml += underline === 'single' ? '<u/>' : `<u val="${escapeXmlAttribute(underline)}"/>`
+  if (font.vertAlign === 'superscript' || font.vertAlign === 'subscript') xml += `<vertAlign val="${escapeXmlAttribute(font.vertAlign)}"/>`
+  if (typeof font.size === 'number' && Number.isFinite(font.size) && font.size > 0) xml += `<sz val="${escapeXmlAttribute(String(font.size))}"/>`
+  xml += safeHexColor(font.color) ? colorXml('color', font.color) : nameTag === 'name' ? '<color theme="1"/>' : ''
   if (font.name) xml += `<${nameTag} val="${escapeXmlAttribute(font.name)}"/>`
-  if (font.family !== undefined) xml += `<family val="${font.family}"/>`
+  if (typeof font.family === 'number' && Number.isFinite(font.family)) xml += `<family val="${Math.trunc(font.family)}"/>`
   return xml
 }
 
@@ -295,19 +319,25 @@ function fillXml(fill: FillStyle | undefined, differential = false): string {
   if (!fill) return '<fill><patternFill patternType="none"/></fill>'
   if (fill.gradient) {
     const { type, degree, stops } = fill.gradient
-    const head = type === 'path' ? '<gradientFill type="path" left="0.5" right="0.5" top="0.5" bottom="0.5">' : `<gradientFill${attr('degree', degree)}>`
-    return `<fill>${head}${stops.map((stop) => `<stop position="${stop.position}">${colorXml('color', stop.color)}</stop>`).join('')}</gradientFill></fill>`
+    const validStops = stops.filter((stop) => typeof stop.position === 'number' && Number.isFinite(stop.position) && safeHexColor(stop.color))
+    if (validStops.length) {
+      const safeDegree = typeof degree === 'number' && Number.isFinite(degree) ? degree : undefined
+      const head = type === 'path' ? '<gradientFill type="path" left="0.5" right="0.5" top="0.5" bottom="0.5">' : `<gradientFill${attr('degree', safeDegree)}>`
+      return `<fill>${head}${validStops.map((stop) => `<stop position="${escapeXmlAttribute(String(stop.position))}">${colorXml('color', stop.color)}</stop>`).join('')}</gradientFill></fill>`
+    }
+    return '<fill><patternFill patternType="none"/></fill>'
   }
-  const pattern = fill.pattern ?? 'solid'
+  const rawPattern = fill.pattern ?? 'solid'
+  const pattern = FILL_PATTERNS.has(rawPattern) ? rawPattern : 'solid'
   if (pattern === 'solid' && differential) return `<fill><patternFill patternType="solid">${colorXml('fgColor', fill.color)}${colorXml('bgColor', fill.color)}</patternFill></fill>`
   if (pattern === 'solid') return `<fill><patternFill patternType="solid">${colorXml('fgColor', fill.color)}<bgColor indexed="64"/></patternFill></fill>`
-  return `<fill><patternFill patternType="${pattern}">${colorXml('fgColor', fill.color)}${colorXml('bgColor', fill.background)}</patternFill></fill>`
+  return `<fill><patternFill patternType="${escapeXmlAttribute(pattern)}">${colorXml('fgColor', fill.color)}${colorXml('bgColor', fill.background)}</patternFill></fill>`
 }
 
 function borderXml(border: BorderStyle | undefined): string {
   if (!border) return '<border><left/><right/><top/><bottom/><diagonal/></border>'
-  const side = (tag: string, value: BorderSide | undefined) => value
-    ? `<${tag} style="${value.style}">${value.color ? colorXml('color', value.color) : '<color indexed="64"/>'}</${tag}>`
+  const side = (tag: string, value: BorderSide | undefined) => value && BORDER_STYLES.has(value.style)
+    ? `<${tag} style="${escapeXmlAttribute(value.style)}">${safeHexColor(value.color) ? colorXml('color', value.color) : '<color indexed="64"/>'}</${tag}>`
     : `<${tag}/>`
   return `<border${attr('diagonalUp', border.diagonalUp ? '1' : undefined)}${attr('diagonalDown', border.diagonalDown ? '1' : undefined)}>`
     + side('left', border.left) + side('right', border.right) + side('top', border.top) + side('bottom', border.bottom) + side('diagonal', border.diagonal)
@@ -316,12 +346,16 @@ function borderXml(border: BorderStyle | undefined): string {
 
 function alignmentXml(alignment: AlignmentStyle | undefined): string {
   if (!alignment) return ''
-  const rotation = alignment.rotation === undefined ? undefined : alignment.rotation < 0 ? 90 - alignment.rotation : alignment.rotation
-  const xml = attr('horizontal', alignment.horizontal)
-    + attr('vertical', alignment.vertical === 'middle' ? 'center' : alignment.vertical)
+  const horizontal = alignment.horizontal && HORIZONTAL_ALIGNMENTS.has(alignment.horizontal) ? alignment.horizontal : undefined
+  const vertical = alignment.vertical && VERTICAL_ALIGNMENTS.has(alignment.vertical) ? (alignment.vertical === 'middle' ? 'center' : alignment.vertical) : undefined
+  const rawRotation = typeof alignment.rotation === 'number' && Number.isFinite(alignment.rotation) ? alignment.rotation : undefined
+  const rotation = rawRotation === undefined ? undefined : rawRotation < 0 ? 90 - rawRotation : rawRotation
+  const indent = typeof alignment.indent === 'number' && Number.isFinite(alignment.indent) ? Math.max(0, Math.trunc(alignment.indent)) : undefined
+  const xml = attr('horizontal', horizontal)
+    + attr('vertical', vertical)
     + attr('textRotation', rotation)
     + attr('wrapText', alignment.wrap ? '1' : undefined)
-    + attr('indent', alignment.indent)
+    + attr('indent', indent)
     + attr('shrinkToFit', alignment.shrink ? '1' : undefined)
     + attr('readingOrder', alignment.readingOrder === 'ltr' ? 1 : alignment.readingOrder === 'rtl' ? 2 : undefined)
   return xml ? `<alignment${xml}/>` : ''

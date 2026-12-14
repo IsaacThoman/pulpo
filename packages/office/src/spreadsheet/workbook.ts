@@ -39,7 +39,7 @@ import { SPREADSHEET_ROOTS } from '../kinds/index.js'
 import { isValidSheetName, MAX_COLUMNS, MAX_ROWS, normalizeRange, type CellRange } from './address.js'
 import { removeSheetFromFormula, renameSheetInFormula } from './formula-refs.js'
 import { cellKey, newId, newIds, splitCellKey } from './ids.js'
-import { applyStylePatch, normalizeRuns, normalizeStyle, styleIdOf, type StylePatch } from './styles.js'
+import { applyStylePatch, normalizeColor, normalizeRuns, normalizeStyle, styleIdOf, type StylePatch } from './styles.js'
 import {
   ERROR_CODES,
   type AutoFilter,
@@ -792,12 +792,11 @@ export class Sheet {
   }
 
   get tabColor(): string | null {
-    const color = this.map.get(SHEET_FIELDS.tabColor)
-    return typeof color === 'string' ? color : null
+    return normalizeColor(this.map.get(SHEET_FIELDS.tabColor))
   }
 
   setTabColor(color: string | null): void {
-    this.setField(SHEET_FIELDS.tabColor, color)
+    this.setField(SHEET_FIELDS.tabColor, color === null ? null : normalizeColor(color))
   }
 
   /** Frozen rows and columns (counts from the top-left). */
@@ -1286,7 +1285,9 @@ export class Sheet {
 
   /** Every comment message by id. */
   comments(): Array<[string, CellComment]> {
-    return this.entries('comments').filter(([, comment]) => typeof comment.text === 'string' && typeof comment.author === 'string')
+    return this.entries('comments').filter(
+      ([, comment]) => typeof comment.text === 'string' && typeof comment.author === 'string' && typeof comment.createdAt === 'string',
+    )
   }
 
   /** Threads anchored on live cells: the first message, then replies by time. */
@@ -1305,10 +1306,10 @@ export class Sheet {
       if (comment.parent || !comment.cell) continue
       const at = a.position(comment.cell)
       if (!at) continue
-      const rest = (replies.get(id) ?? []).sort((x, y) => x.createdAt.localeCompare(y.createdAt) || x.id.localeCompare(y.id))
+      const rest = (replies.get(id) ?? []).sort((x, y) => (x.createdAt ?? '').localeCompare(y.createdAt ?? '') || x.id.localeCompare(y.id))
       threads.push({ id, row: at.row, col: at.col, messages: [{ id, ...comment }, ...rest] })
     }
-    return threads.sort((x, y) => x.row - y.row || x.col - y.col || x.messages[0]!.createdAt.localeCompare(y.messages[0]!.createdAt))
+    return threads.sort((x, y) => x.row - y.row || x.col - y.col || (x.messages[0]!.createdAt ?? '').localeCompare(y.messages[0]!.createdAt ?? ''))
   }
 
   /** Starts a thread on a cell; returns its id. */
@@ -1390,7 +1391,9 @@ export class Sheet {
     const map = this.mapOf('drawings')
     const current = map.get(id)
     if (!isRecord(current)) return
-    this.transact(() => map.set(id, { ...current, ...patch } as Drawing))
+    const next: Record<string, unknown> = { ...current, ...patch }
+    for (const [key, value] of Object.entries(patch)) if (value === undefined) delete next[key]
+    this.transact(() => map.set(id, next as unknown as Drawing))
   }
 
   removeDrawing(id: string): void {

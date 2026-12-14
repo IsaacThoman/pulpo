@@ -221,9 +221,15 @@ export interface ImportDelimitedResult {
   truncated: boolean
 }
 
+function maxRowWidth(rows: readonly (readonly string[])[]): number {
+  let width = 0
+  for (const row of rows) if (row.length > width) width = row.length
+  return width
+}
+
 /** Writes parsed rows into a sheet from A1 (growing the grid as needed). */
 export function writeDelimitedRows(sheet: Sheet, rows: string[][], options: InferOptions = {}): void {
-  const width = Math.max(0, ...rows.map((row) => row.length))
+  const width = maxRowWidth(rows)
   sheet.workbook.transact(() => {
     sheet.ensureSize(rows.length, width)
     const axes = sheet.axes()
@@ -251,7 +257,7 @@ export function writeDelimitedRows(sheet: Sheet, rows: string[][], options: Infe
  */
 export function workbookFromDelimited(doc: Y.Doc, text: string, options: ImportDelimitedOptions & { sheetName?: string; origin?: unknown } = {}): ImportDelimitedResult {
   const parsed = parseDelimited(text, options)
-  const width = Math.max(0, ...parsed.rows.map((row) => row.length))
+  const width = maxRowWidth(parsed.rows)
   const workbook = createWorkbook(doc, {
     sheetName: options.sheetName,
     rows: Math.max(DEFAULT_ROW_COUNT, parsed.rows.length),
@@ -286,6 +292,8 @@ export function scalarText(value: CellScalar): string {
   return value
 }
 
+const PLAIN_FORMATTED_NUMBER = /^[+-]?(?:\d[\d,]*\.?\d*|\.\d+)(?:e[+-]?\d+)?%?$/i
+
 /** A sheet's used range (contents only) as delimited text. */
 export function sheetToDelimited(sheet: Sheet, options: ExportDelimitedOptions = {}): string {
   const delimiter = options.delimiter ?? ','
@@ -300,7 +308,11 @@ export function sheetToDelimited(sheet: Sheet, options: ExportDelimitedOptions =
         const content = sheet.getCell(row, col, axes)
         const value = content?.f !== undefined ? options.computed?.(row, col) ?? null : content?.v ?? null
         let text = value === null ? '' : options.format ? options.format(value, row, col) : scalarText(value)
-        if (options.guardFormulas && typeof value === 'string' && /^[=+\-@\t\r]/.test(text)) text = `'${text}`
+        if (options.guardFormulas && text) {
+          if (/^[=@\t\r]/.test(text) || (/^[+-]/.test(text) && (typeof value === 'string' || !PLAIN_FORMATTED_NUMBER.test(text)))) {
+            text = `'${text}`
+          }
+        }
         fields.push(quoteField(text, delimiter))
       }
       lines.push(fields.join(delimiter))

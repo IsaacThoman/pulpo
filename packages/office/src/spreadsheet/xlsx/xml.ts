@@ -73,13 +73,14 @@ const ATTRIBUTE = /([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
 
 type Scope = ReadonlyMap<string, string>
 const EMPTY_SCOPE: Scope = new Map()
+const MAX_XML_DEPTH = 256
 
 /** Pull scanner over one XML part. */
 export class XmlScanner {
   private at = 0
   private readonly scopes: Array<{ name: string; scope: Scope }> = []
 
-  constructor(private readonly text: string) {
+  constructor(private readonly text: string, private readonly maxDepth = MAX_XML_DEPTH) {
     if (/<!DOCTYPE/i.test(text)) throw new XmlError('xml_doctype', 'XML with a DOCTYPE is not accepted')
   }
 
@@ -150,7 +151,10 @@ export class XmlScanner {
       const name = canonicalName(rawName, scope, true)
       const attrs: Record<string, string> = {}
       for (const [key, value] of rawAttrs) attrs[key.includes(':') ? canonicalName(key, scope, false) : key] = value
-      if (!selfClosing) this.scopes.push({ name: rawName, scope })
+      if (!selfClosing) {
+        if (this.scopes.length >= this.maxDepth) throw new XmlError('xml_invalid', `XML nesting depth exceeds ${this.maxDepth}`)
+        this.scopes.push({ name: rawName, scope })
+      }
       return { type: 'open', name, attrs, selfClosing }
     }
     return null
@@ -183,7 +187,10 @@ export class XmlScanner {
       } else if (token.type === 'open') {
         const node: XNode = { name: token.name, attrs: token.attrs, children: [], text: '' }
         top.children.push(node)
-        if (!token.selfClosing) stack.push(node)
+        if (!token.selfClosing) {
+          if (stack.length >= this.maxDepth) throw new XmlError('xml_invalid', `XML nesting depth exceeds ${this.maxDepth}`)
+          stack.push(node)
+        }
       } else {
         let index = stack.length - 1
         while (index >= 0 && stack[index]!.name !== token.name) index--
@@ -200,8 +207,9 @@ export class XmlScanner {
     if (open.selfClosing) return
     let depth = 1
     for (let token = this.next(); token; token = this.next()) {
-      if (token.type === 'open' && !token.selfClosing) depth++
-      else if (token.type === 'close' && --depth === 0) return
+      if (token.type === 'open' && !token.selfClosing) {
+        if (++depth > this.maxDepth) throw new XmlError('xml_invalid', `XML nesting depth exceeds ${this.maxDepth}`)
+      } else if (token.type === 'close' && --depth === 0) return
     }
   }
 }
@@ -265,18 +273,26 @@ export function path(node: XNode | null | undefined, ...names: string[]): XNode 
 
 /** Every descendant (depth first) with a name. */
 export function descendants(node: XNode, name: string, out: XNode[] = []): XNode[] {
-  for (const item of node.children) {
+  const stack: XNode[] = []
+  for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]!)
+  while (stack.length) {
+    const item = stack.pop()!
     if (item.name === name) out.push(item)
-    descendants(item, name, out)
+    for (let i = item.children.length - 1; i >= 0; i--) stack.push(item.children[i]!)
   }
   return out
 }
 
 /** All text below an element, in document order. */
 export function textContent(node: XNode): string {
-  let out = node.text
-  for (const item of node.children) out += textContent(item)
-  return out
+  const parts: string[] = []
+  const stack: XNode[] = [node]
+  while (stack.length) {
+    const item = stack.pop()!
+    if (item.text) parts.push(item.text)
+    for (let i = item.children.length - 1; i >= 0; i--) stack.push(item.children[i]!)
+  }
+  return parts.join('')
 }
 
 /** A `val` (or other) attribute as a number, or undefined. */

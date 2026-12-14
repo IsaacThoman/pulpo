@@ -20,6 +20,7 @@ const say = (one: string, many: (count: number) => string) => (count: number) =>
 
 /** Every issue the spreadsheet import reports, with its wording. */
 export const XLSX_IMPORT_ISSUES = {
+  macros_removed: { severity: 'warning', message: () => 'Macros in this file will be removed' },
   external_links: { severity: 'warning', message: say('A formula that refers to another workbook keeps its last value', (n) => `${n} formulas that refer to other workbooks keep their last values`) },
   tables: { severity: 'warning', message: say('A table becomes an ordinary range; formulas that use its name are rewritten as cell references', (n) => `${n} tables become ordinary ranges; formulas that use their names are rewritten as cell references`) },
   data_tables: { severity: 'warning', message: say('A what-if data table keeps its last values', (n) => `${n} what-if data tables keep their last values`) },

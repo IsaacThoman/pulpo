@@ -8,6 +8,7 @@ import {
   sniffDelimiter,
   workbookFromDelimited,
   workbookToDelimited,
+  writeDelimitedRows,
 } from './csv.js'
 import { Workbook } from './workbook.js'
 
@@ -120,5 +121,52 @@ describe('workbookFromDelimited / workbookToDelimited', () => {
     workbookFromDelimited(doc, original.replace('multi\nline', '"multi\nline"'))
     const out = workbookToDelimited(doc)
     expect(parseDelimited(out).rows).toEqual([['x', 'y'], [' lead', 'multi\nline']])
+  })
+
+  it('guards formula injection produced by custom number formats while leaving plain numbers intact', () => {
+    const doc = new Y.Doc()
+    const wb = new Workbook(doc)
+    workbookFromDelimited(doc, '1\n')
+    const sheet = wb.sheets()[0]!
+    sheet.setValues(0, 0, [
+      [1, 2, 3, 4, -42, 1234.5, 0.05, '-42', 1.5e-3],
+    ])
+    const formatted: Record<number, string> = {
+      0: "=CMD|' /C calc'!A0",
+      1: '@SUM(1,1)',
+      2: '+cmd',
+      3: '\t=1+1',
+      4: '-42',
+      5: '-1,234.50',
+      6: '+5%',
+      7: '-42',
+      8: '-1.5e-3',
+    }
+    const out = sheetToDelimited(sheet, {
+      guardFormulas: true,
+      lineEnding: '\n',
+      format: (_value, _row, col) => formatted[col]!,
+    })
+    expect(parseDelimited(out).rows[0]).toEqual([
+      "'=CMD|' /C calc'!A0",
+      "'@SUM(1,1)",
+      "'+cmd",
+      "'\t=1+1",
+      '-42',
+      '-1,234.50',
+      '+5%',
+      "'-42",
+      '-1.5e-3',
+    ])
+  })
+
+  it('handles >130,000 rows without stack overflow in width calculation', () => {
+    const rows = Array.from({ length: 135_000 }, () => [] as string[])
+    rows[134_999] = ['tail']
+    const doc = new Y.Doc()
+    workbookFromDelimited(doc, 'a\n')
+    const sheet = new Workbook(doc).sheets()[0]!
+    expect(() => writeDelimitedRows(sheet, rows)).not.toThrow()
+    expect(sheet.getCell(134_999, 0)).toEqual({ v: 'tail' })
   })
 })

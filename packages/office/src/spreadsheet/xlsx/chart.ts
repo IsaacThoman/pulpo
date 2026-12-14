@@ -20,7 +20,7 @@ import type {
   ChartText,
   ChartType,
 } from '../types.js'
-import { drawingColor, type Theme } from './colors.js'
+import { drawingColor, safeHexColor, type Theme } from './colors.js'
 import { child, children, descendants, numAttr, type XNode } from './xml.js'
 
 export const CHART_NS = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
@@ -312,11 +312,14 @@ const esc = escapeXmlText
 const v = (tag: string, value: string | number | boolean) => `<c:${tag} val="${typeof value === 'boolean' ? (value ? 1 : 0) : escapeXmlAttribute(String(value))}"/>`
 
 function srgb(color: string): string {
-  return `<a:srgbClr val="${color.replace('#', '').toUpperCase()}"/>`
+  const hex = safeHexColor(color) ?? '000000'
+  return `<a:srgbClr val="${hex}"/>`
 }
 
 function textBody(text: string, size?: number, bold?: boolean): string {
-  const paragraphs = text.split('\n').map((line) => `<a:p><a:pPr><a:defRPr${size ? ` sz="${Math.round(size * 100)}"` : ''}${bold === undefined ? '' : ` b="${bold ? 1 : 0}"`}/></a:pPr><a:r><a:rPr lang="en-US"${size ? ` sz="${Math.round(size * 100)}"` : ''}${bold === undefined ? '' : ` b="${bold ? 1 : 0}"`}/><a:t>${esc(line)}</a:t></a:r></a:p>`)
+  const sz = typeof size === 'number' && Number.isFinite(size) && size > 0 ? ` sz="${Math.round(size * 100)}"` : ''
+  const b = bold === undefined ? '' : ` b="${bold ? 1 : 0}"`
+  const paragraphs = text.split('\n').map((line) => `<a:p><a:pPr><a:defRPr${sz}${b}/></a:pPr><a:r><a:rPr lang="en-US"${sz}${b}/><a:t>${esc(line)}</a:t></a:r></a:p>`)
   return `<c:rich><a:bodyPr/><a:lstStyle/>${paragraphs.join('')}</c:rich>`
 }
 
@@ -378,28 +381,34 @@ function labelsXml(labels: ChartDataLabels | undefined, type: ChartType): string
 
 function seriesSpPr(series: ChartSeries, type: ChartType): string {
   const lineLike = type === 'line' || type === 'scatter' || type === 'radar'
+  const color = safeHexColor(series.color)
   if (lineLike) {
-    if (!series.color && !series.lineWidth) return ''
-    const width = series.lineWidth ? ` w="${Math.round(series.lineWidth * 12_700)}"` : ''
-    return `<c:spPr><a:ln${width} cap="rnd">${series.color ? `<a:solidFill>${srgb(series.color)}</a:solidFill>` : ''}<a:round/></a:ln></c:spPr>`
+    const lineWidth = typeof series.lineWidth === 'number' && Number.isFinite(series.lineWidth) && series.lineWidth > 0 ? series.lineWidth : undefined
+    if (!color && !lineWidth) return ''
+    const width = lineWidth ? ` w="${Math.round(lineWidth * 12_700)}"` : ''
+    return `<c:spPr><a:ln${width} cap="rnd">${color ? `<a:solidFill>${srgb(color)}</a:solidFill>` : ''}<a:round/></a:ln></c:spPr>`
   }
-  return series.color ? `<c:spPr><a:solidFill>${srgb(series.color)}</a:solidFill></c:spPr>` : ''
+  return color ? `<c:spPr><a:solidFill>${srgb(color)}</a:solidFill></c:spPr>` : ''
 }
 
 function markerXml(series: ChartSeries, type: ChartType): string {
   if (type !== 'line' && type !== 'scatter' && type !== 'radar') return ''
-  if (!series.marker) return type === 'scatter' ? '' : ''
-  const symbol = series.marker.symbol ? v('symbol', series.marker.symbol) : ''
-  const size = series.marker.size && series.marker.symbol !== 'none' ? v('size', Math.max(2, Math.min(72, Math.round(series.marker.size)))) : ''
-  const fill = series.color && series.marker.symbol !== 'none' ? `<c:spPr><a:solidFill>${srgb(series.color)}</a:solidFill><a:ln><a:solidFill>${srgb(series.color)}</a:solidFill></a:ln></c:spPr>` : ''
+  if (!series.marker) return ''
+  const rawSymbol = series.marker.symbol
+  const symbolVal = rawSymbol && SYMBOLS.has(rawSymbol) ? rawSymbol : undefined
+  const symbol = symbolVal ? v('symbol', symbolVal) : ''
+  const markerSize = typeof series.marker.size === 'number' && Number.isFinite(series.marker.size) ? series.marker.size : undefined
+  const size = markerSize && symbolVal !== 'none' ? v('size', Math.max(2, Math.min(72, Math.round(markerSize)))) : ''
+  const color = safeHexColor(series.color)
+  const fill = color && symbolVal !== 'none' ? `<c:spPr><a:solidFill>${srgb(color)}</a:solidFill><a:ln><a:solidFill>${srgb(color)}</a:solidFill></a:ln></c:spPr>` : ''
   return `<c:marker>${symbol}${size}${fill}</c:marker>`
 }
 
 function pointsXml(series: ChartSeries, type: ChartType): string {
   if (!series.pointColors) return ''
   return Object.entries(series.pointColors)
-    .map(([index, color]) => [Number(index), color] as const)
-    .filter(([index]) => Number.isInteger(index) && index >= 0)
+    .map(([index, color]) => [Number(index), safeHexColor(color)] as const)
+    .filter((entry): entry is readonly [number, string] => Number.isInteger(entry[0]) && entry[0] >= 0 && entry[1] !== null)
     .sort(([a], [b]) => a - b)
     .map(([index, color]) => `<c:dPt><c:idx val="${index}"/>${type === 'column' || type === 'bar' || type === 'bubble' ? v('invertIfNegative', false) : ''}${type === 'pie' || type === 'doughnut' || type === 'column' || type === 'bar' ? v('bubble3D', false) : ''}<c:spPr><a:solidFill>${srgb(color)}</a:solidFill></c:spPr></c:dPt>`)
     .join('')
@@ -409,9 +418,13 @@ function trendlineXml(series: ChartSeries): string {
   const trend = series.trendline
   if (!trend) return ''
   const types: Record<NonNullable<ChartSeries['trendline']>['type'], string> = { linear: 'linear', exponential: 'exp', logarithmic: 'log', polynomial: 'poly', power: 'power', movingAverage: 'movingAvg' }
-  return `<c:trendline>${v('trendlineType', types[trend.type])}`
-    + (trend.type === 'polynomial' ? v('order', Math.max(2, Math.min(6, trend.order ?? 2))) : '')
-    + (trend.type === 'movingAverage' ? v('period', Math.max(2, trend.period ?? 2)) : '')
+  const mapped = types[trend.type]
+  if (!mapped) return ''
+  const order = typeof trend.order === 'number' && Number.isFinite(trend.order) ? trend.order : 2
+  const period = typeof trend.period === 'number' && Number.isFinite(trend.period) ? trend.period : 2
+  return `<c:trendline>${v('trendlineType', mapped)}`
+    + (trend.type === 'polynomial' ? v('order', Math.max(2, Math.min(6, Math.round(order)))) : '')
+    + (trend.type === 'movingAverage' ? v('period', Math.max(2, Math.round(period))) : '')
     + `${v('dispRSqr', false)}${v('dispEq', false)}</c:trendline>`
 }
 
@@ -459,10 +472,15 @@ function groupXml(type: ChartType, spec: ChartSpec, series: Array<{ series: Char
       const areaGrouping = grouping === 'stacked' || grouping === 'percentStacked' ? grouping : 'standard'
       return `<c:areaChart>${v('grouping', areaGrouping)}${vary}${sers}${labels}${ids}</c:areaChart>`
     }
-    case 'pie':
-      return `<c:pieChart>${vary}${sers}${labels}${v('firstSliceAng', Math.round(spec.firstSliceAngle ?? 0) % 360)}</c:pieChart>`
-    case 'doughnut':
-      return `<c:doughnutChart>${vary}${sers}${labels}${v('firstSliceAng', Math.round(spec.firstSliceAngle ?? 0) % 360)}${v('holeSize', Math.max(10, Math.min(90, Math.round(spec.holeSize ?? 50))))}</c:doughnutChart>`
+    case 'pie': {
+      const angle = typeof spec.firstSliceAngle === 'number' && Number.isFinite(spec.firstSliceAngle) ? Math.round(spec.firstSliceAngle) % 360 : 0
+      return `<c:pieChart>${vary}${sers}${labels}${v('firstSliceAng', angle < 0 ? angle + 360 : angle)}</c:pieChart>`
+    }
+    case 'doughnut': {
+      const angle = typeof spec.firstSliceAngle === 'number' && Number.isFinite(spec.firstSliceAngle) ? Math.round(spec.firstSliceAngle) % 360 : 0
+      const hole = typeof spec.holeSize === 'number' && Number.isFinite(spec.holeSize) ? Math.max(10, Math.min(90, Math.round(spec.holeSize))) : 50
+      return `<c:doughnutChart>${vary}${sers}${labels}${v('firstSliceAng', angle < 0 ? angle + 360 : angle)}${v('holeSize', hole)}</c:doughnutChart>`
+    }
     case 'scatter': {
       const style = series.some((item) => item.series.smooth) ? 'smoothMarker' : 'lineMarker'
       return `<c:scatterChart>${v('scatterStyle', style)}${vary}${sers}${labels}${ids}</c:scatterChart>`
@@ -477,7 +495,10 @@ function groupXml(type: ChartType, spec: ChartSpec, series: Array<{ series: Char
 const AXIS_POSITIONS: Record<NonNullable<ChartAxis['position']>, string> = { bottom: 'b', top: 't', left: 'l', right: 'r' }
 
 function scalingXml(axis: ChartAxis | undefined): string {
-  return `<c:scaling>${axis?.logBase ? v('logBase', axis.logBase) : ''}${v('orientation', axis?.reverse ? 'maxMin' : 'minMax')}${axis?.max !== undefined ? v('max', axis.max) : ''}${axis?.min !== undefined ? v('min', axis.min) : ''}</c:scaling>`
+  const logBase = typeof axis?.logBase === 'number' && Number.isFinite(axis.logBase) && axis.logBase > 1 ? axis.logBase : undefined
+  const max = typeof axis?.max === 'number' && Number.isFinite(axis.max) ? axis.max : undefined
+  const min = typeof axis?.min === 'number' && Number.isFinite(axis.min) ? axis.min : undefined
+  return `<c:scaling>${logBase ? v('logBase', logBase) : ''}${v('orientation', axis?.reverse ? 'maxMin' : 'minMax')}${max !== undefined ? v('max', max) : ''}${min !== undefined ? v('min', min) : ''}</c:scaling>`
 }
 
 function axisTitleXml(axis: ChartAxis | undefined, lookup: ChartDataLookup): string {
@@ -505,13 +526,16 @@ function axisXml(item: AxisWrite, lookup: ChartDataLookup): string {
   const tag = item.kind === 'cat' ? 'c:catAx' : 'c:valAx'
   const gridlines = axis?.gridlines ?? item.gridlines ?? false
   const numFmt = axis?.numFmt ? `<c:numFmt formatCode="${escapeXmlAttribute(axis.numFmt)}" sourceLinked="0"/>` : item.kind === 'val' ? '<c:numFmt formatCode="General" sourceLinked="1"/>' : ''
-  let xml = `<${tag}>${v('axId', item.id)}${scalingXml(axis)}${v('delete', item.deleted || axis?.visible === false)}${v('axPos', axis?.position ? AXIS_POSITIONS[axis.position] : item.position)}`
+  const position = (axis?.position && AXIS_POSITIONS[axis.position]) || item.position
+  let xml = `<${tag}>${v('axId', item.id)}${scalingXml(axis)}${v('delete', item.deleted || axis?.visible === false)}${v('axPos', position)}`
     + (gridlines ? '<c:majorGridlines/>' : '') + (axis?.minorGridlines ? '<c:minorGridlines/>' : '')
     + axisTitleXml(axis, lookup) + numFmt
-    + `${v('majorTickMark', item.kind === 'cat' ? 'none' : 'none')}${v('minorTickMark', 'none')}${v('tickLblPos', 'nextTo')}`
+    + `${v('majorTickMark', 'none')}${v('minorTickMark', 'none')}${v('tickLblPos', 'nextTo')}`
     + v('crossAx', item.crossId) + (item.crossesMax ? v('crosses', 'max') : v('crosses', 'autoZero'))
+  const majorUnit = typeof axis?.majorUnit === 'number' && Number.isFinite(axis.majorUnit) && axis.majorUnit > 0 ? axis.majorUnit : undefined
+  const minorUnit = typeof axis?.minorUnit === 'number' && Number.isFinite(axis.minorUnit) && axis.minorUnit > 0 ? axis.minorUnit : undefined
   if (item.kind === 'cat') xml += `${v('auto', true)}${v('lblAlgn', 'ctr')}${v('lblOffset', 100)}${v('noMultiLvlLbl', false)}`
-  else xml += v('crossBetween', item.between ? 'between' : 'midCat') + (axis?.majorUnit ? v('majorUnit', axis.majorUnit) : '') + (axis?.minorUnit ? v('minorUnit', axis.minorUnit) : '')
+  else xml += v('crossBetween', item.between ? 'between' : 'midCat') + (majorUnit ? v('majorUnit', majorUnit) : '') + (minorUnit ? v('minorUnit', minorUnit) : '')
   return `${xml}</${tag}>`
 }
 
@@ -562,10 +586,13 @@ export function writeChart(spec: ChartSpec, lookup: ChartDataLookup = () => null
       plotGroups.unshift(groupXml(primary, spec, [], primaryIds, lookup))
     }
   }
+  const legendPos = (spec.legend?.position && spec.legend.position !== 'none' ? LEGEND_POSITIONS[spec.legend.position] : undefined) ?? (radial ? 'r' : 'b')
   const legend = spec.legend?.position === 'none'
     ? ''
-    : `<c:legend>${v('legendPos', LEGEND_POSITIONS[spec.legend?.position ?? (radial ? 'right' : 'bottom')])}<c:overlay val="0"/></c:legend>`
-  const background = spec.background ? `<c:spPr><a:solidFill>${srgb(spec.background)}</a:solidFill></c:spPr>` : '<c:spPr><a:solidFill><a:schemeClr val="bg1"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>'
+    : `<c:legend>${v('legendPos', legendPos)}<c:overlay val="0"/></c:legend>`
+  const bg = safeHexColor(spec.background)
+  const background = bg ? `<c:spPr><a:solidFill>${srgb(bg)}</a:solidFill></c:spPr>` : '<c:spPr><a:solidFill><a:schemeClr val="bg1"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>'
+  const blanks = spec.blanks === 'zero' || spec.blanks === 'span' ? spec.blanks : 'gap'
   return `${XML_DECLARATION}<c:chartSpace xmlns:c="${CHART_NS}" xmlns:a="${DRAWINGML_NS}" xmlns:r="${RELATIONSHIPS_NS}">`
     + '<c:roundedCorners val="0"/>'
     + '<c:chart>'
@@ -574,7 +601,7 @@ export function writeChart(spec: ChartSpec, lookup: ChartDataLookup = () => null
     + `<c:plotArea><c:layout/>${plotGroups.join('')}${axes.map((item) => axisXml(item, lookup)).join('')}</c:plotArea>`
     + legend
     + v('plotVisOnly', true)
-    + v('dispBlanksAs', spec.blanks ?? (primary === 'line' || primary === 'scatter' ? 'gap' : 'gap'))
+    + v('dispBlanksAs', blanks)
     + '</c:chart>'
     + background
     + '</c:chartSpace>'

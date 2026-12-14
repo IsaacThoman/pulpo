@@ -5,12 +5,13 @@
  */
 import * as Y from 'yjs'
 import { buildWorkbook } from '../build.js'
-import { readXlsx, type XlsxAsset, type XlsxReadStats } from './read.js'
+import { readXlsx, type XlsxAsset, type XlsxReadOptions, type XlsxReadStats } from './read.js'
 import type { ImportIssue } from './issues.js'
 
 export const XLSX_MAIN_PART = 'xl/workbook.xml'
 
-export { readXlsx, XlsxReadError, type XlsxAsset, type XlsxReadErrorCode, type XlsxReadResult, type XlsxReadStats } from './read.js'
+export { DEFAULT_XLSX_LIMITS, readXlsx, XlsxReadError, type XlsxAsset, type XlsxReadErrorCode, type XlsxReadLimits, type XlsxReadOptions, type XlsxReadResult, type XlsxReadStats } from './read.js'
+export { stripChartRelationships } from './read-drawing.js'
 export { writeXlsx, type WriteXlsxOptions } from './write.js'
 export { XLSX_IMPORT_ISSUES, type ImportIssue, type XlsxIssueCode } from './issues.js'
 export { chartSpecHash, readChart, writeChart, type ChartData, type ChartDataLookup } from './chart.js'
@@ -30,8 +31,8 @@ export interface XlsxImport {
 }
 
 /** Reads `.xlsx`/`.xlsm`/`.xltx` bytes into a new workbook document (as a Yjs update). */
-export function importXlsx(bytes: Uint8Array, options: { origin?: unknown } = {}): XlsxImport {
-  const read = readXlsx(bytes)
+export function importXlsx(bytes: Uint8Array, options: XlsxReadOptions & { origin?: unknown } = {}): XlsxImport {
+  const read = readXlsx(bytes, options)
   const doc = new Y.Doc()
   try {
     buildWorkbook(doc, read.snapshot, { origin: options.origin })

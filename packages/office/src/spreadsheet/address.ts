@@ -160,3 +160,51 @@ export function sanitizeSheetName(text: string, fallback = 'Sheet1'): string {
   const cleaned = [...text.replace(/[:\\/?*[\]]/g, '_').replace(/^'+|'+$/g, '').trim()].slice(0, 31).join('').trim()
   return cleaned && isValidSheetName(cleaned) ? cleaned : fallback
 }
+
+const MAX_SHEET_NAME_LENGTH = 31
+
+/**
+ * Picks a unique, valid sheet name (<= 31 code points) against `used` (upper-cased keys) and
+ * records it in `used`. Dynamically reserves room for the ` (n)` suffix so thousands of
+ * duplicates never truncate the suffix into a collision loop.
+ */
+export function uniqueSheetName(raw: string, used: Set<string>, fallback = 'Sheet1'): string {
+  const stem = sanitizeSheetName(raw, fallback)
+  const stemChars = [...stem]
+  let name = stem
+  for (let n = 2; used.has(name.toLocaleUpperCase('en-US')); n++) {
+    const suffix = ` (${n})`
+    const budget = Math.max(0, MAX_SHEET_NAME_LENGTH - suffix.length)
+    const base = stemChars.slice(0, budget).join('').replace(/'+$/, '').trimEnd()
+    name = sanitizeSheetName(`${base}${suffix}`, `(${n})`)
+  }
+  used.add(name.toLocaleUpperCase('en-US'))
+  return name
+}
+
+const ALLOWED_EXTERNAL_LINK_SCHEMES = new Set(['https:', 'http:', 'mailto:'])
+
+/**
+ * Validates an external hyperlink URL: only explicit `https:`, `http:`, and `mailto:` schemes are
+ * allowed (rejects `javascript:`, `data:`, `file:`, `ms-msdt:`, UNC paths, and relative URLs).
+ */
+export function sanitizeExternalUrl(url: string | undefined | null): string | null {
+  if (typeof url !== 'string') return null
+  const trimmed = url.trim()
+  if (!trimmed || trimmed.length > 2080) return null
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\')) return null
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return null
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+  if (!ALLOWED_EXTERNAL_LINK_SCHEMES.has(parsed.protocol)) return null
+  if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.hostname) return null
+  if (parsed.protocol === 'mailto:' && !parsed.pathname.trim() && !parsed.search) return null
+  return trimmed
+}

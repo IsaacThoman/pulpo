@@ -4,8 +4,8 @@
  */
 import { CONTENT_TYPES_PART, contentTypeOf, isRelationshipType, parseContentTypes, readRelationships, relationshipTypeName, resolveRelationshipTarget, type Relationship } from '../../ooxml/opc.js'
 import { identifyOfficePackage } from '../../ooxml/package.js'
-import { readZip, sniffContainer, ZipError, type ZipReader } from '../../ooxml/zip.js'
-import { formatRange, MAX_COLUMNS, parseRange, quoteSheetName, sanitizeSheetName, type CellRange } from '../address.js'
+import { readZip, sniffContainer, ZipError, type ZipLimits, type ZipReader } from '../../ooxml/zip.js'
+import { formatRange, MAX_COLUMNS, parseRange, quoteSheetName, sanitizeExternalUrl, uniqueSheetName, type CellRange } from '../address.js'
 import { sha256Hex } from '../hash.js'
 import type { SheetSnapshot, SnapshotCell, WorkbookSnapshot } from '../snapshot.js'
 import type { CalcSettings, CellStyle, DefinedName, SheetState, WorkbookProtection } from '../types.js'
@@ -14,11 +14,56 @@ import { PERSON_REL, readNotes, readPersons, readThreads, THREADED_COMMENT_REL }
 import { formulaFromFile, hasExternalReference, parseStructuredSpecifier, replaceStructuredReferences } from './formula-text.js'
 import { ImportIssues, type ImportIssue } from './issues.js'
 import { readDrawingPart, type AssetSink } from './read-drawing.js'
-import { readPassword, readStringItem, readWorksheet, type SharedString } from './read-sheet.js'
+import { readPassword, readStringItem, readWorksheet, type SharedString, type SheetReadBudget } from './read-sheet.js'
 import { readStyles } from './styles.js'
 import { boolAttr, child, children, descendants, numAttr, parseXmlTree, XmlScanner, type XNode } from './xml.js'
 
-export type XlsxReadErrorCode = 'unreadable' | 'encrypted' | 'not_spreadsheet'
+export type XlsxReadErrorCode = 'unreadable' | 'encrypted' | 'not_spreadsheet' | 'too_large'
+
+export interface XlsxReadLimits {
+  /** Maximum uncompressed bytes across the archive (default 128 MB). */
+  maxTotalBytes?: number
+  /** Maximum uncompressed bytes for a single zip entry (default 64 MB). */
+  maxEntryBytes?: number
+  /** Maximum entries in the zip archive (default 10,000). */
+  maxEntries?: number
+  /** Maximum compression ratio for large entries (default 250). */
+  maxCompressionRatio?: number
+  /** Maximum worksheets in one workbook (default 256). */
+  maxSheets?: number
+  /** Maximum populated cells across the workbook (default 500,000). */
+  maxCells?: number
+  /** Maximum hyperlink cell assignments across the workbook (default 50,000). */
+  maxHyperlinkCells?: number
+  /** Maximum merged ranges across the workbook (default 50,000). */
+  maxMerges?: number
+  /** Maximum rows per worksheet (default 200,000). */
+  maxRows?: number
+  /** Maximum columns per worksheet (default 2,000). */
+  maxColumns?: number
+  /** Maximum total Yjs axis IDs (`sum(rowCount + colCount)`) across the workbook (default 250,000). */
+  maxTotalAxisIds?: number
+}
+
+export const DEFAULT_XLSX_LIMITS: Readonly<Required<XlsxReadLimits>> = Object.freeze({
+  maxTotalBytes: 128 * 1024 * 1024,
+  maxEntryBytes: 64 * 1024 * 1024,
+  maxEntries: 10_000,
+  maxCompressionRatio: 250,
+  maxSheets: 256,
+  maxCells: 500_000,
+  maxHyperlinkCells: 50_000,
+  maxMerges: 50_000,
+  maxRows: 200_000,
+  maxColumns: 2_000,
+  maxTotalAxisIds: 250_000,
+})
+
+export interface XlsxReadOptions {
+  limits?: XlsxReadLimits
+  /** Dry-run preview: skip hashing and retaining binary asset buffers. */
+  skipAssets?: boolean
+}
 
 export class XlsxReadError extends Error {
   constructor(readonly code: XlsxReadErrorCode, message: string, options?: { cause?: unknown }) {
@@ -78,15 +123,26 @@ function readableUrl(target: string): string {
   }
 }
 
-function openPackage(bytes: Uint8Array): ZipReader {
+const ZIP_TOO_LARGE_CODES = new Set(['zip_too_large', 'zip_ratio', 'zip_too_many_entries'])
+
+function openPackage(bytes: Uint8Array, limits: Required<XlsxReadLimits>): ZipReader {
   const container = sniffContainer(bytes)
   // Encrypted OOXML files are OLE compound files that wrap the encrypted package.
   if (container === 'cfb') throw new XlsxReadError('encrypted', 'This workbook is encrypted or is an older Excel format')
   if (container !== 'zip') throw new XlsxReadError('unreadable', 'This file is not an Excel workbook')
+  const zipLimits: Partial<ZipLimits> = {
+    maxTotalBytes: limits.maxTotalBytes,
+    maxEntryBytes: limits.maxEntryBytes,
+    maxEntries: limits.maxEntries,
+    maxCompressionRatio: limits.maxCompressionRatio,
+  }
   try {
-    return readZip(bytes)
+    return readZip(bytes, zipLimits)
   } catch (error) {
-    if (error instanceof ZipError && error.code === 'zip_encrypted') throw new XlsxReadError('encrypted', 'This workbook is encrypted', { cause: error })
+    if (error instanceof ZipError) {
+      if (error.code === 'zip_encrypted') throw new XlsxReadError('encrypted', 'This workbook is encrypted', { cause: error })
+      if (ZIP_TOO_LARGE_CODES.has(error.code)) throw new XlsxReadError('too_large', `This workbook is too large: ${error.message}`, { cause: error })
+    }
     throw new XlsxReadError('unreadable', `This workbook is damaged: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
 }
@@ -184,8 +240,9 @@ function resolveStructured(table: TableInfo, specifier: string, host: { sheet: s
 }
 
 /** Reads a workbook package. Throws `XlsxReadError` for files that are not readable workbooks. */
-export function readXlsx(bytes: Uint8Array): XlsxReadResult {
-  const zip = openPackage(bytes)
+export function readXlsx(bytes: Uint8Array, options: XlsxReadOptions = {}): XlsxReadResult {
+  const limits: Required<XlsxReadLimits> = { ...DEFAULT_XLSX_LIMITS, ...options.limits }
+  const zip = openPackage(bytes, limits)
   const identified = identifyOfficePackage(zip)
   if (identified && identified.kind !== 'spreadsheet') throw new XlsxReadError('not_spreadsheet', `This file is a ${identified.kind}, not a workbook`)
   let workbookPath = identified?.mainPart ?? null
@@ -199,15 +256,29 @@ export function readXlsx(bytes: Uint8Array): XlsxReadResult {
     workbookPath = candidate
   }
   try {
-    return readPackage(zip, workbookPath, identified?.macroEnabled ?? false, identified?.template ?? false)
+    return readPackage(zip, workbookPath, identified?.macroEnabled ?? false, identified?.template ?? false, limits, Boolean(options.skipAssets))
   } catch (error) {
     if (error instanceof XlsxReadError) throw error
+    if (error instanceof ZipError && ZIP_TOO_LARGE_CODES.has(error.code)) {
+      throw new XlsxReadError('too_large', `This workbook is too large: ${error.message}`, { cause: error })
+    }
     throw new XlsxReadError('unreadable', `This workbook could not be read: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
 }
 
-function readPackage(zip: ZipReader, workbookPath: string, macroEnabled: boolean, template: boolean): XlsxReadResult {
+const MACRO_ENTRY_RE = /(?:^|\/)(?:vbaProject\.bin|vbaData\.xml|activeX\/)/i
+
+function readPackage(
+  zip: ZipReader,
+  workbookPath: string,
+  macroEnabled: boolean,
+  template: boolean,
+  limits: Required<XlsxReadLimits>,
+  skipAssets: boolean,
+): XlsxReadResult {
   const issues = new ImportIssues()
+  const hasMacros = macroEnabled || zip.entries.some((entry) => MACRO_ENTRY_RE.test(entry.path))
+  if (hasMacros) issues.add('macros_removed')
   const workbookRels = readRelationships(zip, workbookPath)
   const relTarget = (rel: Relationship | undefined) => rel && rel.targetMode === 'Internal' ? resolveRelationshipTarget(workbookPath, rel.target) : null
   const relOfType = (name: string) => workbookRels.find((rel) => relationshipTypeName(rel.type) === name || rel.type === name)
@@ -239,15 +310,13 @@ function readPackage(zip: ZipReader, workbookPath: string, macroEnabled: boolean
     return false
   })
   if (!sheetEntries.length) throw new XlsxReadError('unreadable', 'This workbook has no worksheets')
+  if (sheetEntries.length > limits.maxSheets) throw new XlsxReadError('too_large', `This workbook has more than ${limits.maxSheets} sheets`)
 
   // Names: sanitised and unique (the model's rules), with a map for formulas that use the originals.
   const used = new Set<string>()
   const names = sheetEntries.map((entry) => {
     const original = entry.node.attrs.name ?? `Sheet${entry.position + 1}`
-    let name = sanitizeSheetName(original, `Sheet${entry.position + 1}`)
-    for (let n = 2; used.has(name.toLowerCase()); n++) name = sanitizeSheetName(`${name.slice(0, 26)} (${n})`)
-    used.add(name.toLowerCase())
-    return name
+    return uniqueSheetName(original, used, `Sheet${entry.position + 1}`)
   })
 
   // Tables on every sheet, for structured references anywhere in the workbook.
@@ -266,13 +335,16 @@ function readPackage(zip: ZipReader, workbookPath: string, macroEnabled: boolean
     && row >= table.range.startRow && row <= table.range.endRow && col >= table.range.startColumn && col <= table.range.endColumn)
 
   const assetsBySha = new Map<string, XlsxAsset>()
-  const assets: AssetSink = {
-    add(bytes, mimeType, size) {
-      const sha256 = sha256Hex(bytes)
-      if (!assetsBySha.has(sha256)) assetsBySha.set(sha256, { sha256, mimeType, bytes, ...(size ? { width: size.width, height: size.height } : {}) })
-      return sha256
-    },
-  }
+  let dryRunAssetSeq = 0
+  const assets: AssetSink = skipAssets
+    ? { add: () => `dryrun-${++dryRunAssetSeq}` }
+    : {
+        add(bytes, mimeType, size) {
+          const sha256 = sha256Hex(bytes)
+          if (!assetsBySha.has(sha256)) assetsBySha.set(sha256, { sha256, mimeType, bytes, ...(size ? { width: size.width, height: size.height } : {}) })
+          return sha256
+        },
+      }
 
   const formulaFor = (sheet: string) => (text: string, row: number, col: number) => {
     let formula = formulaFromFile(text.trim().replace(/^=/, ''))
@@ -285,6 +357,17 @@ function readPackage(zip: ZipReader, workbookPath: string, macroEnabled: boolean
     return formula
   }
 
+  const budget: SheetReadBudget = {
+    maxCells: limits.maxCells,
+    maxMerges: limits.maxMerges,
+    maxRows: limits.maxRows,
+    maxColumns: limits.maxColumns,
+    cells: 0,
+    merges: 0,
+    tooLarge: (message: string) => { throw new XlsxReadError('too_large', message) },
+  }
+  let hyperlinkCells = 0
+  let totalAxisIds = 0
   let cellCount = 0
   let formulaCount = 0
   let chartCount = 0
@@ -295,34 +378,40 @@ function readPackage(zip: ZipReader, workbookPath: string, macroEnabled: boolean
     const name = names[index]!
     const rels = new Map(sheetRels[index]!.map((rel) => [rel.id, rel]))
     const partOf = (rel: Relationship | undefined) => rel && rel.targetMode === 'Internal' ? resolveRelationshipTarget(entry.path!, rel.target) : null
-    const read = readWorksheet(zip.readText(entry.path!) ?? '', { strings, styles, colors, dynamicArrays, formula: formulaFor(name), date1904, issues })
+    const read = readWorksheet(zip.readText(entry.path!) ?? '', { strings, styles, colors, dynamicArrays, formula: formulaFor(name), date1904, issues, budget })
     const pivots = sheetRels[index]!.filter((rel) => relationshipTypeName(rel.type) === PIVOT_TABLE_REL).length
     if (pivots) issues.add('pivot_tables', pivots)
     if (read.headerFooter) issues.add('print_headers')
 
     const cells = new Map<string, SnapshotCell>(read.sheet.cells.map((cell) => [`${cell.row}:${cell.col}`, cell]))
     const touch = (row: number, col: number) => {
+      if (row >= limits.maxRows) budget.tooLarge(`Worksheet row ${row + 1} exceeds limit of ${limits.maxRows}`)
+      if (col >= limits.maxColumns) budget.tooLarge(`Worksheet column ${col + 1} exceeds limit of ${limits.maxColumns}`)
       const key = `${row}:${col}`
       let cell = cells.get(key)
       if (!cell) {
+        if (++budget.cells > budget.maxCells) budget.tooLarge(`Workbook exceeds ${budget.maxCells} cells`)
         cell = { row, col }
         cells.set(key, cell)
       }
       return cell
     }
     for (const link of read.hyperlinks) {
+      if (hyperlinkCells >= limits.maxHyperlinkCells) break
       const rel = link.rid ? rels.get(link.rid) : undefined
       const target = rel?.targetMode === 'External' ? rel.target : undefined
       // A `#Sheet!A1` target is a jump within the workbook (some writers put it in a relationship).
       const inner = target?.startsWith('#') ? target.slice(1) : undefined
-      const url = target && !inner ? readableUrl(target) : undefined
+      const rawUrl = target && !inner ? readableUrl(target) : undefined
+      const url = rawUrl ? sanitizeExternalUrl(rawUrl) ?? undefined : undefined
       const location = link.location ?? inner
       if (!url && !location) continue
       const { startRow, startColumn } = link.range
-      const endRow = Math.min(link.range.endRow, startRow + 999)
-      const endColumn = Math.min(link.range.endColumn, startColumn + 99, MAX_COLUMNS - 1)
-      for (let row = startRow; row <= endRow; row++) {
-        for (let col = startColumn; col <= endColumn; col++) {
+      const endRow = Math.min(link.range.endRow, startRow + 999, limits.maxRows - 1)
+      const endColumn = Math.min(link.range.endColumn, startColumn + 99, MAX_COLUMNS - 1, limits.maxColumns - 1)
+      for (let row = startRow; row <= endRow && hyperlinkCells < limits.maxHyperlinkCells; row++) {
+        for (let col = startColumn; col <= endColumn && hyperlinkCells < limits.maxHyperlinkCells; col++) {
+          hyperlinkCells++
           touch(row, col).link = { ...(url ? { url } : {}), ...(location ? { location } : {}), ...(link.tooltip ? { tooltip: link.tooltip } : {}) }
         }
       }
@@ -351,10 +440,18 @@ function readPackage(zip: ZipReader, workbookPath: string, macroEnabled: boolean
     drawings.forEach((drawing, position) => { drawing.id = `d${index}-${position}` })
 
     const allCells = [...cells.values()].sort((a, b) => a.row - b.row || a.col - b.col)
+    let sheetRowCount = read.sheet.rowCount
+    let sheetColCount = read.sheet.colCount
     for (const cell of allCells) {
+      if (cell.row + 1 > sheetRowCount) sheetRowCount = cell.row + 1
+      if (cell.col + 1 > sheetColCount) sheetColCount = cell.col + 1
       if (cell.content) cellCount++
       if (cell.content?.f !== undefined) formulaCount++
     }
+    if (sheetRowCount > limits.maxRows) budget.tooLarge(`Worksheet rows (${sheetRowCount}) exceed limit of ${limits.maxRows}`)
+    if (sheetColCount > limits.maxColumns) budget.tooLarge(`Worksheet columns (${sheetColCount}) exceed limit of ${limits.maxColumns}`)
+    totalAxisIds += sheetRowCount + sheetColCount
+    if (totalAxisIds > limits.maxTotalAxisIds) budget.tooLarge(`Workbook exceeds ${limits.maxTotalAxisIds} total rows and columns`)
     const state = entry.node.attrs.state
     return {
       ...read.sheet,
@@ -362,7 +459,8 @@ function readPackage(zip: ZipReader, workbookPath: string, macroEnabled: boolean
       name,
       state: (state === 'hidden' || state === 'veryHidden' ? state : 'visible') as SheetState,
       cells: allCells,
-      rowCount: Math.max(read.sheet.rowCount, ...allCells.slice(-1).map((cell) => cell.row + 1)),
+      rowCount: sheetRowCount,
+      colCount: sheetColCount,
       threads,
       drawings,
     }
@@ -449,7 +547,7 @@ function readPackage(zip: ZipReader, workbookPath: string, macroEnabled: boolean
     warnings: issues.warnings,
     unsupported: issues.unsupported,
     stats: { sheets: sheets.length, cells: cellCount, formulas: formulaCount, charts: chartCount, images: imageCount, notes: noteCount, comments: commentCount },
-    macroEnabled,
+    macroEnabled: hasMacros,
     template,
   }
 }

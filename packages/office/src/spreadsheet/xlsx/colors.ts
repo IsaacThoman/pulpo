@@ -161,7 +161,7 @@ export function drawingColor(node: XNode | null | undefined, theme: Theme): stri
     else if (item.name === 'a:schemeClr') {
       const index = DRAWING_SCHEME[item.attrs.val ?? '']
       base = index === undefined ? undefined : theme.colors[index]
-    } else if (item.name === 'a:sysClr') base = item.attrs.lastClr ? `#${item.attrs.lastClr.toUpperCase()}` : undefined
+    } else if (item.name === 'a:sysClr' && /^[0-9a-f]{6}$/i.test(item.attrs.lastClr ?? '')) base = `#${item.attrs.lastClr!.toUpperCase()}`
     else if (item.name === 'a:prstClr') base = PRESET_COLORS[item.attrs.val ?? '']
     else continue
     return base ? applyDrawingTransforms(base, item) : undefined
@@ -188,7 +188,14 @@ function applyDrawingTransforms(hex: string, node: XNode): string {
   return changed ? hlsToRgb(h, Math.max(0, Math.min(1, l)), Math.max(0, Math.min(1, s))) : hex
 }
 
-/** `#RRGGBB` → `FFRRGGBB` (Excel's ARGB). */
+/** Extracts a validated uppercase `RRGGBB` hex string from `#RRGGBB` or `RRGGBB`; null otherwise. */
+export function safeHexColor(color: string | undefined | null): string | null {
+  if (typeof color !== 'string') return null
+  const clean = color.startsWith('#') ? color.slice(1) : color
+  return /^[0-9a-f]{6}$/i.test(clean) ? clean.toUpperCase() : null
+}
+
+/** `#RRGGBB` → `FFRRGGBB` (Excel's ARGB); falls back to `FF000000` for invalid values. */
 export function argb(color: string): string {
-  return `FF${color.replace('#', '').toUpperCase()}`
+  return `FF${safeHexColor(color) ?? '000000'}`
 }

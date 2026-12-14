@@ -8,10 +8,10 @@
  * disposes the instance. Formatting plays no part. Bounded by cell and formula counts and a
  * timeout; past them it answers with a status instead of values.
  */
-import { CellValueType, LocaleType, numfmt, Univer, type ICellData, type IWorkbookData } from '@univerjs/core'
+import { CellValueType, LocaleType, Univer, type ICellData, type IWorkbookData } from '@univerjs/core'
 import { FUniver } from '@univerjs/core/facade'
 import { UniverDocsPlugin } from '@univerjs/docs'
-import { ALL_IMPLEMENTED_FUNCTIONS_SET, FormulaDataModel, UniverFormulaEnginePlugin } from '@univerjs/engine-formula'
+import { FormulaDataModel, UniverFormulaEnginePlugin } from '@univerjs/engine-formula'
 import { UniverSheetsPlugin } from '@univerjs/sheets'
 import { UniverSheetsFormulaPlugin } from '@univerjs/sheets-formula'
 import '@univerjs/engine-formula/facade'
@@ -165,25 +165,4 @@ export async function evaluateWorkbook(source: Y.Doc | Workbook | WorkbookSnapsh
   }
 }
 
-/**
- * The functions among `names` (upper-case, without `_xlfn.`-style prefixes) that the engine
- * cannot calculate: their cells show `#NAME?` until the formula changes.
- */
-export function unsupportedFunctions(names: Iterable<string>): string[] {
-  const out = new Set<string>()
-  for (const name of names) if (!ALL_IMPLEMENTED_FUNCTIONS_SET.has(name.toUpperCase())) out.add(name.toUpperCase())
-  return [...out].sort()
-}
-
-/**
- * A number as it reads in an Excel number format (`$#,##0.00` → `$1,250.50`, `yyyy-mm-dd` → a
- * date), with Univer's formatter (the editor's); null for a format it cannot read.
- */
-export function formatNumber(value: number, numFmt: string): string | null {
-  try {
-    const text = numfmt.format(numFmt, value)
-    return typeof text === 'string' ? text : null
-  } catch {
-    return null
-  }
-}
+export { formatNumber, IMPLEMENTED_FUNCTIONS, unsupportedFunctions } from './helpers.js'

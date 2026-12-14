@@ -35,6 +35,16 @@ export interface SharedString {
   runs?: RichTextRun[]
 }
 
+export interface SheetReadBudget {
+  maxCells: number
+  maxMerges: number
+  maxRows: number
+  maxColumns: number
+  cells: number
+  merges: number
+  tooLarge: (message: string) => never
+}
+
 export interface SheetReadContext {
   strings: readonly SharedString[]
   styles: ReadStyles
@@ -45,6 +55,7 @@ export interface SheetReadContext {
   formula: (text: string, row: number, col: number) => string
   date1904: boolean
   issues: ImportIssues
+  budget?: SheetReadBudget
 }
 
 export interface HyperlinkRef {
@@ -262,6 +273,10 @@ function readProtection(node: XNode, ranges: XNode | null): SnapshotProtection |
 }
 
 const OPERATORS = new Set<ComparisonOperator>(['between', 'notBetween', 'equal', 'notEqual', 'greaterThan', 'lessThan', 'greaterThanOrEqual', 'lessThanOrEqual'])
+const TIME_PERIODS = new Set<TimePeriod>([
+  'today', 'yesterday', 'tomorrow', 'last7Days', 'thisWeek', 'lastWeek', 'nextWeek',
+  'thisMonth', 'lastMonth', 'nextMonth',
+])
 
 function readCfvo(node: XNode): Cfvo {
   const type = node.attrs.type ?? 'num'
@@ -332,7 +347,7 @@ function readRule(rule: XNode, anchor: CellRange, context: SheetReadContext): Co
     }
     case 'timePeriod': {
       const period = rule.attrs.timePeriod as TimePeriod | undefined
-      return period ? { type: 'timePeriod', period, style } : null
+      return period && TIME_PERIODS.has(period) ? { type: 'timePeriod', period, style } : null
     }
     case 'colorScale': {
       const scale = child(rule, 'colorScale')
@@ -491,10 +506,15 @@ export function readWorksheet(xml: string, context: SheetReadContext): Worksheet
   let protectionNode: XNode | null = null
   let protectedRanges: XNode | null = null
 
+  const budget = context.budget
+  const maxAllowedRows = budget ? Math.min(MAX_ROWS, budget.maxRows) : MAX_ROWS
+  const maxAllowedCols = budget ? Math.min(MAX_COLUMNS, budget.maxColumns) : MAX_COLUMNS
+
   const touch = (row: number, col: number): SnapshotCell => {
     const id = positionId(row, col)
     let cell = cells.get(id)
     if (!cell) {
+      if (budget && ++budget.cells > budget.maxCells) budget.tooLarge(`Workbook exceeds ${budget.maxCells} cells`)
       cell = { row, col }
       cells.set(id, cell)
     }
@@ -528,6 +548,7 @@ export function readWorksheet(xml: string, context: SheetReadContext): Worksheet
           if (style) meta.style = style
         }
         if (Object.keys(meta).length) {
+          if (row >= maxAllowedRows) budget?.tooLarge(`Worksheet row ${row + 1} exceeds limit of ${maxAllowedRows}`)
           rows.set(row, meta)
           maxRow = Math.max(maxRow, row)
         }
@@ -552,6 +573,8 @@ export function readWorksheet(xml: string, context: SheetReadContext): Worksheet
           const style = node.attrs.s !== undefined ? context.styles.xfStyleIds[Number(node.attrs.s)] ?? null : null
           const content = insideArray(row, col) ? null : readCellContent(node, row, col, context, shared, arrays)
           if (!content && !style) continue
+          if (row >= maxAllowedRows) budget?.tooLarge(`Worksheet row ${row + 1} exceeds limit of ${maxAllowedRows}`)
+          if (col >= maxAllowedCols) budget?.tooLarge(`Worksheet column ${col + 1} exceeds limit of ${maxAllowedCols}`)
           const cell = touch(row, col)
           if (content) cell.content = content
           if (style) cell.style = style
@@ -643,7 +666,12 @@ export function readWorksheet(xml: string, context: SheetReadContext): Worksheet
       case 'mergeCells':
         for (const item of children(node, 'mergeCell')) {
           const range = parseRange((item.attrs.ref ?? '').replace(/\$/g, ''))
-          if (range) merges.push(normalizeRange(range))
+          if (!range) continue
+          const normalized = normalizeRange(range)
+          if (normalized.endRow >= maxAllowedRows) budget?.tooLarge(`Merge row ${normalized.endRow + 1} exceeds limit of ${maxAllowedRows}`)
+          if (normalized.endColumn >= maxAllowedCols) budget?.tooLarge(`Merge column ${normalized.endColumn + 1} exceeds limit of ${maxAllowedCols}`)
+          if (budget && ++budget.merges > budget.maxMerges) budget.tooLarge(`Workbook exceeds ${budget.maxMerges} merged ranges`)
+          merges.push(normalized)
         }
         break
       case 'conditionalFormatting':
@@ -712,13 +740,27 @@ export function readWorksheet(xml: string, context: SheetReadContext): Worksheet
 
   // Grid: at least the defaults, and enough for contents, styled rows, and (bounded) column specs.
   const colSpecMax = cols.reduce((max, spec) => spec.max < 1024 ? Math.max(max, spec.max) : max, -1)
-  const rowCount = Math.max(1000, maxRow + 1, ...merges.map((range) => range.endRow + 1))
-  const colCount = Math.min(MAX_COLUMNS, Math.max(26, maxCol + 1, colSpecMax + 1, ...merges.map((range) => range.endColumn + 1)))
-  const colMeta: ReadSheet['cols'] = []
-  for (const spec of cols) {
-    for (let index = spec.min; index <= Math.min(spec.max, colCount - 1); index++) colMeta.push({ index, ...spec.meta })
+  let rowCount = Math.max(1000, maxRow + 1)
+  let colCount = Math.max(26, maxCol + 1, colSpecMax + 1)
+  for (const range of merges) {
+    if (range.endRow + 1 > rowCount) rowCount = range.endRow + 1
+    if (range.endColumn + 1 > colCount) colCount = range.endColumn + 1
   }
-  colMeta.sort((a, b) => a.index - b.index)
+  colCount = Math.min(MAX_COLUMNS, colCount)
+  if (rowCount > maxAllowedRows) budget?.tooLarge(`Worksheet rows (${rowCount}) exceed limit of ${maxAllowedRows}`)
+  if (colCount > maxAllowedCols) budget?.tooLarge(`Worksheet columns (${colCount}) exceed limit of ${maxAllowedCols}`)
+  // Deduplicate `<col>` ranges per column index (later `<col>` overrides earlier, capped at colCount).
+  const colMetaMap = new Map<number, RowMeta>()
+  for (let s = cols.length - 1; s >= 0 && colMetaMap.size < colCount; s--) {
+    const spec = cols[s]!
+    const end = Math.min(spec.max, colCount - 1)
+    for (let index = spec.min; index <= end; index++) {
+      if (!colMetaMap.has(index)) colMetaMap.set(index, spec.meta)
+    }
+  }
+  const colMeta: ReadSheet['cols'] = [...colMetaMap.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([index, meta]) => ({ index, ...meta }))
 
   return {
     sheet: {

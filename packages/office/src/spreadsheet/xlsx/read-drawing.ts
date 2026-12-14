@@ -3,7 +3,7 @@
  * SmartArt, slicers, and newer chart kinds are counted for the import report and left out.
  */
 import { readRelationships, resolveRelationshipTarget, type Relationship } from '../../ooxml/opc.js'
-import type { ZipReader } from '../../ooxml/zip.js'
+import { decodeText, type ZipReader } from '../../ooxml/zip.js'
 import type { SnapshotDrawing, IndexPoint } from '../snapshot.js'
 import type { ChartOriginal, DrawingAnchor } from '../types.js'
 import { chartSpecHash, readChart } from './chart.js'
@@ -194,12 +194,110 @@ function readObject(object: XNode, anchorNode: XNode, partPath: string, rels: Ma
   }
 }
 
-/** Removes the parts of a chart that refer to relationships we do not keep (embedded data, user shapes). */
-function stripChartRelationships(xml: string): string {
-  return xml
-    .replace(/<([\w]+:)?externalData\b[^>]*\/>/g, '')
-    .replace(/<([\w]+:)?externalData\b[\s\S]*?<\/\1?externalData>/g, '')
-    .replace(/<([\w]+:)?userShapes\b[^>]*\/>/g, '')
+const STRIPPED_CHART_TAGS = new Set(['externalData', 'userShapes'])
+
+/** Whether raw XML part bytes are safe to keep/embed (no DOCTYPE/ENTITY, valid XML tree). */
+export function isSafeXmlPart(bytes: Uint8Array): boolean {
+  try {
+    const text = decodeText(bytes)
+    if (/<!DOCTYPE|<!ENTITY/i.test(text)) return false
+    parseXmlTree(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Finds the index of the `>` ending an XML tag starting at `from`, skipping quoted attributes. */
+function findTagEnd(xml: string, from: number): number {
+  let quote = 0
+  for (let i = from; i < xml.length; i++) {
+    const code = xml.charCodeAt(i)
+    if (quote) {
+      if (code === quote) quote = 0
+    } else if (code === 34 || code === 39) {
+      quote = code
+    } else if (code === 62) {
+      return i
+    }
+  }
+  return xml.length
+}
+
+/**
+ * Removes the parts of a chart that refer to relationships we do not keep (embedded data, user
+ * shapes) in a single linear O(n) pass with no backtracking regexes.
+ */
+export function stripChartRelationships(xml: string): string {
+  let out = ''
+  let pos = 0
+  let skipTag: string | null = null
+  let skipDepth = 0
+  while (pos < xml.length) {
+    const lt = xml.indexOf('<', pos)
+    if (lt === -1) {
+      if (!skipTag) out += xml.slice(pos)
+      break
+    }
+    if (!skipTag && lt > pos) out += xml.slice(pos, lt)
+    const next = xml.charCodeAt(lt + 1)
+    if (next === 63 /* ? */) {
+      const end = xml.indexOf('?>', lt + 2)
+      const stop = end === -1 ? xml.length : end + 2
+      if (!skipTag) out += xml.slice(lt, stop)
+      pos = stop
+      continue
+    }
+    if (next === 33 /* ! */) {
+      let stop: number
+      if (xml.startsWith('<!--', lt)) {
+        const end = xml.indexOf('-->', lt + 4)
+        stop = end === -1 ? xml.length : end + 3
+      } else if (xml.startsWith('<![CDATA[', lt)) {
+        const end = xml.indexOf(']]>', lt + 9)
+        stop = end === -1 ? xml.length : end + 3
+      } else {
+        const end = xml.indexOf('>', lt + 2)
+        stop = end === -1 ? xml.length : end + 1
+      }
+      if (!skipTag) out += xml.slice(lt, stop)
+      pos = stop
+      continue
+    }
+    const gt = findTagEnd(xml, lt + 1)
+    const stop = gt < xml.length ? gt + 1 : xml.length
+    const inner = xml.slice(lt + 1, gt)
+    const closing = inner.charCodeAt(0) === 47 /* / */
+    const selfClosing = !closing && inner.charCodeAt(inner.length - 1) === 47
+    const body = closing ? inner.slice(1).trim() : selfClosing ? inner.slice(0, -1) : inner
+    let nameEnd = 0
+    while (nameEnd < body.length && body.charCodeAt(nameEnd) > 32) nameEnd++
+    const rawName = body.slice(0, nameEnd)
+    const colon = rawName.indexOf(':')
+    const localName = colon === -1 ? rawName : rawName.slice(colon + 1)
+    if (skipTag) {
+      if (localName === skipTag) {
+        if (closing) {
+          if (--skipDepth === 0) skipTag = null
+        } else if (!selfClosing) {
+          skipDepth++
+        }
+      }
+      pos = stop
+      continue
+    }
+    if (!closing && STRIPPED_CHART_TAGS.has(localName)) {
+      if (!selfClosing) {
+        skipTag = localName
+        skipDepth = 1
+      }
+      pos = stop
+      continue
+    }
+    out += xml.slice(lt, stop)
+    pos = stop
+  }
+  return out
 }
 
 function readChartPart(partPath: string, context: DrawingReadContext): { spec: NonNullable<ReturnType<typeof readChart>>['spec']; original?: ChartOriginal } | null {
@@ -211,6 +309,7 @@ function readChartPart(partPath: string, context: DrawingReadContext): { spec: N
   if (read.approximated) context.issues.add('chart_types')
   const relationships = readRelationships(context.zip, partPath)
   const stripped = stripChartRelationships(xml)
+  if (/<!DOCTYPE|<!ENTITY/i.test(stripped)) return { spec: read.spec }
   // Keep the part only when nothing left in it points at a relationship we would not write.
   const dangling = relationships.some((rel) => rel.type !== CHART_STYLE_REL && rel.type !== CHART_COLORS_REL
     && (stripped.includes(`"${rel.id}"`) || stripped.includes(`'${rel.id}'`)))
@@ -223,7 +322,7 @@ function readChartPart(partPath: string, context: DrawingReadContext): { spec: N
     if (rel.targetMode !== 'Internal' || (rel.type !== CHART_STYLE_REL && rel.type !== CHART_COLORS_REL)) continue
     const target = resolveRelationshipTarget(partPath, rel.target)
     const bytes = target ? context.zip.read(target) : null
-    if (!bytes) continue
+    if (!bytes || !isSafeXmlPart(bytes)) continue
     if (rel.type === CHART_STYLE_REL) original.style = context.assets.add(bytes, 'application/vnd.ms-office.chartstyle+xml')
     else original.colors = context.assets.add(bytes, 'application/vnd.ms-office.chartcolorstyle+xml')
   }

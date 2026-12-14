@@ -1,8 +1,9 @@
+import { ALL_IMPLEMENTED_FUNCTIONS_SET } from '@univerjs/engine-formula'
 import * as Y from 'yjs'
 import { describe, expect, it } from 'vitest'
 import { createWorkbook } from '../initial.js'
 import { projectWorkbook } from '../projection.js'
-import { evaluateWorkbook, formatNumber, univerFormulaData } from './index.js'
+import { evaluateWorkbook, formatNumber, IMPLEMENTED_FUNCTIONS, univerFormulaData, unsupportedFunctions } from './index.js'
 import { workbookSnapshot } from '../snapshot.js'
 
 function workbook() {
@@ -95,5 +96,10 @@ describe('formatNumber', () => {
     expect(formatNumber(0.125, '0.0%')).toBe('12.5%')
     expect(formatNumber(1.5, '[h]:mm')).toBe('36:00')
     expect(formatNumber(1, 'bogus[[')).toBeNull()
+  })
+
+  it('keeps lightweight IMPLEMENTED_FUNCTIONS in exact sync with @univerjs/engine-formula', () => {
+    expect([...IMPLEMENTED_FUNCTIONS].sort()).toEqual([...ALL_IMPLEMENTED_FUNCTIONS_SET].sort())
+    expect(unsupportedFunctions(['SUM', 'XLOOKUP', 'NOTAFN'])).toEqual(['NOTAFN'])
   })
 })

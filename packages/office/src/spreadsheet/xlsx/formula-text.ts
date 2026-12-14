@@ -106,12 +106,13 @@ function closingParen(tokens: Token[], open: number): number {
 }
 
 const SIMPLE_REFERENCE = /^(?:(?:'(?:[^']|'')+'|[\p{L}\p{N}_.]+)!)?\$?[A-Za-z]{1,3}\$?[0-9]{1,7}$/u
+const MAX_FORMULA_DEPTH = 64
 
 /**
  * File form → model form: strips `_xlfn.`, `_xlws.`, and `_xlpm.`, turns
  * `ANCHORARRAY(A1)` back into `A1#` and `SINGLE(x)` into `@x`.
  */
-export function formulaFromFile(formula: string): string {
+export function formulaFromFile(formula: string, depth = 0): string {
   if (!formula.includes('_xl')) return formula
   const tokens = tokenize(formula)
   const out: string[] = []
@@ -123,11 +124,11 @@ export function formulaFromFile(formula: string): string {
     }
     const bare = token.text.replace(PREFIX, '')
     const upper = bare.toUpperCase()
-    if (token.call && (upper === 'ANCHORARRAY' || upper === 'SINGLE')) {
+    if (depth < MAX_FORMULA_DEPTH && token.call && (upper === 'ANCHORARRAY' || upper === 'SINGLE')) {
       const open = i + 1
       const close = closingParen(tokens, open)
       if (close > open) {
-        const inner = formulaFromFile(tokens.slice(open + 1, close).map((item) => item.text).join(''))
+        const inner = formulaFromFile(tokens.slice(open + 1, close).map((item) => item.text).join(''), depth + 1)
         if (upper === 'ANCHORARRAY' && SIMPLE_REFERENCE.test(inner.trim())) {
           out.push(`${inner.trim()}#`)
           i = close
@@ -201,7 +202,7 @@ function referenceEnd(tokens: Token[], start: number): number {
 }
 
 /** Model form → file form: the reverse of `formulaFromFile`. */
-export function formulaToFile(formula: string): string {
+export function formulaToFile(formula: string, depth = 0): string {
   const tokens = tokenize(formula)
   const bound = boundNames(tokens)
   const out: string[] = []
@@ -247,13 +248,13 @@ export function formulaToFile(formula: string): string {
       out.push(`[_xlpm.${token.text.slice(1, -1).trim()}]`)
       continue
     }
-    if (token.kind === 'other' && token.text === '@') {
+    if (token.kind === 'other' && token.text === '@' && depth < MAX_FORMULA_DEPTH) {
       // Implicit intersection of the operand that follows: a name, a reference, or a call.
       const next = tokens[i + 1]
       if (next?.kind === 'name' && next.call) {
         const close = closingParen(tokens, i + 2)
         if (close > 0) {
-          out.push(`_xlfn.SINGLE(${formulaToFile(tokens.slice(i + 1, close + 1).map((item) => item.text).join(''))})`)
+          out.push(`_xlfn.SINGLE(${formulaToFile(tokens.slice(i + 1, close + 1).map((item) => item.text).join(''), depth + 1)})`)
           i = close
           continue
         }
@@ -268,7 +269,7 @@ export function formulaToFile(formula: string): string {
         // `@(A1:A3)`: the parenthesised operand.
         const close = closingParen(tokens, i + 1)
         if (close > 0) {
-          out.push(`_xlfn.SINGLE(${formulaToFile(tokens.slice(i + 2, close).map((item) => item.text).join(''))})`)
+          out.push(`_xlfn.SINGLE(${formulaToFile(tokens.slice(i + 2, close).map((item) => item.text).join(''), depth + 1)})`)
           i = close
           continue
         }

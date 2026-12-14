@@ -4,7 +4,7 @@
  * Everything is written in one transaction with fresh row/column ids; positions become ids.
  */
 import * as Y from 'yjs'
-import { MAX_COLUMNS, MAX_ROWS, normalizeRange, sanitizeSheetName, type CellRange } from './address.js'
+import { MAX_COLUMNS, MAX_ROWS, normalizeRange, uniqueSheetName, type CellRange } from './address.js'
 import { newId } from './ids.js'
 import { normalizeStyle, styleIdOf } from './styles.js'
 import type { SheetSnapshot, SnapshotDrawing, WorkbookSnapshot } from './snapshot.js'
@@ -78,9 +78,7 @@ export function buildWorkbook(doc: Y.Doc, snapshot: WorkbookSnapshot, options: B
     const sheets = snapshot.sheets.length ? snapshot.sheets : [emptySheet()]
     for (const sheet of sheets) {
       const id = `sheet-${newId()}`
-      let name = sanitizeSheetName(sheet.name)
-      for (let n = 2; takenNames.has(name.toLocaleUpperCase('en-US')); n++) name = sanitizeSheetName(`${sheet.name.slice(0, 26)} (${n})`)
-      takenNames.add(name.toLocaleUpperCase('en-US'))
+      const name = uniqueSheetName(sheet.name, takenNames)
       const size = gridSize(sheet)
       const map = createSheetMap({ name, rows: size.rows, cols: size.cols })
       workbook.sheetMaps.set(id, map)
@@ -163,12 +161,43 @@ function writeSheet(map: Y.Map<unknown>, sheet: SheetSnapshot, styleOf: (id: str
   axisMeta(SHEET_FIELDS.colMeta, sheet.cols, colIds)
 
   const merges = nested<unknown>(SHEET_FIELDS.merges)
-  const taken: CellRange[] = []
+  const BUCKET = 64
+  const buckets = new Map<number, CellRange[]>()
+  const tall: CellRange[] = []
+  const overlaps = (a: CellRange, b: CellRange) =>
+    a.startRow <= b.endRow && b.startRow <= a.endRow && a.startColumn <= b.endColumn && b.startColumn <= a.endColumn
+  const hasOverlap = (range: CellRange): boolean => {
+    for (const other of tall) if (overlaps(other, range)) return true
+    const first = Math.floor(range.startRow / BUCKET)
+    const last = Math.floor(range.endRow / BUCKET)
+    if (last - first > 128) {
+      for (const list of buckets.values()) {
+        for (const other of list) if (overlaps(other, range)) return true
+      }
+      return false
+    }
+    for (let bucket = first; bucket <= last; bucket++) {
+      const list = buckets.get(bucket)
+      if (!list) continue
+      for (const other of list) if (overlaps(other, range)) return true
+    }
+    return false
+  }
   for (const raw of sheet.merges) {
     const range = axes.clamp(normalizeRange(raw))
     if (!range || (range.startRow === range.endRow && range.startColumn === range.endColumn)) continue
-    if (taken.some((other) => other.startRow <= range.endRow && range.startRow <= other.endRow && other.startColumn <= range.endColumn && range.startColumn <= other.endColumn)) continue
-    taken.push(range)
+    if (hasOverlap(range)) continue
+    const first = Math.floor(range.startRow / BUCKET)
+    const last = Math.floor(range.endRow / BUCKET)
+    if (last - first > 128) {
+      tall.push(range)
+    } else {
+      for (let bucket = first; bucket <= last; bucket++) {
+        let list = buckets.get(bucket)
+        if (!list) buckets.set(bucket, list = [])
+        list.push(range)
+      }
+    }
     merges.set(axes.key(range.startRow, range.startColumn)!, { r1: rowIds[range.endRow]!, c1: colIds[range.endColumn]! })
   }
 
