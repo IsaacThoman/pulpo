@@ -15,6 +15,7 @@ internal enum class KeyboardCommand(val id: String) {
   TOGGLE_SIDEBAR("toggle-sidebar"),
   SETTINGS("settings"),
   STOP("stop"),
+  ESCAPE("escape"),
 }
 
 internal object KeyboardCommands {
@@ -25,6 +26,13 @@ internal object KeyboardCommands {
   /** True while a reply is being written in the chat on screen, so Escape stops it instead of going back. */
   @Volatile
   var stopAvailable = false
+
+  /**
+   * True while the chat screen is in front. Escape there closes what is open in it and never goes
+   * back, which would leave the chat; elsewhere Android turns it into Back.
+   */
+  @Volatile
+  var escapeAvailable = false
 
   @Volatile
   var observer: PulpoShortcutsModule? = null
@@ -37,7 +45,11 @@ internal object KeyboardCommands {
       control && event.keyCode == KeyEvent.KEYCODE_COMMA -> KeyboardCommand.SETTINGS
       event.hasModifiers(KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON) && event.keyCode == KeyEvent.KEYCODE_S ->
         KeyboardCommand.TOGGLE_SIDEBAR
-      stopAvailable && event.hasNoModifiers() && event.keyCode == KeyEvent.KEYCODE_ESCAPE -> KeyboardCommand.STOP
+      event.hasNoModifiers() && event.keyCode == KeyEvent.KEYCODE_ESCAPE -> when {
+        stopAvailable -> KeyboardCommand.STOP
+        escapeAvailable -> KeyboardCommand.ESCAPE
+        else -> null
+      }
       else -> null
     }
   }

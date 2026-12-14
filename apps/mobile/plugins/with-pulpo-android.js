@@ -181,12 +181,17 @@ function keepListItemCodeFont(source) {
     .replace(itemSpan, `${itemSpan}${LIST_ITEM_CODE_SPANS}`);
 }
 
-// Changing the font or display size, the language or layout direction, or the
-// window's size must not restart the main activity, which would drop what the
-// user had open. The assistant activity already handles the same set itself.
+// Changing the font size or the window's size must not restart the main
+// activity, which would drop what the user had open. The assistant activity
+// handles the same set itself. A display size, language or layout direction
+// change does restart it: React Native reads the screen density and the layout
+// direction only as it starts, and the app reopens where the user was.
+const MAIN_ACTIVITY_RESTARTS_FOR = ['density', 'locale', 'layoutDirection'];
+
 function keepThroughConfigChanges(activity) {
   const handled = new Set((activity.$['android:configChanges'] ?? '').split('|').filter(Boolean));
   for (const change of ASSIST_ACTIVITY_CONFIG_CHANGES.split('|')) handled.add(change);
+  for (const change of MAIN_ACTIVITY_RESTARTS_FOR) handled.delete(change);
   activity.$['android:configChanges'] = [...handled].join('|');
 }
 

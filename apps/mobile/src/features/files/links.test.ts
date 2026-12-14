@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { openFilesLinkInApp, parseFilesLink, useFilesLinkInbox } from './links'
+import { filesLinkWebFallback, openFilesLinkInApp, parseFilesLink, useFilesLinkInbox } from './links'
 
 const instance = 'https://pulpo.example'
 const id = '0B0C9C2E-6D2A-4C0B-9E8B-1F2D3C4B5A69'
@@ -20,6 +20,14 @@ describe('Files links', () => {
     expect(parseFilesLink(`pulpo://shortcuts/d/${id}`, instance)).toBeNull()
     expect(parseFilesLink(`pulpo://user:pass@files/d/${id}`, instance)).toBeNull()
     expect(parseFilesLink('javascript:alert(1)', instance)).toBeNull()
+  })
+
+  it('sends web links it cannot open to the browser, and nothing else', () => {
+    expect(filesLinkWebFallback(`https://pulpo.baby/files/d/${id}`)).toBe(`https://pulpo.baby/files/d/${id}`)
+    expect(filesLinkWebFallback('http://localhost:3000/files')).toBe('http://localhost:3000/files')
+    expect(filesLinkWebFallback('pulpo://files/d/not-an-id')).toBeNull()
+    expect(filesLinkWebFallback('javascript:alert(1)')).toBeNull()
+    expect(filesLinkWebFallback('not a link')).toBeNull()
   })
 
   it('keeps only the latest pending Files link until taken', () => {

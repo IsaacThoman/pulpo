@@ -38,6 +38,19 @@ export function parseFilesLink(value: string, instanceUrl: string): FilesLink | 
   }
 }
 
+/**
+ * Where a Files link the signed-in account can't open still goes: a web address (Android hands the
+ * app pulpo.baby's, whichever server the account is on) opens in the browser; anything else is null.
+ */
+export function filesLinkWebFallback(value: string): string | null {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
+  } catch {
+    return null
+  }
+}
+
 /** The latest Files link to open, kept through sign-in and app start until the app handles it. */
 export const useFilesLinkInbox = create<{ pending: string | null; receive: (url: string) => void; take: () => string | null }>((set, get) => ({
   pending: null,
