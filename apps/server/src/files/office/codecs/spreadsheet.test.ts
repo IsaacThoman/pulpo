@@ -1,6 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import * as Y from 'yjs'
 import { afterEach, describe, expect, it } from 'vitest'
-import { SPREADSHEET_ROOTS, Workbook } from '@pulpo/office/spreadsheet'
+import { importFormatForName } from '@pulpo/contracts'
+import { blankSheetSnapshot, SPREADSHEET_ROOTS, Workbook, workbookSnapshot } from '@pulpo/office/spreadsheet'
+import { readXlsx, writeXlsx } from '@pulpo/office/spreadsheet/xlsx'
 import { assertUpdateRoots, DOC_KIND_ADAPTERS, ydocFromState } from '../../doc-kinds.js'
 import { clearSpreadsheetValuesCache, spreadsheetText, spreadsheetTextWithValues } from './spreadsheet.js'
 
@@ -16,6 +20,9 @@ function workbookWithFormulas(): Y.Doc {
 
 afterEach(() => clearSpreadsheetValuesCache())
 
+/** Tests that run the formula engine: its first load takes seconds on a busy machine. */
+const ENGINE = { timeout: 60_000 }
+
 describe('spreadsheet codec', () => {
   it('starts new workbooks with the full model: one 1000 × 26 sheet with ids', () => {
     const state = adapter.initialState()
@@ -28,7 +35,7 @@ describe('spreadsheet codec', () => {
     expect(adapter.deriveText(new Y.Doc())).toBe('')
   })
 
-  it('projects cells synchronously, with formula values only once computed', async () => {
+  it('projects cells synchronously, with formula values only once computed', ENGINE, async () => {
     const doc = workbookWithFormulas()
     expect(spreadsheetText(doc)).toMatch(/Sheet1!D2 = =B2\*C2$/m)
     const text = await spreadsheetTextWithValues(doc)
@@ -48,7 +55,7 @@ describe('spreadsheet codec', () => {
     expect(await adapter.deriveTextAsync!(doc)).toBe(text)
   })
 
-  it('recomputes when the content changes', async () => {
+  it('recomputes when the content changes', ENGINE, async () => {
     const doc = workbookWithFormulas()
     await spreadsheetTextWithValues(doc)
     new Workbook(doc).sheets()[0]!.setValue(1, 2, 10)
@@ -56,9 +63,76 @@ describe('spreadsheet codec', () => {
     expect(await spreadsheetTextWithValues(doc)).toContain('Sheet1!D2 = =B2*C2 → 35')
   })
 
-  it('evaluates concurrent reads one at a time and shares the result', async () => {
+  it('evaluates concurrent reads one at a time and shares the result', ENGINE, async () => {
     const docs = [workbookWithFormulas(), workbookWithFormulas(), workbookWithFormulas()]
     const texts = await Promise.all(docs.map((doc) => spreadsheetTextWithValues(doc)))
     for (const text of texts) expect(text).toContain('→ 14')
+  })
+})
+
+const FIXTURES = join(import.meta.dirname, '../../../../../../packages/office/src/spreadsheet/xlsx/fixtures')
+const fixture = (name: string) => new Uint8Array(readFileSync(join(FIXTURES, name)))
+const importAs = (name: string, bytes: Uint8Array) => adapter.importFile!(bytes, { name, format: importFormatForName(name)!, converted: false })
+
+describe('spreadsheet codec: files', () => {
+  it('imports xlsx as a workbook with its assets, a summary, and issues', ENGINE, async () => {
+    const result = await importAs('Features.xlsx', fixture('features.xlsx'))
+    expect(() => assertUpdateRoots('spreadsheet', result.update)).not.toThrow()
+    const doc = ydocFromState(result.update)
+    expect(new Workbook(doc).sheets().map((sheet) => sheet.name)).toEqual(['Sales', 'Charts', 'Protected'])
+    expect(result.summary).toBe('3 sheets, 93 cells, 12 formulas, 7 charts, 2 images, 2 comments')
+    expect(result.warnings).toEqual([])
+    const referenced = adapter.referencedAssets!(doc)
+    expect([...referenced].sort()).toEqual(result.assets.map((asset) => asset.sha256).sort())
+    expect(referenced.size).toBe(9)
+  })
+
+  it('warns about functions the engine cannot calculate', ENGINE, async () => {
+    const snapshot = { ...workbookSnapshot(ydocFromState(adapter.initialState())), sheets: [blankSheetSnapshot('Sheet1', 's')] }
+    snapshot.sheets[0]!.cells.push(
+      { row: 0, col: 0, content: { f: 'NOTAFUNCTION(1)+SUM(2)' } },
+      { row: 1, col: 0, content: { f: 'NOTAFUNCTION(2)' } },
+      { row: 2, col: 0, content: { f: 'MyLambda(3)' } },
+    )
+    snapshot.names = [{ name: 'MyLambda', ref: 'LAMBDA(x,x*2)' }]
+    const result = await importAs('Book.xlsx', await writeXlsx(snapshot))
+    expect(result.warnings).toEqual([{ code: 'functions_unsupported', count: 2, message: "2 formulas use functions Pulpo can't calculate yet (NOTAFUNCTION); they show #NAME? until changed" }])
+  })
+
+  it('refuses encrypted and unreadable workbooks', async () => {
+    const cfb = new Uint8Array(1024)
+    cfb.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
+    await expect(importAs('Locked.xlsx', cfb)).rejects.toMatchObject({ statusCode: 422, code: 'office_file_encrypted' })
+    await expect(importAs('Broken.xlsx', new TextEncoder().encode('not a workbook'))).rejects.toMatchObject({ statusCode: 415, code: 'office_file_unreadable' })
+  })
+
+  it('imports CSV and TSV into one sheet named after the file', async () => {
+    const csv = await importAs('Q3 sales.csv', new TextEncoder().encode('Item,Amount\r\nTea,3.5\r\nCake,"1,200"\r\n'))
+    const sheet = new Workbook(ydocFromState(csv.update)).sheets()[0]!
+    expect(sheet.name).toBe('Q3 sales')
+    expect([sheet.getCell(1, 1)?.v, sheet.getCell(2, 1)?.v]).toEqual([3.5, 1200])
+    expect(csv.summary).toBe('1 sheet, 3 rows, 2 columns')
+    const tsv = await importAs('data.tsv', new TextEncoder().encode('a\tb,c\n1\t2\n'))
+    expect(new Workbook(ydocFromState(tsv.update)).sheets()[0]!.getCell(0, 1)?.v).toBe('b,c')
+  })
+
+  it('exports xlsx with computed values cached, and CSV of a chosen sheet as displayed', ENGINE, async () => {
+    const doc = workbookWithFormulas()
+    const workbook = new Workbook(doc)
+    workbook.addSheet({ name: 'Other' })
+    workbook.sheetByName('Other')!.setValues(0, 0, [['=not a formula', 1]])
+    const exported = await adapter.exportFile!(doc, { nodeId: 'n', name: 'Prices.xlsx', format: 'xlsx', readAsset: async () => null })
+    expect(exported).toMatchObject({ mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', extension: '.xlsx' })
+    const read = readXlsx(exported.bytes)
+    expect(read.snapshot.sheets.map((sheet) => sheet.name)).toEqual(['Sheet1', 'Other'])
+    expect(new TextDecoder().decode(exported.bytes.subarray(0, 2))).toBe('PK')
+
+    const csv = await adapter.exportFile!(doc, { nodeId: 'n', name: 'Prices.xlsx', format: 'csv', readAsset: async () => null })
+    expect(csv.mimeType).toBe('text/csv; charset=utf-8')
+    expect(new TextDecoder('utf-8', { ignoreBOM: true }).decode(csv.bytes)).toBe('\ufeffItem,Price,Qty,Total\r\nTea,$3.50,4,14\r\n')
+    const other = await adapter.exportFile!(doc, { nodeId: 'n', name: 'Prices.xlsx', format: 'csv', sheet: 'other', readAsset: async () => null })
+    expect(new TextDecoder('utf-8', { ignoreBOM: true }).decode(other.bytes)).toBe("\ufeff'=not a formula,1\r\n")
+    await expect(adapter.exportFile!(doc, { nodeId: 'n', name: 'Prices.xlsx', format: 'csv', sheet: 'Missing', readAsset: async () => null }))
+      .rejects.toMatchObject({ statusCode: 404, code: 'sheet_not_found' })
   })
 })

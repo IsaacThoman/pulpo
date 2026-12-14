@@ -29,7 +29,8 @@ async function nodeRow(id: string) {
   return row!
 }
 
-describe.skipIf(!enabled)('live spreadsheets: text projection', () => {
+// Formula values load the engine, which takes seconds on a busy machine.
+describe.skipIf(!enabled)('live spreadsheets: text projection', { timeout: 60_000 }, () => {
   beforeEach(async () => {
     if (!process.env.DATABASE_URL?.endsWith('/pulpo_files_test')) throw new Error('Use the disposable pulpo_files_test database')
     userId = randomUUID()
