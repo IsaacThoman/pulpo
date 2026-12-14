@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, sql, type SQL } from 'drizzle-orm'
 import { DOC_KIND_MIME, docKindForName, FILE_TREE_MAX_DEPTH, isLiveNameForKind, isMarkdownName, nextAvailableName, type DocKind, type FileColor, type FileIcon, type FileListing, type FileNode, type FileNodeKind, type FileSystemRole, type StateInvalidationScope } from '@pulpo/contracts'
-import { assertStorageCapacity } from '../attachments/storage-quota.js'
+import { assertStorageCapacity, assertStorageWithinLimit, lockAccountStorage, storageUsedBytes } from '../attachments/storage-quota.js'
 import { db } from '../database/client.js'
 import { chats, fileDocAssets, fileDocs, fileNodes, fileRenditions, fileVersions, userPreferences, users } from '../database/schema.js'
 import { bumpAccountRevisions, publishScopedStateChanges, type AccountRevisionChange } from '../friends/sync.js'
@@ -76,24 +76,58 @@ export async function lockFileTreeForUpload(tx: DatabaseTransaction, userId: str
 
 /**
  * Runs a tree mutation under the account's Files lock, then tells the account's other sessions to
- * refetch. With `reserveBytes`, the account's storage lock is taken first and the allowance checked.
+ * refetch. With `reserveBytes` or `enforceStorageQuota`, the account's storage lock is taken
+ * first (matching upload reservations' `storage -> tree -> docs` order).
  */
 export async function mutateFileTree<T>(
   userId: string,
   mutation: (tx: DatabaseTransaction) => Promise<T>,
   scopes: StateInvalidationScope[] = ['files', 'folders'],
-  options: { reserveBytes?: number } = {},
+  options: {
+    reserveBytes?: number
+    /** Enforce net positive storage delta (inserted assets/versions + uncompacted growth minus releases) before commit. */
+    enforceStorageQuota?: boolean
+    /** Returns additional uncompacted positive byte growth to include in the post-mutation quota check. */
+    extraStorageBytes?: () => number
+    /** Invoked immediately after the database transaction commits, before post-commit notifications. */
+    onCommit?: () => void
+  } = {},
 ): Promise<T> {
   let changes: AccountRevisionChange[] = []
   const result = await db.transaction(async (tx) => {
     // Storage before tree, matching upload reservations, so the two locks cannot deadlock.
-    if (options.reserveBytes !== undefined) await assertStorageCapacity(tx, userId, options.reserveBytes, { perFileLimit: false })
+    let beforeUsedBytes: number | null = null
+    if (options.enforceStorageQuota) {
+      await lockAccountStorage(tx, userId)
+      beforeUsedBytes = await storageUsedBytes(tx, userId)
+    } else if (options.reserveBytes !== undefined) {
+      await assertStorageCapacity(tx, userId, options.reserveBytes, { perFileLimit: false })
+    }
     await lockFileTree(tx, userId)
     const value = await mutation(tx)
+    if (options.enforceStorageQuota && beforeUsedBytes !== null) {
+      const extra = Math.max(0, options.extraStorageBytes?.() ?? 0)
+      const afterUsedBytes = (await storageUsedBytes(tx, userId)) + extra
+      if (afterUsedBytes > beforeUsedBytes) {
+        await assertStorageWithinLimit(tx, userId, extra)
+      }
+    }
     changes = await bumpAccountRevisions(tx, [userId])
     return value
   })
-  await publishScopedStateChanges(changes, scopes)
+  options.onCommit?.()
+  // The transaction has already committed; notification failures must never roll back or trigger
+  // object cleanup of committed blobs/assets.
+  try {
+    await publishScopedStateChanges(changes, scopes)
+  } catch (error) {
+    console.error(JSON.stringify({
+      level: 'error',
+      event: 'files.publish_state_changes_failed',
+      userId,
+      error: error instanceof Error ? error.message : String(error),
+    }))
+  }
   return result
 }
 

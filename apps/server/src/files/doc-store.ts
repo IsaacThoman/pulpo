@@ -99,6 +99,8 @@ export interface DocUpdateInput {
   origin: DocUpdateOrigin
   /** Updates the server computes itself may be larger than what clients may send. */
   maxBytes?: number
+  /** Merged full Yjs state size after applying `update`; rejected if above the kind's `maxStateBytes`. */
+  mergedStateBytes?: number
 }
 
 /**
@@ -117,6 +119,7 @@ export async function appendDocUpdateInTx(tx: DatabaseTransaction, input: DocUpd
   // Also rejects bytes that are not a Yjs update.
   assertUpdateRoots(kind, input.update)
   if (doc.stateBytes > adapter.maxStateBytes) throw docTooLarge()
+  if (input.mergedStateBytes !== undefined && input.mergedStateBytes > adapter.maxStateBytes) throw docTooLarge()
   // Insert before touching the doc row: compaction holds that row lock, and an uncommitted
   // log row is invisible to it, so compaction can never delete an update it did not fold in.
   await tx.insert(fileDocUpdates).values({

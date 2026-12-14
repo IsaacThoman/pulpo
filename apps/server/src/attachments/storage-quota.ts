@@ -84,6 +84,23 @@ export async function lockAccountStorage(tx: DatabaseTransaction, userId: string
 }
 
 /**
+ * Verifies that an account's current storage usage (plus any uncompacted byte growth) stays
+ * within its storage limit. Call while holding `lockAccountStorage`.
+ */
+export async function assertStorageWithinLimit(
+  tx: DatabaseTransaction,
+  userId: string,
+  additionalBytes = 0,
+): Promise<void> {
+  const [user] = await tx.select({ storageLimitBytes: users.storageLimitBytes }).from(users).where(eq(users.id, userId)).limit(1)
+  if (!user) throw notFound('User')
+  const usedBytes = await storageUsedBytes(tx, userId)
+  if (usedBytes + Math.max(0, additionalBytes) > Number(user.storageLimitBytes)) {
+    throw new AppError(413, 'storage_quota_exceeded', 'This file would exceed your storage allowance', 'invalid_request_error')
+  }
+}
+
+/**
  * Runs `insert` in a transaction that holds the account's storage lock after checking the
  * per-file cap and remaining quota, so concurrent reservations cannot overdraw storage.
  */

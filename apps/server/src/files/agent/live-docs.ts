@@ -150,7 +150,7 @@ export async function loadAgentWorkbookSnapshot(
   const proposal = await pendingDocProposal(db, ctx.chatId, node.id)
   if (proposal && await modeFor(ctx.scope, node.id) === 'suggest') {
     try {
-      return await loadDocSnapshot<WorkbookSnapshot>(proposal.after.snapshot.objectKey)
+      return await loadDocSnapshot<WorkbookSnapshot>(proposal.after.snapshot.objectKey, { expectedChecksum: proposal.after.snapshot.checksum })
     } catch {
       // Fall back to live doc if snapshot is missing.
     }
@@ -171,7 +171,7 @@ export async function loadAgentDeck(
   const proposal = await pendingDocProposal(db, ctx.chatId, node.id)
   if (proposal && await modeFor(ctx.scope, node.id) === 'suggest') {
     try {
-      return await loadDocSnapshot<Deck>(proposal.after.snapshot.objectKey)
+      return await loadDocSnapshot<Deck>(proposal.after.snapshot.objectKey, { expectedChecksum: proposal.after.snapshot.checksum })
     } catch {
       // Fall back to live doc if snapshot is missing.
     }

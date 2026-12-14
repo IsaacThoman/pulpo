@@ -1,7 +1,7 @@
 import { and, asc, count, eq, inArray, lt, ne, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { listSuggestions, ydocToNode } from '@pulpo/client-core/doc-schema'
-import type { FileChangeKind, FileChangeStatus, FileChangesResponse, FileChangeSummary, OfficeDocKind } from '@pulpo/contracts'
+import type { FileChangeKind, FileChangeProposal, FileChangeStatus, FileChangesResponse, FileChangeSummary, OfficeDocKind, PresentationProposalStats, SpreadsheetProposalStats } from '@pulpo/contracts'
 import { documentModelHash, readDocumentModel, ydocToDocumentNode } from '@pulpo/office/document'
 import { db } from '../../database/client.js'
 import { fileChanges, fileNodes, fileVersions } from '../../database/schema.js'
@@ -58,6 +58,8 @@ export async function recordChange(tx: DatabaseTransaction, reply: ReplyContext,
   kind: FileChangeKind
   before?: Record<string, unknown> | null
   after?: Record<string, unknown> | null
+  /** Replace `before` even when folding into an existing row (e.g. rebased baseline after concurrent owner edit). */
+  replaceBefore?: boolean
 }): Promise<FileChangeRow> {
   const status: FileChangeStatus = input.mode === 'write' ? 'applied' : 'pending'
   const [row] = await tx.insert(fileChanges).values({
@@ -66,7 +68,9 @@ export async function recordChange(tx: DatabaseTransaction, reply: ReplyContext,
   }).onConflictDoUpdate({
     target: [fileChanges.responseId, fileChanges.nodeId, fileChanges.kind],
     set: {
-      before: sql`case when ${fileChanges.mode} = 'suggest' and ${fileChanges.status} <> 'pending' then excluded.before else ${fileChanges.before} end`,
+      before: input.replaceBefore
+        ? (input.before ?? null)
+        : sql`case when ${fileChanges.mode} = 'suggest' and ${fileChanges.status} <> 'pending' then excluded.before else ${fileChanges.before} end`,
       after: input.after ?? null,
       status,
       updatedAt: new Date(),
@@ -75,10 +79,16 @@ export async function recordChange(tx: DatabaseTransaction, reply: ReplyContext,
   return row!
 }
 
-/** Later changes a reply made to an item it created fold into the creation's `after`. */
+/**
+ * Later changes a reply made to an item it created fold into the creation's `after`.
+ * Clears mutually exclusive content fields (`doc` vs `snapshot`/`hash`/`objectKey`) atomically
+ * so shrinking a large creation back to inline JSON never retains stale snapshot references.
+ */
 export async function updateCreation(tx: DatabaseTransaction, reply: ReplyContext, nodeId: string, patch: Record<string, unknown>): Promise<void> {
-  await tx.update(fileChanges).set({ after: sql`coalesce(${fileChanges.after}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb`, updatedAt: new Date() })
-    .where(and(eq(fileChanges.responseId, reply.responseId), eq(fileChanges.nodeId, nodeId), eq(fileChanges.kind, 'create')))
+  await tx.update(fileChanges).set({
+    after: sql`(coalesce(${fileChanges.after}, '{}'::jsonb) - 'doc' - 'objectKey' - 'hash' - 'snapshot' - 'docKind' - 'assetDigests') || ${JSON.stringify(patch)}::jsonb`,
+    updatedAt: new Date(),
+  }).where(and(eq(fileChanges.responseId, reply.responseId), eq(fileChanges.nodeId, nodeId), eq(fileChanges.kind, 'create')))
 }
 
 export async function deleteChange(tx: DatabaseTransaction, id: string): Promise<void> {
@@ -189,6 +199,11 @@ async function summarize(userId: string, { change, node }: ChangeWithNode, keptK
       if (proposal.diffSummary) {
         summary.proposalSummary = proposal.diffSummary.summary
         summary.proposalCount = proposal.diffSummary.count
+        if (proposal.diffSummary.kind === 'spreadsheet' && proposal.diffSummary.stats && 'changedCells' in proposal.diffSummary.stats) {
+          summary.proposal = { kind: 'spreadsheet', stats: proposal.diffSummary.stats as SpreadsheetProposalStats } satisfies FileChangeProposal
+        } else if (proposal.diffSummary.kind === 'presentation' && proposal.diffSummary.stats && 'modifiedSlides' in proposal.diffSummary.stats) {
+          summary.proposal = { kind: 'presentation', stats: proposal.diffSummary.stats as PresentationProposalStats } satisfies FileChangeProposal
+        }
       }
       return summary
     }
@@ -213,6 +228,10 @@ export async function listFileChanges(userId: string, responseId: string): Promi
   const summaries = await Promise.all(rows.map((row) => summarize(userId, row, keptKeys)))
   for (const summary of summaries) {
     if (summary.pendingSuggestions === undefined || !summary.resolvedAs || summary.status === summary.resolvedAs) continue
+    // Once a suggestion has already been explicitly settled (accepted or rejected) and no hunks
+    // remain, never overwrite that decision (e.g. turning `rejected` into `accepted`).
+    // If hunks reappear (owner undid an editor resolution), transition back to `pending`.
+    if (summary.status !== 'pending' && summary.resolvedAs !== 'pending') continue
     await db.update(fileChanges).set({ status: summary.resolvedAs, updatedAt: new Date() })
       .where(and(eq(fileChanges.id, summary.id), eq(fileChanges.status, summary.status)))
     summary.status = summary.resolvedAs

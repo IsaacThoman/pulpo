@@ -742,6 +742,79 @@ export type FileChangeKind = z.infer<typeof fileChangeKindSchema>
 export const fileChangeStatusSchema = z.enum(['applied', 'undone', 'pending', 'accepted', 'rejected'])
 export type FileChangeStatus = z.infer<typeof fileChangeStatusSchema>
 
+export interface SpreadsheetProposalStats {
+  changedCells: number
+  changedSheets: number
+  addedSheets: string[]
+  deletedSheets: string[]
+  touchedSheets: string[]
+  structuralChanges: boolean
+  reorderedSheets: boolean
+}
+
+export interface PresentationProposalStats {
+  modifiedSlides: number
+  addedSlides: number
+  deletedSlides: number
+  reordered: boolean
+}
+
+/** Structured proposal counts so clients can format localized labels and open diff review. */
+export type FileChangeProposal =
+  | { kind: 'spreadsheet'; stats: SpreadsheetProposalStats }
+  | { kind: 'presentation'; stats: PresentationProposalStats }
+
+export interface SpreadsheetCellDiff {
+  sheet: string
+  /** A1 cell address, e.g. "B2". */
+  cell: string
+  before: string | null
+  after: string | null
+}
+
+export interface SpreadsheetStructuralDiff {
+  kind: 'sheet_added' | 'sheet_removed' | 'sheet_renamed' | 'sheets_reordered' | 'sheet_structure' | 'workbook_structure'
+  sheet?: string
+  detail?: string
+}
+
+export interface PresentationSlideDiff {
+  slideNumber: number
+  title: string | null
+  status: 'added' | 'edited' | 'removed' | 'reordered'
+  changes: string[]
+}
+
+/** Bounded, paginated structured diff for reviewing a spreadsheet or presentation proposal. */
+export type FileChangeProposalDiff =
+  | {
+      kind: 'spreadsheet'
+      changeId: string
+      nodeId: string
+      name: string
+      status: FileChangeStatus
+      stats: SpreadsheetProposalStats
+      cells: SpreadsheetCellDiff[]
+      structural: SpreadsheetStructuralDiff[]
+      totalCells: number
+      offset: number
+      limit: number
+      hasMore: boolean
+    }
+  | {
+      kind: 'presentation'
+      changeId: string
+      nodeId: string
+      name: string
+      status: FileChangeStatus
+      stats: PresentationProposalStats
+      slides: PresentationSlideDiff[]
+      totalSlides: number
+      offset: number
+      limit: number
+      hasMore: boolean
+    }
+
 /** One item an agent reply changed, as listed under that reply. */
 export interface FileChangeSummary {
   id: string
@@ -757,7 +830,9 @@ export interface FileChangeSummary {
   status: FileChangeStatus
   /** Unresolved inline suggestions, for a document changed in Suggest mode. */
   pendingSuggestions?: number
-  /** Structured diff summary for a suggested spreadsheet or presentation proposal (e.g. "3 cells in Sheet1"). */
+  /** Structured proposal metadata for spreadsheet/presentation Suggest proposals (localized client-side). */
+  proposal?: FileChangeProposal
+  /** Legacy human-readable diff summary (kept for backwards compatibility with older clients). */
   proposalSummary?: string
   /** Number of changed cells (spreadsheets) or slides (presentations) in a proposal. */
   proposalCount?: number

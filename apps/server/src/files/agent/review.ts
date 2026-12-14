@@ -15,7 +15,7 @@ import { listFileChanges, parsePlace, setChangeStatus, type FileChangeRow } from
 import { mutateAgentFiles, TREE_AND_CHAT_SCOPES, type CommitEffects, type DatabaseTransaction } from './commit.js'
 import { appendLiveDocUpdateInTx, loadDocInTx, lockDocs, writeDocInTx } from './docs.js'
 import { purgeSuggestedInTx } from './mutations.js'
-import { resolveOfficeDocSuggestionsNode } from './office-doc-merge.js'
+import { pruneUnreferencedNotes, resolveOfficeDocSuggestionsNode } from './office-doc-merge.js'
 import {
   blobSnapshot,
   dropVersion,
@@ -51,9 +51,12 @@ async function reviewDoc({ tx, effects, userId, row, node, action }: Review): Pr
       const resolved = resolveOfficeDocSuggestionsNode(doc, row.id, action)
       if (!resolved) return
       const vector = Y.encodeStateVector(doc)
-      applyDocumentNode(doc, resolved, 'client')
+      doc.transact(() => {
+        applyDocumentNode(doc, resolved, 'client')
+        if (action === 'reject') pruneUnreferencedNotes(doc)
+      }, 'client')
       const update = Y.encodeStateAsUpdate(doc, vector)
-      await appendLiveDocUpdateInTx(tx, effects, { nodeId: node.id, kind: 'document', update, actorUserId: userId, origin: 'client' })
+      await appendLiveDocUpdateInTx(tx, effects, { nodeId: node.id, kind: 'document', doc, update, actorUserId: userId, origin: 'client' })
       return
     }
     const resolved = resolveSuggestions(new Transform(ydocToNode(doc)), (ref) => ref.changeId === row.id, action)
@@ -86,28 +89,30 @@ async function reviewOfficeProposal({ tx, effects, userId, row, node, action }: 
     try {
       const vector = Y.encodeStateVector(ydoc)
       if (kind === 'spreadsheet') {
-        const base = await loadDocSnapshot<WorkbookSnapshot>(beforeState.snapshot.objectKey)
-        const proposed = await loadDocSnapshot<WorkbookSnapshot>(afterState.snapshot.objectKey)
+        const base = await loadDocSnapshot<WorkbookSnapshot>(beforeState.snapshot.objectKey, { expectedChecksum: beforeState.snapshot.checksum })
+        const proposed = await loadDocSnapshot<WorkbookSnapshot>(afterState.snapshot.objectKey, { expectedChecksum: afterState.snapshot.checksum })
         const { snapshot: merged } = mergeWorkbooksThreeWay(base, proposed, workbookSnapshot(ydoc))
-        const applied = applyWorkbookDiff(ydoc, merged, { origin: 'client', mode: 'merge' })
+        const applied = applyWorkbookDiff(ydoc, merged, { origin: 'client', mode: 'merge', trustIds: true })
         if (applied.changed) {
           await appendLiveDocUpdateInTx(tx, effects, {
             nodeId: node.id,
             kind: 'spreadsheet',
+            doc: ydoc,
             update: Y.encodeStateAsUpdate(ydoc, vector),
             actorUserId: userId,
             origin: 'client',
           })
         }
       } else {
-        const base = await loadDocSnapshot<Deck>(beforeState.snapshot.objectKey)
-        const proposed = await loadDocSnapshot<Deck>(afterState.snapshot.objectKey)
+        const base = await loadDocSnapshot<Deck>(beforeState.snapshot.objectKey, { expectedChecksum: beforeState.snapshot.checksum })
+        const proposed = await loadDocSnapshot<Deck>(afterState.snapshot.objectKey, { expectedChecksum: afterState.snapshot.checksum })
         const merged = mergeDecksThreeWay(base, proposed, readDeck(ydoc))
         const applied = applyDeckDiff(ydoc, merged, { origin: 'client', mode: 'merge' })
         if (applied.changed) {
           await appendLiveDocUpdateInTx(tx, effects, {
             nodeId: node.id,
             kind: 'presentation',
+            doc: ydoc,
             update: Y.encodeStateAsUpdate(ydoc, vector),
             actorUserId: userId,
             origin: 'client',
@@ -200,7 +205,7 @@ export async function reviewReplyChanges(userId: string, responseId: string, act
       eq(fileChanges.responseId, responseId), eq(fileChanges.userId, userId), eq(fileChanges.mode, 'suggest'), eq(fileChanges.status, 'pending'),
     )).orderBy(asc(fileChanges.seq))
     await reviewRows(tx, effects, userId, rows, action)
-  }, { scopes: TREE_AND_CHAT_SCOPES })
+  }, { scopes: TREE_AND_CHAT_SCOPES, enforceStorageQuota: action === 'accept' })
   return listFileChanges(userId, responseId)
 }
 
@@ -212,7 +217,7 @@ export async function reviewFileChange(userId: string, changeId: string, action:
     if (row.mode !== 'suggest') throw new AppError(409, 'file_change_not_suggestion', 'Only suggestions can be accepted or rejected')
     await reviewRows(tx, effects, userId, [row], action)
     return row.responseId
-  }, { scopes: TREE_AND_CHAT_SCOPES })
+  }, { scopes: TREE_AND_CHAT_SCOPES, enforceStorageQuota: action === 'accept' })
   return listFileChanges(userId, responseId)
 }
 
@@ -230,5 +235,5 @@ export async function reviewNodeSuggestion(userId: string, nodeId: string, actio
     await reviewCreation(tx, effects, userId, changeId, action)
     const [current] = await tx.select().from(fileNodes).where(eq(fileNodes.id, nodeId))
     return { node: current ? toFileNode(current) : null }
-  }, { scopes: TREE_AND_CHAT_SCOPES })
+  }, { scopes: TREE_AND_CHAT_SCOPES, enforceStorageQuota: action === 'accept' })
 }

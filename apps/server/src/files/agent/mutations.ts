@@ -159,8 +159,7 @@ export async function createDocChange(reply: ReplyContext, parentId: string | nu
       const content = await markdownChangeState(tx, reply.userId, node.id, created.toJSON(), uploadedKeys)
       const status = await recordCreation(tx, reply, node, plan.rowId, mode, content as CreatedContent)
       return { node, status, version: markdownVersion(proposedMarkdown(created)) }
-    })
-    committed = true
+    }, { enforceStorageQuota: true, onCommit: () => { committed = true } })
     return result
   } finally {
     if (!committed && uploadedKeys.length) await deleteObjects(uploadedKeys)
@@ -170,6 +169,7 @@ export async function createDocChange(reply: ReplyContext, parentId: string | nu
 /** Stores the bytes first; the object is deleted again unless the new file commits. */
 export async function createBlobChange(reply: ReplyContext, parentId: string | null, name: string, bytes: Uint8Array, mode: ChangeMode) {
   const content = await storeBlob(reply.userId, name, bytes)
+  let committed = false
   try {
     return await mutateReply(reply, async (tx) => {
       const plan = await newItemPlan(tx, reply.userId, parentId, mode)
@@ -180,10 +180,9 @@ export async function createBlobChange(reply: ReplyContext, parentId: string | n
         sortOrder: await topSortOrder(tx, reply.userId, parentId), suggestionChangeId: plan.suggestionChangeId,
       }).returning()
       return { node: node!, status: await recordCreation(tx, reply, node!, plan.rowId, mode, { objectKey: content.objectKey }), version: blobVersion(content) }
-    }, { reserveBytes: bytes.byteLength })
-  } catch (error) {
-    await deleteObjects([content.objectKey])
-    throw error
+    }, { reserveBytes: bytes.byteLength, onCommit: () => { committed = true } })
+  } finally {
+    if (!committed) await deleteObjects([content.objectKey])
   }
 }
 
@@ -241,8 +240,7 @@ export async function updateDocChange(reply: ReplyContext, nodeId: string, markd
       }
       const direct = folded === 'creation' || (!folded && mode === 'write')
       return { status: direct ? 'updated' as const : 'suggested' as const, version: markdownVersion(proposedMarkdown(written)), hunks: merged.hunks }
-    })
-    committed = true
+    }, { enforceStorageQuota: true, onCommit: () => { committed = true } })
     return result
   } finally {
     if (!committed && uploadedKeys.length) await deleteObjects(uploadedKeys)
@@ -273,6 +271,7 @@ export async function supersedeProposals(tx: DatabaseTransaction, effects: Commi
 export async function updateBlobChange(reply: ReplyContext, node: FileNodeRow, bytes: Uint8Array, mode: ChangeMode, expectedVersion: string | null): Promise<ContentResult> {
   const content = await storeBlob(reply.userId, node.name, bytes, node.mimeType)
   let kept = false
+  let committed = false
   try {
     const result = await mutateReply(reply, async (tx, effects): Promise<ContentResult> => {
       const current = await liveNodeInTx(tx, reply.userId, node.id)
@@ -291,6 +290,7 @@ export async function updateBlobChange(reply: ReplyContext, node: FileNodeRow, b
         if (folded === 'creation') await updateCreation(tx, reply, current.id, { objectKey: content.objectKey })
         await supersedeProposals(tx, effects, reply, current.id)
         await releaseBlob(tx, effects, reply.userId, current.id, blobSnapshot(current))
+        kept = true
         return { status: folded === 'suggestion' ? 'suggested' : 'updated', version: blobVersion(content) }
       }
       assertRowMode(existing, 'suggest')
@@ -300,12 +300,12 @@ export async function updateBlobChange(reply: ReplyContext, node: FileNodeRow, b
       // An earlier proposal of this reply the owner already reviewed is not this one's to drop.
       const replaced = existing?.status === 'pending' ? parseBlobSnapshot(existing.after) : null
       if (replaced) await releaseBlob(tx, effects, reply.userId, current.id, replaced)
+      kept = true
       return { status: 'suggested', version: blobVersion(content) }
-    }, { reserveBytes: bytes.byteLength })
-    kept = result.status === 'updated' || result.status === 'suggested'
+    }, { reserveBytes: bytes.byteLength, onCommit: () => { committed = true } })
     return result
   } finally {
-    if (!kept) await deleteObjects([content.objectKey])
+    if (!committed || !kept) await deleteObjects([content.objectKey])
   }
 }
 

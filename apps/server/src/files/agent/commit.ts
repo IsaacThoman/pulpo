@@ -13,6 +13,8 @@ export interface CommitEffects {
   closedDocs: Array<{ ids: string[]; reason: DocClosedEvent['reason'] }>
   /** Objects nothing refers to any more. */
   deletedKeys: string[]
+  /** Positive live-doc state growth not yet compacted into `file_nodes.size_bytes` (for quota enforcement). */
+  liveDocGrowthBytes: number
 }
 
 /** Trashing, restoring, and purging can move chats, so those refresh chat lists too. */
@@ -20,24 +22,32 @@ export const TREE_AND_CHAT_SCOPES: StateInvalidationScope[] = ['files', 'folders
 
 /**
  * Runs an agent-change transaction under the account's Files lock (and storage lock, when
- * reserving bytes), then broadcasts document updates to open editors, closes editors of
- * trashed or deleted documents, and deletes released objects.
+ * reserving bytes or enforcing storage quota), then broadcasts document updates to open editors,
+ * closes editors of trashed or deleted documents, and deletes released objects.
  */
 export async function mutateAgentFiles<T>(
   userId: string,
   work: (tx: DatabaseTransaction, effects: CommitEffects) => Promise<T>,
   options: {
     reserveBytes?: number
+    enforceStorageQuota?: boolean
     scopes?: StateInvalidationScope[]
     /** Re-checks, under the locks, what the change was decided from. */
     guard?: (tx: DatabaseTransaction) => Promise<void>
+    /** Invoked immediately after the database transaction commits, before post-commit effects. */
+    onCommit?: () => void
   } = {},
 ): Promise<T> {
-  const effects: CommitEffects = { docUpdates: [], closedDocs: [], deletedKeys: [] }
+  const effects: CommitEffects = { docUpdates: [], closedDocs: [], deletedKeys: [], liveDocGrowthBytes: 0 }
   const result = await mutateFileTree(userId, async (tx) => {
     await options.guard?.(tx)
     return work(tx, effects)
-  }, options.scopes, { reserveBytes: options.reserveBytes })
+  }, options.scopes, {
+    reserveBytes: options.reserveBytes,
+    enforceStorageQuota: options.enforceStorageQuota,
+    extraStorageBytes: () => effects.liveDocGrowthBytes,
+    onCommit: options.onCommit,
+  })
   await runCommitEffects(effects)
   return result
 }

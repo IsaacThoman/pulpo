@@ -100,7 +100,7 @@ async function undoCreation(step: Step): Promise<FileChangeConflict | null> {
       try {
         if (liveDocStateHash(kind, ydoc) !== docRef.hash) {
           const expected = await hasVersion(tx, docRef.snapshot.objectKey)
-            ? snapshotConflictText(kind, await loadDocSnapshot(docRef.snapshot.objectKey))
+            ? snapshotConflictText(kind, await loadDocSnapshot(docRef.snapshot.objectKey, { expectedChecksum: docRef.snapshot.checksum }))
             : undefined
           return conflictFor(row, node, 'edited', {
             ...(expected !== undefined ? { expected } : {}),
@@ -183,6 +183,7 @@ async function applyRestoredPayload(
     await appendLiveDocUpdateInTx(tx, effects, {
       nodeId,
       kind,
+      doc: ydoc,
       update: Y.encodeStateAsUpdate(ydoc, vector),
       actorUserId: userId,
       origin: 'restore',
@@ -202,7 +203,7 @@ async function replaceDoc({ tx, effects, userId, row, node, from, to }: Step): P
     if (fromRef) {
       if (liveDocStateHash(kind, ydoc) !== fromRef.hash) {
         const expected = await hasVersion(tx, fromRef.snapshot.objectKey)
-          ? snapshotConflictText(kind, await loadDocSnapshot(fromRef.snapshot.objectKey))
+          ? snapshotConflictText(kind, await loadDocSnapshot(fromRef.snapshot.objectKey, { expectedChecksum: fromRef.snapshot.checksum }))
           : undefined
         return conflictFor(row, node, 'edited', {
           ...(expected !== undefined ? { expected } : {}),
@@ -220,7 +221,7 @@ async function replaceDoc({ tx, effects, userId, row, node, from, to }: Step): P
 
     if (toRef) {
       if (!await hasVersion(tx, toRef.snapshot.objectKey)) return conflictFor(row, node, 'deleted')
-      const targetPayload = await loadDocSnapshot(toRef.snapshot.objectKey)
+      const targetPayload = await loadDocSnapshot(toRef.snapshot.objectKey, { expectedChecksum: toRef.snapshot.checksum })
       await applyRestoredPayload(tx, effects, userId, node.id, kind, ydoc, targetPayload)
       return null
     }
