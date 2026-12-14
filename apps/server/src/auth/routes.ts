@@ -78,7 +78,7 @@ import {
 } from './two-factor.js'
 import { createInitialAdmin } from './initial-admin.js'
 import { hostedOfficeDocKinds } from '../files/doc-kinds.js'
-import { officeConversionAvailable } from '../files/office/converter.js'
+import { officeConversionEnabled } from '../files/office/converter.js'
 
 async function requireCurrentPassword(userId: string, password: string): Promise<void> {
   const [credential] = await db.select().from(passwordCredentials)
@@ -125,7 +125,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       // Office documents this server hosts (kind → schema version), and whether it can convert
       // legacy and OpenDocument files; the mobile config reports the same under capabilities.files.
       officeDocKinds: filesEnabled ? hostedOfficeDocKinds() : null,
-      officeConversionEnabled: filesEnabled && officeConversionAvailable(),
+      officeConversionEnabled: filesEnabled && await officeConversionEnabled(),
       searchUrl: config.SEARCH_PUBLIC_URL ?? null,
     }
   })

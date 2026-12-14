@@ -9,7 +9,7 @@ const config = vi.hoisted(() => ({
   OFFICE_CONVERTER_TIMEOUT_SECONDS: 0.2,
 }))
 vi.mock('../../config.js', () => ({ getConfig: () => config }))
-const { convertOfficeFile, isTransientConversionError, OFFICE_CONVERTER_MAX_INPUT_BYTES, officeConversionAvailable } = await import('./converter.js')
+const { convertOfficeFile, isTransientConversionError, OFFICE_CONVERTER_MAX_INPUT_BYTES, officeConversionAvailable, officeConversionEnabled, rasterizeMetafile, requestOfficeConversion, resetOfficeConverterHealth } = await import('./converter.js')
 
 let server: Server | null = null
 async function start(handler: RequestListener) {
@@ -26,6 +26,7 @@ const convert = () => convertOfficeFile({ bytes: new Uint8Array([1]), from: '.DO
 beforeEach(() => {
   config.OFFICE_CONVERTER_URL = ''
   config.OFFICE_CONVERTER_TOKEN = undefined
+  resetOfficeConverterHealth()
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 afterEach(async () => {
@@ -120,3 +121,82 @@ describe('Office conversion service client', () => {
     expect(isTransientConversionError(new AppError(422, 'office_file_encrypted', 'locked'))).toBe(false)
   })
 })
+
+describe('Office conversion options', () => {
+  it('passes page and pixel limits and reads back page counts and truncation', async () => {
+    const urls: string[] = []
+    await start(async (request, response) => {
+      urls.push(request.url!)
+      await bodyOf(request)
+      response.writeHead(200, { 'content-type': 'application/pdf', 'x-page-count': '200', 'x-truncated': 'true' })
+      response.end('%PDF-')
+    })
+    expect(await requestOfficeConversion({ bytes: new Uint8Array([1]), from: 'xlsx', to: 'pdf', maxPages: 200 }))
+      .toEqual({ bytes: new Uint8Array(Buffer.from('%PDF-')), pageCount: 200, truncated: true })
+    expect(Buffer.from(await rasterizeMetafile(new Uint8Array([1]), 'emf')).toString()).toBe('%PDF-')
+    await rasterizeMetafile(new Uint8Array([1]), 'wmf', { maxPixels: 300 })
+    expect(urls).toEqual([
+      '/v1/convert?from=xlsx&to=pdf&maxPages=200',
+      '/v1/convert?from=emf&to=png&maxPixels=2048',
+      '/v1/convert?from=wmf&to=png&maxPixels=300',
+    ])
+  })
+
+  it('reports untruncated results without a page count as such', async () => {
+    await start(async (request, response) => {
+      await bodyOf(request)
+      response.writeHead(200, { 'x-page-count': 'lots' })
+      response.end('x')
+    })
+    expect(await requestOfficeConversion({ bytes: new Uint8Array([1]), from: 'doc', to: 'docx' })).toEqual({ bytes: new Uint8Array(Buffer.from('x')), truncated: false })
+  })
+})
+
+describe('Office converter health', () => {
+  function healthServer(state: { ready: boolean; token?: string; probes: number }) {
+    return start((request, response) => {
+      state.probes += 1
+      if (request.url === '/healthz') {
+        response.writeHead(state.ready ? 200 : 503, { 'content-type': 'application/json' })
+        return response.end(JSON.stringify({ status: state.ready ? 'ok' : 'starting' }))
+      }
+      const allowed = !state.token || request.headers.authorization === `Bearer ${state.token}`
+      response.writeHead(allowed ? 200 : 401, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(allowed ? { conversions: [] } : { error: { code: 'unauthorized' } }))
+    })
+  }
+
+  it('is off without a service, and on only when it is ready and accepts our token', async () => {
+    expect(await officeConversionEnabled()).toBe(false)
+    const state = { ready: false, token: 'k'.repeat(32), probes: 0 }
+    await healthServer(state)
+    config.OFFICE_CONVERTER_TOKEN = 'k'.repeat(32)
+    expect(await officeConversionEnabled()).toBe(false)
+    resetOfficeConverterHealth()
+    state.ready = true
+    expect(await officeConversionEnabled()).toBe(true)
+    // A wrong token is a broken configuration, not a working service.
+    config.OFFICE_CONVERTER_TOKEN = 'w'.repeat(32)
+    expect(await officeConversionEnabled()).toBe(false)
+  })
+
+  it('is off when the service is unreachable', async () => {
+    config.OFFICE_CONVERTER_URL = 'http://127.0.0.1:1'
+    expect(await officeConversionEnabled()).toBe(false)
+  })
+
+  it('caches answers and refreshes stale ones in the background', async () => {
+    const state = { ready: true, probes: 0 }
+    await healthServer(state)
+    const start = Date.now()
+    expect(await officeConversionEnabled(start)).toBe(true)
+    expect(state.probes).toBe(2)
+    expect(await officeConversionEnabled(start + 1_000)).toBe(true)
+    expect(state.probes).toBe(2)
+    // Stale: the last answer comes back at once while a fresh probe runs.
+    state.ready = false
+    expect(await officeConversionEnabled(start + 31_000)).toBe(true)
+    await vi.waitFor(async () => expect(await officeConversionEnabled(start + 31_001)).toBe(false))
+  })
+})
+

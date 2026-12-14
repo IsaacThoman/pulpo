@@ -11,10 +11,10 @@ import { db } from '../../database/client.js'
 import { AppError, notFound } from '../../lib/errors.js'
 import { resolveFileAccess, type FileNodeRow } from '../access.js'
 import { readDocAsset } from '../doc-assets.js'
-import { adapterOf, officeCodecUnavailable } from '../doc-kinds.js'
-import { loadYDoc, readDocText } from '../doc-store.js'
-import { convertOfficeFile, officeConversionAvailable, officeConverterUnavailable } from './converter.js'
-import { readyRendition, RENDITION_CONTENT_TYPES } from './renditions.js'
+import { adapterOf, officeCodecUnavailable, ydocFromState } from '../doc-kinds.js'
+import { loadDocUpdate, readDocText } from '../doc-store.js'
+import { officeConversionAvailable, officeConverterUnavailable, requestOfficeConversion } from './converter.js'
+import { docRenditionChecksum, readyRendition, readyRenditionFor, RENDITION_CONTENT_TYPES } from './renditions.js'
 
 export interface ExportedFile {
   name: string
@@ -28,11 +28,17 @@ function textFile(name: string, mimeType: string, text: string): ExportedFile {
   return { name, mimeType: `${mimeType}; charset=utf-8`, body: { bytes: Buffer.from(text, 'utf8') } }
 }
 
+/**
+ * PDF downloads of spreadsheets stop after this many pages (a sheet can paginate into tens of
+ * thousands); far more than anyone prints, and the .xlsx download has everything.
+ */
+export const SHEET_PDF_EXPORT_MAX_PAGES = 2_000
+
 /** A live document written in its kind's own format (or another its codec writes). */
-async function codecExport(node: FileNodeRow, format: Exclude<FileExportFormat, 'native' | 'pdf' | 'md' | 'txt'>, sheet?: string): Promise<{ bytes: Uint8Array; mimeType: string; extension: string }> {
+async function codecExport(node: FileNodeRow, format: Exclude<FileExportFormat, 'native' | 'pdf' | 'md' | 'txt'>, sheet?: string, state?: Uint8Array): Promise<{ bytes: Uint8Array; mimeType: string; extension: string }> {
   const adapter = adapterOf(node)
   if (!adapter.exportFile) throw officeCodecUnavailable(adapter.kind, 'export')
-  return adapter.exportFile(await loadYDoc(node.id), {
+  return adapter.exportFile(ydocFromState(state ?? await loadDocUpdate(node.id)), {
     nodeId: node.id, name: node.name, format, sheet,
     readAsset: (sha256) => readDocAsset(node.id, sha256),
   })
@@ -52,9 +58,17 @@ async function exportLiveDoc(node: FileNodeRow, query: { format: FileExportForma
     // Checked first, so a missing service does not wait for a large export.
     if (!adapter.exportFile) throw officeCodecUnavailable(adapter.kind, 'export')
     if (!officeConversionAvailable()) throw officeConverterUnavailable()
-    const native = await codecExport(node, nativeExportFormat(adapter.kind) as 'docx' | 'xlsx' | 'pptx')
-    const pdf = await convertOfficeFile({ bytes: native.bytes, from: native.extension, to: 'pdf' })
-    return { name, mimeType: EXPORT_FORMAT_FILES.pdf.mimeType, body: { bytes: pdf } }
+    const state = await loadDocUpdate(node.id)
+    // A complete PDF preview of exactly this content is already the download.
+    const cached = await readyRenditionFor(node.id, docRenditionChecksum(state), 'pdf')
+    if (cached && !cached.truncated) return { name, mimeType: EXPORT_FORMAT_FILES.pdf.mimeType, body: { objectKey: cached.objectKey, sizeBytes: cached.sizeBytes } }
+    const native = await codecExport(node, nativeExportFormat(adapter.kind) as 'docx' | 'xlsx' | 'pptx', undefined, state)
+    const pdf = await requestOfficeConversion({
+      bytes: native.bytes, from: native.extension, to: 'pdf',
+      ...adapter.kind === 'spreadsheet' ? { maxPages: SHEET_PDF_EXPORT_MAX_PAGES } : {},
+    })
+    if (pdf.truncated) console.warn(JSON.stringify({ level: 'warn', event: 'files.office_pdf_export_truncated', nodeId: node.id, pages: pdf.pageCount }))
+    return { name, mimeType: EXPORT_FORMAT_FILES.pdf.mimeType, body: { bytes: pdf.bytes } }
   }
   const exported = await codecExport(node, format, query.sheet)
   return { name, mimeType: exported.mimeType, body: { bytes: exported.bytes } }

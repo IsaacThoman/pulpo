@@ -5,11 +5,16 @@ import { OFFICE_SCHEMA_VERSIONS } from '@pulpo/contracts'
 const mocks = vi.hoisted(() => ({
   settings: new Map<string, unknown>(),
   config: {} as Record<string, unknown>,
+  converterHealthy: true,
 }))
 vi.mock('../config.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../config.js')>()
   return { ...actual, getConfig: () => ({ ...actual.getConfig(), ...mocks.config }) }
 })
+vi.mock('../files/office/converter.js', () => ({
+  // The health probe itself is covered by converter.test.ts.
+  officeConversionEnabled: vi.fn(async () => Boolean(mocks.config.OFFICE_CONVERTER_URL) && mocks.converterHealthy),
+}))
 vi.mock('../database/client.js', () => ({ db: {} }))
 vi.mock('../redis.js', () => ({ redis: {} }))
 vi.mock('../jobs.js', () => ({}))
@@ -35,6 +40,7 @@ describe('Office capabilities in the public settings', () => {
   afterEach(() => {
     mocks.settings.clear()
     mocks.config = {}
+    mocks.converterHealthy = true
   })
 
   it('reports the hosted document kinds with Files, and conversion only with a converter', async () => {
@@ -46,6 +52,9 @@ describe('Office capabilities in the public settings', () => {
     })
     mocks.config = { OFFICE_CONVERTER_URL: 'https://converter.internal' }
     expect(await settings()).toMatchObject({ officeConversionEnabled: true })
+    // A configured converter that is down or refuses our token is not offered.
+    mocks.converterHealthy = false
+    expect(await settings()).toMatchObject({ officeConversionEnabled: false })
   })
 
   it('reports no Office documents while Files is off', async () => {

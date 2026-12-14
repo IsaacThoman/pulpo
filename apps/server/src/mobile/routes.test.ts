@@ -22,6 +22,8 @@ vi.mock('../config.js', async (importOriginal) => {
 })
 
 vi.mock('../database/client.js', () => ({ db: { select: mocks.select } }))
+// The health probe itself is covered by files/office/converter.test.ts.
+vi.mock('../files/office/converter.js', () => ({ officeConversionEnabled: vi.fn(async () => Boolean(mocks.config.OFFICE_CONVERTER_URL)) }))
 
 vi.mock('../auth/initial-admin.js', () => ({ createInitialAdmin: mocks.createInitialAdmin }))
 vi.mock('../auth/service.js', () => ({

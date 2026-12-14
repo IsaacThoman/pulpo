@@ -22,7 +22,12 @@ vi.mock('../../storage/index.js', async () => {
 })
 vi.mock('./converter.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./converter.js')>()
-  return { ...actual, officeConversionAvailable: () => converter.available, convertOfficeFile: converter.convert }
+  return {
+    ...actual,
+    officeConversionAvailable: () => converter.available,
+    convertOfficeFile: converter.convert,
+    requestOfficeConversion: async (input: { bytes: Uint8Array; from: string; to: string }) => ({ bytes: await converter.convert(input), truncated: false }),
+  }
 })
 
 const { createDoc, loadYDoc } = await import('../doc-store.js')

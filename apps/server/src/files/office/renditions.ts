@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import type { Readable } from 'node:stream'
 import { and, eq, inArray, lt, ne, or, sql } from 'drizzle-orm'
-import { importFormatForName, liveExtension, type FileRenditionFormat, type FileRenditionStatus } from '@pulpo/contracts'
+import * as Y from 'yjs'
+import { fileExtension, importFormatForName, liveExtension, type FileRenditionFormat, type FileRenditionStatus, type OfficeDocKind } from '@pulpo/contracts'
 import { db } from '../../database/client.js'
-import { fileNodes, fileRenditions } from '../../database/schema.js'
+import { fileDocs, fileNodes, fileRenditions } from '../../database/schema.js'
 import { officeRenderQueue } from '../../jobs.js'
 import { AppError, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
@@ -12,7 +13,7 @@ import { resolveFileAccess, type FileNodeRow } from '../access.js'
 import { readDocAsset } from '../doc-assets.js'
 import { adapterOf, ydocFromState } from '../doc-kinds.js'
 import { loadDocUpdate } from '../doc-store.js'
-import { convertOfficeFile, isTransientConversionError, OFFICE_CONVERTER_MAX_INPUT_BYTES, officeConversionAvailable } from './converter.js'
+import { isTransientConversionError, METAFILE_MAX_PIXELS, OFFICE_CONVERTER_MAX_INPUT_BYTES, officeConversionAvailable, requestOfficeConversion } from './converter.js'
 
 type RenditionRow = typeof fileRenditions.$inferSelect
 
@@ -21,6 +22,13 @@ const FAILED_RENDITION_RETENTION_MS = 86_400_000
 /** A rendition still pending after this long lost its job (a worker restart); asking again requeues it. */
 const STALE_PENDING_RENDITION_MS = 3_600_000
 const DOC_RENDITION_RETENTION_MS = 7 * 86_400_000
+/**
+ * Spreadsheets can print to thousands of pages; their PDF previews stop here and say so
+ * (`truncated`). Previews are for looking, the editor and downloads have the whole sheet.
+ */
+export const SHEET_PREVIEW_MAX_PAGES = 200
+/** Uploaded Windows metafiles get PNG previews; they are pictures, not documents. */
+const METAFILE_EXTENSIONS: ReadonlySet<string> = new Set(['.emf', '.wmf'])
 
 export const RENDITION_CONTENT_TYPES: Readonly<Record<FileRenditionFormat, string>> = Object.freeze({
   pdf: 'application/pdf',
@@ -36,9 +44,23 @@ export function renditionContentUrl(nodeId: string, format: FileRenditionFormat)
 
 /** What a rendition of a node is made from, or why it cannot have one. */
 type RenditionSource =
-  | { kind: 'blob'; checksum: string; from: string; objectKey: string; sizeBytes: number }
-  | { kind: 'doc'; checksum: string; state: Uint8Array }
+  | { kind: 'blob'; checksum: string; from: string; objectKey: string; sizeBytes: number; docKind: OfficeDocKind | null }
+  | { kind: 'doc'; checksum: string; state: Uint8Array; docKind: OfficeDocKind }
   | { unavailable: string }
+
+/**
+ * The digest a live document's renditions are keyed by: its state vector (every insertion) and
+ * delete set (every deletion), which together identify its content. Unlike the stored bytes they
+ * stay the same when compaction re-encodes an unchanged document, so compacting does not make
+ * every preview stale.
+ */
+export function docRenditionChecksum(state: Uint8Array): string {
+  const stateVector = Y.encodeStateVectorFromUpdate(state)
+  const deletions = Y.diffUpdate(state, stateVector)
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(stateVector.byteLength)
+  return `doc-${createHash('sha256').update(length).update(stateVector).update(deletions).digest('base64url')}`
+}
 
 /**
  * Uploads in a format the conversion service reads get PDF previews, thumbnails, and (legacy and
@@ -47,21 +69,30 @@ type RenditionSource =
  */
 async function renditionSource(node: FileNodeRow, format: FileRenditionFormat): Promise<RenditionSource> {
   if (node.kind === 'blob') {
+    const extension = fileExtension(node.name)
+    if (METAFILE_EXTENSIONS.has(extension) && node.objectKey) {
+      if (format !== 'png') return { unavailable: `Pictures cannot be converted to .${format}` }
+      if (node.sizeBytes > OFFICE_CONVERTER_MAX_INPUT_BYTES) return { unavailable: 'This file is too large to preview' }
+      if (!node.checksum) return { unavailable: 'This file has no checksum yet' }
+      return { kind: 'blob', checksum: node.checksum, from: extension.slice(1), objectKey: node.objectKey, sizeBytes: node.sizeBytes, docKind: null }
+    }
     const importFormat = importFormatForName(node.name)
     if (!importFormat || !node.objectKey) return { unavailable: 'Pulpo cannot make previews of this kind of file' }
+    // Delimited text is shown as text; the converter does not read it.
+    if (importFormat.delimited) return { unavailable: 'Previews of this kind of file are made by the app' }
     if ((format === 'docx' || format === 'xlsx' || format === 'pptx') && (`.${format}` !== liveExtension(importFormat.kind) || importFormat.extension === `.${format}`)) {
       return { unavailable: `This file cannot be converted to .${format}` }
     }
     if (node.sizeBytes > OFFICE_CONVERTER_MAX_INPUT_BYTES) return { unavailable: 'This file is too large to preview' }
     if (!node.checksum) return { unavailable: 'This file has no checksum yet' }
-    return { kind: 'blob', checksum: node.checksum, from: importFormat.extension.slice(1), objectKey: node.objectKey, sizeBytes: node.sizeBytes }
+    return { kind: 'blob', checksum: node.checksum, from: importFormat.extension.slice(1), objectKey: node.objectKey, sizeBytes: node.sizeBytes, docKind: importFormat.kind }
   }
   if (node.kind === 'doc') {
     if (format !== 'pdf' && format !== 'png') return { unavailable: `Live documents are not converted to .${format}` }
     const adapter = adapterOf(node)
     if (adapter.kind === 'markdown' || !adapter.exportFile) return { unavailable: 'Previews of this kind of document are not available yet' }
     const state = await loadDocUpdate(node.id)
-    return { kind: 'doc', checksum: `doc-${createHash('sha256').update(state).digest('base64url')}`, state }
+    return { kind: 'doc', checksum: docRenditionChecksum(state), state, docKind: adapter.kind }
   }
   return { unavailable: 'Only files and documents have previews' }
 }
@@ -130,12 +161,18 @@ export async function readyRendition(userId: string, nodeId: string, format: Fil
   const node = await liveNodeForRendition(userId, nodeId)
   const source = await renditionSource(node, format)
   if ('unavailable' in source) throw notFound('Rendition')
+  const row = await readyRenditionFor(nodeId, source.checksum, format)
+  if (!row) throw notFound('Rendition')
+  return { node, row }
+}
+
+/** A ready rendition of exactly this source content, if one was made. */
+export async function readyRenditionFor(nodeId: string, sourceChecksum: string, format: FileRenditionFormat): Promise<(RenditionRow & { objectKey: string }) | null> {
   const [row] = await db.select().from(fileRenditions).where(and(
-    eq(fileRenditions.nodeId, nodeId), eq(fileRenditions.sourceChecksum, source.checksum),
+    eq(fileRenditions.nodeId, nodeId), eq(fileRenditions.sourceChecksum, sourceChecksum),
     eq(fileRenditions.format, format), eq(fileRenditions.status, 'ready'),
   )).limit(1)
-  if (!row?.objectKey) throw notFound('Rendition')
-  return { node, row: { ...row, objectKey: row.objectKey } }
+  return row?.objectKey ? { ...row, objectKey: row.objectKey } : null
 }
 
 async function readObject(key: string, maxBytes: number): Promise<Uint8Array> {
@@ -183,9 +220,15 @@ export async function processRendition(renditionId: string, options: { finalAtte
   const objectKey = `users/${row.userId}/files/renditions/${row.id}`
   try {
     const input = await sourceBytes(node, source)
-    const output = await convertOfficeFile({ bytes: input.bytes, from: input.from, to: row.format as FileRenditionFormat })
-    await getBlobStore().put(objectKey, output, { contentType: RENDITION_CONTENT_TYPES[row.format as FileRenditionFormat], contentLength: output.byteLength })
-    const [ready] = await db.update(fileRenditions).set({ status: 'ready', objectKey, sizeBytes: output.byteLength, error: null, updatedAt: new Date() })
+    const format = row.format as FileRenditionFormat
+    const result = await requestOfficeConversion({
+      bytes: input.bytes, from: input.from, to: format,
+      ...format === 'pdf' && source.docKind === 'spreadsheet' ? { maxPages: SHEET_PREVIEW_MAX_PAGES } : {},
+      ...source.docKind === null ? { maxPixels: METAFILE_MAX_PIXELS } : {},
+    })
+    const output = result.bytes
+    await getBlobStore().put(objectKey, output, { contentType: RENDITION_CONTENT_TYPES[format], contentLength: output.byteLength })
+    const [ready] = await db.update(fileRenditions).set({ status: 'ready', objectKey, sizeBytes: output.byteLength, truncated: result.truncated, error: null, updatedAt: new Date() })
       .where(and(eq(fileRenditions.id, row.id), eq(fileRenditions.status, 'pending'))).returning({ id: fileRenditions.id })
     // Dropped meanwhile (the file changed or was deleted): the object has no row to find it by.
     if (!ready) await getBlobStore().delete(objectKey).catch(() => undefined)
@@ -198,17 +241,24 @@ export async function processRendition(renditionId: string, options: { finalAtte
 }
 
 /**
- * Maintenance: drops renditions of contents their item no longer has (an upload replaced, or
- * turned into a live document), failed ones past a day so they can be tried again, and pending
- * ones whose job was lost.
+ * Maintenance: drops renditions of contents their item no longer has (an upload replaced, a
+ * document edited since, or an upload turned into a live document), failed ones past a day so
+ * they can be tried again, and pending ones whose job was lost. Readers never see stale ones in
+ * the meantime: they only take renditions whose source checksum matches the current content.
  */
 export async function cleanupRenditions(now = new Date()): Promise<number> {
   const rows = await db.select({ id: fileRenditions.id, objectKey: fileRenditions.objectKey }).from(fileRenditions)
     .innerJoin(fileNodes, eq(fileNodes.id, fileRenditions.nodeId))
+    .leftJoin(fileDocs, eq(fileDocs.nodeId, fileRenditions.nodeId))
     .where(or(
       and(eq(fileNodes.kind, 'blob'), sql`${fileNodes.checksum} is distinct from ${fileRenditions.sourceChecksum}`),
-      // A live document's renditions follow its edits; ones nobody asked for in a week are dropped.
-      and(eq(fileNodes.kind, 'doc'), or(sql`${fileRenditions.sourceChecksum} not like 'doc-%'`, lt(fileRenditions.updatedAt, new Date(now.getTime() - DOC_RENDITION_RETENTION_MS)))),
+      // A live document's renditions follow its edits: ones made before its last edit are of an
+      // older state, and ones nobody asked for in a week are dropped.
+      and(eq(fileNodes.kind, 'doc'), or(
+        sql`${fileRenditions.sourceChecksum} not like 'doc-%'`,
+        lt(fileRenditions.createdAt, fileDocs.lastEditedAt),
+        lt(fileRenditions.updatedAt, new Date(now.getTime() - DOC_RENDITION_RETENTION_MS)),
+      )),
       and(eq(fileRenditions.status, 'failed'), lt(fileRenditions.updatedAt, new Date(now.getTime() - FAILED_RENDITION_RETENTION_MS))),
       and(eq(fileRenditions.status, 'pending'), lt(fileRenditions.updatedAt, new Date(now.getTime() - STALE_PENDING_RENDITION_MS))),
     )).limit(500)
