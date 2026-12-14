@@ -7,6 +7,7 @@ import * as ImagePicker from 'expo-image-picker'
 import { create } from 'zustand'
 import { isNetworkError } from '../../api/client'
 import { cacheNamespace, getValue, setValue } from '../../data/database'
+import { pickedPhotoName } from '../../native/pickedPhotoName'
 import { useSessionStore } from '../../store/session'
 import { cacheUploadedFile, deleteFileNode, fetchFileNode, uploadFile, type LocalUpload } from './api'
 import { filesCapability, isFilesDisabledError } from './availability'
@@ -352,9 +353,11 @@ export async function clearUploads(namespace: string): Promise<void> {
 }
 
 function photoName(asset: ImagePicker.ImagePickerAsset, index: number): string {
-  if (asset.fileName) return asset.fileName
+  const stem = `Photo ${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}${index ? ` ${index + 1}` : ''}`
+  const picked = pickedPhotoName(asset.fileName, stem)
+  if (picked) return picked
   const extension = asset.mimeType?.split('/')[1]?.replace('jpeg', 'jpg') ?? 'jpg'
-  return `Photo ${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}${index ? ` ${index + 1}` : ''}.${extension}`
+  return `${stem}.${extension}`
 }
 
 /** Lets the user pick what to upload; resolves empty when they cancel. */
