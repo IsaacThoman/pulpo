@@ -13,7 +13,16 @@
  */
 import * as Y from 'yjs'
 import { DocxError } from './errors.js'
-import { readDrawing, readAlternateContent, readMath, readVml, type DrawingContext } from './drawing.js'
+import {
+  BLOCKED_PART_PATH,
+  isMacroOrActiveXRelationship,
+  readDrawing,
+  readAlternateContent,
+  readMath,
+  readVml,
+  safeHref,
+  type DrawingContext,
+} from './drawing.js'
 import { AssetRegistry, imageSize, sha256Hex, sniffImage, type ImportedAsset } from './assets.js'
 import { IssueCollector, type DocxImportIssue } from './issues.js'
 import { readNumbering, type DocxNumbering } from './numbering-import.js'
@@ -35,9 +44,10 @@ import type { DocumentJSON } from '../ydoc.js'
 /** The change set imported tracked changes belong to (client-core needs a string `changeId`). */
 export const IMPORT_CHANGE_ID = 'import'
 
-/** Block and nesting limits: far beyond real documents, short of what would exhaust memory. */
+/** Block, table, and nesting limits: far beyond real documents, short of what would exhaust memory. */
 const MAX_BLOCKS = 400_000
 const MAX_DEPTH = 24
+export const MAX_TABLE_COLUMNS = 128
 
 type Mark = NonNullable<DocumentJSON['marks']>[number]
 
@@ -121,16 +131,6 @@ const AVAILABLE_FONTS = new Set([
 ])
 const AVAILABLE_FONT_PREFIXES = ['liberation ', 'dejavu ', 'noto ', 'carlito', 'caladea', 'gelasio', 'arimo', 'tinos', 'cousine']
 
-const SAFE_URL = /^(https?:|mailto:|tel:|ftp:)/i
-
-/** A link target Pulpo will follow: web, mail, and phone links, or a bookmark in the document. */
-function safeHref(value: string | null | undefined): string | null {
-  if (!value) return null
-  const trimmed = value.trim()
-  if (trimmed.startsWith('#')) return trimmed.length > 1 && trimmed.length <= 200 ? trimmed : null
-  return SAFE_URL.test(trimmed) && trimmed.length <= 4000 ? trimmed : null
-}
-
 const NOTE_FORMATS: Readonly<Record<string, NumberFormat>> = Object.freeze({
   decimal: 'decimal', lowerRoman: 'lowerRoman', upperRoman: 'upperRoman', lowerLetter: 'lowerLetter', upperLetter: 'upperLetter',
   decimalZero: 'decimalZero', ordinal: 'ordinal',
@@ -140,6 +140,12 @@ const FIELD_KINDS: Readonly<Record<string, string>> = Object.freeze({
   PAGE: 'page', NUMPAGES: 'pages', SECTIONPAGES: 'sectionPages', DATE: 'date', TIME: 'time', CREATEDATE: 'date',
   SAVEDATE: 'date', PRINTDATE: 'date', TITLE: 'title', AUTHOR: 'author',
 })
+
+/** Strict allowlist of benign Word field instructions preserved as field nodes. */
+export const ALLOWED_FIELD_NAMES: ReadonlySet<string> = new Set([
+  'PAGE', 'NUMPAGES', 'SECTIONPAGES', 'DATE', 'TIME', 'CREATEDATE', 'SAVEDATE', 'PRINTDATE',
+  'TITLE', 'AUTHOR', 'REF', 'PAGEREF', 'SEQ', 'STYLEREF',
+])
 
 const FIELD_FORMATS: Readonly<Record<string, string>> = Object.freeze({
   roman: 'lowerRoman', ROMAN: 'upperRoman', alphabetic: 'lowerLetter', ALPHABETIC: 'upperLetter', Arabic: 'decimal',
@@ -868,7 +874,7 @@ class Importer {
     const cached = plainText(frame.result)
     const richResult = frame.result.some((item) => item.type !== 'text' && item.type !== 'hardBreak')
     const kind = FIELD_KINDS[name]
-    if (kind || (name && !name.startsWith('FORM') && !richResult && cached.length <= 200 && !['EQ', 'ADVANCE', 'SYMBOL', 'QUOTE', 'MACROBUTTON', 'GOTOBUTTON', 'INCLUDEPICTURE', 'INCLUDETEXT', 'LINK', 'EMBED'].includes(name))) {
+    if (kind || (ALLOWED_FIELD_NAMES.has(name) && !richResult && cached.length <= 200)) {
       const attrs: Record<string, unknown> = { kind: kind ?? 'other', instruction: instruction.slice(0, 1000) }
       const format = /\\\*\s*(\w+)/.exec(instruction)?.[1]
       const date = /\\@\s*"([^"]{1,100})"/.exec(instruction)?.[1]
@@ -1039,34 +1045,38 @@ class Importer {
     const rowBand = styleChainList[0]?.rowBand ?? 1
     const colBand = styleChainList[0]?.colBand ?? 1
 
-    const grid = kids(child(element, 'w:tblGrid'), 'w:gridCol').map((column) => twipsAttr(column, 'w') ?? 0)
+    const grid = kids(child(element, 'w:tblGrid'), 'w:gridCol').slice(0, MAX_TABLE_COLUMNS).map((column) => twipsAttr(column, 'w') ?? 0)
     const tableMargins = readCellMargins(child(tblPr, 'w:tblCellMar'))
 
     interface RawCell { element: El | null; column: number; span: number; merge: 'restart' | 'continue' | null; filler?: boolean }
     interface RawRow { element: El; cells: RawCell[]; header: boolean; height: number | null; heightRule: string | null; cantSplit: boolean; revision: 'insert' | 'delete' | null }
     const rows: RawRow[] = []
-    const rowElements = this.tableRows(element)
+    const rowElements = this.tableRows(element, depth)
     for (const row of rowElements) {
       const trPr = child(row, 'w:trPr')
-      let column = intAttr(child(trPr, 'w:gridBefore'), 'val') ?? 0
+      let column = Math.max(0, Math.min(MAX_TABLE_COLUMNS, intAttr(child(trPr, 'w:gridBefore'), 'val') ?? 0))
       const cells: RawCell[] = []
       if (column > 0) cells.push({ element: null, column: 0, span: column, merge: null, filler: true })
-      for (const cell of this.tableCells(row)) {
+      for (const cell of this.tableCells(row, depth)) {
+        if (column >= MAX_TABLE_COLUMNS) break
         const tcPr = child(cell, 'w:tcPr')
-        const span = Math.max(1, Math.min(1000, intAttr(child(tcPr, 'w:gridSpan'), 'val') ?? 1))
+        const remaining = MAX_TABLE_COLUMNS - column
+        const span = Math.max(1, Math.min(remaining, intAttr(child(tcPr, 'w:gridSpan'), 'val') ?? 1))
         const vMerge = child(tcPr, 'w:vMerge')
         const merge = vMerge ? (val(vMerge) === 'restart' ? 'restart' : 'continue') : null
         if (child(tcPr, 'w:cellIns') || child(tcPr, 'w:cellDel') || child(tcPr, 'w:cellMerge')) this.countAccepted('inserted or deleted table cells')
         // Legacy horizontal merges (`w:hMerge`) join a continuing cell into the previous one.
         if (val(child(tcPr, 'w:hMerge')) === 'continue' && cells.length && !cells.at(-1)!.filler) {
-          cells.at(-1)!.span += span
-          column += span
+          const prev = cells.at(-1)!
+          const nextSpan = Math.min(MAX_TABLE_COLUMNS - prev.column, prev.span + span)
+          column = prev.column + nextSpan
+          prev.span = nextSpan
           continue
         }
         cells.push({ element: cell, column, span, merge })
         column += span
       }
-      const after = intAttr(child(trPr, 'w:gridAfter'), 'val') ?? 0
+      const after = Math.max(0, Math.min(MAX_TABLE_COLUMNS - column, intAttr(child(trPr, 'w:gridAfter'), 'val') ?? 0))
       if (after > 0) cells.push({ element: null, column, span: after, merge: null, filler: true })
       const heightElement = child(trPr, 'w:trHeight')
       const inserted = child(trPr, 'w:ins')
@@ -1079,10 +1089,23 @@ class Importer {
       })
     }
     if (!rows.length) return null
-    const columns = Math.max(grid.length, ...rows.map((row) => row.cells.reduce((end, cell) => Math.max(end, cell.column + cell.span), 0)))
+    let columns = Math.min(grid.length, MAX_TABLE_COLUMNS)
+    for (const row of rows) {
+      let end = 0
+      for (const cell of row.cells) {
+        const right = cell.column + cell.span
+        if (right > end) end = right
+      }
+      if (end > columns) columns = end
+    }
+    columns = Math.min(columns, MAX_TABLE_COLUMNS)
     // Rows short of the grid get filler cells, so the table is rectangular (editors would add them anyway).
     for (const row of rows) {
-      const end = row.cells.reduce((last, cell) => Math.max(last, cell.column + cell.span), 0)
+      let end = 0
+      for (const cell of row.cells) {
+        const right = cell.column + cell.span
+        if (right > end) end = right
+      }
       if (end < columns) row.cells.push({ element: null, column: end, span: columns - end, merge: null, filler: true })
     }
     if (child(tblPr, 'w:tblPrChange')) this.countAccepted('table formatting changes')
@@ -1169,24 +1192,34 @@ class Importer {
     return { type: 'table', ...(Object.keys(attrs).length ? { attrs } : {}), content: json }
   }
 
-  private tableRows(element: El): El[] {
+  private tableRows(element: El | null | undefined, depth = 0): El[] {
+    if (!element) return []
+    if (depth > MAX_DEPTH) {
+      this.issues.add('dropped', 'deeply nested content')
+      return []
+    }
     const rows: El[] = []
     for (const kid of kids(element)) {
       const name = key(kid)
       if (name === 'w:tr') rows.push(kid)
-      else if (name === 'w:sdt') rows.push(...this.tableRows(child(kid, 'w:sdtContent')!))
-      else if (name === 'w:customXml' || name === 'w:ins' || name === 'w:del') rows.push(...this.tableRows(kid))
+      else if (name === 'w:sdt') rows.push(...this.tableRows(child(kid, 'w:sdtContent'), depth + 1))
+      else if (name === 'w:customXml' || name === 'w:ins' || name === 'w:del') rows.push(...this.tableRows(kid, depth + 1))
     }
     return rows
   }
 
-  private tableCells(row: El): El[] {
+  private tableCells(row: El | null | undefined, depth = 0): El[] {
+    if (!row) return []
+    if (depth > MAX_DEPTH) {
+      this.issues.add('dropped', 'deeply nested content')
+      return []
+    }
     const cells: El[] = []
     for (const kid of kids(row)) {
       const name = key(kid)
       if (name === 'w:tc') cells.push(kid)
-      else if (name === 'w:sdt') cells.push(...this.tableCells(child(kid, 'w:sdtContent')!))
-      else if (name === 'w:customXml') cells.push(...this.tableCells(kid))
+      else if (name === 'w:sdt') cells.push(...this.tableCells(child(kid, 'w:sdtContent'), depth + 1))
+      else if (name === 'w:customXml') cells.push(...this.tableCells(kid, depth + 1))
     }
     return cells
   }
@@ -1349,10 +1382,29 @@ class Importer {
         if (Number.isInteger(pages) && pages > 0) this.stats.pages = pages
       }
     }
-    if (this.pkg.info.macroEnabled || [...this.pkg.rels(this.pkg.mainPart).values()].some((relationship) => relationship.type === 'vbaProject')) {
-      this.issues.add('dropped', 'macros')
+    if (this.hasMacrosOrActiveX()) {
+      this.issues.add('macros_removed', 'macros or ActiveX controls')
     }
     return patch
+  }
+
+  /** Scans all package entries and `.rels` parts for VBA/ActiveX regardless of `macroEnabled`. */
+  private hasMacrosOrActiveX(): boolean {
+    if (this.pkg.info.macroEnabled) return true
+    for (const entry of this.pkg.zip.entries) {
+      if (BLOCKED_PART_PATH.test(entry.path)) return true
+      const contentType = this.pkg.contentType(entry.path)
+      if (contentType && /(?:vba|macro|activex)/i.test(contentType)) return true
+      if (entry.path.toLowerCase().endsWith('.rels')) {
+        const owner = entry.path.toLowerCase() === '_rels/.rels'
+          ? ''
+          : entry.path.replace(/(^|\/)_rels\/([^/]+)\.rels$/i, '$1$2')
+        for (const relationship of this.pkg.rels(owner).values()) {
+          if (isMacroOrActiveXRelationship(relationship.typeUri, relationship.target)) return true
+        }
+      }
+    }
+    return false
   }
 
   private documentStyles(): Record<string, DocumentStyle> {
@@ -1424,6 +1476,11 @@ export interface DocxImportOptions {
    * it (or when it fails) the picture keeps its format and is reported as not shown.
    */
   convertImage?: (bytes: Uint8Array, mimeType: string) => Promise<Uint8Array | null>
+  /**
+   * Used for dry-run previews (when `convertImage` is omitted): returns whether the real import
+   * would convert this picture, so `images_not_shown` reflects only pictures that won't be shown.
+   */
+  willConvertImage?: (bytes: Uint8Array, mimeType: string) => boolean
 }
 
 export interface DocxImportResult extends DocxParseResult {
@@ -1470,6 +1527,9 @@ export async function importDocx(bytes: Uint8Array, options: DocxImportOptions =
       } catch {
         converted = null
       }
+    } else if (options.willConvertImage?.(asset.bytes, asset.mimeType)) {
+      assets.push(asset)
+      continue
     }
     if (converted && sniffImage(converted) === 'png') {
       const sha256 = sha256Hex(converted)

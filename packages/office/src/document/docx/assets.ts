@@ -2,6 +2,10 @@
  * Binary parts an import keeps as document assets (images, previews, preserved object
  * bundles): content-addressed by SHA-256, with a sniffed MIME type and pixel size.
  */
+import { DocxError } from './errors.js'
+
+/** Document-wide cap on total retained asset bytes (images, previews, preserved bundles). */
+export const MAX_DOCUMENT_ASSET_BYTES = 128 * 1024 * 1024
 
 const K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -123,15 +127,25 @@ export function imageSize(bytes: Uint8Array, type: ImageType | null = sniffImage
       }
       case 'jpeg': {
         let offset = 2
-        while (offset + 9 < bytes.length) {
+        while (offset + 1 < bytes.length) {
           if (bytes[offset] !== 0xff) return null
-          const marker = bytes[offset + 1]!
-          const length = view.getUint16(offset + 2)
+          while (offset < bytes.length && bytes[offset] === 0xff) offset++
+          if (offset >= bytes.length) return null
+          const marker = bytes[offset++]!
+          if (marker === 0x00) continue
+          // EOI or SOS: no SOF marker after scan data.
+          if (marker === 0xd9 || marker === 0xda) return null
+          // Standalone markers without a length field (TEM, RST0-RST7, SOI).
+          if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue
+          if (offset + 2 > bytes.length) return null
+          const length = view.getUint16(offset)
+          if (length < 2 || offset + length > bytes.length) return null
           // Start-of-frame markers (not DHT, JPG, or DAC) carry the size.
           if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-            return ok(view.getUint16(offset + 7), view.getUint16(offset + 5))
+            if (offset + 7 > bytes.length) return null
+            return ok(view.getUint16(offset + 5), view.getUint16(offset + 3))
           }
-          offset += 2 + length
+          offset += length
         }
         return null
       }
@@ -153,9 +167,22 @@ export interface ImportedAsset {
   convert?: boolean
 }
 
-/** The assets an import found, deduplicated by digest. */
+/** The assets an import found, deduplicated by digest, bounded by a document-wide byte cap. */
 export class AssetRegistry {
   readonly assets = new Map<string, ImportedAsset>()
+  private totalBytes = 0
+  private readonly maxTotalBytes: number
+
+  constructor(maxTotalBytes = MAX_DOCUMENT_ASSET_BYTES) {
+    this.maxTotalBytes = maxTotalBytes
+  }
+
+  private reserveBytes(size: number): void {
+    if (this.totalBytes + size > this.maxTotalBytes) {
+      throw new DocxError('office_file_too_large', 'This document is too large to edit')
+    }
+    this.totalBytes += size
+  }
 
   /** Registers a picture; `mimeHint` comes from the file name when the bytes say nothing. */
   addImage(bytes: Uint8Array, mimeHint: string | null): ImportedAsset {
@@ -164,6 +191,7 @@ export class AssetRegistry {
     const sha256 = sha256Hex(bytes)
     const existing = this.assets.get(sha256)
     if (existing) return existing
+    this.reserveBytes(bytes.byteLength)
     const asset: ImportedAsset = { sha256, mimeType, bytes }
     const size = imageSize(bytes, type)
     if (size) Object.assign(asset, size)
@@ -177,6 +205,7 @@ export class AssetRegistry {
     const sha256 = sha256Hex(bytes)
     const existing = this.assets.get(sha256)
     if (existing) return existing
+    this.reserveBytes(bytes.byteLength)
     const asset: ImportedAsset = { sha256, mimeType, bytes }
     this.assets.set(sha256, asset)
     return asset

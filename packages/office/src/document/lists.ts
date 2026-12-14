@@ -13,6 +13,8 @@ import { normalizeRunProps, type RunProps } from './format.js'
 export const LIST_NONE = 'none'
 
 export const LIST_LEVEL_COUNT = 9
+export const MAX_LIST_START = 100_000
+const MAX_LETTER_VALUE = 780
 
 export const NUMBER_FORMATS = Object.freeze([
   'decimal', 'decimalZero', 'lowerLetter', 'upperLetter', 'lowerRoman', 'upperRoman', 'ordinal',
@@ -100,9 +102,9 @@ const roman = (value: number): string => {
   return out
 }
 
-/** Word's letter numbering repeats the letter: a … z, aa … zz, aaa … */
+/** Word's letter numbering repeats the letter: a … z, aa … zz, aaa … (falls back to digits past 780). */
 const letters = (value: number): string => {
-  if (value <= 0) return String(value)
+  if (!Number.isFinite(value) || value < 1 || value > MAX_LETTER_VALUE) return String(value)
   const letter = String.fromCharCode(97 + ((value - 1) % 26))
   return letter.repeat(Math.floor((value - 1) / 26) + 1)
 }
@@ -170,7 +172,7 @@ function normalizeLevel(value: unknown): ListLevel | null {
   if (!isRecord(value) || typeof value.format !== 'string' || !FORMATS.has(value.format)) return null
   const level: ListLevel = { format: value.format as NumberFormat, text: typeof value.text === 'string' ? value.text.slice(0, 100) : '' }
   const start = finiteNumber(value.start)
-  if (start !== null && Number.isInteger(start) && start >= 0) level.start = start
+  if (start !== null && Number.isInteger(start) && start >= 0) level.start = Math.min(start, MAX_LIST_START)
   const indentLeft = finiteNumber(value.indentLeft)
   if (indentLeft !== null) level.indentLeft = indentLeft
   const hanging = finiteNumber(value.hanging)
@@ -197,7 +199,7 @@ export function normalizeListDefinition(value: unknown): ListDefinition | null {
     for (const [key, start] of Object.entries(value.startOverrides)) {
       const level = Number(key)
       const number = finiteNumber(start)
-      if (Number.isInteger(level) && level >= 0 && level < LIST_LEVEL_COUNT && number !== null && Number.isInteger(number) && number >= 0) overrides[String(level)] = number
+      if (Number.isInteger(level) && level >= 0 && level < LIST_LEVEL_COUNT && number !== null && Number.isInteger(number) && number >= 0) overrides[String(level)] = Math.min(number, MAX_LIST_START)
     }
     if (Object.keys(overrides).length) definition.startOverrides = overrides
   }

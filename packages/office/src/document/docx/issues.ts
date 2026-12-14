@@ -21,10 +21,10 @@ export interface DocxImportIssue {
  * - `layout_simplified`: page and paragraph layout Pulpo flows instead (frames, page borders,
  *   line numbers, vertical text).
  */
-export type DocxIssueCode = 'shown_as_image' | 'dropped' | 'fonts_substituted' | 'tracked_changes_accepted' | 'layout_simplified' | 'images_not_shown'
+export type DocxIssueCode = 'shown_as_image' | 'dropped' | 'fonts_substituted' | 'tracked_changes_accepted' | 'layout_simplified' | 'images_not_shown' | 'macros_removed'
 
 /** Warnings keep the content; the rest is "unsupported". */
-const WARNING_CODES = new Set<DocxIssueCode>(['fonts_substituted', 'tracked_changes_accepted', 'layout_simplified', 'images_not_shown'])
+const WARNING_CODES = new Set<DocxIssueCode>(['fonts_substituted', 'tracked_changes_accepted', 'layout_simplified', 'images_not_shown', 'macros_removed'])
 
 const LEADS: Readonly<Record<DocxIssueCode, string>> = Object.freeze({
   shown_as_image: "Kept but can't be edited",
@@ -33,6 +33,7 @@ const LEADS: Readonly<Record<DocxIssueCode, string>> = Object.freeze({
   tracked_changes_accepted: 'Tracked changes accepted',
   layout_simplified: 'Layout simplified',
   images_not_shown: "Pictures in formats browsers can't show (kept in downloads)",
+  macros_removed: 'Macros removed',
 })
 
 export class IssueCollector {

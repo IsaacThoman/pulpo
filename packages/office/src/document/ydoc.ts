@@ -91,8 +91,9 @@ export function noteFragment(doc: Y.Doc, noteId: string): Y.XmlFragment | null {
 }
 
 /**
- * Creates a note body (default: one empty "Footnote Text" paragraph). Insert the `noteRef` in
- * the same transaction (`doc.transact`) so undo removes both.
+ * Creates a note body in `docNotes` (default: one empty "Footnote Text" paragraph). Note bodies
+ * live outside the body's undo stack: if the referencing `noteRef` is undone or deleted, the
+ * unreferenced note is simply not shown or exported.
  */
 export function createNote(doc: Y.Doc, noteId: string, content?: ProseMirrorNode, kind: 'footnote' | 'endnote' = 'footnote', origin?: unknown): Y.XmlFragment {
   return createNestedFragment(doc, DOCUMENT_ROOTS.notes, noteId, content ?? emptyStory(kind === 'endnote' ? 'EndnoteText' : 'FootnoteText'), origin)

@@ -5,7 +5,7 @@
  * original XML and, when it refers to other parts (a chart's XML and workbook, a SmartArt's
  * data), a bundle asset with those parts, so exporting writes the object back unchanged.
  */
-import { serializeXml, writeZip } from '../../ooxml/index.js'
+import { normalizeZipPath, serializeXml, writeZip } from '../../ooxml/index.js'
 import { emuToPixels, emuToPoints } from '../../ooxml/units.js'
 import type { DocumentJSON } from '../ydoc.js'
 import { mimeFromPath, type AssetRegistry } from './assets.js'
@@ -13,6 +13,106 @@ import type { DocxTheme } from './theme.js'
 import type { IssueCollector } from './issues.js'
 import type { DocxPackage, Part } from './package.js'
 import { attr, child, descendants, firstDescendant, key, kids, path, percent, type El } from './xml.js'
+
+const SAFE_EXTERNAL_URL = /^(https?:|mailto:|tel:)/i
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+
+/** External URL schemes Pulpo allows in links and external hyperlink relationships. */
+export function safeExternalUrl(value: string | null | undefined): string | null {
+  if (!value) return null
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 4000 || CONTROL_CHARS.test(trimmed)) return null
+  return SAFE_EXTERNAL_URL.test(trimmed) ? trimmed : null
+}
+
+/** A link target Pulpo will follow: web, mail, and phone links, or a bookmark in the document. */
+export function safeHref(value: string | null | undefined): string | null {
+  if (!value) return null
+  const trimmed = value.trim()
+  if (!trimmed || CONTROL_CHARS.test(trimmed)) return null
+  if (trimmed.startsWith('#')) return trimmed.length > 1 && trimmed.length <= 200 ? trimmed : null
+  return safeExternalUrl(trimmed)
+}
+
+/** Relationship types and part paths blocked from preserved bundles and flagged as macros/ActiveX. */
+export const BLOCKED_RELATIONSHIP_TYPE = /(?:vba|macro|activex|control|attachedtemplate|externaltemplate|afchunk|subdocument)/i
+export const BLOCKED_PART_PATH = /(?:vbaproject|vbadata|activex)/i
+
+export function isHyperlinkRelationship(type: string): boolean {
+  return /\/hyperlink$/i.test(type) || type.toLowerCase() === 'hyperlink'
+}
+
+export function isMacroOrActiveXRelationship(type: string, target: string): boolean {
+  return /(?:vba|macro|activex|control)/i.test(type) || BLOCKED_PART_PATH.test(target)
+}
+
+/**
+ * Whether a bundle relationship is safe to carry across import/export.
+ * Blocks VBA/macro/ActiveX/control/externalTemplate types & paths, drops external targets on
+ * non-hyperlink relationships, and enforces `safeExternalUrl` on external hyperlinks.
+ */
+export function isAllowedBundleRelationship(relationship: { type: string; target: string; external: boolean }): boolean {
+  if (BLOCKED_RELATIONSHIP_TYPE.test(relationship.type)) return false
+  if (relationship.external) {
+    return isHyperlinkRelationship(relationship.type) && safeExternalUrl(relationship.target) !== null
+  }
+  if (BLOCKED_PART_PATH.test(relationship.target)) return false
+  const normalized = normalizeZipPath(relationship.target.replace(/^\/+/, ''))
+  return normalized !== null && !normalized.endsWith('/')
+}
+
+/** Root elements allowed in `preservedInline` / `preservedBlock` XML pass-through. */
+export const ALLOWED_PRESERVED_ROOTS: ReadonlySet<string> = new Set([
+  'w:drawing', 'w:pict', 'w:object', 'mc:AlternateContent', 'm:oMath', 'm:oMathPara',
+])
+
+const DANGEROUS_PRESERVED_ELEMENTS: ReadonlySet<string> = new Set([
+  'w:altChunk', 'w:fldChar', 'w:instrText', 'w:delInstrText', 'w:fldSimple', 'w:activeX', 'w:control', 'w:subDoc',
+])
+
+/**
+ * Validates a preserved XML root against `ALLOWED_PRESERVED_ROOTS` and strips dangerous
+ * descendants (`w:altChunk`, `w:fldChar`, `w:instrText`, `w:activeX`, `w:control`, external
+ * `o:OLEObject` links). Returns `ok: false` if the root itself must be rejected.
+ */
+export function sanitizePreservedTree(root: El, allowedInternalIds?: ReadonlySet<string>): { ok: boolean; strippedMacro: boolean } {
+  const rootKey = key(root)
+  if (!ALLOWED_PRESERVED_ROOTS.has(rootKey)) return { ok: false, strippedMacro: false }
+  let strippedMacro = false
+  let removedExternalOle = false
+  let remainingSafeOle = false
+  const stack: El[] = [root]
+  let visited = 0
+  while (stack.length && visited++ < 100_000) {
+    const current = stack.pop()!
+    for (const kid of kids(current)) {
+      const kidKey = key(kid)
+      const local = (kid.localName ?? '').toLowerCase()
+      if (DANGEROUS_PRESERVED_ELEMENTS.has(kidKey) || local === 'activex' || local === 'control' || local === 'ocx' || local === 'altchunk') {
+        if (local === 'activex' || local === 'control' || local === 'ocx') strippedMacro = true
+        current.removeChild(kid)
+        continue
+      }
+      if (kidKey === 'o:OLEObject') {
+        const oleType = (attr(kid, 'Type') ?? '').toLowerCase()
+        const relId = attr(kid, 'id', 'r')
+        const unsafeRel = allowedInternalIds !== undefined && relId !== null && !allowedInternalIds.has(relId)
+        if (oleType === 'link' || unsafeRel) {
+          removedExternalOle = true
+          current.removeChild(kid)
+          continue
+        }
+        remainingSafeOle = true
+      }
+      stack.push(kid)
+    }
+  }
+  if (rootKey === 'w:object' && removedExternalOle && !remainingSafeOle) {
+    return { ok: false, strippedMacro }
+  }
+  return { ok: true, strippedMacro }
+}
 
 /** MIME type of preserved-object bundles. */
 export const OOXML_BUNDLE_MIME = 'application/zip'
@@ -51,10 +151,13 @@ export interface BundleManifest {
 
 const R_ATTRIBUTE_NAMES = new Set(['id', 'embed', 'link', 'dm', 'lo', 'qs', 'cs', 'pict', 'href'])
 
-/** Relationship ids an element (and its descendants) refers to through `r:` attributes. */
+/** Relationship ids an element (and its descendants) refers to through `r:` attributes (iterative). */
 function relationshipIds(element: El): string[] {
   const ids = new Set<string>()
-  const visit = (current: El) => {
+  const stack: El[] = [element]
+  let visited = 0
+  while (stack.length && visited++ < 100_000) {
+    const current = stack.pop()!
     const attributes = current.attributes
     for (let index = 0; index < attributes.length; index++) {
       const attribute = attributes.item(index)!
@@ -63,15 +166,16 @@ function relationshipIds(element: El): string[] {
       const isRelationship = namespace.endsWith('/relationships') || (namespace === 'urn:schemas-microsoft-com:office:office' && local === 'relid')
       if (isRelationship && (R_ATTRIBUTE_NAMES.has(local) || local === 'relid') && attribute.value) ids.add(attribute.value)
     }
-    for (const kid of kids(current)) visit(kid)
+    const children = kids(current)
+    for (let index = children.length - 1; index >= 0; index--) stack.push(children[index]!)
   }
-  visit(element)
   return [...ids]
 }
 
 /**
  * The parts an object refers to, transitively, as a bundle asset; null when it refers to none.
- * External targets are kept as links (never fetched).
+ * External targets are kept only for safe hyperlinks (never fetched); VBA/ActiveX/control parts
+ * and relationships are dropped.
  */
 function bundle(element: El, context: DrawingContext): string | null {
   const ids = relationshipIds(element)
@@ -82,6 +186,12 @@ function bundle(element: El, context: DrawingContext): string | null {
   const queue: string[] = []
   let bytes = 0
   const include = (target: string) => {
+    if (BLOCKED_PART_PATH.test(target)) {
+      context.issues.add('macros_removed', 'macros or ActiveX controls')
+      return false
+    }
+    const normalized = normalizeZipPath(target)
+    if (!normalized || normalized.endsWith('/')) return false
     if (included.has(target.toLowerCase()) || included.size >= MAX_BUNDLE_PARTS || !context.pkg.has(target)) return false
     included.add(target.toLowerCase())
     queue.push(target)
@@ -90,8 +200,16 @@ function bundle(element: El, context: DrawingContext): string | null {
   for (const id of ids) {
     const relationship = context.part.rels.get(id)
     if (!relationship) continue
-    manifest.relationships.push({ id, type: relationship.typeUri, target: relationship.target, external: relationship.external })
-    if (!relationship.external) include(relationship.target)
+    const candidate = { id, type: relationship.typeUri, target: relationship.target, external: relationship.external }
+    if (!isAllowedBundleRelationship(candidate)) {
+      if (isMacroOrActiveXRelationship(candidate.type, candidate.target)) {
+        context.issues.add('macros_removed', 'macros or ActiveX controls')
+      }
+      continue
+    }
+    const normalizedTarget = candidate.external ? safeExternalUrl(candidate.target)! : candidate.target
+    manifest.relationships.push({ ...candidate, target: normalizedTarget })
+    if (!candidate.external) include(candidate.target)
   }
   while (queue.length) {
     const target = queue.shift()!
@@ -102,11 +220,20 @@ function bundle(element: El, context: DrawingContext): string | null {
     files.push({ path: `parts/${target}`, data })
     const relationships: BundleRelationship[] = []
     for (const relationship of context.pkg.rels(target).values()) {
-      relationships.push({ id: relationship.id, type: relationship.typeUri, target: relationship.target, external: relationship.external })
-      if (!relationship.external) include(relationship.target)
+      const candidate = { id: relationship.id, type: relationship.typeUri, target: relationship.target, external: relationship.external }
+      if (!isAllowedBundleRelationship(candidate)) {
+        if (isMacroOrActiveXRelationship(candidate.type, candidate.target)) {
+          context.issues.add('macros_removed', 'macros or ActiveX controls')
+        }
+        continue
+      }
+      const normalizedTarget = candidate.external ? safeExternalUrl(candidate.target)! : candidate.target
+      relationships.push({ ...candidate, target: normalizedTarget })
+      if (!candidate.external) include(candidate.target)
     }
     manifest.parts.push({ path: target, contentType: context.pkg.contentType(target), relationships })
   }
+  if (!manifest.relationships.length && !files.length) return null
   const zip = writeZip([{ path: 'manifest.json', data: JSON.stringify(manifest) }, ...files.map((file) => ({ ...file, compress: !/\.(png|jpe?g|gif|xlsx|docx|pptx|bin)$/i.test(file.path) }))])
   return context.assets.addBinary(zip, OOXML_BUNDLE_MIME).sha256
 }
@@ -169,6 +296,18 @@ function declareRequiredPrefixes(element: El): void {
 }
 
 function preserved(kind: string, element: El, context: DrawingContext, extra: { label?: string | null; preview?: string | null; width?: number | null; height?: number | null }): DocumentJSON | null {
+  const allowedInternalIds = new Set<string>()
+  for (const [id, rel] of context.part.rels) {
+    if (!rel.external && isAllowedBundleRelationship({ type: rel.typeUri, target: rel.target, external: false })) {
+      allowedInternalIds.add(id)
+    }
+  }
+  const sanitized = sanitizePreservedTree(element, allowedInternalIds)
+  if (sanitized.strippedMacro) context.issues.add('macros_removed', 'ActiveX controls')
+  if (!sanitized.ok) {
+    context.issues.add('dropped', ISSUE_LABELS[kind] ?? 'drawings')
+    return null
+  }
   declareRequiredPrefixes(element)
   // The exported package has its own theme. Resolve named drawing colours while the
   // original palette is available, keeping tint, shade and alpha transforms intact.

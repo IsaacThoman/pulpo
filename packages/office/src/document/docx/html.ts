@@ -5,8 +5,8 @@
  * suggestions (insertions left out, deletions kept); comments and headers are not part of it.
  */
 import { escapeXmlAttribute as escapeAttribute, escapeXmlText as escapeText } from '../../ooxml/index.js'
-import { fontFamilyCss } from '../css.js'
-import type { BorderSet, ParagraphProps, RunProps } from '../format.js'
+import { fontFamilyCss, normalizeColor } from '../css.js'
+import { normalizeBorders, normalizeParagraphProps, normalizeRunProps, type BorderSet, type ParagraphProps, type RunProps } from '../format.js'
 import { ListNumbering, type ListMarker } from '../lists.js'
 import { DEFAULT_DOCUMENT_SETTINGS } from '../meta.js'
 import type { DocumentModel } from '../model.js'
@@ -15,6 +15,7 @@ import { HEADING_STYLE_IDS, SUGGESTION_BLOCK_ATTR } from '../schema.js'
 import { BUILTIN_DOCUMENT_DEFAULTS, BUILTIN_STYLES, resolveCharacterStyle, resolveParagraphStyle, runPropsFromMarks, styleListLookup, type StyleSheet } from '../styles.js'
 import type { DocumentJSON } from '../ydoc.js'
 import { IMAGE_MIME, sniffImage } from './assets.js'
+import { safeHref } from './drawing.js'
 
 export interface HtmlExportOptions {
   readAsset: (sha256: string) => Promise<Uint8Array | null> | Uint8Array | null
@@ -30,10 +31,11 @@ const BROWSER_IMAGES = new Set(['png', 'jpeg', 'gif', 'bmp', 'webp', 'svg'])
 const pt = (value: number) => `${Math.round(value * 100) / 100}pt`
 
 function borderCss(borders: BorderSet | null | undefined): string[] {
-  if (!borders) return []
+  const safe = normalizeBorders(borders)
+  if (!safe) return []
   const out: string[] = []
   for (const side of ['top', 'right', 'bottom', 'left'] as const) {
-    const border = borders[side]
+    const border = safe[side]
     if (!border) continue
     if (border.style === 'none') out.push(`border-${side}: none`)
     else out.push(`border-${side}: ${pt(Math.max(border.width, 0.25))} ${border.style === 'double' ? 'double' : border.style === 'dotted' ? 'dotted' : border.style === 'dashed' || border.style === 'dotDash' ? 'dashed' : 'solid'} ${border.color ?? '#000000'}`)
@@ -41,7 +43,8 @@ function borderCss(borders: BorderSet | null | undefined): string[] {
   return out
 }
 
-export function paragraphCss(props: ParagraphProps): string[] {
+export function paragraphCss(rawProps: ParagraphProps): string[] {
+  const props = normalizeParagraphProps(rawProps)
   const css: string[] = []
   if (props.textAlign) css.push(`text-align: ${props.textAlign}`)
   if (props.indentLeft != null) css.push(`margin-left: ${pt(props.indentLeft)}`)
@@ -56,7 +59,8 @@ export function paragraphCss(props: ParagraphProps): string[] {
   return css
 }
 
-export function runCss(props: RunProps): string[] {
+export function runCss(rawProps: RunProps): string[] {
+  const props = normalizeRunProps(rawProps)
   const css: string[] = []
   if (props.fontFamily) css.push(`font-family: ${fontFamilyCss(props.fontFamily) ?? 'inherit'}`)
   if (props.fontSize) css.push(`font-size: ${pt(props.fontSize)}`)
@@ -139,16 +143,15 @@ class HtmlWriter {
     const styleId = typeof attrs.styleId === 'string' && this.sheet.styles[attrs.styleId] ? attrs.styleId : null
     const headingIndex = styleId ? (HEADING_STYLE_IDS as readonly string[]).indexOf(styleId) : -1
     const tag = styleId === 'Title' ? 'h1' : headingIndex >= 0 ? `h${headingIndex + 1}` : 'p'
-    const direct: ParagraphProps = {}
-    for (const [key, value] of Object.entries(attrs)) if (value !== null && value !== undefined) (direct as Record<string, unknown>)[key] = value
+    const direct = normalizeParagraphProps(attrs)
     const marker = this.lists.next(attrs)
     const css = paragraphCss(direct)
     if (marker && direct.indentLeft == null) css.push(`margin-left: ${pt(marker.indentLeft)}`, `text-indent: ${pt(-marker.hanging)}`)
-    const mark = (attrs.markFormat ?? {}) as RunProps
+    const mark = normalizeRunProps(attrs.markFormat)
     const classes = [styleId ? className(styleId) : ''].filter(Boolean)
-    const content = this.inlines(block.content) || (Object.keys(mark).length ? '' : '')
+    const content = this.inlines(block.content)
     const id = Array.isArray(attrs.bookmarks) ? attrs.bookmarks.find((name): name is string => typeof name === 'string') : undefined
-    return `<${tag}${classes.length ? ` class="${classes.join(' ')}"` : ''}${id ? ` id="${escapeAttribute(id)}"` : ''}${css.length ? ` style="${escapeAttribute(css.join('; '))}"` : ''}${attrs.dir ? ` dir="${escapeAttribute(String(attrs.dir))}"` : ''}>${marker ? this.marker(marker, mark) : ''}${content || '<br>'}</${tag}>`
+    return `<${tag}${classes.length ? ` class="${classes.join(' ')}"` : ''}${id ? ` id="${escapeAttribute(id)}"` : ''}${css.length ? ` style="${escapeAttribute(css.join('; '))}"` : ''}${direct.dir ? ` dir="${direct.dir}"` : ''}>${marker ? this.marker(marker, mark) : ''}${content || '<br>'}</${tag}>`
   }
 
   private marker(marker: ListMarker, mark: RunProps): string {
@@ -171,8 +174,8 @@ class HtmlWriter {
         if (css.length || style) html = `<span${style ? ` class="${style}"` : ''}${css.length ? ` style="${escapeAttribute(css.join('; '))}"` : ''}>${html}</span>`
       }
       const link = marks.find((mark) => mark.type === 'link')
-      const href = typeof link?.attrs?.href === 'string' ? link.attrs.href : null
-      if (href && /^(https?:|mailto:|tel:|#)/i.test(href)) html = `<a href="${escapeAttribute(href)}">${html}</a>`
+      const href = typeof link?.attrs?.href === 'string' ? safeHref(link.attrs.href) : null
+      if (href) html = `<a href="${escapeAttribute(href)}">${html}</a>`
       out += html
     }
     return out
@@ -214,18 +217,26 @@ class HtmlWriter {
 
   private table(block: DocumentJSON): string {
     const attrs = block.attrs ?? {}
-    const css = borderCss(attrs.borders as BorderSet | undefined)
-    if (typeof attrs.width === 'number') css.push(`width: ${attrs.widthType === 'pct' ? `${attrs.width}%` : pt(attrs.width)}`)
+    const tableBorders = normalizeBorders(attrs.borders)
+    const css = borderCss(tableBorders)
+    if (typeof attrs.width === 'number' && Number.isFinite(attrs.width) && attrs.width > 0) css.push(`width: ${attrs.widthType === 'pct' ? `${attrs.width}%` : pt(attrs.width)}`)
     if (attrs.align === 'center') css.push('margin-left: auto', 'margin-right: auto')
     const rows = (block.content ?? []).filter((row) => !this.hidden(row)).map((row) => `<tr>${(row.content ?? []).map((cell) => {
       const cellAttrs = cell.attrs ?? {}
       const tag = cell.type === 'tableHeader' ? 'th' : 'td'
-      const cellCss = borderCss((cellAttrs.borders as BorderSet | undefined) ?? (attrs.borders as BorderSet | undefined))
-      if (typeof cellAttrs.backgroundColor === 'string') cellCss.push(`background-color: ${cellAttrs.backgroundColor}`)
-      if (typeof cellAttrs.verticalAlign === 'string') cellCss.push(`vertical-align: ${cellAttrs.verticalAlign}`)
-      const widths = Array.isArray(cellAttrs.colwidth) ? (cellAttrs.colwidth as number[]).filter((width) => typeof width === 'number') : []
+      const cellCss = borderCss(normalizeBorders(cellAttrs.borders) ?? tableBorders)
+      const backgroundColor = normalizeColor(cellAttrs.backgroundColor)
+      if (backgroundColor) cellCss.push(`background-color: ${backgroundColor}`)
+      if (cellAttrs.verticalAlign === 'top' || cellAttrs.verticalAlign === 'middle' || cellAttrs.verticalAlign === 'bottom') {
+        cellCss.push(`vertical-align: ${cellAttrs.verticalAlign}`)
+      }
+      const widths = Array.isArray(cellAttrs.colwidth) ? (cellAttrs.colwidth as number[]).slice(0, 128).filter((width) => typeof width === 'number' && Number.isFinite(width) && width > 0) : []
       if (widths.length) cellCss.push(`width: ${widths.reduce((sum, width) => sum + width, 0)}px`)
-      const span = [Number(cellAttrs.colspan ?? 1) > 1 ? ` colspan="${Number(cellAttrs.colspan)}"` : '', Number(cellAttrs.rowspan ?? 1) > 1 ? ` rowspan="${Number(cellAttrs.rowspan)}"` : ''].join('')
+      const rawColspan = Math.trunc(Number(cellAttrs.colspan ?? 1))
+      const colspan = Math.max(1, Math.min(128, Number.isFinite(rawColspan) && rawColspan > 0 ? rawColspan : 1))
+      const rawRowspan = Math.trunc(Number(cellAttrs.rowspan ?? 1))
+      const rowspan = Math.max(1, Math.min(1000, Number.isFinite(rawRowspan) && rawRowspan > 0 ? rawRowspan : 1))
+      const span = [colspan > 1 ? ` colspan="${colspan}"` : '', rowspan > 1 ? ` rowspan="${rowspan}"` : ''].join('')
       return `<${tag}${span}${cellCss.length ? ` style="${escapeAttribute(cellCss.join('; '))}"` : ''}>${this.blocks(cell.content)}</${tag}>`
     }).join('')}</tr>`)
     return `<table${css.length ? ` style="${escapeAttribute(css.join('; '))}"` : ''}>${rows.join('')}</table>`
@@ -313,7 +324,7 @@ export async function exportHtml(model: DocumentModel, options: HtmlExportOption
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeText(title)}</title>
 <style>
-${writer.styleSheetCss()}
+${writer.styleSheetCss().replace(/<\//g, '<\\/')}
 </style>
 </head>
 <body>

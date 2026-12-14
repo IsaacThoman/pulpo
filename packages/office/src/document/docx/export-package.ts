@@ -5,6 +5,7 @@
  */
 import {
   CONTENT_TYPES_PART,
+  escapeXmlAttribute,
   parseContentTypes,
   parseRelationships,
   readZip,
@@ -67,6 +68,9 @@ const TOC_STYLES = (): DocumentStyle[] => Array.from({ length: 9 }, (_, index) =
 }))
 
 const DEFAULT_NOTE_FORMATS = { footnote: 'decimal', endnote: 'lowerRoman' } as const
+const ALLOWED_NOTE_FORMATS: ReadonlySet<string> = new Set([
+  'decimal', 'lowerRoman', 'upperRoman', 'lowerLetter', 'upperLetter', 'decimalZero', 'ordinal', 'chicago',
+])
 
 function relationshipFor(pending: PendingRelationship, fromPart: string): Relationship {
   return 'url' in pending.target
@@ -98,9 +102,11 @@ export function finishPackage(bytes: Uint8Array, options: FinishOptions): Uint8A
   // Note number formats (document-wide, in the settings).
   const settings = text('word/settings.xml')
   if (settings) {
+    const footnoteFormat = options.footnoteFormat && ALLOWED_NOTE_FORMATS.has(options.footnoteFormat) ? options.footnoteFormat : null
+    const endnoteFormat = options.endnoteFormat && ALLOWED_NOTE_FORMATS.has(options.endnoteFormat) ? options.endnoteFormat : null
     const notes = [
-      options.footnoteFormat && options.footnoteFormat !== DEFAULT_NOTE_FORMATS.footnote ? `<w:footnotePr><w:numFmt w:val="${options.footnoteFormat}"/></w:footnotePr>` : '',
-      options.endnoteFormat && options.endnoteFormat !== DEFAULT_NOTE_FORMATS.endnote ? `<w:endnotePr><w:numFmt w:val="${options.endnoteFormat}"/></w:endnotePr>` : '',
+      footnoteFormat && footnoteFormat !== DEFAULT_NOTE_FORMATS.footnote ? `<w:footnotePr><w:numFmt w:val="${escapeXmlAttribute(footnoteFormat)}"/></w:footnotePr>` : '',
+      endnoteFormat && endnoteFormat !== DEFAULT_NOTE_FORMATS.endnote ? `<w:endnotePr><w:numFmt w:val="${escapeXmlAttribute(endnoteFormat)}"/></w:endnotePr>` : '',
     ].join('')
     if (notes) files.set('word/settings.xml', encoder.encode(settings.includes('<w:compat>') ? settings.replace('<w:compat>', `${notes}<w:compat>`) : settings.replace('</w:settings>', `${notes}</w:settings>`)))
   }

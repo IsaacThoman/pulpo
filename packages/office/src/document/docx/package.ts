@@ -5,6 +5,7 @@
 import type { Document as XmlDocument } from '@xmldom/xmldom'
 import {
   CONTENT_TYPES_PART,
+  PACKAGE_RELATIONSHIPS_PART,
   contentTypeOf,
   identifyOfficePackage,
   parseContentTypes,
@@ -28,15 +29,18 @@ import type { El } from './xml.js'
 /** Zip limits for `.docx` imports: a word-processing file has few parts, and none is huge. */
 export const DOCX_ZIP_LIMITS: Readonly<ZipLimits> = Object.freeze({
   maxEntries: 5_000,
-  maxTotalBytes: 300 * 1024 * 1024,
-  maxEntryBytes: 120 * 1024 * 1024,
+  maxTotalBytes: 150 * 1024 * 1024,
+  maxEntryBytes: 64 * 1024 * 1024,
   maxCompressionRatio: 200,
   ratioThresholdBytes: 1024 * 1024,
   maxPathLength: 512,
 })
 
 /** Longest XML part (characters) parsed into a DOM; `document.xml` of a 1,000-page report is ~20 MB. */
-export const MAX_DOCX_XML_CHARS = 64 * 1024 * 1024
+export const MAX_DOCX_XML_CHARS = 32 * 1024 * 1024
+
+/** Cap on `.rels` and `[Content_Types].xml` parts before parsing. */
+export const MAX_DOCX_METADATA_BYTES = 4 * 1024 * 1024
 
 export interface PartRelationship {
   id: string
@@ -80,6 +84,12 @@ export class DocxPackage {
         throw new DocxError('office_file_unreadable', 'This document is damaged and cannot be read', { cause: error })
       }
       throw error
+    }
+    for (const metaPath of [PACKAGE_RELATIONSHIPS_PART, CONTENT_TYPES_PART]) {
+      const metaEntry = this.zip.entry(metaPath)
+      if (metaEntry && metaEntry.size > MAX_DOCX_METADATA_BYTES) {
+        throw new DocxError('office_file_too_large', 'This document is too large to edit')
+      }
     }
     const info = identifyOfficePackage(this.zip)
     if (!info || info.kind !== 'document') throw new DocxError('office_file_unreadable', "This file isn't a Word document")
@@ -135,7 +145,12 @@ export class DocxPackage {
     const cached = this.relationships.get(partPath)
     if (cached) return cached
     const map = new Map<string, PartRelationship>()
-    const text = this.zip.has(relationshipsPartFor(partPath)) ? this.zip.readText(relationshipsPartFor(partPath)) : null
+    const relsPath = relationshipsPartFor(partPath)
+    const entry = this.zip.entry(relsPath)
+    if (entry && entry.size > MAX_DOCX_METADATA_BYTES) {
+      throw new DocxError('office_file_too_large', 'This document is too large to edit')
+    }
+    const text = entry ? this.zip.readText(relsPath) : null
     if (text !== null) {
       let parsed: ReturnType<typeof parseRelationships> = []
       try {
@@ -168,7 +183,11 @@ export class DocxPackage {
 
   contentType(path: string): string | null {
     if (!this.contentTypes) {
-      const text = this.zip.readText(CONTENT_TYPES_PART)
+      const entry = this.zip.entry(CONTENT_TYPES_PART)
+      if (entry && entry.size > MAX_DOCX_METADATA_BYTES) {
+        throw new DocxError('office_file_too_large', 'This document is too large to edit')
+      }
+      const text = entry ? this.zip.readText(CONTENT_TYPES_PART) : null
       this.contentTypes = text ? parseContentTypes(text) : { defaults: new Map(), overrides: new Map() }
     }
     return contentTypeOf(this.contentTypes, path)

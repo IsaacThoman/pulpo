@@ -23,9 +23,10 @@ import {
   type IXmlableObject,
   type ParagraphChild,
 } from 'docx'
-import { parseXmlDocument, readZip, serializeXml } from '../../ooxml/index.js'
+import { normalizeZipPath, parseXmlDocument, readZip, serializeXml, type ZipLimits } from '../../ooxml/index.js'
 import type { DocumentComment } from '../comments.js'
-import type { BorderSet, ParagraphProps, RunProps } from '../format.js'
+import { normalizeColor } from '../css.js'
+import { normalizeBorders, normalizeParagraphProps, normalizeRunProps, type BorderSet, type ParagraphProps, type RunProps } from '../format.js'
 import { LIST_NONE, type ListDefinition } from '../lists.js'
 import { DEFAULT_DOCUMENT_SETTINGS } from '../meta.js'
 import { documentAssetReferences, type DocumentModel } from '../model.js'
@@ -40,9 +41,19 @@ import {
 } from '../styles.js'
 import type { DocumentJSON } from '../ydoc.js'
 import { IMAGE_MIME, sniffImage } from './assets.js'
-import { OOXML_BUNDLE_PART, readBundleManifest } from './drawing.js'
+import {
+  BLOCKED_PART_PATH,
+  OOXML_BUNDLE_PART,
+  isAllowedBundleRelationship,
+  readBundleManifest,
+  safeExternalUrl,
+  safeHref,
+  sanitizePreservedTree,
+  type BundleManifest,
+} from './drawing.js'
 import { finishPackage, type ExtraPart, type PendingRelationship } from './export-package.js'
-import { NAMESPACES } from './xml.js'
+import { ALLOWED_FIELD_NAMES, MAX_TABLE_COLUMNS } from './import.js'
+import { NAMESPACES, type El } from './xml.js'
 import {
   Literal,
   borderXml,
@@ -179,6 +190,18 @@ const WRAP_ELEMENTS: Readonly<Record<string, string>> = Object.freeze({ square: 
 const EMU_PER_PIXEL = 9525
 const EMU_PER_POINT = 12700
 
+/** Tight ZIP limits when re-reading preserved-object bundles on export. */
+const BUNDLE_ZIP_LIMITS: Readonly<ZipLimits> = Object.freeze({
+  maxEntries: 250,
+  maxTotalBytes: 64 * 1024 * 1024,
+  maxEntryBytes: 60 * 1024 * 1024,
+  maxCompressionRatio: 200,
+  ratioThresholdBytes: 1024 * 1024,
+  maxPathLength: 512,
+})
+const MAX_BUNDLE_MANIFEST_BYTES = 4 * 1024 * 1024
+const MAX_TABLE_ROWSPAN = 1000
+
 interface StoryContext {
   kind: 'body' | 'header' | 'note' | 'comment'
   /** Paragraph ids are written in the body (Word keeps them stable; agents use them). */
@@ -194,6 +217,8 @@ class Exporter {
   private readonly assets: Map<string, Uint8Array | null>
   private readonly numIds = new Map<string, number>()
   private readonly commentIds = new Map<string, number>()
+  private readonly usedCommentIds = new Set<number>()
+  private maxCommentId = -1
   private readonly commentsById = new Map<string, DocumentComment>()
   private readonly repliesByThread = new Map<string, DocumentComment[]>()
   private readonly anchoredThreads = new Set<string>()
@@ -202,7 +227,7 @@ class Exporter {
   private readonly endnotes: Record<number, { children: Paragraph[] }> = {}
   private readonly paraIds = new Set<string>()
   private readonly mediaParts = new Map<string, string>()
-  private readonly bundleParts = new Map<string, { prefix: string; relationships: Map<string, string> }>()
+  private readonly bundleParts = new Map<string, { prefix: string; manifest: BundleManifest; included: Set<string> } | null>()
   private readonly tocBookmarks = new Map<DocumentJSON, string>()
   private relationshipCounter = 0
   private revisionCounter = 1
@@ -216,7 +241,13 @@ class Exporter {
     const styles: Record<string, DocumentStyle> = { ...BUILTIN_STYLES, ...model.styles }
     this.sheet = { defaults: model.defaults ?? BUILTIN_DOCUMENT_DEFAULTS, styles }
     this.assignListIds(model.lists)
-    for (const comment of model.comments) this.commentsById.set(comment.id, comment)
+    for (const comment of model.comments) {
+      this.commentsById.set(comment.id, comment)
+      if (/^\d{1,9}$/.test(comment.id)) {
+        const numeric = Number(comment.id)
+        if (numeric > this.maxCommentId) this.maxCommentId = numeric
+      }
+    }
     for (const comment of model.comments) {
       if (!comment.parentId) continue
       const replies = this.repliesByThread.get(comment.parentId) ?? []
@@ -236,7 +267,9 @@ class Exporter {
         used.add(number)
       }
     }
-    let next = Math.max(0, ...used) + 1
+    let maxUsed = 0
+    for (const number of used) if (number > maxUsed) maxUsed = number
+    let next = maxUsed + 1
     for (const id of Object.keys(lists)) if (!this.numIds.has(id)) this.numIds.set(id, next++)
   }
 
@@ -252,8 +285,13 @@ class Exporter {
     let value = this.commentIds.get(id)
     if (value === undefined) {
       const number = /^\d{1,9}$/.test(id) ? Number(id) : NaN
-      const taken = new Set(this.commentIds.values())
-      value = Number.isFinite(number) && !taken.has(number) ? number : Math.max(-1, ...taken, ...this.model.comments.map((comment) => /^\d{1,9}$/.test(comment.id) ? Number(comment.id) : -1)) + 1
+      if (Number.isFinite(number) && !this.usedCommentIds.has(number)) {
+        value = number
+        if (value > this.maxCommentId) this.maxCommentId = value
+      } else {
+        value = ++this.maxCommentId
+      }
+      this.usedCommentIds.add(value)
       this.commentIds.set(id, value)
     }
     return value
@@ -340,11 +378,7 @@ class Exporter {
 
   private paragraph(block: DocumentJSON, story: StoryContext): DocxParagraph {
     const attrs = block.attrs ?? {}
-    const props: ParagraphProps = {}
-    for (const key of ['textAlign', 'indentLeft', 'indentRight', 'indentFirstLine', 'spaceBefore', 'spaceAfter', 'lineSpacing', 'lineSpacingRule', 'keepWithNext', 'keepLines',
-      'pageBreakBefore', 'widowControl', 'contextualSpacing', 'outlineLevel', 'shading', 'borders', 'tabs', 'dir'] as const) {
-      if (attrs[key] !== undefined && attrs[key] !== null) (props as Record<string, unknown>)[key] = attrs[key]
-    }
+    const props: ParagraphProps = normalizeParagraphProps(attrs)
     const styleId = typeof attrs.styleId === 'string' && this.sheet.styles[attrs.styleId] ? attrs.styleId : null
     const listId = typeof attrs.listId === 'string' ? attrs.listId : null
     const level = typeof attrs.listLevel === 'number' ? attrs.listLevel : null
@@ -362,7 +396,7 @@ class Exporter {
     const blockRevision = suggestion && (suggestion[0] === 'insert' || suggestion[0] === 'delete')
       ? this.blockRevision(block, suggestion[0], suggestion[2] ?? '')
       : null
-    const markProps = (attrs.markFormat ?? {}) as RunProps
+    const markProps: RunProps = normalizeRunProps(attrs.markFormat)
     const markChildren = runPropsChildren(markProps, {
       inserted: blockRevision?.kind === 'insert' ? x('w:ins', this.revision(blockRevision)) : null,
       deleted: blockRevision?.kind === 'delete' ? x('w:del', this.revision(blockRevision)) : null,
@@ -465,7 +499,7 @@ class Exporter {
         continue
       }
       const linkMark = marks.find((mark) => mark.type === 'link')
-      const href = typeof linkMark?.attrs?.href === 'string' ? linkMark.attrs.href : null
+      const href = typeof linkMark?.attrs?.href === 'string' ? safeHref(linkMark.attrs.href) : null
       if (href !== linkHref) {
         closeLink()
         if (href) {
@@ -572,11 +606,15 @@ class Exporter {
     const attrs = item.attrs ?? {}
     const kind = String(attrs.kind ?? 'other')
     let instruction = typeof attrs.instruction === 'string' && attrs.instruction.trim() ? attrs.instruction.trim() : FIELD_INSTRUCTIONS[kind] ?? ''
-    if (!instruction) return attrs.cached ? [this.textRun(String(attrs.cached), {}, this.runProperties(marks, false), deleted)] : []
+    const fieldName = instruction.split(/\s+/)[0]?.toUpperCase() ?? ''
+    if (!instruction || !ALLOWED_FIELD_NAMES.has(fieldName)) {
+      return attrs.cached ? [this.textRun(String(attrs.cached), {}, this.runProperties(marks, false), deleted)] : []
+    }
     if (typeof attrs.instruction !== 'string' && typeof attrs.format === 'string') {
-      if (kind === 'date' || kind === 'time') instruction += ` \\@ "${attrs.format.replace(/"/g, '')}"`
+      if (kind === 'date' || kind === 'time') instruction += ` \\@ "${attrs.format.replace(/"/g, '').slice(0, 100)}"`
       else if (FIELD_FORMAT_SWITCHES[attrs.format]) instruction += ` \\* ${FIELD_FORMAT_SWITCHES[attrs.format]}`
     }
+    instruction = cleanText(instruction).slice(0, 1000)
     const rPr = () => this.runProperties(marks, false)
     const cached = typeof attrs.cached === 'string' ? attrs.cached : ''
     return [
@@ -598,7 +636,9 @@ class Exporter {
       const taken = new Set([...this.noteIds.values()].filter((value) => value.kind === kind).map((value) => value.id))
       const own = /-(\d{1,6})$/.exec(noteId)
       let id = own ? Number(own[1]) : 1
-      if (!(id >= 1) || taken.has(id)) id = Math.max(0, ...taken) + 1
+      let maxNoteId = 0
+      for (const noteIdValue of taken) if (noteIdValue > maxNoteId) maxNoteId = noteIdValue
+      if (!(id >= 1) || taken.has(id)) id = maxNoteId + 1
       entry = { id, kind }
       this.noteIds.set(noteId, entry)
       // Word puts a space between the note's number (added by the package) and its text.
@@ -712,7 +752,9 @@ class Exporter {
     if (!root) return null
     const parts = (item.attrs?.parts ?? {}) as Record<string, string>
     const bundleSha = parts[OOXML_BUNDLE_PART]
-    const ids = bundleSha ? this.bundleRelationships(bundleSha) : new Map<string, string>()
+    const { ids, internalIds } = bundleSha ? this.bundleRelationships(bundleSha) : { ids: new Map<string, string>(), internalIds: new Set<string>() }
+    const sanitized = sanitizePreservedTree(root as unknown as El, internalIds)
+    if (!sanitized.ok) return null
     // Relationship ids to the new ones; drawing ids made unique again.
     const stack = [root]
     while (stack.length) {
@@ -744,50 +786,83 @@ class Exporter {
     }
   }
 
-  /** Adds a bundle's parts (once) and returns its relationship ids → new placeholder ids. */
-  private bundleRelationships(sha: string): Map<string, string> {
-    const result = new Map<string, string>()
-    const bytes = this.assets.get(sha)
-    if (!bytes) {
-      this.missingAssets++
-      return result
-    }
+  /** Adds a bundle's parts (once, inflating the ZIP at most once) and returns its relationship ids → new placeholder ids. */
+  private bundleRelationships(sha: string): { ids: Map<string, string>; internalIds: Set<string> } {
+    const ids = new Map<string, string>()
+    const internalIds = new Set<string>()
     let entry = this.bundleParts.get(sha)
-    let manifest: ReturnType<typeof readBundleManifest> = null
-    let zip: ReturnType<typeof readZip>
-    try {
-      zip = readZip(bytes)
-      manifest = readBundleManifest(zip.readText('manifest.json') ?? '')
-    } catch {
-      return result
-    }
-    if (!manifest) return result
-    if (!entry) {
-      entry = { prefix: `word/pulpo/${++this.bundleCounter}/`, relationships: new Map() }
-      // Parts keep their path under the prefix (without an earlier export's prefix).
-      this.bundleParts.set(sha, entry)
-      const included = new Set(manifest.parts.map((part) => part.path))
-      for (const part of manifest.parts) {
+    if (entry === undefined) {
+      const bytes = this.assets.get(sha)
+      if (!bytes) {
+        this.missingAssets++
+        this.bundleParts.set(sha, null)
+        return { ids, internalIds }
+      }
+      let manifest: BundleManifest | null = null
+      let zip: ReturnType<typeof readZip>
+      try {
+        zip = readZip(bytes, BUNDLE_ZIP_LIMITS)
+        const manifestEntry = zip.entry('manifest.json')
+        if (!manifestEntry || manifestEntry.size > MAX_BUNDLE_MANIFEST_BYTES) {
+          this.bundleParts.set(sha, null)
+          return { ids, internalIds }
+        }
+        manifest = readBundleManifest(zip.readText('manifest.json') ?? '')
+      } catch {
+        this.bundleParts.set(sha, null)
+        return { ids, internalIds }
+      }
+      if (!manifest) {
+        this.bundleParts.set(sha, null)
+        return { ids, internalIds }
+      }
+      const prefix = `word/pulpo/${++this.bundleCounter}/`
+      const safeParts = manifest.parts.filter((part) => {
+        if (typeof part.path !== 'string' || BLOCKED_PART_PATH.test(part.path)) return false
+        const normalized = normalizeZipPath(bundlePath(part.path))
+        return normalized !== null && !normalized.endsWith('/')
+      })
+      const included = new Set(safeParts.map((part) => part.path))
+      for (const part of safeParts) {
         const data = zip.read(`parts/${part.path}`)
-        if (!data) continue
+        if (!data) {
+          included.delete(part.path)
+          continue
+        }
         const isXml = /\.(xml|rels|vml)$/i.test(part.path)
         this.extraParts.push({
-          path: entry.prefix + bundlePath(part.path),
+          path: prefix + bundlePath(part.path),
           data: isXml ? new TextEncoder().encode(transitional(new TextDecoder().decode(data))) : data,
           contentType: part.contentType,
-          relationships: part.relationships.flatMap((relationship): PendingRelationship[] => relationship.external
-            ? [{ id: relationship.id, type: transitionalRelationshipType(relationship.type), target: { url: relationship.target } }]
-            : included.has(relationship.target) ? [{ id: relationship.id, type: transitionalRelationshipType(relationship.type), target: { part: entry!.prefix + bundlePath(relationship.target) } }] : []),
+          relationships: part.relationships.flatMap((relationship): PendingRelationship[] => {
+            if (!isAllowedBundleRelationship(relationship)) return []
+            if (relationship.external) {
+              const url = safeExternalUrl(relationship.target)
+              return url ? [{ id: relationship.id, type: transitionalRelationshipType(relationship.type), target: { url } }] : []
+            }
+            return included.has(relationship.target)
+              ? [{ id: relationship.id, type: transitionalRelationshipType(relationship.type), target: { part: prefix + bundlePath(relationship.target) } }]
+              : []
+          }),
         })
       }
+      entry = { prefix, manifest, included }
+      this.bundleParts.set(sha, entry)
     }
-    const included = new Set(manifest.parts.map((part) => part.path))
-    for (const relationship of manifest.relationships) {
-      if (!relationship.external && !included.has(relationship.target)) continue
-      const target = relationship.external ? { url: relationship.target } : { part: entry.prefix + bundlePath(relationship.target) }
-      result.set(relationship.id, this.relationship(transitionalRelationshipType(relationship.type), target))
+    if (!entry) return { ids, internalIds }
+    for (const relationship of entry.manifest.relationships) {
+      if (!isAllowedBundleRelationship(relationship)) continue
+      if (relationship.external) {
+        const url = safeExternalUrl(relationship.target)
+        if (!url) continue
+        ids.set(relationship.id, this.relationship(transitionalRelationshipType(relationship.type), { url }))
+      } else {
+        if (!entry.included.has(relationship.target)) continue
+        ids.set(relationship.id, this.relationship(transitionalRelationshipType(relationship.type), { part: entry.prefix + bundlePath(relationship.target) }))
+        internalIds.add(relationship.id)
+      }
     }
-    return result
+    return { ids, internalIds }
   }
 
   // --------------------------------------------------------------------------- tables
@@ -801,11 +876,13 @@ class Exporter {
       const widths: number[] = []
       let complete = true
       for (const cell of row.content ?? []) {
-        const span = Number(cell.attrs?.colspan ?? 1) || 1
+        if (widths.length >= MAX_TABLE_COLUMNS) break
+        const rawSpan = Math.trunc(Number(cell.attrs?.colspan ?? 1))
+        const span = Math.max(1, Math.min(MAX_TABLE_COLUMNS - widths.length, Number.isFinite(rawSpan) && rawSpan > 0 ? rawSpan : 1))
         const colwidth = Array.isArray(cell.attrs?.colwidth) ? cell.attrs.colwidth as number[] : []
         for (let index = 0; index < span; index++) {
           const width = colwidth[index]
-          if (typeof width === 'number' && width > 0) widths.push(width)
+          if (typeof width === 'number' && Number.isFinite(width) && width > 0) widths.push(width)
           else complete = false
         }
       }
@@ -820,25 +897,30 @@ class Exporter {
       const values = element.attrs
       return { style: String(values['w:val']), size: Number(values['w:sz'] ?? 0), color: String(values['w:color'] ?? 'auto'), space: Number(values['w:space'] ?? 0) }
     }
-    const tableBorders = attrs.borders as BorderSet | undefined
+    const tableBorders: BorderSet | null = normalizeBorders(attrs.borders)
     const tableRows = rows.map((row) => {
       const cells = (row.content ?? []).map((cell) => {
         const cellAttrs = cell.attrs ?? {}
-        const colwidth = Array.isArray(cellAttrs.colwidth) ? (cellAttrs.colwidth as number[]).filter((width) => typeof width === 'number' && width > 0) : []
-        const borders = cellAttrs.borders as BorderSet | undefined
+        const rawColspan = Math.trunc(Number(cellAttrs.colspan ?? 1))
+        const colspan = Math.max(1, Math.min(MAX_TABLE_COLUMNS, Number.isFinite(rawColspan) && rawColspan > 0 ? rawColspan : 1))
+        const rawRowspan = Math.trunc(Number(cellAttrs.rowspan ?? 1))
+        const rowspan = Math.max(1, Math.min(MAX_TABLE_ROWSPAN, Number.isFinite(rawRowspan) && rawRowspan > 0 ? rawRowspan : 1))
+        const colwidth = Array.isArray(cellAttrs.colwidth) ? (cellAttrs.colwidth as number[]).slice(0, MAX_TABLE_COLUMNS).filter((width) => typeof width === 'number' && Number.isFinite(width) && width > 0) : []
+        const borders = normalizeBorders(cellAttrs.borders)
+        const backgroundColor = normalizeColor(cellAttrs.backgroundColor)
         const padding = cellAttrs.padding as Record<string, number> | undefined
         const content = this.blocks(cell.content?.length ? cell.content : [{ type: 'paragraph' }], story)
         // A cell ends with a paragraph.
         if (!(content.at(-1) instanceof Paragraph)) content.push(new DocxParagraph([], [], null))
         return new TableCell({
           children: content as (Paragraph | Table)[],
-          columnSpan: Number(cellAttrs.colspan ?? 1) > 1 ? Number(cellAttrs.colspan) : undefined,
-          rowSpan: Number(cellAttrs.rowspan ?? 1) > 1 ? Number(cellAttrs.rowspan) : undefined,
+          columnSpan: colspan > 1 ? colspan : undefined,
+          rowSpan: rowspan > 1 ? rowspan : undefined,
           width: colwidth.length ? { size: colwidth.reduce((sum, width) => sum + width, 0) * 15, type: 'dxa' } : undefined,
-          shading: typeof cellAttrs.backgroundColor === 'string' ? { type: 'clear', color: 'auto', fill: cellAttrs.backgroundColor.replace('#', '').toUpperCase() } : undefined,
+          shading: backgroundColor ? { type: 'clear', color: 'auto', fill: backgroundColor.replace('#', '').toUpperCase() } : undefined,
           verticalAlign: cellAttrs.verticalAlign === 'middle' ? 'center' : cellAttrs.verticalAlign === 'bottom' ? 'bottom' : undefined,
           borders: borders ? { top: border(borders.top), left: border(borders.left), bottom: border(borders.bottom), right: border(borders.right) } : undefined,
-          margins: padding ? { marginUnitType: 'dxa', top: padding.top != null ? twips(padding.top) : undefined, bottom: padding.bottom != null ? twips(padding.bottom) : undefined, left: padding.left != null ? twips(padding.left) : undefined, right: padding.right != null ? twips(padding.right) : undefined } : undefined,
+          margins: padding ? { marginUnitType: 'dxa', top: typeof padding.top === 'number' && Number.isFinite(padding.top) && padding.top >= 0 ? twips(padding.top) : undefined, bottom: typeof padding.bottom === 'number' && Number.isFinite(padding.bottom) && padding.bottom >= 0 ? twips(padding.bottom) : undefined, left: typeof padding.left === 'number' && Number.isFinite(padding.left) && padding.left >= 0 ? twips(padding.left) : undefined, right: typeof padding.right === 'number' && Number.isFinite(padding.right) && padding.right >= 0 ? twips(padding.right) : undefined } : undefined,
         } as ConstructorParameters<typeof TableCell>[0])
       })
       const rowAttrs = row.attrs ?? {}
