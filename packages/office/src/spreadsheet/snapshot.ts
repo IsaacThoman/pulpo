@@ -262,6 +262,11 @@ export function workbookSnapshot(source: Y.Doc | Workbook): WorkbookSnapshot {
   }
 }
 
+/** Items in the order of their serialized form. */
+function canonicalOrder<T>(items: T[]): T[] {
+  return items.map((item) => [stableStringify(item), item] as const).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, item]) => item)
+}
+
 /** The snapshot without internal ids or view state, as the model hash reads it. */
 function hashable(snapshot: WorkbookSnapshot): Array<[string, unknown]> {
   const parts: Array<[string, unknown]> = [
@@ -271,10 +276,11 @@ function hashable(snapshot: WorkbookSnapshot): Array<[string, unknown]> {
     const { id: _id, cells, conditionalFormats, validations, threads, drawings, ...rest } = sheet
     parts.push(['sheet', {
       ...rest,
-      conditionalFormats: conditionalFormats.map(({ id: _rule, ...format }) => format),
-      validations: validations.map(({ id: _rule, ...validation }) => validation),
-      threads: threads.map(({ id: _thread, messages, ...thread }) => ({ ...thread, messages: messages.map(({ id: _message, ...message }) => message) })),
-      drawings: drawings.map(({ id: _drawing, ...drawing }) => drawing),
+      // Kept by id in the document, so their order is put in a canonical one here.
+      conditionalFormats: canonicalOrder(conditionalFormats.map(({ id: _rule, ...format }) => format)),
+      validations: canonicalOrder(validations.map(({ id: _rule, ...validation }) => validation)),
+      threads: canonicalOrder(threads.map(({ id: _thread, messages, ...thread }) => ({ ...thread, messages: messages.map(({ id: _message, ...message }) => message) }))),
+      drawings: canonicalOrder(drawings.map(({ id: _drawing, ...drawing }) => drawing)),
     }])
     for (const cell of cells) parts.push(['cell', cell])
   }

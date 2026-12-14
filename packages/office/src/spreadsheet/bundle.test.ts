@@ -29,4 +29,10 @@ describe('the spreadsheet entry', () => {
     expect(packages).toEqual(['@pulpo/contracts/doc-kinds.js', 'lib0', 'yjs'])
     expect(bytes).toBeLessThan(250_000)
   }, 30_000)
+
+  it('keeps the xlsx codec free of the formula engine (cached values are passed in)', async () => {
+    const { packages } = await bundle('./xlsx/index.ts')
+    expect(packages.filter((name) => name.startsWith('@univerjs/') || name === 'rxjs')).toEqual([])
+    expect(packages).toContain('fflate')
+  }, 30_000)
 })

@@ -344,7 +344,15 @@ export interface DrawingBase {
 export interface ImageDrawing extends DrawingBase {
   kind: 'image'
   /** The image's bytes are a document asset (`/api/files/:id/assets/:sha256`). */
-  image: { sha256: string; mimeType: string; width?: number; height?: number; crop?: { left: number; top: number; right: number; bottom: number } }
+  image: {
+    sha256: string
+    mimeType: string
+    /** Natural size in pixels, when known. */
+    width?: number
+    height?: number
+    /** How much of each edge is cropped away, as a fraction (0–1) of the image's size. */
+    crop?: { left: number; top: number; right: number; bottom: number }
+  }
 }
 
 export type ChartType = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter' | 'radar' | 'bubble'
@@ -428,9 +436,26 @@ export interface ChartSpec {
   source?: { range: string; seriesIn: 'columns' | 'rows'; headers?: boolean; labels?: boolean }
 }
 
+/**
+ * A chart part kept as it was imported. Its spec is a reading of the part; while the spec is
+ * unchanged (same `specHash`), export writes the original part back, so everything the spec does
+ * not model (styles, effects, text formatting) survives a round trip. Any change to the chart,
+ * including references rewritten by row inserts or sheet renames, makes export write the spec.
+ */
+export interface ChartOriginal {
+  /** The `c:chartSpace` part, as a document asset (SHA-256). */
+  part: string
+  /** The chart's style and colour parts (Office 2013+), as assets. */
+  style?: string
+  colors?: string
+  /** `chartSpecHash` of the spec read from the part. */
+  specHash: string
+}
+
 export interface ChartDrawing extends DrawingBase {
   kind: 'chart'
   chart: ChartSpec
+  original?: ChartOriginal
 }
 
 export type Drawing = ImageDrawing | ChartDrawing

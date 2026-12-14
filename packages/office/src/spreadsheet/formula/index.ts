@@ -11,7 +11,7 @@
 import { CellValueType, LocaleType, numfmt, Univer, type ICellData, type IWorkbookData } from '@univerjs/core'
 import { FUniver } from '@univerjs/core/facade'
 import { UniverDocsPlugin } from '@univerjs/docs'
-import { FormulaDataModel, UniverFormulaEnginePlugin } from '@univerjs/engine-formula'
+import { ALL_IMPLEMENTED_FUNCTIONS_SET, FormulaDataModel, UniverFormulaEnginePlugin } from '@univerjs/engine-formula'
 import { UniverSheetsPlugin } from '@univerjs/sheets'
 import { UniverSheetsFormulaPlugin } from '@univerjs/sheets-formula'
 import '@univerjs/engine-formula/facade'
@@ -163,6 +163,16 @@ export async function evaluateWorkbook(source: Y.Doc | Workbook | WorkbookSnapsh
   } finally {
     univer.dispose()
   }
+}
+
+/**
+ * The functions among `names` (upper-case, without `_xlfn.`-style prefixes) that the engine
+ * cannot calculate: their cells show `#NAME?` until the formula changes.
+ */
+export function unsupportedFunctions(names: Iterable<string>): string[] {
+  const out = new Set<string>()
+  for (const name of names) if (!ALL_IMPLEMENTED_FUNCTIONS_SET.has(name.toUpperCase())) out.add(name.toUpperCase())
+  return [...out].sort()
 }
 
 /**

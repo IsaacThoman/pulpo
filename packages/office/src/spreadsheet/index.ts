@@ -9,6 +9,7 @@
 import { OFFICE_LAYOUTS } from '../kinds/index.js'
 export { SPREADSHEET_ROOTS, spreadsheetHasContent } from '../kinds/index.js'
 export * from './address.js'
+export * from './build.js'
 export * from './csv.js'
 export * from './formula-refs.js'
 export * from './hash.js'
