@@ -6,12 +6,12 @@ import { File } from 'expo-file-system'
 import { insertDictationText } from '@pulpo/client-core'
 import { transcribeAudioFile } from './transcribeAudio'
 import PulpoAudioFocus from '../../../modules/pulpo-audio-focus'
-import { DictationController, type DictationLevelSource } from './dictation'
+import { DictationController, type DictationLevelSource, type DictationPermission } from './dictation'
 
-async function requestMicrophonePermission(): Promise<boolean> {
+async function requestMicrophonePermission(): Promise<DictationPermission> {
   const current = await AudioModule.getRecordingPermissionsAsync()
   const permission = current.granted ? current : await AudioModule.requestRecordingPermissionsAsync()
-  if (!permission.granted) return false
+  if (!permission.granted) return { granted: false, canAskAgain: permission.canAskAgain }
   // Android permission activities can resolve before React Native receives onResume.
   // Never open the microphone until the app is back in the foreground.
   if (AppState.currentState !== 'active') {
@@ -25,7 +25,7 @@ async function requestMicrophonePermission(): Promise<boolean> {
       })
     })
   }
-  return true
+  return { granted: true, canAskAgain: true }
 }
 
 /**

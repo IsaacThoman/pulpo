@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DICTATION_LEVEL_INTERVAL_MS, DICTATION_WAVEFORM_SAMPLES, normalizeDictationDecibels } from '@pulpo/client-core'
-import { DictationController, MAX_DICTATION_BYTES } from './dictation'
+import { DictationController, MAX_DICTATION_BYTES, type DictationPermission } from './dictation'
+
+const GRANTED: DictationPermission = { granted: true, canAskAgain: true }
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -13,7 +15,7 @@ function fixture() {
     metering: vi.fn((): number | undefined => undefined),
   }
   const deps = {
-    permission: vi.fn(async () => true), isForeground: vi.fn(() => true), audioMode: vi.fn(async () => {}), recorder: vi.fn(() => recorder),
+    permission: vi.fn(async (): Promise<DictationPermission> => GRANTED), isForeground: vi.fn(() => true), audioMode: vi.fn(async () => {}), recorder: vi.fn(() => recorder),
     size: vi.fn(() => 1234), remove: vi.fn(), transcribe: vi.fn(async () => 'Hello world'),
   }
   const controller = new DictationController(deps)
@@ -43,25 +45,42 @@ describe('mobile dictation lifecycle', () => {
   })
   it('denied permission never prepares or uploads audio and allows retry', async () => {
     const { controller, recorder, deps, apply } = fixture()
-    deps.permission.mockResolvedValueOnce(false)
+    deps.permission.mockResolvedValueOnce({ granted: false, canAskAgain: true })
     await controller.start(apply)
     expect(controller.getSnapshot().error).toContain('Settings')
+    expect(controller.getSnapshot().permissionBlocked).toBe(false)
     expect(recorder.prepare).not.toHaveBeenCalled()
     expect(deps.transcribe).not.toHaveBeenCalled()
     const retry = controller.start(apply)
     await preparingSettled(); controller.stop(); await retry
     expect(apply).toHaveBeenCalledOnce()
   })
+  it('flags a permanently denied microphone until the error clears', async () => {
+    const { controller, recorder, deps, apply } = fixture()
+    deps.permission.mockResolvedValueOnce({ granted: false, canAskAgain: false })
+    await controller.start(apply)
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'idle', permissionBlocked: true })
+    expect(controller.getSnapshot().error).toContain('Settings')
+    expect(recorder.prepare).not.toHaveBeenCalled()
+    controller.cancel()
+    expect(controller.getSnapshot()).toMatchObject({ error: null, permissionBlocked: false })
+    deps.permission.mockResolvedValueOnce({ granted: false, canAskAgain: false })
+    await controller.start(apply)
+    const retry = controller.start(apply)
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'preparing', permissionBlocked: false })
+    await preparingSettled(); controller.stop(); await retry
+    expect(controller.getSnapshot()).toMatchObject({ error: null, permissionBlocked: false })
+  })
   it.each(['permission', 'prepare'] as const)('cancels during %s and waits for cleanup before another start', async (step) => {
     const { controller, recorder, deps, apply } = fixture()
-    const gate = deferred<true>()
+    const gate = deferred<DictationPermission>()
     if (step === 'permission') deps.permission.mockReturnValueOnce(gate.promise)
     else recorder.prepare.mockImplementationOnce(async () => { await gate.promise })
     const run = controller.start(apply)
     await preparingSettled(); controller.cancel()
     await controller.start(apply)
     expect(controller.busy).toBe(true)
-    gate.resolve(true); await run
+    gate.resolve(GRANTED); await run
     expect(recorder.record).not.toHaveBeenCalled()
     expect(deps.transcribe).not.toHaveBeenCalled()
     expect(controller.busy).toBe(false)
@@ -199,7 +218,7 @@ describe('mobile dictation level metering', () => {
     vi.useFakeTimers()
     const { controller, recorder, apply } = fixture()
     const { metering: _metering, ...unmetered } = recorder
-    const deps = { permission: async () => true, audioMode: async () => {}, recorder: () => unmetered, size: () => 10, remove: () => {}, transcribe: async () => 'ok' }
+    const deps = { permission: async () => GRANTED, audioMode: async () => {}, recorder: () => unmetered, size: () => 10, remove: () => {}, transcribe: async () => 'ok' }
     const plain = new DictationController(deps)
     const run = plain.start(apply)
     await preparingSettled(); await vi.advanceTimersByTimeAsync(DICTATION_LEVEL_INTERVAL_MS * 3)

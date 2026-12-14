@@ -32,7 +32,7 @@ import { mobileShelf, durableShelfAttachments, shelfComposerAttachments } from '
 import { useAppTheme } from './src/theme';
 import { MaterialSearchField, MaterialSuggestionButton, MaterialNavigationRow, MaterialButton, MaterialContextMenu, MaterialIconButton, MaterialLoading, MaterialMenu, type Action as MaterialAction } from '../platform/MaterialUI';
 import type { MenuAnchor } from '../platform/MaterialUI.types';
-import { promptText, selectText, showActions } from '../platform/materialActions';
+import { promptText, selectText, showActions, showAlert } from '../platform/materialActions';
 import { announce, useAccessibilityAnnouncement } from '../platform/accessibilityAnnouncement';
 import { NativeMenuPicker } from '../platform/NativeMenuPicker';
 import { materialSelectionColors } from '../platform/selectionColors';
@@ -93,6 +93,7 @@ import {
   Pressable,
   ScrollView,
   type ScrollViewProps,
+  RefreshControl,
   SectionList,
   Share,
   StyleSheet,
@@ -223,7 +224,7 @@ import { useSessionStore } from '../store/session';
 import type { ServerChat } from '../types';
 import { apiRequest, ApiError } from '../api/client';
 import { useFollowStartedChat } from '../features/chat/useFollowStartedChat';
-import { clearProductionScope, hydrateProductionChatPreview, hydrateProductionScope, ProductionBridge } from './src/production/ProductionBridge';
+import { clearProductionScope, hydrateProductionChatPreview, hydrateProductionScope, ProductionBridge, refetchChatDetail, refetchChatList, refetchModelCatalog } from './src/production/ProductionBridge';
 import { productionActions, runProductionAction } from './src/production/productionActions';
 import { applyConfirmedMessageDeletion, cacheOptimisticBranch, cacheOptimisticTurn, discardOptimisticChat, failOptimisticTurn, rejectOptimisticTurn } from './src/production/optimisticResponses';
 import { activateOptimisticBranch } from './src/production/optimisticBranches';
@@ -247,6 +248,9 @@ import { AssistantMarkdown } from '../features/quiz/AssistantMarkdown';
 import { QuizComposerContext } from '../features/quiz/composer';
 import { isQuizFileName } from '@pulpo/client-core/quiz';
 import { ModelWarningBanner } from './src/components/ModelWarningBanner';
+import { LoadStateNotice } from './src/components/LoadStateNotice';
+import { markLaunchContentReady } from '../providers/launchSplash';
+import type { ServerLoadStatus } from './src/production/loadStatus';
 import { AttachmentImageViewer, type AttachmentImagePreviewItem, type AttachmentImageTransitionOrigin } from '../components/AttachmentImageViewer';
 import { useFilesCapabilityRefresh, useFilesEnabled } from '../features/files/availability';
 import { openFilesLinkInApp, parseFilesLink, useFilesLinkInbox } from '../features/files/links';
@@ -279,7 +283,7 @@ import { SidebarMessageRow, SidebarNodeRow, type SidebarRowStyles } from '../fea
 import { sidebarIndent } from '../features/sidebar/layout';
 import { useSidebarExpansion } from '../features/sidebar/expansion';
 import { sidebarItemsFloor, useSidebarOperations, type SidebarTarget } from '../features/sidebar/operations';
-import { useSidebarListings, useSidebarState } from '../features/sidebar/queries';
+import { sidebarKeys, useSidebarListings, useSidebarState } from '../features/sidebar/queries';
 import { buildSidebarTree, descendantFolderIds, folderOutline, type SidebarRow, type SidebarSection } from '../features/sidebar/tree';
 import { useFilesNamespace } from '../features/files/useFilesNamespace';
 import { filesQueryKeys, lookUpFileNode } from '../features/files/queries';
@@ -330,7 +334,7 @@ import {
   type HistoryChatExpiryMenuAction,
   type HistoryChatSummary,
 } from '../features/chat/history';
-import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, pendingPhoneConfirmation, phoneConfirmationIsLive, phoneConfirmationLabel, timelineActivityIsActive, usedWorkspaceScreen, waitingPhoneConfirmation, workspaceIsActive, type TimelineSegment, type TimelineStep } from '../features/chat/timeline';
+import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, pendingPhoneConfirmation, phoneConfirmationIsLive, phoneConfirmationLabel, promptedFilesPermission, promptedPhoneConfirmation, promptExpiryLabel, timelineActivityIsActive, usedWorkspaceScreen, waitingPhoneConfirmation, workspaceIsActive, type TimelineSegment, type TimelineStep } from '../features/chat/timeline';
 import { answerPhoneConfirmation, beginPhoneSession, buildPhoneSelection, endPhoneSession, trackPhoneSessionForResponse, usePhoneToolsStore } from '../features/phone-tools';
 import { useWorkspaceScreenViewer } from '../features/workspace-screen/store';
 import { toolActivityPresentation } from '../features/chat/toolActivityPresentation';
@@ -713,10 +717,19 @@ const UNAVAILABLE_MODEL: Model = {
   agentEnabled: false,
 };
 
+/** How long Android keeps a chat being opened covered before showing its loading state instead. */
+const CHAT_OPENING_COVER_TIMEOUT_MS = 8_000;
+
 const LOADING_MODEL: Model = {
   ...UNAVAILABLE_MODEL,
   name: 'Loading models…',
   detail: 'Your available models are loading in the background',
+};
+
+const MODEL_CATALOG_ERROR_MODEL: Model = {
+  ...UNAVAILABLE_MODEL,
+  name: 'Couldn’t load models',
+  detail: 'Check your connection and try again.',
 };
 
 function prototypeModelToLegacy(model: PrototypeModel, isDark: boolean): Model {
@@ -1974,6 +1987,14 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   const newChatAutoExpire = draftAutoExpire ?? defaultNewChatAutoExpire;
   const productionScopeReady = usePrototypeStore((state) => state.productionScopeReady);
   const modelCatalogReady = usePrototypeStore((state) => state.modelCatalogReady);
+  const modelCatalogStatus = usePrototypeStore((state) => state.modelCatalogStatus);
+  const chatListStatus = usePrototypeStore((state) => state.chatListStatus);
+  const modelPickerScopeReady = usePrototypeStore((state) => state.modelPickerScopeReady);
+  // Android keeps the launch splash up until this screen has laid out with the cached models and chats.
+  const [shellLaidOut, setShellLaidOut] = useState(false);
+  useEffect(() => {
+    if (Platform.OS === 'android' && shellLaidOut && productionScopeReady && modelPickerScopeReady) markLaunchContentReady();
+  }, [modelPickerScopeReady, productionScopeReady, shellLaidOut]);
   const upsertChat = usePrototypeStore((state) => state.upsertChat);
   const discardStoredChat = usePrototypeStore((state) => state.discardChat);
   const appendStoredMessage = usePrototypeStore((state) => state.appendMessage);
@@ -1995,8 +2016,11 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   const selectedModel = useMemo(
     () => availableModels.find((model) => model.id === selectedModelId)
       ?? availableModels[0]
-      ?? (modelCatalogReady ? UNAVAILABLE_MODEL : LOADING_MODEL),
-    [availableModels, modelCatalogReady, selectedModelId],
+      // Android tells a catalog that failed to load apart from one with no models.
+      ?? (Platform.OS === 'android'
+        ? modelCatalogStatus === 'error' ? MODEL_CATALOG_ERROR_MODEL : modelCatalogStatus === 'ready' ? UNAVAILABLE_MODEL : LOADING_MODEL
+        : modelCatalogReady ? UNAVAILABLE_MODEL : LOADING_MODEL),
+    [availableModels, modelCatalogReady, modelCatalogStatus, selectedModelId],
   );
   const generationPreferences = usePreferencesStore((state) => state.generation);
   const presetSelections = useMemo(
@@ -2521,6 +2545,28 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       setOpeningChat((current) => current === openingChat ? null : current);
     });
   }, [activeChatId, openingChat]);
+
+  // Android: a transcript that fails to load, waits for a connection or takes too long shows its
+  // own state in the chat instead of staying behind the opening cover.
+  const openingChatIssue = usePrototypeStore((state) => Platform.OS === 'android' && openingChat && state.chatLoadIssue?.chatId === openingChat.id
+    && !selectChatDetailLoaded(state, openingChat.id)
+    ? state.chatLoadIssue.kind
+    : null);
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !openingChat || activeChatId !== openingChat.id) return undefined;
+    const uncover = () => {
+      const preparation = chatPreparation.current;
+      preparation?.finish();
+      if (chatPreparation.current === preparation) chatPreparation.current = null;
+      setOpeningChat((current) => current === openingChat ? null : current);
+    };
+    if (openingChatIssue) {
+      uncover();
+      return undefined;
+    }
+    const timer = setTimeout(uncover, CHAT_OPENING_COVER_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [activeChatId, openingChat, openingChatIssue]);
 
   const openRecalledChat = useCallback((chatId: string) => {
     const source = historyChats.find((chat) => chat.id === chatId);
@@ -3262,7 +3308,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
 
   return (
     <GestureDetector gesture={panelGesture}>
-      <View style={styles.root}>
+      <View style={styles.root} onLayout={Platform.OS === 'android' && !shellLaidOut ? () => setShellLaidOut(true) : undefined}>
         <ProductionBridge activeChatId={activeChatId} />
         <StatusBar style="auto" />
 
@@ -3285,7 +3331,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
               chats={historyChats}
               activeChatId={activeChatId}
               drawerOpen={historyVisible}
-              loading={!productionScopeReady}
+              listStatus={!productionScopeReady ? 'loading' : Platform.OS === 'android' ? chatListStatus : 'ready'}
               onSelectChat={selectChat}
               onNewChat={newChatFromHistory}
               onOpenSettings={openSettingsFromHistory}
@@ -4282,11 +4328,86 @@ function OpenScreenButton({ chatId }: { chatId: string }) {
 
 const PROMPT_ANSWER_FAILURE = 'Couldn’t answer';
 
+/** Milliseconds left before `deadlineMs`, refreshed every second until it passes. */
+function useRemainingMs(deadlineMs: number): number {
+  const [now, setNow] = useState(Date.now);
+  const passed = now >= deadlineMs;
+  useEffect(() => {
+    if (passed) return undefined;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [passed]);
+  return deadlineMs - now;
+}
+
+type ApprovalChoice<T extends string> = { decision: T; label: string; accessibilityLabel?: string };
+
+/**
+ * Android's agent approval prompt: a Material card with the allowing choice as the filled button,
+ * Deny as a text button, an optional de-emphasised extra choice, and a countdown to the request's
+ * expiry. An expired request stays in place, saying so, while the reply carries on.
+ */
+function AndroidApprovalCard<T extends string>({ icon, title, details, expiresAt, expired, pending, allow, deny, extra, onAnswer }: {
+  icon: ReactNode;
+  title: string;
+  details: string[];
+  expiresAt: number;
+  expired: boolean;
+  pending: T | null;
+  allow: ApprovalChoice<T>;
+  deny: ApprovalChoice<T>;
+  extra?: ApprovalChoice<T>;
+  onAnswer: (decision: T) => void;
+}) {
+  const { COLORS } = useChatStyles();
+  const remainingMs = useRemainingMs(expiresAt);
+  const showExpired = expired || remainingMs <= 0;
+  useAccessibilityAnnouncement(showExpired ? 'Request expired' : 'Pulpo Agent is waiting for your permission');
+  const button = (choice: ApprovalChoice<T>, variant: 'primary' | 'plain') => (
+    <MaterialButton key={choice.decision} label={choice.label} accessibilityLabel={choice.accessibilityLabel} variant={variant} dense
+      loading={pending === choice.decision} disabled={pending !== null} onPress={() => onAnswer(choice.decision)} />
+  );
+  return (
+    <View style={[approvalCardStyles.card, { borderColor: COLORS.line, backgroundColor: COLORS.elevated }]}>
+      <View style={approvalCardStyles.header}>
+        {icon}
+        <Text accessibilityRole="header" style={[approvalCardStyles.title, { color: COLORS.text }]}>{title}</Text>
+      </View>
+      {details.map((detail, index) => <Text key={`${index}:${detail}`} style={[approvalCardStyles.detail, { color: COLORS.muted }]}>{detail}</Text>)}
+      {showExpired ? (
+        <View style={approvalCardStyles.expiry}>
+          <Icon name="clock.badge.xmark" size={18} color={COLORS.muted} />
+          <Text style={[approvalCardStyles.expiryText, { color: COLORS.muted }]}>Request expired</Text>
+        </View>
+      ) : (
+        <>
+          <Text style={[approvalCardStyles.expiryText, approvalCardStyles.expiry, { color: COLORS.muted }]}>{promptExpiryLabel(remainingMs)}</Text>
+          <View style={approvalCardStyles.actions}>
+            {button(deny, 'plain')}
+            {button(allow, 'primary')}
+          </View>
+          {extra ? <View style={approvalCardStyles.actions}>{button(extra, 'plain')}</View> : null}
+        </>
+      )}
+    </View>
+  );
+}
+
+const approvalCardStyles = StyleSheet.create({
+  card: { borderWidth: 1, borderRadius: 12, paddingTop: 16, paddingHorizontal: 16, paddingBottom: 8, marginTop: 8, gap: 4 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  title: { flex: 1, fontSize: 16, lineHeight: 24, fontWeight: '500' },
+  detail: { fontSize: 14, lineHeight: 20 },
+  expiry: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4, paddingBottom: 8 },
+  expiryText: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'] },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 },
+});
+
 /**
  * An Agent reply asking to look through the user's Files beyond the items mentioned in the chat.
  * The reply waits for the answer (or until the request expires) and then carries on.
  */
-function FilesPermissionPrompt({ responseId, item }: { responseId: string; item: FilesPermissionItem }) {
+function FilesPermissionPrompt({ responseId, item, expired }: { responseId: string; item: FilesPermissionItem; expired: boolean }) {
   const { styles, COLORS } = useChatStyles();
   const [pending, setPending] = useState<FilesPermissionDecision | null>(null);
   const answer = (decision: FilesPermissionDecision) => {
@@ -4295,10 +4416,24 @@ function FilesPermissionPrompt({ responseId, item }: { responseId: string; item:
     Haptics.selectionAsync();
     void answerFilesPermission(responseId, item.id, decision).catch((error) => {
       setPending(null);
-      Alert.alert(PROMPT_ANSWER_FAILURE, error instanceof Error ? error.message : undefined);
+      showAlert(PROMPT_ANSWER_FAILURE, error instanceof Error ? error.message : undefined);
     });
   };
   const place = filesPermissionPlace(item);
+  if (Platform.OS === 'android') return (
+    <AndroidApprovalCard
+      icon={<FilesPermissionIcon item={item} live={!expired} size={20} />}
+      title="Pulpo Agent wants to look through your Files"
+      details={[`It asked to look in ${place}, beyond the items mentioned in this chat. Changes to items you didn’t mention still wait for your review.`]}
+      expiresAt={Date.parse(item.expires_at)}
+      expired={expired}
+      pending={pending}
+      allow={{ decision: 'allow_chat', label: 'Allow for this chat' }}
+      deny={{ decision: 'deny', label: 'Deny' }}
+      extra={{ decision: 'allow_always', label: 'Always allow reading Files', accessibilityLabel: 'Always allow reading Files. Stops asking in every chat. You can change this in Settings.' }}
+      onAnswer={answer}
+    />
+  );
   return (
     <View style={styles.filesPermission}>
       <View style={styles.workRow}>
@@ -4327,7 +4462,7 @@ function FilesPermissionPrompt({ responseId, item }: { responseId: string; item:
  * A reply asking to run a phone tool set to “Ask first” in Settings. The reply waits for the answer
  * (or until the request expires); allowing it also lets this phone run the tool (features/phone-tools).
  */
-function PhoneConfirmationPrompt({ responseId, item }: { responseId: string; item: PhoneConfirmationItem }) {
+function PhoneConfirmationPrompt({ responseId, item, expired }: { responseId: string; item: PhoneConfirmationItem; expired: boolean }) {
   const { styles } = useChatStyles();
   const [pending, setPending] = useState<PhoneConfirmationDecision | null>(null);
   const answer = (decision: PhoneConfirmationDecision) => {
@@ -4336,9 +4471,22 @@ function PhoneConfirmationPrompt({ responseId, item }: { responseId: string; ite
     Haptics.selectionAsync();
     void answerPhoneConfirmation(responseId, item.id, decision).catch((error) => {
       setPending(null);
-      Alert.alert(PROMPT_ANSWER_FAILURE, error instanceof Error ? error.message : undefined);
+      showAlert(PROMPT_ANSWER_FAILURE, error instanceof Error ? error.message : undefined);
     });
   };
+  if (Platform.OS === 'android') return (
+    <AndroidApprovalCard
+      icon={<PhoneConfirmationIcon item={item} size={20} />}
+      title={item.summary}
+      details={(item.details ?? []).map((detail) => `${detail.label}: ${detail.value}`)}
+      expiresAt={Date.parse(item.expires_at)}
+      expired={expired}
+      pending={pending}
+      allow={{ decision: 'allow', label: 'Allow' }}
+      deny={{ decision: 'deny', label: 'Deny' }}
+      onAnswer={answer}
+    />
+  );
   return (
     <View style={styles.filesPermission}>
       <View style={styles.workRow}>
@@ -4557,10 +4705,17 @@ const MessageRow = memo(function MessageRow({
   const costLimitKey = costLimit ? `${costLimit.limit_micros}:${costLimit.status}` : undefined;
   useEffect(() => setCostLimitPending(false), [costLimitKey]);
   // An Agent reply waiting to look through the user's Files asks under the reply until it expires.
-  const filesPermission = useMemo(() => pendingFilesPermission(message.outputItems, streaming), [message.outputItems, streaming]);
-  const filesPermissionExpired = useDeadlineReached(filesPermission ? Date.parse(filesPermission.expires_at) : undefined, Boolean(filesPermission));
-  const phoneConfirmation = useMemo(() => pendingPhoneConfirmation(message.outputItems, streaming), [message.outputItems, streaming]);
-  const phoneConfirmationExpired = useDeadlineReached(phoneConfirmation ? Date.parse(phoneConfirmation.expires_at) : undefined, Boolean(phoneConfirmation));
+  // Android keeps an unanswered request's prompt in place as expired for as long as the reply runs.
+  const filesPermission = useMemo(() => Platform.OS === 'android'
+    ? promptedFilesPermission(message.outputItems, streaming)
+    : pendingFilesPermission(message.outputItems, streaming), [message.outputItems, streaming]);
+  const filesPermissionExpired = useDeadlineReached(filesPermission ? Date.parse(filesPermission.expires_at) : undefined, Boolean(filesPermission))
+    || filesPermission?.status === 'expired';
+  const phoneConfirmation = useMemo(() => Platform.OS === 'android'
+    ? promptedPhoneConfirmation(message.outputItems, streaming)
+    : pendingPhoneConfirmation(message.outputItems, streaming), [message.outputItems, streaming]);
+  const phoneConfirmationExpired = useDeadlineReached(phoneConfirmation ? Date.parse(phoneConfirmation.expires_at) : undefined, Boolean(phoneConfirmation))
+    || phoneConfirmation?.status === 'expired';
   const capacityWorkspace = useMemo(() => (message.outputItems ?? []).find((item) => (
     (item as { type?: string }).type === 'pulpo_workspace'
   )) as { state?: string; startedAt?: string; continueWithoutAgentAvailableAt?: string } | undefined, [message.outputItems]);
@@ -4770,8 +4925,8 @@ const MessageRow = memo(function MessageRow({
                 </Pressable>
               </View>
             )}
-            {filesPermission && !filesPermissionExpired ? <FilesPermissionPrompt key={filesPermission.id} responseId={message.id} item={filesPermission} /> : null}
-            {phoneConfirmation && !phoneConfirmationExpired ? <PhoneConfirmationPrompt key={phoneConfirmation.id} responseId={message.id} item={phoneConfirmation} /> : null}
+            {filesPermission && (Platform.OS === 'android' || !filesPermissionExpired) ? <FilesPermissionPrompt key={filesPermission.id} responseId={message.id} item={filesPermission} expired={filesPermissionExpired} /> : null}
+            {phoneConfirmation && (Platform.OS === 'android' || !phoneConfirmationExpired) ? <PhoneConfirmationPrompt key={phoneConfirmation.id} responseId={message.id} item={phoneConfirmation} expired={phoneConfirmationExpired} /> : null}
             {message.error && timeline.length > 0 && <ResponseErrorNotice message={message} onRetry={onRegenerate} />}
             {!message.error && message.status === 'stopped' && <MessageContextMenu message={message} model={model} onEdit={onEdit} onRegenerate={onRegenerate}><View style={styles.responseError}><Icon name="stop.circle" size={15} color={COLORS.muted} /><Text style={styles.responseErrorText}>Response stopped before completion.</Text><Pressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} onPress={() => onRegenerate(message)}><Text style={styles.tryAgainText}>Try again</Text></Pressable></View></MessageContextMenu>}
             {message.agentMode && streaming && capacityWorkspace?.state === 'waiting' && canContinueWithoutAgent && (
@@ -4810,6 +4965,16 @@ function useModelMenu(models: Model[]) {
 
 function AndroidModelMenu({ model, models, onSelectModel }: { model: Model; models: Model[]; onSelectModel: (model: Model) => void }) {
   const { sections, section, sectionLabel, visibleModels, setSection } = useModelMenu(models);
+  const catalogStatus = usePrototypeStore((state) => state.modelCatalogStatus);
+  const queryClient = useQueryClient();
+  if (!models.length) {
+    const status: MaterialAction = catalogStatus === 'error'
+      ? { id: 'retry', label: 'Retry', detail: 'Couldn’t load models', icon: 'arrow.clockwise', onPress: () => { void refetchModelCatalog(queryClient); } }
+      : catalogStatus === 'ready'
+        ? { id: 'empty', label: 'No models available', detail: 'Ask an administrator to enable a model.', disabled: true, onPress: () => {} }
+        : { id: 'loading', label: 'Loading models…', icon: 'hourglass', disabled: true, onPress: () => {} };
+    return <MaterialMenu centered label={`Model, ${model.name}`} text={model.name} image={model.icon} icon="chevron.down" actions={[status]} />;
+  }
   return <MaterialMenu centered label={`Model, ${model.name}`} text={model.name} image={model.icon} icon="chevron.down" sections={[{
     id: 'models', title: sectionLabel,
     actions: visibleModels.length ? visibleModels.map((option) => ({ id: option.id, label: option.name, image: option.menuIcon ?? option.icon, selected: option.id === model.id, onPress: () => onSelectModel(option) }))
@@ -5644,6 +5809,16 @@ const ChatView = memo(function ChatView({
   const activePrototypeMessages = usePrototypeStore((state) => selectChatMessages(state, chatId));
   const queuedMessages = usePrototypeStore((state) => selectChatQueuedMessages(state, chatId) ?? EMPTY_MOBILE_QUEUE);
   const chatLoaded = usePrototypeStore((state) => selectChatDetailLoaded(state, chatId));
+  const chatLoadIssue = usePrototypeStore((state) => Platform.OS === 'android' && chatId && state.chatLoadIssue?.chatId === chatId
+    ? state.chatLoadIssue.kind
+    : null);
+  // Android only: why Send is unavailable while no model can be chosen.
+  const modelCatalogStatus = usePrototypeStore((state) => state.modelCatalogStatus);
+  const modelCatalogFailed = Platform.OS === 'android' && !model.id && modelCatalogStatus === 'error';
+  const sendUnavailableHint = Platform.OS !== 'android' || model.id ? null
+    : modelCatalogStatus === 'error' ? 'Messages can’t be sent until models load.'
+      : modelCatalogStatus === 'ready' ? 'No model is available to send to. Ask an administrator to enable one.'
+        : null;
   const messages = useMemo(
     () => chatId ? activePrototypeMessages.map((message) => prototypeMessageToLegacy(message, chatId, chatModelId)) : EMPTY_MESSAGES,
     [activePrototypeMessages, chatId, chatModelId],
@@ -5776,6 +5951,8 @@ const ChatView = memo(function ChatView({
   const preferredAgentMode = usePreferencesStore((state) => state.agentModes[model.id] ?? true);
   const agentAvailable = usePrototypeStore((state) => state.agentAvailable);
   const canUseAgent = agentAvailable && model.agentEnabled;
+  const workspaceScreen = usePrototypeStore((state) => state.workspaceScreen);
+  const openWorkspaceScreen = useWorkspaceScreenViewer((state) => state.open);
   const maxInlineImages = useSessionStore((state) => state.config?.limits.maxInlineImages ?? DEFAULT_MAX_INLINE_IMAGES);
   const [agentSelection, setAgentSelection] = useState(() => ({ enabled: preferredAgentMode && canUseAgent, revision: 0 }));
   const agentEnabled = agentSelection.enabled;
@@ -7273,6 +7450,7 @@ const ChatView = memo(function ChatView({
   useAccessibilityAnnouncement(attachmentUploadError);
   useAccessibilityAnnouncement(agentRestriction?.message);
   useAccessibilityAnnouncement(dictation.error);
+  useAccessibilityAnnouncement(modelCatalogFailed && 'Couldn’t load models');
   useAccessibilityAnnouncement(showShelf && shelfError);
 
   useEffect(() => {
@@ -7323,9 +7501,14 @@ const ChatView = memo(function ChatView({
           </View>
         </View>
         <View style={styles.emptyProviderLine}>
-          <Text maxFontSizeMultiplier={2} style={styles.emptyProvider}>{modelSubtitle(model)}</Text>
+          <Text maxFontSizeMultiplier={2} style={styles.emptyProvider}>{modelCatalogFailed ? model.detail : modelSubtitle(model)}</Text>
           {model.dataRetention && <DataRetentionBadge tag={model.dataRetention} />}
         </View>
+        {modelCatalogFailed ? (
+          <View style={{ alignItems: 'center', marginTop: 16 }}>
+            <MaterialButton label="Retry" icon="arrow.clockwise" variant="secondary" dense onPress={() => { void refetchModelCatalog(queueClient); }} />
+          </View>
+        ) : null}
       </Reanimated.View>
       {/* iOS retains its grid-based landing transition. Android centers from the
           actual keyboard lift, independently of this hidden grid measurement. */}
@@ -7441,11 +7624,27 @@ const ChatView = memo(function ChatView({
         importantForAccessibility={openingChatId ? 'no-hide-descendants' : 'auto'}
         accessibilityElementsHidden={Boolean(openingChatId)}
       >
-      {loadingExistingChat ? (
+      {loadingExistingChat ? Platform.OS === 'android' ? (
+        <View style={[styles.emptyConversation, styles.chatContent, { paddingHorizontal: horizontalPadding, paddingTop: 16 }]}>
+          {chatLoadIssue === 'offline' ? (
+            <LoadStateNotice icon="wifi.slash" title="Not available offline" message="This chat will load when Pulpo reconnects." />
+          ) : chatLoadIssue === 'error' ? (
+            <LoadStateNotice
+              icon="exclamationmark.circle"
+              title="Couldn’t load this chat"
+              message="Check your connection and try again."
+              actionLabel="Retry"
+              onAction={() => { if (chatId) void refetchChatDetail(queueClient, chatId); }}
+            />
+          ) : (
+            <LoadStateNotice loading title="Loading conversation…" />
+          )}
+        </View>
+      ) : (
         <View
           accessibilityLabel="Loading conversation"
           accessibilityRole="progressbar"
-          style={[styles.emptyConversation, styles.chatContent, { paddingHorizontal: horizontalPadding, paddingTop: Platform.OS === 'android' ? 16 : headerOverlayHeight + 16 }]}
+          style={[styles.emptyConversation, styles.chatContent, { paddingHorizontal: horizontalPadding, paddingTop: headerOverlayHeight + 16 }]}
         >
           <ActivityIndicator color={COLORS.muted} />
         </View>
@@ -7685,7 +7884,13 @@ const ChatView = memo(function ChatView({
                   ) : null}
                 </View>
               ) : null}
-              {dictation.error && <Text accessibilityRole="alert" style={styles.attachmentErrorText}>{dictation.error}</Text>}
+              {dictation.error && (Platform.OS === 'android' && dictation.permissionBlocked ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Text accessibilityRole="alert" style={[styles.attachmentErrorText, { flex: 1, paddingBottom: 0 }]}>{dictation.error}</Text>
+                  <MaterialButton label="Open settings" variant="plain" dense onPress={() => { void Linking.openSettings(); }} />
+                </View>
+              ) : <Text accessibilityRole="alert" style={styles.attachmentErrorText}>{dictation.error}</Text>)}
+              {sendUnavailableHint ? <Text style={[styles.attachmentErrorText, { color: COLORS.muted }]}>{sendUnavailableHint}</Text> : null}
               <ComposerDraftSync
                 inputStore={inputStore}
                 draftNamespace={draftNamespace}
@@ -7804,16 +8009,20 @@ const ChatView = memo(function ChatView({
                     } : undefined}
                   />
                 ) : (
-                  <MaterialMenu label={`Agent options, ${agentLabel}`} icon={activeAgentEnabled ? 'bot' : 'bot-off'} color={activeAgentEnabled ? nativeAgentTint : undefined} disabled={!canUseAgent} sections={[
+                  // An unavailable agent keeps the menu open to a disabled entry that says why.
+                  <MaterialMenu label={canUseAgent ? `Agent options, ${agentLabel}` : 'Agent options, unavailable'} icon={activeAgentEnabled ? 'bot' : 'bot-off'} color={activeAgentEnabled ? nativeAgentTint : undefined} sections={canUseAgent ? [
                     { id: 'agent', actions: [
                       { label: 'Pulpo Agent', icon: 'bot', selected: activeAgentEnabled, onPress: () => selectAgent(true) },
                       { label: 'Disabled', icon: 'bot-off', selected: !activeAgentEnabled, onPress: () => selectAgent(false) },
                     ] },
                     ...(filesAccess.available ? [{
                       id: 'file-changes', title: 'Changes to Files',
-                      actions: FILE_ACCESS_MODES.map((mode) => ({ id: mode, label: FILE_CHANGE_MODE_LABELS[mode].title, selected: filesAccess.changeMode === mode, onPress: () => filesAccess.setChangeMode(mode) })),
+                      actions: FILE_ACCESS_MODES.map((mode) => ({ id: mode, label: FILE_CHANGE_MODE_LABELS[mode].title, detail: FILE_CHANGE_MODE_LABELS[mode].detail, selected: filesAccess.changeMode === mode, onPress: () => filesAccess.setChangeMode(mode) })),
                     }] : []),
                     ...(filesAccess.available && filesAccess.saved ? [{ id: 'files-access', actions: [{ label: 'Files access', icon: 'folder', onPress: () => setFilesAccessOpen(true) }] }] : []),
+                    ...(chatId && workspaceScreen && activeAgentEnabled ? [{ id: 'workspace-screen', actions: [{ label: 'Open screen', icon: 'desktopcomputer', onPress: () => openWorkspaceScreen(chatId) }] }] : []),
+                  ] : [
+                    { id: 'agent', actions: [{ label: 'Pulpo Agent', icon: 'bot-off', detail: agentAvailable ? 'Unavailable for this model.' : 'Unavailable on this Pulpo instance.', disabled: true, onPress: () => {} }] },
                   ]} />
                 )}
                 <View style={styles.flex} />
@@ -8126,11 +8335,12 @@ const HistoryChatRow = memo(function HistoryChatRow({ active, archiveAvailable, 
   );
 });
 
-const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpen, loading, onSelectChat, onNewChat, onOpenSettings, onOpenFiles, onOpenFilesFolder, onOpenFileItem, onOpenNewDocument, onPreviewRequest }: {
+const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpen, listStatus, onSelectChat, onNewChat, onOpenSettings, onOpenFiles, onOpenFilesFolder, onOpenFileItem, onOpenNewDocument, onPreviewRequest }: {
   chats: HistoryChatSummary[];
   activeChatId: string | null;
   drawerOpen: boolean;
-  loading: boolean;
+  /** The chat list's first load; Android shows offline and failure states, iOS only loading. */
+  listStatus: ServerLoadStatus;
   onSelectChat: (chat: HistoryChatSummary) => void;
   onNewChat: () => void;
   onOpenSettings: () => void;
@@ -8281,8 +8491,16 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
       }));
     }
     // Until chats load, the list says so instead.
-    return loading && !chats.length ? [] : tree.sections;
-  }, [chatSortMode, chats.length, filtered, loading, outline, search, tree.sections]);
+    return listStatus !== 'ready' && !chats.length ? [] : tree.sections;
+  }, [chatSortMode, chats.length, filtered, listStatus, outline, search, tree.sections]);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshHistory = useCallback(() => {
+    setRefreshing(true);
+    void Promise.all([
+      refetchChatList(queryClient),
+      queryClient.refetchQueries({ queryKey: sidebarKeys.all(filesNamespace), type: 'active' }),
+    ]).finally(() => setRefreshing(false));
+  }, [filesNamespace, queryClient]);
   const chatTarget = useCallback((chat: HistoryChatSummary): SidebarTarget => ({
     kind: 'chat', id: chat.id, name: chat.title, folderId: chat.folderId, inFilesRoot: chat.inFilesRoot, pinned: chat.pinned,
   }), []);
@@ -8602,12 +8820,21 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
           keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
           keyExtractor={sidebarRowKeyExtractor}
-          ListEmptyComponent={loading && !search ? (
-            <View accessibilityLabel="Loading chats" accessibilityRole="progressbar" style={styles.historyLoading}>
-              <ActivityIndicator color={COLORS.muted} size="small" />
-              <Text style={styles.noResults}>Loading chats…</Text>
-            </View>
-          ) : <Text style={styles.noResults}>{search ? `No chats match “${search}”` : 'No chats yet'}</Text>}
+          ListEmptyComponent={search ? <Text style={styles.noResults}>{`No chats match “${search}”`}</Text>
+            : Platform.OS === 'android' && listStatus !== 'ready' ? listStatus === 'offline' ? (
+              <LoadStateNotice icon="wifi.slash" title="You’re offline" message="Your chats will appear when Pulpo reconnects." />
+            ) : listStatus === 'error' ? (
+              <LoadStateNotice icon="exclamationmark.circle" title="Couldn’t load chats" message="Check your connection and try again." actionLabel="Retry" onAction={refreshHistory} />
+            ) : <LoadStateNotice loading title="Loading chats…" />
+            : listStatus === 'loading' ? (
+              <View accessibilityLabel="Loading chats" accessibilityRole="progressbar" style={styles.historyLoading}>
+                <ActivityIndicator color={COLORS.muted} size="small" />
+                <Text style={styles.noResults}>Loading chats…</Text>
+              </View>
+            ) : <Text style={styles.noResults}>No chats yet</Text>}
+          refreshControl={Platform.OS === 'android' ? (
+            <RefreshControl refreshing={refreshing} onRefresh={refreshHistory} colors={[COLORS.accent]} progressBackgroundColor={COLORS.background} />
+          ) : undefined}
           renderItem={renderHistoryRow}
           renderSectionHeader={renderSectionHeader}
           sections={sections}

@@ -14,7 +14,12 @@ export type DictationState = {
   phase: 'idle' | 'preparing' | 'recording' | 'transcribing' | 'cancelling'
   seconds: number
   error: string | null
+  /** The microphone was denied for good: only the system settings can grant it now. */
+  permissionBlocked: boolean
 }
+
+/** The microphone permission, and whether the system will still ask the user for it. */
+export type DictationPermission = { granted: boolean; canAskAgain: boolean }
 
 export interface DictationRecorder {
   prepare(): Promise<void>
@@ -33,7 +38,7 @@ export interface DictationLevelSource {
 }
 
 export interface DictationDependencies {
-  permission(): Promise<boolean>
+  permission(): Promise<DictationPermission>
   isForeground?(): boolean
   audioMode(recording: boolean): Promise<void>
   recorder(): DictationRecorder
@@ -44,7 +49,7 @@ export interface DictationDependencies {
 
 /** Owns a recording until cleanup finishes, including cancellation during native preparation. */
 export class DictationController implements DictationLevelSource {
-  private state: DictationState = { phase: 'idle', seconds: 0, error: null }
+  private state: DictationState = { phase: 'idle', seconds: 0, error: null, permissionBlocked: false }
   requestingPermission = false
   private listeners = new Set<() => void>()
   private active: { abort: AbortController; finish: () => void; error: string | null } | null = null
@@ -84,7 +89,7 @@ export class DictationController implements DictationLevelSource {
   }
   cancel = (): void => {
     if (!this.active) {
-      if (this.state.error) this.update({ error: null })
+      if (this.state.error) this.update({ error: null, permissionBlocked: false })
       return
     }
     this.active.abort.abort()
@@ -98,19 +103,23 @@ export class DictationController implements DictationLevelSource {
     const stopped = new Promise<void>((resolve) => { finish = resolve })
     const active = { abort: new AbortController(), finish, error: null as string | null }
     this.active = active
-    this.update({ phase: 'preparing', seconds: 0, error: null })
+    this.update({ phase: 'preparing', seconds: 0, error: null, permissionBlocked: false })
     this.setLevels(emptyDictationLevels())
     let recorder: DictationRecorder | undefined
     let timer: ReturnType<typeof setInterval> | undefined
     let stoppedRecorder = false
     let error: string | null = null
+    let permissionBlocked = false
     const cancelled = () => active.abort.signal.aborted
     try {
       this.requestingPermission = true
-      let granted: boolean
-      try { granted = await this.deps.permission() } finally { this.requestingPermission = false }
+      let permission: DictationPermission
+      try { permission = await this.deps.permission() } finally { this.requestingPermission = false }
       if (cancelled()) return
-      if (!granted) throw new Error('Microphone access is denied. Enable it in Settings to use dictation.')
+      if (!permission.granted) {
+        permissionBlocked = !permission.canAskAgain
+        throw new Error('Microphone access is denied. Enable it in Settings to use dictation.')
+      }
       await this.deps.audioMode(true)
       if (cancelled()) return
       recorder = this.deps.recorder()
@@ -167,7 +176,7 @@ export class DictationController implements DictationLevelSource {
       }
       await this.deps.audioMode(false).catch(() => undefined)
       this.active = null
-      this.update({ phase: 'idle', error })
+      this.update({ phase: 'idle', error, permissionBlocked: error !== null && permissionBlocked })
     }
   }
 }
