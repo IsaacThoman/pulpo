@@ -135,6 +135,7 @@ jobs:
         run: |
           npm run build -w @pulpo/contracts
           npm run build -w @pulpo/client-core
+          npm run build -w @pulpo/office
 
       - name: Generate the native Android project
         working-directory: apps/mobile

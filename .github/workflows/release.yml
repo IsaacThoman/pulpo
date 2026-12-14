@@ -171,6 +171,8 @@ jobs:
         run: npm run build -w @pulpo/contracts
       - name: Build client-core for database tests
         run: npm run build -w @pulpo/client-core
+      - name: Build office for database tests
+        run: npm run build -w @pulpo/office
       - name: Apply database migrations
         run: npm run db:migrate -w @pulpo/server
       - name: Test chat retrieval against PostgreSQL
@@ -1243,6 +1245,7 @@ jobs:
         run: |
           npm run build -w @pulpo/contracts
           npm run build -w @pulpo/client-core
+          npm run build -w @pulpo/office
 
       - name: Generate the native Android project
         working-directory: apps/mobile
@@ -1384,6 +1387,7 @@ jobs:
         run: |
           npm run build -w @pulpo/contracts
           npm run build -w @pulpo/client-core
+          npm run build -w @pulpo/office
         working-directory: .
 
       - name: Set iOS version

@@ -35,16 +35,21 @@ describe('the bundled document editor', () => {
 })
 
 describe('the app bundle', () => {
-  it('leaves TipTap and ProseMirror to the editor page', () => {
-    // The app's JavaScript only needs Yjs; the editor (and the schema behind it) runs in the web view.
+  it('leaves TipTap, ProseMirror, and the Office engines to the editor pages', () => {
+    // The app's JavaScript only needs Yjs; the editors (and the schemas and codecs behind them)
+    // run in web views. Of @pulpo/office, only the Yjs-only kinds entry (layouts, root names) may
+    // load in Hermes.
     const sources = (directory: string): string[] => readdirSync(directory).flatMap((name) => {
       const path = join(directory, name)
       if (statSync(path).isDirectory()) return sources(path)
       return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) ? [path] : []
     })
-    const offenders = sources(join(__dirname, '../../../../src')).filter((path) => (
-      /^import (?!type )[^;]*from '(@pulpo\/client-core\/(doc-editor|doc-schema)|@tiptap\/[^']+|prosemirror-[^']+)'/m.test(readFileSync(path, 'utf8'))
-    ))
+    const heavyImport = /^(import|export) (?!type )[^;]*from '(@pulpo\/client-core\/(doc-editor|doc-schema)|@pulpo\/office(?!\/kinds')[^']*|@tiptap\/[^']+|prosemirror-[^']+|@univerjs\/[^']+|pdfjs-dist[^']*|docx[^']*|fflate|fast-xml-parser|@xmldom\/[^']+)'/m
+    expect(heavyImport.test("import { readZip } from '@pulpo/office/ooxml'")).toBe(true)
+    expect(heavyImport.test("export * from '@pulpo/office/spreadsheet'")).toBe(true)
+    expect(heavyImport.test("import { OFFICE_LAYOUTS } from '@pulpo/office/kinds'")).toBe(false)
+    expect(heavyImport.test("import type { OfficePackage } from '@pulpo/office/ooxml'")).toBe(false)
+    const offenders = sources(join(__dirname, '../../../../src')).filter((path) => heavyImport.test(readFileSync(path, 'utf8')))
     expect(offenders).toEqual([])
   })
 })

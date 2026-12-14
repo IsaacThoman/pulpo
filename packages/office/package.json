@@ -1,0 +1,89 @@
+{
+  "name": "@pulpo/office",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./kinds": {
+      "types": "./dist/kinds/index.d.ts",
+      "import": "./dist/kinds/index.js"
+    },
+    "./ooxml": {
+      "types": "./dist/ooxml/index.d.ts",
+      "import": "./dist/ooxml/index.js"
+    },
+    "./document": {
+      "types": "./dist/document/index.d.ts",
+      "import": "./dist/document/index.js"
+    },
+    "./document/docx": {
+      "types": "./dist/document/docx/index.d.ts",
+      "import": "./dist/document/docx/index.js"
+    },
+    "./spreadsheet": {
+      "types": "./dist/spreadsheet/index.d.ts",
+      "import": "./dist/spreadsheet/index.js"
+    },
+    "./spreadsheet/xlsx": {
+      "types": "./dist/spreadsheet/xlsx/index.d.ts",
+      "import": "./dist/spreadsheet/xlsx/index.js"
+    },
+    "./spreadsheet/formula": {
+      "types": "./dist/spreadsheet/formula/index.d.ts",
+      "import": "./dist/spreadsheet/formula/index.js"
+    },
+    "./presentation": {
+      "types": "./dist/presentation/index.d.ts",
+      "import": "./dist/presentation/index.js"
+    },
+    "./presentation/pptx": {
+      "types": "./dist/presentation/pptx/index.d.ts",
+      "import": "./dist/presentation/pptx/index.js"
+    },
+    "./presentation/render": {
+      "types": "./dist/presentation/render/index.d.ts",
+      "import": "./dist/presentation/render/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run --exclude \"**/dist/**\""
+  },
+  "dependencies": {
+    "@pulpo/contracts": "0.1.0",
+    "@tiptap/core": "^3.31.3",
+    "@tiptap/extension-highlight": "3.31.3",
+    "@tiptap/extension-image": "3.31.3",
+    "@tiptap/extension-list": "^3.31.3",
+    "@tiptap/extension-subscript": "3.31.3",
+    "@tiptap/extension-superscript": "3.31.3",
+    "@tiptap/extension-table": "^3.31.3",
+    "@tiptap/extension-text-align": "3.31.3",
+    "@tiptap/extension-text-style": "3.31.3",
+    "@tiptap/extension-underline": "3.31.3",
+    "@tiptap/extension-unique-id": "3.31.3",
+    "@tiptap/extensions": "^3.31.3",
+    "@tiptap/pm": "^3.31.3",
+    "@tiptap/starter-kit": "^3.31.3",
+    "@tiptap/y-tiptap": "^3.0.9",
+    "@univerjs/core": "1.6.3",
+    "@univerjs/docs": "1.6.3",
+    "@univerjs/engine-formula": "1.6.3",
+    "@univerjs/sheets": "1.6.3",
+    "@univerjs/sheets-formula": "1.6.3",
+    "@univerjs/sheets-numfmt": "1.6.3",
+    "@xmldom/xmldom": "^0.9.12",
+    "docx": "^9.16.2",
+    "fast-xml-parser": "^5.12.1",
+    "fflate": "^0.8.4",
+    "rxjs": "^7.8.2",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.2",
+    "esbuild": "^0.28.1",
+    "typescript": "~6.0.2",
+    "vitest": "^4.1.11"
+  }
+}
