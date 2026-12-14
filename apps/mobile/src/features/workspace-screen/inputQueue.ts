@@ -23,14 +23,24 @@ export function textEvents(text: string): WorkspaceScreenInputEventInput[] {
   return workspaceScreenTextChunks(text).map((chunk) => ({ type: 'text', text: chunk }))
 }
 
+/** Told whether an event got to the workspace (true) or was dropped with a failed request or a clear (false). */
+export type InputSettled = (sent: boolean) => void
+
+interface QueuedInput {
+  event: WorkspaceScreenInputEventInput
+  at: number
+  settled: InputSettled[]
+}
+
 /**
  * What the user does while in control, sent in the order it happened with one request at a time.
  * Whatever happens while a request is out goes in the next one, so a slow connection sends fewer,
- * larger batches instead of falling behind. Scroll notches at one point add up, and a second tap
- * right after the first, at the same spot, becomes a double click.
+ * larger batches instead of falling behind. Scroll notches at one point add up, only the latest of
+ * several pointer moves goes, and a second tap right after the first, at the same spot, becomes a
+ * double click.
  */
 export class InputQueue {
-  private queue: Array<{ event: WorkspaceScreenInputEventInput; at: number }> = []
+  private queue: QueuedInput[] = []
   private sending = false
   /** When the last tap was, while it is the last thing waiting to be sent. */
   private lastClickAt: number | null = null
@@ -38,9 +48,13 @@ export class InputQueue {
 
   constructor(private readonly options: InputQueueOptions) {}
 
-  push(event: WorkspaceScreenInputEventInput): void {
+  push(event: WorkspaceScreenInputEventInput, settled?: InputSettled): void {
     const at = this.options.now?.() ?? Date.now()
-    if (!this.merge(event, at)) this.queue.push({ event, at })
+    const merged = this.merge(event, at)
+    if (merged === 'cancelled') settled?.(true)
+    else if (merged) {
+      if (settled) merged.settled.push(settled)
+    } else this.queue.push({ event, at, settled: settled ? [settled] : [] })
     this.lastClickAt = event.type === 'click' ? at : null
     void this.flush()
   }
@@ -48,28 +62,39 @@ export class InputQueue {
   /** Drops what has not been sent, as when control ends. */
   clear(): void {
     this.generation += 1
+    const dropped = this.queue
     this.queue = []
     this.lastClickAt = null
+    settle(dropped, false)
   }
 
   get pending(): number {
     return this.queue.length
   }
 
-  private merge(event: WorkspaceScreenInputEventInput, at: number): boolean {
+  /**
+   * Folds `event` into the last one waiting and returns that entry, when the two make one; or
+   * `cancelled` when together they come to nothing.
+   */
+  private merge(event: WorkspaceScreenInputEventInput, at: number): QueuedInput | 'cancelled' | null {
     const last = this.queue.at(-1)
-    if (!last) return false
+    if (!last) return null
     const previous = last.event
+    if (event.type === 'move' && previous.type === 'move') {
+      last.event = event
+      return last
+    }
     if (event.type === 'scroll' && previous.type === 'scroll' && previous.x === event.x && previous.y === event.y) {
       const dx = (previous.dx ?? 0) + (event.dx ?? 0)
       const dy = (previous.dy ?? 0) + (event.dy ?? 0)
-      if (Math.abs(dx) > MAX_SCROLL_NOTCHES || Math.abs(dy) > MAX_SCROLL_NOTCHES) return false
+      if (Math.abs(dx) > MAX_SCROLL_NOTCHES || Math.abs(dy) > MAX_SCROLL_NOTCHES) return null
       if (dx === 0 && dy === 0) {
         this.queue.pop()
-        return true
+        settle([last], true)
+        return 'cancelled'
       }
       last.event = { ...previous, dx, dy }
-      return true
+      return last
     }
     if (event.type === 'click' && previous.type === 'click' && this.lastClickAt !== null
       && (previous.button ?? 'left') === (event.button ?? 'left')
@@ -77,11 +102,11 @@ export class InputQueue {
       && Math.abs(previous.x - event.x) <= DOUBLE_CLICK_DISTANCE
       && Math.abs(previous.y - event.y) <= DOUBLE_CLICK_DISTANCE) {
       const count = (previous.count ?? 1) + 1
-      if (count > 3) return false
+      if (count > 3) return null
       last.event = { ...previous, count: count as 1 | 2 | 3 }
-      return true
+      return last
     }
-    return false
+    return null
   }
 
   private async flush(): Promise<void> {
@@ -91,18 +116,25 @@ export class InputQueue {
     try {
       while (this.queue.length) {
         const generation = this.generation
-        const batch = this.queue.splice(0, WORKSPACE_SCREEN_INPUT_MAX_EVENTS).map((entry) => entry.event)
+        const batch = this.queue.splice(0, WORKSPACE_SCREEN_INPUT_MAX_EVENTS)
         try {
-          await this.options.send(batch)
+          await this.options.send(batch.map((entry) => entry.event))
         } catch (error) {
+          settle(batch, false)
           if (generation !== this.generation) continue
           this.clear()
           this.options.onError(error)
+          continue
         }
+        settle(batch, true)
       }
     } finally {
       this.sending = false
       this.options.onBusy?.(false)
     }
   }
+}
+
+function settle(entries: QueuedInput[], sent: boolean): void {
+  for (const entry of entries) for (const settled of entry.settled) settled(sent)
 }
