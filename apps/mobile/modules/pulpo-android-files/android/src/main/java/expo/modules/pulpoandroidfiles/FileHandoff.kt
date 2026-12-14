@@ -68,7 +68,7 @@ internal object FileHandoff {
     activity.startActivity(chooser(intent, title, own))
   }
 
-  /** The one type, or family ("image/*"), that all the files share; any type otherwise. */
+  /** The one type, or family (such as all images), that all the files share; any type otherwise. */
   private fun commonType(types: List<String>): String {
     val distinct = types.distinct()
     if (distinct.size == 1) return distinct.single()
