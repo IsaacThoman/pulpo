@@ -13,7 +13,7 @@ import {
 import { updateRootNames } from '@pulpo/office/kinds'
 import { readZip, writeZip } from '@pulpo/office/ooxml'
 import { AppError } from '../../../lib/errors.js'
-import { DOC_KIND_ADAPTERS, deriveDocText, referencedAssetDigests, stateDocKinds, ydocFromState } from '../../doc-kinds.js'
+import { DOC_KIND_ADAPTERS, deriveDocText, referencedAssetDigests, stateDocKinds, ydocFromState, type DocImportContext } from '../../doc-kinds.js'
 
 const converter = vi.hoisted(() => ({ available: false, convert: vi.fn() }))
 vi.mock('../converter.js', async (importOriginal) => ({
@@ -23,7 +23,7 @@ vi.mock('../converter.js', async (importOriginal) => ({
 }))
 
 const fixture = (name: string) => new Uint8Array(readFileSync(new URL(`../../../../../../packages/office/test-fixtures/docx/${name}`, import.meta.url)))
-const CONTEXT = { name: 'Report.docx', format: { extension: '.docx', kind: 'document', needsConverter: false, macroEnabled: false, template: false }, converted: false } as never
+const CONTEXT: DocImportContext = { name: 'Report.docx', format: { extension: '.docx', kind: 'document', needsConverter: false, macroEnabled: false, template: false } as DocImportContext['format'], converted: false }
 
 const schema = documentSchema()
 const suggestion = (type: 'suggestionInsert' | 'suggestionDelete', id: string) => schema.marks[type]!.create({ id, changeId: 'change-1', author: 'Pulpo Agent', date: '2026-12-14T10:00:00Z' })
@@ -122,9 +122,31 @@ describe('document codec', () => {
     converter.available = true
     converter.convert.mockResolvedValue(png)
     const converted = await adapter.importFile!(bytes, CONTEXT)
-    expect(converter.convert).toHaveBeenCalledWith({ bytes: emf, from: 'emf', to: 'png' })
+    expect(converter.convert).toHaveBeenCalledWith({ bytes: emf, from: 'emf', to: 'png', signal: expect.any(AbortSignal) })
     expect(converted.warnings.map((warning) => warning.code)).not.toContain('images_not_shown')
     expect(converted.assets.map((asset) => asset.mimeType)).toEqual(['image/png'])
+
+    // Dry-run preview skips LibreOffice metafile conversion while accurately reporting images_not_shown.
+    converter.convert.mockClear()
+    const dryRunEmf = await adapter.importFile!(bytes, { ...CONTEXT, dryRun: true })
+    expect(converter.convert).not.toHaveBeenCalled()
+    expect(dryRunEmf.warnings.map((warning) => warning.code)).not.toContain('images_not_shown')
+
+    // TIFF is never sent to LibreOffice (unsupported) and always reported as images_not_shown.
+    const tiff = new Uint8Array([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00])
+    const tiffBytes = writeZip(zip.entries.map((entry) => ({ path: entry.path, data: entry.path.startsWith('word/media/') ? tiff : zip.read(entry.path)! })))
+    const dryRunTiff = await adapter.importFile!(tiffBytes, { ...CONTEXT, dryRun: true })
+    expect(converter.convert).not.toHaveBeenCalled()
+    expect(dryRunTiff.warnings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'images_not_shown', count: 1 })]))
+    const importedTiff = await adapter.importFile!(tiffBytes, CONTEXT)
+    expect(converter.convert).not.toHaveBeenCalled()
+    expect(importedTiff.warnings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'images_not_shown', count: 1 })]))
+
+    // Aborted caller signal stops conversion and rejects cleanly.
+    const abort = new AbortController()
+    abort.abort(new Error('client closed'))
+    await expect(adapter.importFile!(bytes, { ...CONTEXT, signal: abort.signal })).rejects.toThrow('client closed')
+    expect(converter.convert).not.toHaveBeenCalled()
 
     converter.convert.mockReset().mockRejectedValue(new AppError(503, 'office_converter_busy', 'busy'))
     expect((await adapter.importFile!(bytes, CONTEXT)).warnings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'images_not_shown' })]))

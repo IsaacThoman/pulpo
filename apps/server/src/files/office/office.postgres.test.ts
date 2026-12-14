@@ -7,7 +7,7 @@ import { db, queryClient } from '../../database/client.js'
 import { fileDocAssets, fileDocs, fileNodes, fileRenditions, fileVersions, users } from '../../database/schema.js'
 import { AppError } from '../../lib/errors.js'
 import { importFormatForName } from '@pulpo/contracts'
-import { readZip } from '@pulpo/office/ooxml'
+import { readZip, writeZip } from '@pulpo/office/ooxml'
 import type { DocImportResult, DocKindAdapter } from '../doc-kinds.js'
 
 const objects = vi.hoisted(() => new Map<string, Buffer>())
@@ -313,6 +313,20 @@ describe.skipIf(!enabled)('Office import, export, renditions, and originals', ()
         expect.objectContaining({ code: 'shown_as_image', message: expect.stringMatching(/^Kept but can't be edited: /), count: expect.any(Number) }),
       ]))
       expect((await node(id)).kind).toBe('blob')
+    })
+
+    it('skips LibreOffice metafile conversion during import-preview (dryRun)', async () => {
+      const emf = new Uint8Array(108)
+      emf.set([0x01, 0, 0, 0, 108, 0, 0, 0])
+      emf.set([0x20, 0x45, 0x4d, 0x46], 40)
+      const zip = readZip(fixture('04-images.docx'))
+      const emfDocx = writeZip(zip.entries.map((entry) => ({ path: entry.path, data: entry.path.startsWith('word/media/') ? emf : zip.read(entry.path)! })))
+      const id = await uploadedFile('Metafiles.docx', Buffer.from(emfDocx))
+      converter.available = true
+      converter.convert.mockClear()
+      const preview = await previewOfficeImport(userId, id)
+      expect(preview.kind).toBe('document')
+      expect(converter.convert).not.toHaveBeenCalled()
     })
 
     it('imports pictures as assets and exports the document in every format', async () => {

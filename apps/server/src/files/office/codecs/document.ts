@@ -2,11 +2,15 @@ import { DOC_KIND_MIME, EXPORT_FORMAT_FILES } from '@pulpo/contracts'
 import { createInitialDocumentState, documentAssetReferences, documentToText, readDocumentModel } from '@pulpo/office/document'
 import type * as Y from 'yjs'
 import { AppError } from '../../../lib/errors.js'
-import type { DocExportContext, DocExportResult, DocImportResult, DocKindAdapter } from '../../doc-kinds.js'
+import type { DocExportContext, DocExportResult, DocImportContext, DocImportResult, DocKindAdapter } from '../../doc-kinds.js'
 import { convertOfficeFile, officeConversionAvailable } from '../converter.js'
 
 /** At most this many pictures per import go to the conversion service; the rest keep their format. */
 export const MAX_IMAGE_CONVERSIONS = 40
+/** Shared time budget across all metafile conversions in one document import. */
+export const IMAGE_CONVERSION_BUDGET_MS = 30_000
+/** Only formats the conversion service supports converting to PNG (not TIFF). */
+const CONVERTIBLE_IMAGE_TYPES = new Set(['emf', 'wmf'])
 
 /** The DOCX codec, loaded the first time a document is imported or exported. */
 const loadCodec = () => import('@pulpo/office/document/docx')
@@ -20,28 +24,48 @@ function asAppError(codec: DocxCodec, error: unknown): unknown {
 }
 
 /**
- * Converts EMF, WMF, and TIFF pictures to PNG with the conversion service, when this server has
- * one. Best effort: a picture it cannot convert keeps its format (and the import says so).
+ * Converts EMF and WMF pictures to PNG with the conversion service, when this server has one.
+ * Best effort: a picture it cannot convert (including TIFF) keeps its format (and the import says so).
  */
-function imageConverter(codec: DocxCodec): ((bytes: Uint8Array) => Promise<Uint8Array | null>) | undefined {
+function imageConverter(codec: DocxCodec, callerSignal?: AbortSignal): ((bytes: Uint8Array) => Promise<Uint8Array | null>) | undefined {
   if (!officeConversionAvailable()) return undefined
   let remaining = MAX_IMAGE_CONVERSIONS
+  const budget = AbortSignal.timeout(IMAGE_CONVERSION_BUDGET_MS)
+  const signal = callerSignal ? AbortSignal.any([callerSignal, budget]) : budget
   return async (bytes) => {
+    if (signal.aborted || remaining <= 0) return null
     const type = codec.sniffImage(bytes)
-    if (!type || remaining <= 0) return null
+    if (!type || !CONVERTIBLE_IMAGE_TYPES.has(type)) return null
     remaining--
     try {
-      return await convertOfficeFile({ bytes, from: type === 'tiff' ? 'tiff' : type, to: 'png' })
+      return await convertOfficeFile({ bytes, from: type, to: 'png', signal })
     } catch {
       return null
     }
   }
 }
 
-export async function importDocument(bytes: Uint8Array): Promise<DocImportResult> {
+/** Dry-run estimator: reports which pictures would convert during import without invoking LibreOffice. */
+function dryRunImageEstimator(codec: DocxCodec): ((bytes: Uint8Array) => boolean) | undefined {
+  if (!officeConversionAvailable()) return undefined
+  let remaining = MAX_IMAGE_CONVERSIONS
+  return (bytes) => {
+    if (remaining <= 0) return false
+    const type = codec.sniffImage(bytes)
+    if (!type || !CONVERTIBLE_IMAGE_TYPES.has(type)) return false
+    remaining--
+    return true
+  }
+}
+
+export async function importDocument(bytes: Uint8Array, context?: DocImportContext): Promise<DocImportResult> {
   const codec = await loadCodec()
   try {
-    const result = await codec.importDocx(bytes, { convertImage: imageConverter(codec) })
+    const options = context?.dryRun
+      ? { willConvertImage: dryRunImageEstimator(codec) }
+      : { convertImage: imageConverter(codec, context?.signal) }
+    const result = await codec.importDocx(bytes, options)
+    context?.signal?.throwIfAborted()
     return {
       update: result.update,
       warnings: result.warnings,
@@ -107,7 +131,7 @@ export function documentAssets(doc: Y.Doc): Set<string> {
 export function installDocumentCodec(adapter: DocKindAdapter): void {
   adapter.initialState = () => createInitialDocumentState()
   adapter.deriveText = (doc) => documentToText(doc)
-  adapter.importFile = (bytes) => importDocument(bytes)
+  adapter.importFile = (bytes, context) => importDocument(bytes, context)
   adapter.exportFile = (doc, context) => exportDocument(doc, context)
   adapter.referencedAssets = (doc) => documentAssets(doc)
 }

@@ -51,16 +51,30 @@ export async function registerOfficeRoutes(app: FastifyInstance): Promise<void> 
   })
 
   // What Edit would do to an uploaded Office file, so clients can say what changes before it does.
-  app.get('/api/files/:id/import-preview', { config: officeRateLimit }, async (request) => {
+  app.get('/api/files/:id/import-preview', { config: officeRateLimit }, async (request, reply) => {
     const user = await requireFilesUser(request)
-    return previewOfficeImport(user.id, idParams.parse(request.params).id)
+    const controller = new AbortController()
+    const close = () => { if (!reply.raw.writableFinished) controller.abort() }
+    reply.raw.on('close', close)
+    try {
+      return await previewOfficeImport(user.id, idParams.parse(request.params).id, controller.signal)
+    } finally {
+      reply.raw.off('close', close)
+    }
   })
 
   // Edit: the upload becomes a live document in place; the upload is kept as its original.
-  app.post('/api/files/:id/import', { config: officeRateLimit }, async (request) => {
+  app.post('/api/files/:id/import', { config: officeRateLimit }, async (request, reply) => {
     const user = await requireFilesUser(request)
     const { id } = idParams.parse(request.params)
-    return importOfficeFile(user.id, id, importOfficeFileSchema.parse(request.body ?? {}))
+    const controller = new AbortController()
+    const close = () => { if (!reply.raw.writableFinished) controller.abort() }
+    reply.raw.on('close', close)
+    try {
+      return await importOfficeFile(user.id, id, importOfficeFileSchema.parse(request.body ?? {}), controller.signal)
+    } finally {
+      reply.raw.off('close', close)
+    }
   })
 
   // Asking queues a missing rendition; clients poll until it is ready, failed, or unavailable.
