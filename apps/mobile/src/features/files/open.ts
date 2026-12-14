@@ -101,8 +101,11 @@ export function useOpenFileItem() {
         }
       }
     } catch (error) {
-      if (Platform.OS === 'android' && error instanceof AttachmentPreviewError && error.code === 'ERR_ATTACHMENT_PREVIEW_UNSUPPORTED') {
-        showAlert('Can’t open file', `No other app on this device can open “${node.name}”. You can share it instead.`, [
+      if (Platform.OS === 'android' && error instanceof AttachmentPreviewError) {
+        const message = error.code === 'ERR_ATTACHMENT_PREVIEW_UNSUPPORTED'
+          ? `No other app on this device can open “${node.name}”. You can share it instead.`
+          : `“${node.name}” couldn’t be opened. You can share it instead.`
+        showAlert('Can’t open file', message, [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Share', onPress: () => { void shareFileItem(node).catch((cause) => showAlert('Couldn’t share', filesErrorMessage(cause, node.name))) } },
         ])

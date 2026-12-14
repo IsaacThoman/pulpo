@@ -3730,10 +3730,10 @@ function AttachmentActionsMenu({ attachment, serverId, onOpen, style, iosItems, 
     ...(androidActions ?? []),
   ];
   const accessibilityActions: AttachmentAccessibilityActions = Platform.OS === 'android' ? {
-    accessibilityActions: [{ name: 'activate' }, { name: 'longpress', label: 'Show actions' }],
+    // Only the long press: a double tap stays the button's own press, which opens it from where it is.
+    accessibilityActions: [{ name: 'longpress', label: 'Show actions' }],
     onAccessibilityAction: (event: AccessibilityActionEvent) => {
-      if (event.nativeEvent.actionName === 'activate') onOpen();
-      else if (event.nativeEvent.actionName === 'longpress') showActions(attachment.name, androidMenu);
+      if (event.nativeEvent.actionName === 'longpress') showActions(attachment.name, androidMenu);
     },
   } : NO_ATTACHMENT_ACCESSIBILITY_ACTIONS;
   return (
@@ -7924,7 +7924,7 @@ const ChatView = memo(function ChatView({
         reduceMotion={reduceMotion}
         reduceTransparency={reduceTransparency}
         resolveUri={resolvePreviewImageUri}
-        saveLabel={supportsSaveToPhotos ? 'Save to gallery' : 'Download'}
+        saveLabel={supportsSaveToPhotos ? 'Save to gallery' : saveFileToDeviceLabel}
         visible={Boolean(imageViewer)}
       />
       <LazyWorkspaceScreenHost />

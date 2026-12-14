@@ -134,6 +134,9 @@ function GalleryMetadata({ count, name, onPress, reduceTransparency }: {
   )
 }
 
+/** Android fades the viewer as the image is dragged away and flings it off on release; iOS keeps its dismissal as it was. */
+const DRAG_DISMISS_FEEDBACK = Platform.OS === 'android'
+
 function ZoomableImage({
   chromeVisible,
   dismissOffset,
@@ -275,17 +278,17 @@ function ZoomableImage({
     .failOffsetX([-18, 18])
     .onUpdate((event) => {
       translateY.value = event.translationY
-      dismissOffset.value = event.translationY
+      if (DRAG_DISMISS_FEEDBACK) dismissOffset.value = event.translationY
     })
     .onEnd((event) => {
       if (Math.abs(event.translationY) > 110 || Math.abs(event.velocityY) > 900) {
         // The image carries on the way it was flung while the viewer fades.
-        if (!reduceMotion) translateY.value = withTiming(Math.sign(event.translationY || event.velocityY) * height, { duration: 220 })
+        if (DRAG_DISMISS_FEEDBACK && !reduceMotion) translateY.value = withTiming(Math.sign(event.translationY || event.velocityY) * height, { duration: 220 })
         runOnJS(onDismiss)()
         return
       }
       translateY.value = reduceMotion ? 0 : withSpring(0, { damping: 18, stiffness: 220 })
-      dismissOffset.value = reduceMotion ? 0 : withSpring(0, { damping: 18, stiffness: 220 })
+      if (DRAG_DISMISS_FEEDBACK) dismissOffset.value = reduceMotion ? 0 : withSpring(0, { damping: 18, stiffness: 220 })
     })
 
   const doubleTap = Gesture.Tap().numberOfTaps(2).onEnd((event) => {
