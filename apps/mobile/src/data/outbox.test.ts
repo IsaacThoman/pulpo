@@ -49,6 +49,14 @@ describe('queued-message outbox replay', () => {
     expect(mocks.complete).not.toHaveBeenCalled()
     expect(mocks.fail).toHaveBeenCalledWith('submission', 1, 'offline')
   })
+  it('waits out a retry delay unless told the server is reachable again', async () => {
+    mocks.pending.mockResolvedValue([{ ...row, attempts: 4, nextAttemptAt: Date.now() + 60_000 }])
+    mocks.request.mockResolvedValue({ queuedMessage: saved })
+    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 0, rejected: 0 })
+    expect(mocks.request).not.toHaveBeenCalled()
+    await expect(replayOutbox('account', client, { ignoreBackoff: true })).resolves.toEqual({ replayed: 1, rejected: 0 })
+    expect(mocks.complete).toHaveBeenCalledWith('submission')
+  })
   it('retains timed-out submissions for idempotent replay', async () => {
     mocks.request.mockRejectedValue(new ApiError(408, 'request_timeout', 'Timed out'))
     await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 0, rejected: 0 })

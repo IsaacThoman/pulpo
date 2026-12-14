@@ -1,7 +1,8 @@
 import { fetch as expoFetch } from 'expo/fetch'
 import { deviceTimeZone } from '@pulpo/client-core'
 import { mobileChatStarted } from './chatStarted'
-import { uploadFileWithStallTimeout } from './nativeUpload'
+import { retryUploadInterruptedInBackground } from './backgroundUploadRetry'
+import { isInterruptedTransfer, uploadFileWithStallTimeout } from './nativeUpload'
 import { Directory, File, Paths } from 'expo-file-system'
 import * as Crypto from 'expo-crypto'
 import * as Sharing from 'expo-sharing'
@@ -339,7 +340,10 @@ export async function shareChat(id: string, selection: ShareSelection): Promise<
 const enqueueUpload = createUploadQueue()
 
 export function uploadAttachment(draft: AttachmentDraft, chatId: string | null, assertSession: () => Promise<void> = async () => {}): Promise<ServerAttachment> {
-  return enqueueUpload(() => performAttachmentUpload(draft, chatId, assertSession))
+  return enqueueUpload(() => retryUploadInterruptedInBackground(
+    () => performAttachmentUpload(draft, chatId, assertSession),
+    (error) => isInterruptedTransfer(error) || isNetworkError(error),
+  ))
 }
 
 async function performAttachmentUpload(draft: AttachmentDraft, chatId: string | null, assertSession: () => Promise<void>): Promise<ServerAttachment> {

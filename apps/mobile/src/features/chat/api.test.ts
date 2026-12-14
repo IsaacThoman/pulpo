@@ -16,6 +16,20 @@ const mocks = vi.hoisted(() => ({
   fileUpload: vi.fn(),
   recordCachedAttachment: vi.fn(),
   removeCachedAttachment: vi.fn(),
+  platform: 'ios',
+  appState: 'active',
+  appStateListeners: new Set<(state: string) => void>(),
+}))
+
+vi.mock('react-native', () => ({
+  Platform: { get OS() { return mocks.platform } },
+  AppState: {
+    get currentState() { return mocks.appState },
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      mocks.appStateListeners.add(listener)
+      return { remove: () => { mocks.appStateListeners.delete(listener) } }
+    },
+  },
 }))
 
 vi.mock('expo-file-system', () => {
@@ -92,7 +106,14 @@ beforeEach(() => {
   mocks.fileUpload.mockReset()
   mocks.recordCachedAttachment.mockReset().mockResolvedValue([])
   mocks.removeCachedAttachment.mockReset().mockResolvedValue(null)
+  mocks.platform = 'ios'
+  mocks.appState = 'active'
 })
+
+function changeAppState(state: string) {
+  mocks.appState = state
+  for (const listener of [...mocks.appStateListeners]) listener(state)
+}
 
 describe('attachment cache filenames', () => {
   it('preserves user-facing names while removing unsafe path characters', () => {
@@ -343,6 +364,31 @@ describe('attachment uploads', () => {
 
     await expect(uploadAttachment(draft, null)).rejects.toThrow('Connection lost')
     expect(mocks.apiRequest).toHaveBeenLastCalledWith('/api/attachments/reserved-1', { method: 'DELETE' })
+  })
+
+  it('sends an upload again when Android cut it off in the background', async () => {
+    mocks.platform = 'android'
+    let cutOff: (error: Error) => void = () => {}
+    mocks.fileUpload
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { cutOff = reject }))
+      .mockResolvedValueOnce({ status: 204 })
+    mocks.apiRequest.mockImplementation(async (path: string, options?: { method?: string }) => {
+      if (path === '/api/attachments' && options?.method === 'POST') return reservation
+      if (path.endsWith('/confirm')) return { id: 'reserved-1', mimeType: 'text/plain' }
+      return undefined
+    })
+
+    const upload = uploadAttachment(draft, null)
+    await vi.waitFor(() => expect(mocks.fileUpload).toHaveBeenCalledOnce())
+    changeAppState('background')
+    cutOff(new Error('Software caused connection abort'))
+    await vi.waitFor(() => expect(mocks.apiRequest).toHaveBeenCalledWith('/api/attachments/reserved-1', { method: 'DELETE' }))
+    expect(mocks.fileUpload).toHaveBeenCalledOnce()
+
+    changeAppState('active')
+    await expect(upload).resolves.toMatchObject({ id: 'reserved-1' })
+    expect(mocks.fileUpload).toHaveBeenCalledTimes(2)
+    expect(mocks.appStateListeners.size).toBe(0)
   })
 
   it('removes the promoted cache file when an upload becomes unreferenced', async () => {

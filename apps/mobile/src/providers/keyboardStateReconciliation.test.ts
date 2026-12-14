@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AppStateStatus } from 'react-native'
-import { startKeyboardStateReconciliation } from './keyboardStateReconciliation'
+import { edgeToEdgeKeyboardHeight, startKeyboardStateReconciliation } from './keyboardStateReconciliation'
 
 function createHarness(initiallyVisible: boolean, initialHeight: number | null = initiallyVisible ? 320 : null) {
   let appStateListener: ((state: AppStateStatus) => void) | undefined
@@ -96,5 +96,49 @@ describe('keyboard state reconciliation', () => {
     expect(harness.removeKeyboardHideListener).toHaveBeenCalledOnce()
     expect(harness.removeKeyboardShowListener).toHaveBeenCalledOnce()
     expect(harness.removeAppStateListener).toHaveBeenCalledOnce()
+  })
+
+  it('reconciles without a show listener where the keyboard library reports its own height', () => {
+    const reset = vi.fn()
+    const syncVisible = vi.fn()
+    const removeAppStateListener = vi.fn()
+    const removeKeyboardHideListener = vi.fn()
+    let appStateListener: ((state: AppStateStatus) => void) | undefined
+    let height = 368
+
+    const stop = startKeyboardStateReconciliation({
+      addAppStateChangeListener: (listener) => {
+        appStateListener = listener
+        return { remove: removeAppStateListener }
+      },
+      addKeyboardDidHideListener: () => ({ remove: removeKeyboardHideListener }),
+      getKeyboardHeight: () => height,
+      isKeyboardVisible: () => true,
+      reset,
+      syncVisible,
+    })
+
+    expect(syncVisible).toHaveBeenCalledWith(368)
+    height = 412
+    appStateListener?.('active')
+    expect(syncVisible).toHaveBeenLastCalledWith(412)
+    expect(reset).not.toHaveBeenCalled()
+
+    stop()
+    expect(removeKeyboardHideListener).toHaveBeenCalledOnce()
+    expect(removeAppStateListener).toHaveBeenCalledOnce()
+  })
+})
+
+describe('edge-to-edge keyboard height', () => {
+  it('adds the navigation bar that React Native leaves out of the keyboard height', () => {
+    expect(edgeToEdgeKeyboardHeight(320, 48)).toBe(368)
+    expect(edgeToEdgeKeyboardHeight(320, 0)).toBe(320)
+  })
+
+  it('reports no height while the keyboard has none', () => {
+    expect(edgeToEdgeKeyboardHeight(0, 48)).toBeNull()
+    expect(edgeToEdgeKeyboardHeight(null, 48)).toBeNull()
+    expect(edgeToEdgeKeyboardHeight(undefined, 48)).toBeNull()
   })
 })

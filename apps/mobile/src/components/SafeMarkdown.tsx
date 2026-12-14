@@ -5,6 +5,8 @@ import { openFilesLinkInApp } from '../features/files/links'
 import { usePrototypeStore } from '../mockup5/src/store/prototypeStore'
 import { TEXT_SIZE_SCALE } from '../store/preferenceMapping'
 import { useSessionStore } from '../store/session'
+import { usePlatformThemeVersion } from '../platform/materialTheme'
+import { materialSelectionColors } from '../platform/selectionColors'
 import { useAppTheme } from '../theme'
 import { beginsWithMarkdownHeading, linkMarkdownImages, normalizeMathDelimiters, scaleMarkdownStyle, unwrapBoxedMinipages } from './markdown'
 
@@ -43,6 +45,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
   onLinkPress?: (url: string) => boolean
 }) {
   const theme = useAppTheme()
+  const paletteVersion = usePlatformThemeVersion()
   const instanceUrl = useSessionStore((state) => state.instanceUrl)
   // The in-app Text size preference applies to messages as it does to the rest of the chat.
   const textScale = usePrototypeStore((state) => TEXT_SIZE_SCALE[state.preferences.textSize] ?? 1)
@@ -77,6 +80,8 @@ export const SafeMarkdown = memo(function SafeMarkdown({
     }, textScale)
   }, [compact, large, textScale, theme])
 
+  const selectionColors = useMemo(() => materialSelectionColors(theme.accent), [theme.accent])
+
   const hasTightLeadingHeading = useMemo(
     () => Boolean(tightenLeadingHeading && markdown && beginsWithMarkdownHeading(markdown)),
     [markdown, tightenLeadingHeading],
@@ -100,9 +105,10 @@ export const SafeMarkdown = memo(function SafeMarkdown({
   if (!markdown) return null
   return <EnrichedMarkdownText
     // The native renderer can retain its attributed-string colors when its
-    // style prop changes in place. Remount on theme transitions so every text
-    // run is rebuilt from the newly resolved palette.
-    key={theme.isDark ? 'markdown-dark' : 'markdown-light'}
+    // style prop changes in place. Remount on theme transitions (and Android
+    // wallpaper palette changes) so every text run is rebuilt from the newly
+    // resolved palette.
+    key={`${theme.isDark ? 'markdown-dark' : 'markdown-light'}-${paletteVersion}`}
     accessibilityRole="text"
     allowTrailingMargin={false}
     containerStyle={resolvedContainerStyle}
@@ -112,6 +118,8 @@ export const SafeMarkdown = memo(function SafeMarkdown({
     maxFontSizeMultiplier={2}
     onLinkPress={handleLinkPress}
     selectable={selectable}
+    selectionColor={selectionColors?.highlight}
+    selectionHandleColor={selectionColors?.handle}
     // Socket snapshots already stream the source markdown. The renderer's
     // additional tail animation can report a stale intrinsic height on iOS,
     // leaving later content underneath sibling controls and outside the list's
