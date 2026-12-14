@@ -92,25 +92,36 @@ async function readUpload(node: FileNodeRow): Promise<Uint8Array> {
  * Runs the import outside any lock: reads the upload, converts legacy and OpenDocument formats
  * with the conversion service, and parses the result with the kind's codec. Stores nothing.
  */
-async function runImport(plan: ImportPlan, signal?: AbortSignal): Promise<{ result: DocImportResult; state: Uint8Array; text: string }> {
+async function runImport(plan: ImportPlan, options: { dryRun?: boolean; signal?: AbortSignal } = {}): Promise<{ result: DocImportResult; state: Uint8Array; text: string }> {
   const adapter = docAdapter(plan.kind)
   let bytes = await readUpload(plan.node)
   if (plan.format.needsConverter) {
-    bytes = await convertOfficeFile({ bytes, from: plan.format.extension, to: liveExtension(plan.kind).slice(1) as 'docx' | 'xlsx' | 'pptx', signal })
+    bytes = await convertOfficeFile({ bytes, from: plan.format.extension, to: liveExtension(plan.kind).slice(1) as 'docx' | 'xlsx' | 'pptx', signal: options.signal })
   }
-  const result = await adapter.importFile!(bytes, { name: plan.node.name, format: plan.format, converted: plan.format.needsConverter })
+  const result = await adapter.importFile!(bytes, {
+    name: plan.node.name,
+    format: plan.format,
+    converted: plan.format.needsConverter,
+    dryRun: options.dryRun,
+    signal: options.signal,
+  })
+  if (options.dryRun) return { result, state: new Uint8Array(), text: '' }
   assertUpdateRoots(plan.kind, result.update)
   const doc = new Y.Doc()
-  Y.applyUpdate(doc, result.update)
-  const state = Y.encodeStateAsUpdate(doc)
-  if (state.byteLength > adapter.maxStateBytes) throw docTooLarge()
-  return { result, state, text: deriveDocText(plan.kind, doc) }
+  try {
+    Y.applyUpdate(doc, result.update)
+    const state = Y.encodeStateAsUpdate(doc)
+    if (state.byteLength > adapter.maxStateBytes) throw docTooLarge()
+    return { result, state, text: deriveDocText(plan.kind, doc) }
+  } finally {
+    doc.destroy()
+  }
 }
 
 /** `GET /api/files/:id/import-preview`: what Edit would do to an uploaded Office file, without changing it. */
 export async function previewOfficeImport(userId: string, nodeId: string, signal?: AbortSignal): Promise<FileImportPreview> {
   const plan = await importPlan(db, userId, nodeId)
-  const { result } = await runImport(plan, signal)
+  const { result } = await runImport(plan, { dryRun: true, signal })
   return {
     kind: plan.kind,
     targetName: plan.targetName,
@@ -135,7 +146,7 @@ export async function importOfficeFile(userId: string, nodeId: string, input: Im
   }
   const plan = await importPlan(db, userId, nodeId)
   if (input.expectedChecksum !== undefined && input.expectedChecksum !== plan.node.checksum) throw fileChanged()
-  const { result, state, text } = await runImport(plan, signal)
+  const { result, state, text } = await runImport(plan, { signal })
   const assets = await storeImportedAssets(userId, nodeId, result.assets)
   const assetBytes = assets.reduce((total, asset) => total + asset.sizeBytes, 0)
   const adapter = docAdapter(plan.kind)

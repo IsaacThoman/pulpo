@@ -2,14 +2,18 @@ import { Worker } from 'node:worker_threads'
 import type { EvaluationResult } from '@pulpo/office/spreadsheet/formula'
 import * as Y from 'yjs'
 import type { OfficeImportIssue } from '@pulpo/contracts'
+import { ZipError } from '@pulpo/office/ooxml'
 import {
   buildWorkbook,
   decodeDelimitedBytes,
   initialWorkbookState,
   modelHash,
+  parseDelimited,
   positionKey,
   projectWorkbook,
   scalarText,
+  SHEET_FIELDS,
+  SPREADSHEET_ROOTS,
   workbookFromDelimited,
   workbookSnapshot,
   workbookToDelimited,
@@ -34,6 +38,14 @@ import type { DocExportContext, DocExportResult, DocImportContext, DocImportResu
 
 /** Bounds for one evaluation in the API process. */
 const EVALUATION_LIMITS = Object.freeze({ maxCells: 300_000, maxFormulas: 50_000, timeoutMs: 10_000 })
+/** Memory & stack limits for the formula calculation worker thread so hostile formulas can only terminate their worker. */
+const WORKER_RESOURCE_LIMITS = Object.freeze({
+  maxOldGenerationSizeMb: 256,
+  maxYoungGenerationSizeMb: 64,
+  stackSizeMb: 4,
+})
+/** Maximum queued formula evaluations waiting behind an active worker; extra callers degrade immediately to `null`. */
+export const MAX_EVALUATION_WAITERS = 12
 /** Computed values stay valid for a model hash this long (volatile functions such as TODAY() age). */
 const VALUES_TTL_MS = 5 * 60_000
 const VALUES_CACHE_SIZE = 16
@@ -43,7 +55,17 @@ const VALUES_CACHE_SIZE = 16
  * workbooks with different sheet ids (copies, re-imports) share an entry.
  */
 const valuesCache = new Map<string, { sheets: Array<Map<string, ComputedValue>>; at: number }>()
-let evaluations: Promise<unknown> = Promise.resolve()
+
+interface QueuedEvaluation {
+  snapshot: WorkbookSnapshot
+  hash: string
+  signal?: AbortSignal
+  resolve: (value: ComputedValues | null) => void
+  onAbort?: () => void
+}
+
+let evaluationRunning = false
+const evaluationQueue: QueuedEvaluation[] = []
 
 function cachedValues(snapshot: WorkbookSnapshot, hash: string, now = Date.now()): ComputedValues | undefined {
   const entry = valuesCache.get(hash)
@@ -68,51 +90,115 @@ function rememberValues(snapshot: WorkbookSnapshot, hash: string, values: Comput
  * CJS and ESM singletons, throwing from an RxJS callback outside evaluateWorkbook's catch.
  * A worker also keeps a slow or failed calculation from blocking or crashing the API.
  */
-async function calculate(snapshot: WorkbookSnapshot): Promise<EvaluationResult> {
+async function calculate(snapshot: WorkbookSnapshot, signal?: AbortSignal): Promise<EvaluationResult> {
   const started = performance.now()
   const elapsed = () => Math.round(performance.now() - started)
+  if (signal?.aborted) return { status: 'failed', error: 'Aborted', values: new Map(), ms: 0 }
   const worker = new Worker(new URL(import.meta.resolve('@pulpo/office/spreadsheet/formula/worker')), {
     execArgv: [],
     workerData: { snapshot, options: EVALUATION_LIMITS },
+    resourceLimits: WORKER_RESOURCE_LIMITS,
   })
   let timer: ReturnType<typeof setTimeout> | undefined
+  let onAbort: (() => void) | undefined
   try {
     return await new Promise<EvaluationResult>((resolve) => {
-      const failed = (error: string) => resolve({ status: 'failed', error, values: new Map(), ms: elapsed() })
-      worker.once('message', resolve)
+      let settled = false
+      const finish = (result: EvaluationResult) => {
+        if (settled) return
+        settled = true
+        resolve(result)
+      }
+      const failed = (error: string) => finish({ status: 'failed', error, values: new Map(), ms: elapsed() })
+      worker.once('message', finish)
       worker.once('error', (error) => failed(error.message))
       worker.once('exit', (code) => failed(`Calculation worker exited with code ${code}`))
-      timer = setTimeout(() => resolve({ status: 'timeout', values: new Map(), ms: elapsed() }), EVALUATION_LIMITS.timeoutMs)
+      timer = setTimeout(() => finish({ status: 'timeout', values: new Map(), ms: elapsed() }), EVALUATION_LIMITS.timeoutMs)
+      if (signal) {
+        onAbort = () => failed('Aborted')
+        if (signal.aborted) onAbort()
+        else signal.addEventListener('abort', onAbort, { once: true })
+      }
     })
   } finally {
     clearTimeout(timer)
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
     await worker.terminate()
+  }
+}
+
+async function drainEvaluationQueue(): Promise<void> {
+  if (evaluationRunning) return
+  evaluationRunning = true
+  try {
+    while (evaluationQueue.length > 0) {
+      const item = evaluationQueue.shift()!
+      if (item.signal && item.onAbort) item.signal.removeEventListener('abort', item.onAbort)
+      if (item.signal?.aborted) {
+        item.resolve(null)
+        continue
+      }
+      const again = cachedValues(item.snapshot, item.hash)
+      if (again) {
+        item.resolve(again)
+        continue
+      }
+      try {
+        const result = await calculate(item.snapshot, item.signal)
+        if (result.status === 'ok' || result.status === 'none') {
+          rememberValues(item.snapshot, item.hash, result.values)
+          item.resolve(result.values)
+        } else {
+          if (result.error !== 'Aborted') {
+            console.warn(JSON.stringify({ level: 'warn', event: 'spreadsheet.evaluation_skipped', status: result.status, ms: result.ms, error: result.error }))
+          }
+          item.resolve(null)
+        }
+      } catch (error) {
+        console.warn(JSON.stringify({ level: 'warn', event: 'spreadsheet.evaluation_skipped', status: 'failed', error: error instanceof Error ? error.message : String(error) }))
+        item.resolve(null)
+      }
+    }
+  } finally {
+    evaluationRunning = false
   }
 }
 
 /**
  * The workbook's computed values, evaluated one workbook at a time (bounding the engine's memory
  * and CPU in this process) and cached by model hash. Null when the workbook is too large, the
- * evaluation timed out, or failed; the projection then shows formulas without values.
+ * queue is saturated, the caller aborted, or the evaluation timed out or failed; the projection
+ * then shows formulas without values.
  */
-export async function computeWorkbookValues(snapshot: WorkbookSnapshot, hash = modelHash(snapshot)): Promise<ComputedValues | null> {
+export async function computeWorkbookValues(
+  snapshot: WorkbookSnapshot,
+  hash = modelHash(snapshot),
+  options: { signal?: AbortSignal } = {},
+): Promise<ComputedValues | null> {
   const cached = cachedValues(snapshot, hash)
   if (cached) return cached
+  if (options.signal?.aborted) return null
   // Without formulas there is nothing to compute, and no reason to load the engine.
   if (!snapshot.sheets.some((sheet) => sheet.cells.some((cell) => cell.content?.f !== undefined))) return new Map()
-  const run = evaluations.then(async () => {
-    const again = cachedValues(snapshot, hash)
-    if (again) return again
-    const result = await calculate(snapshot)
-    if (result.status === 'ok' || result.status === 'none') {
-      rememberValues(snapshot, hash, result.values)
-      return result.values
-    }
-    console.warn(JSON.stringify({ level: 'warn', event: 'spreadsheet.evaluation_skipped', status: result.status, ms: result.ms, error: result.error }))
+  if (evaluationRunning && evaluationQueue.length >= MAX_EVALUATION_WAITERS) {
+    console.warn(JSON.stringify({ level: 'warn', event: 'spreadsheet.evaluation_queue_full', queued: evaluationQueue.length }))
     return null
+  }
+  return await new Promise<ComputedValues | null>((resolve) => {
+    const entry: QueuedEvaluation = { snapshot, hash, signal: options.signal, resolve }
+    if (options.signal) {
+      entry.onAbort = () => {
+        const idx = evaluationQueue.indexOf(entry)
+        if (idx >= 0) {
+          evaluationQueue.splice(idx, 1)
+          resolve(null)
+        }
+      }
+      options.signal.addEventListener('abort', entry.onAbort, { once: true })
+    }
+    evaluationQueue.push(entry)
+    void drainEvaluationQueue()
   })
-  evaluations = run.catch(() => null)
-  return run
 }
 
 /** The projection with whatever values this process already computed for this content. */
@@ -127,9 +213,9 @@ export async function spreadsheetTextWithValues(doc: Y.Doc): Promise<string> {
   const snapshot = workbookSnapshot(doc)
   if (!snapshot.sheets.length) return ''
   const values = await computeWorkbookValues(snapshot)
-  // The engine's number formatter, loaded only for workbooks with number formats.
+  // Lightweight number formatter (no docs/sheets/formula plugins in the main API process).
   const formats = Object.values(snapshot.styles).some((style) => style.numFmt)
-  const format = formats ? (await import('@pulpo/office/spreadsheet/formula')).formatNumber : undefined
+  const format = formats ? (await import('@pulpo/office/spreadsheet/formula/helpers')).formatNumber : undefined
   return projectWorkbook(snapshot, { values: values ?? undefined, format })
 }
 
@@ -138,8 +224,9 @@ export function clearSpreadsheetValuesCache(): void {
   valuesCache.clear()
 }
 
-/** Bounds for delimited imports: rows past Excel's grid and cells past this are dropped. */
-const MAX_DELIMITED_CELLS = 2_000_000
+/** Bounds for delimited imports: sized to fit comfortably within `maxStateBytes` (48 MB). */
+const MAX_DELIMITED_CELLS = 400_000
+const ZIP_TOO_LARGE_CODES = new Set(['zip_too_large', 'zip_ratio', 'zip_too_many_entries'])
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count.toLocaleString('en-US')} ${count === 1 ? one : many}`
 
@@ -159,7 +246,7 @@ function importSummary(stats: { sheets: number; cells: number; formulas: number;
  */
 async function functionIssues(snapshot: WorkbookSnapshot): Promise<OfficeImportIssue[]> {
   const { formulaFunctions } = await import('@pulpo/office/spreadsheet/xlsx')
-  const { unsupportedFunctions } = await import('@pulpo/office/spreadsheet/formula')
+  const { unsupportedFunctions } = await import('@pulpo/office/spreadsheet/formula/helpers')
   const names = new Set(snapshot.names.map((name) => name.name.toUpperCase()))
   const used = new Map<string, number>()
   for (const sheet of snapshot.sheets) {
@@ -182,10 +269,26 @@ async function functionIssues(snapshot: WorkbookSnapshot): Promise<OfficeImportI
 
 async function importWorkbookFile(bytes: Uint8Array, context: DocImportContext): Promise<DocImportResult> {
   if (context.format.delimited) {
+    const delimiter = context.format.extension === '.tsv' ? '\t' : 'auto'
+    if (context.dryRun) {
+      const parsed = parseDelimited(decodeDelimitedBytes(bytes), { delimiter, maxCells: MAX_DELIMITED_CELLS })
+      let columns = 0
+      for (const row of parsed.rows) if (row.length > columns) columns = row.length
+      const warnings: OfficeImportIssue[] = parsed.truncated
+        ? [{ code: 'truncated', message: 'Rows or columns past what a sheet holds were left out' }]
+        : []
+      return {
+        update: new Uint8Array(),
+        warnings,
+        unsupported: [],
+        summary: `1 sheet, ${plural(parsed.rows.length, 'row')}, ${plural(columns, 'column')}`,
+        assets: [],
+      }
+    }
     const doc = new Y.Doc()
     try {
       const result = workbookFromDelimited(doc, decodeDelimitedBytes(bytes), {
-        delimiter: context.format.extension === '.tsv' ? '\t' : 'auto',
+        delimiter,
         maxCells: MAX_DELIMITED_CELLS,
         sheetName: sheetNameFromFile(context.name),
       })
@@ -206,20 +309,34 @@ async function importWorkbookFile(bytes: Uint8Array, context: DocImportContext):
   const { readXlsx, XlsxReadError } = await import('@pulpo/office/spreadsheet/xlsx')
   let read
   try {
-    read = readXlsx(bytes)
+    read = readXlsx(bytes, { skipAssets: context.dryRun })
   } catch (error) {
     if (error instanceof XlsxReadError) {
       if (error.code === 'encrypted') throw new AppError(422, 'office_file_encrypted', 'This workbook is password-protected; remove the password and upload it again')
+      if (error.code === 'too_large') throw new AppError(413, 'office_file_too_large', 'This workbook is too large to edit')
       throw new AppError(415, 'office_file_unreadable', 'This file is not a workbook Pulpo can read')
     }
+    if (error instanceof ZipError && ZIP_TOO_LARGE_CODES.has(error.code)) {
+      throw new AppError(413, 'office_file_too_large', 'This workbook is too large to edit')
+    }
     throw error
+  }
+  const warnings = [...read.warnings, ...await functionIssues(read.snapshot)]
+  if (context.dryRun) {
+    return {
+      update: new Uint8Array(),
+      warnings,
+      unsupported: read.unsupported,
+      summary: importSummary(read.stats),
+      assets: [],
+    }
   }
   const doc = new Y.Doc()
   try {
     buildWorkbook(doc, read.snapshot)
     return {
       update: Y.encodeStateAsUpdate(doc),
-      warnings: [...read.warnings, ...await functionIssues(read.snapshot)],
+      warnings,
       unsupported: read.unsupported,
       summary: importSummary(read.stats),
       assets: read.assets,
@@ -239,7 +356,7 @@ async function exportWorkbookFile(doc: Y.Doc, context: DocExportContext): Promis
   const snapshot = workbookSnapshot(doc)
   const values = await computeWorkbookValues(snapshot) ?? undefined
   if (context.format === 'csv') {
-    const { formatNumber } = await import('@pulpo/office/spreadsheet/formula')
+    const { formatNumber } = await import('@pulpo/office/spreadsheet/formula/helpers')
     const sheet = context.sheet
       ? snapshot.sheets.find((candidate) => candidate.name === context.sheet) ?? snapshot.sheets.find((candidate) => candidate.name.toLowerCase() === context.sheet!.toLowerCase())
       : snapshot.sheets.find((candidate) => candidate.state === 'visible') ?? snapshot.sheets[0]
@@ -273,18 +390,34 @@ async function exportWorkbookFile(doc: Y.Doc, context: DocExportContext): Promis
   return { bytes, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', extension: '.xlsx' }
 }
 
-/** Images and kept chart parts (and their styles) the workbook refers to. */
+/** Images and kept chart parts (and their styles) the workbook refers to, read directly from `sheets`. */
 function workbookAssets(doc: Y.Doc): Set<string> {
   const out = new Set<string>()
-  for (const sheet of workbookSnapshot(doc).sheets) {
-    for (const drawing of sheet.drawings) {
-      if (drawing.kind === 'image') out.add(drawing.image.sha256)
-      else if (drawing.kind === 'chart' && drawing.original) {
-        out.add(drawing.original.part)
-        if (drawing.original.style) out.add(drawing.original.style)
-        if (drawing.original.colors) out.add(drawing.original.colors)
+  try {
+    const sheets = doc.getMap<unknown>(SPREADSHEET_ROOTS.sheets)
+    for (const value of sheets.values()) {
+      if (!(value instanceof Y.Map)) continue
+      const drawings = value.get(SHEET_FIELDS.drawings)
+      if (!(drawings instanceof Y.Map)) continue
+      for (const raw of drawings.values()) {
+        if (!raw || typeof raw !== 'object') continue
+        const drawing = raw as Record<string, unknown>
+        if (drawing.kind === 'image') {
+          const image = drawing.image as Record<string, unknown> | undefined
+          if (typeof image?.sha256 === 'string') out.add(image.sha256)
+        } else if (drawing.kind === 'chart') {
+          const original = drawing.original as Record<string, unknown> | undefined
+          if (original && typeof original === 'object') {
+            if (typeof original.part === 'string') out.add(original.part)
+            if (typeof original.style === 'string') out.add(original.style)
+            if (typeof original.colors === 'string') out.add(original.colors)
+          }
+        }
       }
     }
+  } catch {
+    const json = JSON.stringify(doc.getMap(SPREADSHEET_ROOTS.sheets).toJSON())
+    for (const match of json.matchAll(/\b[0-9a-f]{64}\b/gi)) out.add(match[0].toLowerCase())
   }
   return out
 }

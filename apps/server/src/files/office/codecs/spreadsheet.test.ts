@@ -5,9 +5,10 @@ import * as Y from 'yjs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { importFormatForName } from '@pulpo/contracts'
 import { blankSheetSnapshot, SPREADSHEET_ROOTS, Workbook, workbookSnapshot } from '@pulpo/office/spreadsheet'
+import { writeZip } from '@pulpo/office/ooxml'
 import { readXlsx, writeXlsx } from '@pulpo/office/spreadsheet/xlsx'
 import { assertUpdateRoots, DOC_KIND_ADAPTERS, ydocFromState } from '../../doc-kinds.js'
-import { clearSpreadsheetValuesCache, spreadsheetText, spreadsheetTextWithValues } from './spreadsheet.js'
+import { clearSpreadsheetValuesCache, computeWorkbookValues, MAX_EVALUATION_WAITERS, spreadsheetText, spreadsheetTextWithValues } from './spreadsheet.js'
 
 const adapter = DOC_KIND_ADAPTERS.spreadsheet
 
@@ -85,6 +86,38 @@ describe('spreadsheet codec', () => {
     const texts = await Promise.all(docs.map((doc) => spreadsheetTextWithValues(doc)))
     for (const text of texts) expect(text).toContain('→ 14')
   })
+
+  it('bounds the formula queue depth and drops aborted waiters without running them (#2)', ENGINE, async () => {
+    const makeSnap = (n: number) => {
+      const doc = ydocFromState(adapter.initialState())
+      new Workbook(doc).sheets()[0]!.setFormula(0, 0, `SUM(${n},1)`)
+      return workbookSnapshot(doc)
+    }
+    const aborted = new AbortController()
+    aborted.abort()
+    expect(await computeWorkbookValues(makeSnap(999), undefined, { signal: aborted.signal })).toBeNull()
+
+    // Flood with more than MAX_EVALUATION_WAITERS + 1 distinct workbooks concurrently:
+    // waiters beyond the cap must degrade immediately to null; aborted queued waiter drops out cleanly.
+    const cancelQueued = new AbortController()
+    const total = MAX_EVALUATION_WAITERS + 4
+    const promises = Array.from({ length: total }, (_, i) =>
+      computeWorkbookValues(makeSnap(i + 1), undefined, i === 2 ? { signal: cancelQueued.signal } : {}),
+    )
+    cancelQueued.abort()
+    const results = await Promise.all(promises)
+    expect(results[2]).toBeNull()
+    expect(results.slice(-2)).toEqual([null, null])
+    expect(results[0]).not.toBeNull()
+  })
+
+  it('isolates pathological memory-hungry formulas inside worker resourceLimits (#2)', ENGINE, async () => {
+    const doc = ydocFromState(adapter.initialState())
+    new Workbook(doc).sheets()[0]!.setFormula(0, 0, 'SEQUENCE(1000000,100)')
+    const result = await computeWorkbookValues(workbookSnapshot(doc))
+    // Either the worker OOMs cleanly or times out; the host process stays alive and returns null.
+    expect(result === null || result instanceof Map).toBe(true)
+  })
 })
 
 const FIXTURES = join(import.meta.dirname, '../../../../../../packages/office/src/spreadsheet/xlsx/fixtures')
@@ -151,5 +184,78 @@ describe('spreadsheet codec: files', () => {
     expect(new TextDecoder('utf-8', { ignoreBOM: true }).decode(other.bytes)).toBe("\ufeff'=not a formula,1\r\n")
     await expect(adapter.exportFile!(doc, { nodeId: 'n', name: 'Prices.xlsx', format: 'csv', sheet: 'Missing', readAsset: async () => null }))
       .rejects.toMatchObject({ statusCode: 404, code: 'sheet_not_found' })
+  })
+
+  it('skips Y.Doc build and asset extraction on dryRun preview (#11)', async () => {
+    const xlsxPreview = await adapter.importFile!(fixture('features.xlsx'), {
+      name: 'Features.xlsx',
+      format: importFormatForName('Features.xlsx')!,
+      converted: false,
+      dryRun: true,
+    })
+    expect(xlsxPreview.update.byteLength).toBe(0)
+    expect(xlsxPreview.assets).toEqual([])
+    expect(xlsxPreview.summary).toBe('3 sheets, 93 cells, 12 formulas, 7 charts, 2 images, 2 comments')
+
+    const csvPreview = await adapter.importFile!(new TextEncoder().encode('a,b\n1,2\n'), {
+      name: 'Data.csv',
+      format: importFormatForName('Data.csv')!,
+      converted: false,
+      dryRun: true,
+    })
+    expect(csvPreview.update.byteLength).toBe(0)
+    expect(csvPreview.summary).toBe('1 sheet, 2 rows, 2 columns')
+  })
+
+  it('maps oversized/sparse workbooks to 413 office_file_too_large and flags disguised VBA macros (#1, #15)', async () => {
+    const sparseXlsx = writeZip([
+      {
+        path: '[Content_Types].xml',
+        data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+      },
+      {
+        path: '_rels/.rels',
+        data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+      },
+      {
+        path: 'xl/workbook.xml',
+        data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      },
+      {
+        path: 'xl/_rels/workbook.xml.rels',
+        data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+      },
+      {
+        path: 'xl/worksheets/sheet1.xml',
+        data: '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1048576"><c r="XFD1048576"><v>1</v></c></row></sheetData></worksheet>',
+      },
+    ])
+    await expect(importAs('Sparse.xlsx', sparseXlsx)).rejects.toMatchObject({ statusCode: 413, code: 'office_file_too_large' })
+
+    const disguisedMacro = writeZip([
+      {
+        path: '[Content_Types].xml',
+        data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+      },
+      {
+        path: '_rels/.rels',
+        data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+      },
+      {
+        path: 'xl/workbook.xml',
+        data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      },
+      {
+        path: 'xl/_rels/workbook.xml.rels',
+        data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+      },
+      {
+        path: 'xl/worksheets/sheet1.xml',
+        data: '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>',
+      },
+      { path: 'xl/vbaProject.bin', data: new Uint8Array([0xd0, 0xcf, 0x11, 0xe0]) },
+    ])
+    const macroResult = await importAs('Disguised.xlsx', disguisedMacro)
+    expect(macroResult.warnings.map((w) => w.code)).toContain('macros_removed')
   })
 })

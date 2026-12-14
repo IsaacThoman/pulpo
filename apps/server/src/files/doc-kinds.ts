@@ -52,6 +52,10 @@ export interface DocImportContext {
   format: DocImportFormat
   /** Whether `bytes` came from the conversion service rather than the upload itself. */
   converted: boolean
+  /** Preview only: return warnings, unsupported items, and summary without building Yjs state or extracting assets. */
+  dryRun?: boolean
+  /** Cancelled when the caller disconnects. */
+  signal?: AbortSignal
 }
 
 export interface DocImportResult {
