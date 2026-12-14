@@ -4,6 +4,7 @@ import { canReadMessageAloud } from '../features/speech/availability';
 import { saveSpeechToFiles, shareSpeechAudio } from '../features/speech/save';
 import { SPEECH_SEEK_SECONDS, nextSpeechRate, speechRateLabel, speechTimeLabel, type SpeechProgress } from '@pulpo/client-core';
 import { INITIAL_TRANSCRIPT_ROWS, hasLargeInitialMessage, transcriptListMessages, usesBottomAnchoredTranscript } from '../features/chat/transcriptWindow';
+import { timelineSegmentKeys } from '../features/chat/timelineKeys';
 import { createReaderAnchor, type ReaderAnchor } from '../features/chat/readerAnchor';
 import { hasChatSelectionObserver, recordChatSelection, hasTranscriptPositionObserver, recordTranscriptPosition } from '../features/chat/selectionTiming';
 import { isOutOfUsageMessage, isUsageLimitMessage, isUsageLimitRejection, responseErrorMessage, usageLimitNoticeText } from '../features/usage-limits/errors';
@@ -20,6 +21,7 @@ import { pastedFileAttachments, type PastedFiles } from '../features/chat/pasted
 import { ComposerPasteView } from '../native/ComposerPasteView';
 import { FocusGate } from '../native/FocusGate';
 import { InvertedWheelView } from '../native/InvertedWheelView';
+import { UprightScrollRelay } from '../native/UprightScrollRelay';
 import { pickedPhotoName } from '../native/pickedPhotoName';
 import { useShortcutInbox } from '../shortcuts/inbox';
 import { hardwareKeyboardAttached, listenForKeyboardCommands, setStopShortcutAvailable, useInputDevices, type KeyboardCommand } from '../shortcuts/keyboard';
@@ -207,6 +209,7 @@ import {
   KeyboardEvents,
   KeyboardStickyView,
   type KeyboardChatScrollViewRef,
+  useKeyboardHandler,
   useKeyboardState,
   useReanimatedKeyboardAnimation,
 } from 'react-native-keyboard-controller';
@@ -218,6 +221,7 @@ import Reanimated, {
   type SharedValue,
   useAnimatedReaction,
   useAnimatedStyle,
+  useDerivedValue,
   useSharedValue,
   withDelay,
   withRepeat,
@@ -407,7 +411,7 @@ type ChatScrollViewProps = ScrollViewProps & {
   onContentInsetChange?: (insets: { top: number }) => void;
   composerPadding: SharedValue<number>;
   blankSpace: SharedValue<number>;
-  freezeKeyboardLayout: boolean;
+  freezeKeyboardLayout: boolean | SharedValue<boolean>;
   keyboardOffset: number;
 };
 
@@ -447,6 +451,8 @@ function chatScrollMetrics(event: NativeSyntheticEvent<NativeScrollEvent>, inver
 /** Touching the chat hides the on-screen keyboard; typing on a hardware keyboard carries on in the composer. */
 /** How far (dp) a scroll without a drag must move the chat before it ends a text selection. */
 const WHEEL_SELECTION_CLEAR_DISTANCE = 4;
+/** The longest a drag holds the chat's keyboard layout while the keyboard closes. */
+const READER_DRAG_FREEZE_LIMIT_MS = 1000;
 
 function dismissOnScreenKeyboard(): void {
   if (!hardwareKeyboardAttached()) Keyboard.dismiss();
@@ -4571,9 +4577,11 @@ const ToolStepRow = memo(function ToolStepRow({ step }: { step: Extract<Timeline
       </AppPressable>
       <ToolImagePreview preview={step.tool.imagePreview} expanded={open} mutedColor={COLORS.muted} />
       {open && details ? (
-        <ScrollView nestedScrollEnabled style={styles.workDetailScroller}>
-          <Text selectable style={styles.workDetail}>{details}</Text>
-        </ScrollView>
+        <UprightScrollRelay>
+          <ScrollView nestedScrollEnabled style={styles.workDetailScroller}>
+            <Text selectable style={styles.workDetail}>{details}</Text>
+          </ScrollView>
+        </UprightScrollRelay>
       ) : null}
       {running && !hasBody ? <Text style={styles.workRunning}>Running…</Text> : null}
     </View>
@@ -5191,6 +5199,11 @@ const MessageRow = memo(function MessageRow({
     [responseTimeline, streaming],
   );
   const collapsedWork = timeline !== responseTimeline ? timeline[0] : undefined;
+  // Android: folding keeps the work block's and the final reply's keys, so finishing remounts neither.
+  const segmentKeys = useMemo(
+    () => timelineSegmentKeys(Platform.OS === 'android' ? responseTimeline : timeline, timeline),
+    [responseTimeline, timeline],
+  );
   // Android selects a reply's text and work in place, so the actions their long press offered sit in a
   // row under the reply once it finished.
   const showActionRow = Platform.OS === 'android' && message.role === 'assistant' && !streaming && timeline.length > 0;
@@ -5289,7 +5302,7 @@ const MessageRow = memo(function MessageRow({
                         : segmentDurationMs ?? (useResponseDurationFallback
                           ? streamingFallbackDurationMs ?? message.latencyMs
                           : undefined);
-                      return <Fragment key={`activity:${index}`}>
+                      return <Fragment key={segmentKeys[index]}>
                         <WorkBlock
                           active={active}
                           initialWork={initial ? collapsedWork !== undefined || initialActivity.worked : undefined}
@@ -5303,7 +5316,7 @@ const MessageRow = memo(function MessageRow({
                     }
                     return <AssistantMarkdown onLinkPress={sources.size ? previewCitation : undefined}
                       containerStyle={styles.assistantMarkdown}
-                      key={`text:${index}`}
+                      key={segmentKeys[index]}
                       streaming={streaming && !timeline.slice(index + 1).some((item) => item.kind === 'text')}
                       tightenLeadingHeading={index === firstTextTimelineIndex}
                     >{segment.text}</AssistantMarkdown>;
@@ -6246,6 +6259,12 @@ const ComposerSubmitAction = memo(function ComposerSubmitAction({
 // from outrunning the rows it reveals.
 const TRANSCRIPT_BATCH_ROWS = Platform.OS === 'android' ? 10 : 4;
 
+// Android keeps every chat in one inverted list, so a chat growing past a few turns never rebuilds its
+// transcript and screen readers always meet the same order. A short chat stays at the top: the space
+// it leaves free fills a growing spacer under the latest message.
+const SINGLE_TRANSCRIPT_LIST = Platform.OS === 'android';
+const transcriptListStyles = StyleSheet.create({ fill: { flexGrow: 1 } });
+
 type ChatTranscriptProps = Pick<FlatListProps<Message>,
   | 'contentContainerStyle' | 'onContentSizeChange' | 'onLayout' | 'onMomentumScrollBegin' | 'onMomentumScrollEnd' | 'onScroll'
   | 'onScrollBeginDrag' | 'onScrollEndDrag' | 'onTouchCancel' | 'onTouchEnd' | 'onTouchStart' | 'renderItem' | 'renderScrollComponent'
@@ -6260,6 +6279,8 @@ type ChatTranscriptProps = Pick<FlatListProps<Message>,
   listRef: RefObject<FlatList<Message> | null>;
   /** Shown after the latest message while a reply is pending and has no row of its own. */
   pendingContent: ReactElement | null;
+  /** Android: the height a short chat leaves free under its latest message, 0 once it fills the screen. */
+  onFreeSpaceChange?: (height: number) => void;
 };
 
 /**
@@ -6267,7 +6288,7 @@ type ChatTranscriptProps = Pick<FlatListProps<Message>,
  * so a streamed update re-renders the list and its growing row, not the header or composer.
  */
 const ChatTranscript = memo(function ChatTranscript({
-  chatId, chatModelId, openingTransition, measuredTranscriptId, readerAnchor, listRef, pendingContent, ...listProps
+  chatId, chatModelId, openingTransition, measuredTranscriptId, readerAnchor, listRef, pendingContent, onFreeSpaceChange, contentContainerStyle, ...listProps
 }: ChatTranscriptProps) {
   const { styles } = useChatStyles();
   const prototypeMessages = usePrototypeStore((state) => selectChatMessages(state, chatId));
@@ -6277,11 +6298,27 @@ const ChatTranscript = memo(function ChatTranscript({
   );
   // Latest-first list coordinates keep the tail at offset zero. Virtualizing
   // older rows then changes only the far end, never the visible row's origin.
-  // Short conversations retain their top-aligned layout and keyboard behavior.
-  const inverted = usesBottomAnchoredTranscript(messages.length);
-  const data = useMemo(() => transcriptListMessages(messages), [messages]);
+  // iOS short conversations retain their top-aligned layout and keyboard behavior.
+  const inverted = usesBottomAnchoredTranscript(messages.length, SINGLE_TRANSCRIPT_LIST);
+  const data = useMemo(() => transcriptListMessages(messages, inverted), [inverted, messages]);
   const maintainReaderAnchor = useSyncExternalStore(readerAnchor.subscribe, readerAnchor.get);
-  const { hardwareKeyboard } = useInputDevices();
+  const listContentStyle = useMemo(
+    () => SINGLE_TRANSCRIPT_LIST ? [contentContainerStyle, transcriptListStyles.fill] : contentContainerStyle,
+    [contentContainerStyle],
+  );
+  const reportFreeSpace = useCallback((event: LayoutChangeEvent) => {
+    onFreeSpaceChange?.(event.nativeEvent.layout.height);
+  }, [onFreeSpaceChange]);
+  // A transcript that is gone leaves no free space behind for the next one to inherit.
+  useLayoutEffect(() => () => onFreeSpaceChange?.(0), [onFreeSpaceChange]);
+  // Drawn upright inside the inverted list: the pending reply sits under the latest message, the
+  // free space below it.
+  const listHeader = useMemo(() => SINGLE_TRANSCRIPT_LIST ? (
+    <View style={transcriptListStyles.fill}>
+      {pendingContent}
+      <View onLayout={reportFreeSpace} style={transcriptListStyles.fill} />
+    </View>
+  ) : inverted ? pendingContent : null, [inverted, pendingContent, reportFreeSpace]);
   if (openingTransition && measuredTranscriptId.current !== chatId && hasLargeInitialMessage(messages)) return null;
   return (
     <InvertedWheelView inverted={inverted} style={styles.flex}>
@@ -6293,6 +6330,7 @@ const ChatTranscript = memo(function ChatTranscript({
       {...listProps}
       alwaysBounceVertical
       bounces
+      contentContainerStyle={listContentStyle}
       contentInsetAdjustmentBehavior="never"
       data={data}
       inverted={inverted}
@@ -6304,13 +6342,14 @@ const ChatTranscript = memo(function ChatTranscript({
       windowSize={7}
       removeClippedSubviews={Platform.OS === 'android' ? false : undefined}
       initialNumToRender={INITIAL_TRANSCRIPT_ROWS}
-      // Android has no interactive dismissal: a drag closes the keyboard, a finger resting on a message doesn't.
-      // Typing on a hardware keyboard carries on in the composer while the chat scrolls.
-      keyboardDismissMode={Platform.OS === 'android' ? (hardwareKeyboard ? 'none' : 'on-drag') : 'interactive'}
+      // Android has no interactive dismissal: the chat closes the keyboard itself as a drag begins (a finger
+      // resting on a message doesn't), once it has held its keyboard layout still for the drag.
+      keyboardDismissMode={Platform.OS === 'android' ? 'none' : 'interactive'}
       keyboardShouldPersistTaps="handled"
       testID={`chat-transcript-${chatId ?? 'unsaved-chat'}`}
       keyExtractor={messageKeyExtractor}
-      ListHeaderComponent={inverted ? pendingContent : null}
+      ListHeaderComponent={listHeader}
+      ListHeaderComponentStyle={SINGLE_TRANSCRIPT_LIST ? transcriptListStyles.fill : undefined}
       ListFooterComponent={inverted ? null : pendingContent}
       ref={listRef}
       scrollEventThrottle={16}
@@ -6516,10 +6555,28 @@ const ChatView = memo(function ChatView({
   const tailSettleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const submittedTurnFollowRevision = useRef(0);
   const measuredContentHeight = useRef(0);
-  const bottomAnchored = usesBottomAnchoredTranscript(messageCount);
+  const bottomAnchored = usesBottomAnchoredTranscript(messageCount, SINGLE_TRANSCRIPT_LIST);
 
   const keyboardBlankSpace = useSharedValue(0);
   const composerPadding = useSharedValue(0);
+  // Android: the keyboard and a taller composer lift a short chat only by what its free space can't take.
+  const transcriptFreeSpace = useSharedValue(0);
+  const transcriptExtraPadding = useDerivedValue(() => composerPadding.value - transcriptFreeSpace.value);
+  const updateTranscriptFreeSpace = useCallback((height: number) => { transcriptFreeSpace.value = height; }, [transcriptFreeSpace]);
+  // Android: holds the chat's keyboard layout while a drag closes the keyboard, so the transcript
+  // follows the finger rather than the closing keyboard.
+  const readerDragFreeze = useSharedValue(false);
+  const readerDragFreezeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const keyboardLayoutFrozen = useDerivedValue(() => !keyboardLayoutEnabled || readerDragFreeze.value, [keyboardLayoutEnabled]);
+  useKeyboardHandler({
+    onEnd: () => {
+      'worklet';
+      readerDragFreeze.value = false;
+    },
+  }, []);
+  useEffect(() => () => {
+    if (readerDragFreezeTimer.current !== null) clearTimeout(readerDragFreezeTimer.current);
+  }, []);
   const composerHeight = useSharedValue(CHAT_COMPOSER_BOTTOM_PADDING - CHAT_COMPOSER_MESSAGE_GAP);
   const preferredAgentMode = usePreferencesStore((state) => state.agentModes[model.id] ?? true);
   const agentAvailable = usePrototypeStore((state) => state.agentAvailable);
@@ -6720,11 +6777,11 @@ const ChatView = memo(function ChatView({
       inverted={bottomAnchored}
       onContentInsetChange={updateTranscriptInset}
       blankSpace={keyboardBlankSpace}
-      composerPadding={composerPadding}
-      freezeKeyboardLayout={!keyboardLayoutEnabled}
+      composerPadding={SINGLE_TRANSCRIPT_LIST ? transcriptExtraPadding : composerPadding}
+      freezeKeyboardLayout={Platform.OS === 'android' ? keyboardLayoutFrozen : !keyboardLayoutEnabled}
       keyboardOffset={keyboardSafeAreaOffset}
     />
-  ), [bottomAnchored, composerPadding, keyboardBlankSpace, keyboardLayoutEnabled, keyboardSafeAreaOffset, updateTranscriptInset]);
+  ), [bottomAnchored, composerPadding, keyboardBlankSpace, keyboardLayoutEnabled, keyboardLayoutFrozen, keyboardSafeAreaOffset, transcriptExtraPadding, updateTranscriptInset]);
   const emptyStateAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{
       translateY: Platform.OS === 'android'
@@ -7901,13 +7958,30 @@ const ChatView = memo(function ChatView({
     cancelTailSettle();
   }, [cancelPendingFollow, cancelTailSettle, chatId, setMaintainReaderAnchor]);
 
+  // Android closes the on-screen keyboard as a drag begins; typing on a hardware keyboard carries on in the
+  // composer while the chat scrolls.
+  const closeKeyboardForDrag = useCallback(() => {
+    if (hardwareKeyboardAttached()) return;
+    if (systemKeyboardIsVisible()) {
+      readerDragFreeze.value = true;
+      // The keyboard's own end releases the hold; this covers a keyboard that never moves.
+      if (readerDragFreezeTimer.current !== null) clearTimeout(readerDragFreezeTimer.current);
+      readerDragFreezeTimer.current = setTimeout(() => {
+        readerDragFreezeTimer.current = null;
+        readerDragFreeze.value = false;
+      }, READER_DRAG_FREEZE_LIMIT_MS);
+    }
+    Keyboard.dismiss();
+  }, [readerDragFreeze]);
+
   // Momentum continues the drag, so only a drag records where the gesture began.
   const beginReaderDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     clearTextSelection();
+    if (Platform.OS === 'android') closeKeyboardForDrag();
     readerDragStartDistance.current = chatBottomDistance(chatScrollMetrics(event, bottomAnchored));
     readerDragged.current = true;
     beginReaderInteraction();
-  }, [beginReaderInteraction, bottomAnchored]);
+  }, [beginReaderInteraction, bottomAnchored, closeKeyboardForDrag]);
 
   // Android reports a mouse wheel or touchpad scroll as momentum with no drag before it, so that
   // scroll begins here.
@@ -7997,7 +8071,8 @@ const ChatView = memo(function ChatView({
 
   const handleContentSizeChange = useCallback((_width: number, height: number) => {
     measuredContentHeight.current = height;
-    keyboardBlankSpace.value = chatKeyboardBlankSpace(chatViewportHeight.current, height);
+    // Android's single list keeps a short chat's free space in the list itself.
+    if (!SINGLE_TRANSCRIPT_LIST) keyboardBlankSpace.value = chatKeyboardBlankSpace(chatViewportHeight.current, height);
     followContentIfNeeded();
     if (chatId && chatLoaded && measuredTranscriptId.current === chatId) onTranscriptReady(chatId);
     if (!chatTailPending.current) return;
@@ -8142,6 +8217,7 @@ const ChatView = memo(function ChatView({
     chatViewportHeight.current = event.nativeEvent.layout.height;
     measuredTranscriptId.current = chatId;
     if (chatId && chatLoaded && measuredContentHeight.current > 0) onTranscriptReady(chatId);
+    if (SINGLE_TRANSCRIPT_LIST) return;
     keyboardBlankSpace.value = chatKeyboardBlankSpace(
       chatViewportHeight.current,
       measuredContentHeight.current,
@@ -8424,6 +8500,7 @@ const ChatView = memo(function ChatView({
           listRef={listRef}
           contentContainerStyle={flatListContentContainerStyle}
           pendingContent={pendingAssistantContent}
+          onFreeSpaceChange={SINGLE_TRANSCRIPT_LIST ? updateTranscriptFreeSpace : undefined}
           onContentSizeChange={handleContentSizeChange}
           onLayout={handleTranscriptLayout}
           onMomentumScrollBegin={beginReaderMomentum}
@@ -8436,8 +8513,9 @@ const ChatView = memo(function ChatView({
           onTouchStart={beginReaderTouch}
           renderItem={renderMessage}
           renderScrollComponent={renderChatScrollComponent}
-          // A mouse or touchpad scrolls without touching, so it shows where in the chat it is.
-          showsVerticalScrollIndicator={pointerAttached}
+          // Android fades its scrollbar in while the chat scrolls, as Material lists do. On iOS a mouse or
+          // touchpad scrolls without touching, so it shows where in the chat it is.
+          showsVerticalScrollIndicator={Platform.OS === 'android' || pointerAttached}
         />
       )}
 

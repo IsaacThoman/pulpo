@@ -4,9 +4,13 @@ export const SHORT_TRANSCRIPT_ROWS = 8
 type Row = { id: string }
 const reversedTranscripts = new WeakMap<readonly Row[], Row[]>()
 
-/** Short conversations keep their existing top alignment and keyboard spacing. */
-export function usesBottomAnchoredTranscript(rowCount: number): boolean {
-  return rowCount > SHORT_TRANSCRIPT_ROWS
+/**
+ * Short conversations keep their existing top alignment and keyboard spacing. With
+ * `singleListMode` (Android) every conversation uses the inverted list, so a chat
+ * that grows past the threshold never switches list modes mid-conversation.
+ */
+export function usesBottomAnchoredTranscript(rowCount: number, singleListMode = false): boolean {
+  return singleListMode || rowCount > SHORT_TRANSCRIPT_ROWS
 }
 
 /**
@@ -14,8 +18,11 @@ export function usesBottomAnchoredTranscript(rowCount: number): boolean {
  * cells extend away from the viewport instead of being prepended above it.
  * Reverse only the list adapter, preserving document order and message identity.
  */
-export function transcriptListMessages<T extends Row>(messages: T[]): T[] {
-  if (!usesBottomAnchoredTranscript(messages.length)) return messages
+export function transcriptListMessages<T extends Row>(
+  messages: T[],
+  inverted = usesBottomAnchoredTranscript(messages.length),
+): T[] {
+  if (!inverted) return messages
   let reversed = reversedTranscripts.get(messages)
   if (!reversed) {
     reversed = messages.slice().reverse()

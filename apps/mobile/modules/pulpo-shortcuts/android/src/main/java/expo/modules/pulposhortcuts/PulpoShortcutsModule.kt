@@ -82,6 +82,8 @@ class PulpoShortcutsModule : Module() {
     View(InvertedWheelView::class) {
       Prop("inverted") { view: InvertedWheelView, inverted: Boolean -> view.inverted = inverted }
     }
+
+    View(UprightScrollRelayView::class) {}
   }
 
   fun notifyNavigation() = sendEvent("navigation")
