@@ -88,6 +88,13 @@ function LoadedCanvas({ controller, editor }: { controller: DocumentController; 
   const columnWidth = printLayout?.columnWidth ?? Math.min(PAGELESS_WIDTH, Math.max(0, scrollerWidth - (options.narrow ? 0 : 48)))
   const hasReviews = controller.commentDraft || suggestions.length || model?.comments.some((thread) => !thread.resolved)
   const showMargin = Boolean(hasReviews) && !options.narrow && !options.preview && !controller.commentsPanel && scrollerWidth >= 900
+  // A new blank document is ready for typing. Avoid stealing focus from the title,
+  // a side panel or a phone's on-screen keyboard.
+  useEffect(() => {
+    if (options.narrow || options.preview || !controller.canEdit || !editor.isEmpty || !window.matchMedia('(pointer: fine)').matches) return
+    if (document.activeElement === document.body) editor.view.focus()
+  }, [editor]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // Fit width: the page and the margin fill the view.
   useEffect(() => {
     if (!printLayout || !scrollerWidth) return

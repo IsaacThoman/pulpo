@@ -54,7 +54,7 @@ export function OfficeTitle({ node, kind, inputRef }: {
   const text = 'py-0.5 text-lg font-semibold tracking-tight'
   return (
     <div className="min-w-0">
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5 focus-within:[&>span]:inline-flex">
         {/* As wide as its text, like the Markdown title: a hidden copy sizes the grid cell. */}
         <div className="inline-grid min-w-0 grid-cols-[minmax(0,auto)] align-top">
           <span aria-hidden className={cn('invisible col-start-1 row-start-1 truncate whitespace-pre px-1.5 pr-2.5', text)}>{draft || ' '}</span>
@@ -74,7 +74,7 @@ export function OfficeTitle({ node, kind, inputRef }: {
           />
         </div>
         <span
-          className="shrink-0 rounded border px-1 py-px font-mono text-[10px] leading-4 font-medium text-muted-foreground uppercase"
+          className="hidden shrink-0 rounded border px-1 @sm/office:inline-flex py-px font-mono text-[10px] leading-4 font-medium text-muted-foreground uppercase"
           title={ui("Documents keep their file type")}
         >
           {extension.slice(1)}

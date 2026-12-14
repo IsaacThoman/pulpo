@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useEditorState } from '@tiptap/react'
 import { ChevronDown, ChevronUp, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -18,16 +18,23 @@ export function FindPanel({ controller }: { controller: DocumentController }) {
   const field = useRef<HTMLInputElement>(null)
   const state = useEditorState({ editor, selector: ({ editor: current }) => current ? getFindState(current) : EMPTY_FIND }) ?? EMPTY_FIND
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!find.open) return
-    setShowReplace((value) => value || find.replace)
-    // Start from the selected text, as in Docs.
-    if (editor && !editor.state.selection.empty) {
+    setShowReplace(find.replace)
+    setReplaced(null)
+    // The browser can update a keyboard selection a frame before ProseMirror.
+    if (editor) {
       const { from, to } = editor.state.selection
-      const selected = editor.state.doc.textBetween(from, to, ' ')
+      const selection = window.getSelection()
+      const selected = selection?.anchorNode && editor.view.dom.contains(selection.anchorNode)
+        ? selection.toString()
+        : editor.state.doc.textBetween(from, to, ' ')
       if (selected && selected.length < 200 && !selected.includes('\n')) setQuery(selected)
     }
-    window.setTimeout(() => { field.current?.focus(); field.current?.select() })
+    const input = field.current
+    input?.focus()
+    // Wait for React to commit the selected text before selecting the input value.
+    queueMicrotask(() => { if (input && document.activeElement === input) input.select() })
   }, [find.open, find.replace]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -59,7 +66,10 @@ export function FindPanel({ controller }: { controller: DocumentController }) {
   const count = state.error
     ? ui("Invalid expression")
     : !query ? '' : state.matches.length ? uit`${state.current + 1} of ${state.matches.length}` : ui("No results")
-  const toggle = (key: keyof FindOptions) => setOptions((current) => ({ ...current, [key]: !current[key] }))
+  const toggle = (key: keyof FindOptions) => {
+    setReplaced(null)
+    setOptions((current) => ({ ...current, [key]: !current[key] }))
+  }
   return (
     <div
       role="search"
@@ -78,7 +88,7 @@ export function FindPanel({ controller }: { controller: DocumentController }) {
           aria-invalid={state.error || undefined}
           className="h-8 flex-1 text-sm"
         />
-        <span className="min-w-16 text-center text-xs text-muted-foreground tabular-nums" aria-live="polite">{count}</span>
+        <span className="text-center text-xs text-muted-foreground tabular-nums" aria-live="polite">{count}</span>
         <Button size="icon-sm" variant="ghost" className="size-7" aria-label={ui("Previous match")} title={ui("Previous match")} disabled={!state.matches.length} onClick={() => stepFind(editor, -1)}><ChevronUp /></Button>
         <Button size="icon-sm" variant="ghost" className="size-7" aria-label={ui("Next match")} title={ui("Next match")} disabled={!state.matches.length} onClick={() => stepFind(editor, 1)}><ChevronDown /></Button>
         <Button size="icon-sm" variant="ghost" className="size-7" aria-label={ui("Close find")} title={ui("Close find")} onClick={close}><X /></Button>
@@ -92,17 +102,19 @@ export function FindPanel({ controller }: { controller: DocumentController }) {
         )}
       </div>
       {showReplace && controller.canEdit && (
-        <div className="mt-2 flex items-center gap-1">
+        <div className="mt-2 flex flex-wrap items-center justify-end gap-1">
           <Input
             data-field="replace"
             value={replacement}
             onChange={(event) => setReplacement(event.target.value)}
             placeholder={ui("Replace with")}
             aria-label={ui("Replace with")}
-            className="h-8 flex-1 text-sm"
+            className="h-8 flex-[1_0_8rem] text-sm"
           />
-          <Button size="sm" variant="outline" className="h-8 px-2 text-xs" disabled={!state.matches.length} onClick={() => replaceCurrent(editor, replacement)}>{ui("Replace")}</Button>
-          <Button size="sm" variant="outline" className="h-8 px-2 text-xs" disabled={!state.matches.length} onClick={() => setReplaced(replaceAll(editor, replacement))}>{ui("Replace all")}</Button>
+          <div className="flex gap-1">
+            <Button size="sm" variant="outline" className="h-8 px-2 text-xs" disabled={!state.matches.length} onClick={() => replaceCurrent(editor, replacement)}>{ui("Replace")}</Button>
+            <Button size="sm" variant="outline" className="h-8 px-2 text-xs" disabled={!state.matches.length} onClick={() => setReplaced(replaceAll(editor, replacement))}>{ui("Replace all")}</Button>
+          </div>
         </div>
       )}
       {replaced !== null && <p className="mt-1.5 px-1 text-xs text-muted-foreground" aria-live="polite">{replaced === 1 ? ui("Replaced 1 match.") : uit`Replaced ${replaced} matches.`}</p>}

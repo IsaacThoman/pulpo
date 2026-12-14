@@ -7,7 +7,7 @@ import { createDocumentExtensions, documentSchema, initializeDocument, readComme
 import * as Y from 'yjs'
 import { reviewItems, stackCards } from '../comments/review-items'
 import { commentAnchors, createCommentThread, deleteCommentOrThread, replyToThread, resolveThread } from './commands'
-import { DocumentFind, EMPTY_FIND, findMatches, getFindState, replaceAll, setFind } from './find'
+import { DocumentFind, EMPTY_FIND, findMatches, getFindState, replaceAll, setFind, stepFind } from './find'
 import { computePageLayout, forcedBreaks, pageIndexAt, PAGE_GAP } from './pagination'
 import { textStats, visibleText } from './stats'
 import { DocumentSuggesting, documentSuggestions, resolveDocumentSuggestions } from './suggesting'
@@ -39,6 +39,17 @@ describe('document search', () => {
     expect(findMatches(body, '(?=.)', regex).matches).toEqual([])
     expect(findMatches(body, 'é.c', regex).matches).toEqual([])
     expect(findMatches(body, '[', regex).error).toBe(true)
+  })
+
+  it('reuses matches when stepping through a search and refreshes them on edit', () => {
+    mount('fox fox')
+    setFind(editor, 'fox', EMPTY_FIND.options)
+    const { matches } = getFindState(editor)
+    stepFind(editor, 1)
+    expect(getFindState(editor).matches).toBe(matches)
+    expect(getFindState(editor).current).toBe(1)
+    editor.view.dispatch(editor.state.tr.insertText('dog'))
+    expect(getFindState(editor).matches).toHaveLength(1)
   })
 
   it('expands capture groups and lookarounds in the original paragraph', () => {

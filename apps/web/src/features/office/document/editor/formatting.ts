@@ -315,6 +315,9 @@ export function updateStyleToMatch(editor: Editor, doc: Y.Doc, model: DocumentMo
   const effective = effectiveRunProps(model.styles, sourceId, marks)
   const runPatch: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(effective) as [keyof RunProps, unknown][]) {
+    // Highlights and baseline shifts belong to individual words. Applying them to the
+    // paragraph would paint its entire width or shrink every run of the style.
+    if (key === 'highlight' || key === 'verticalAlign') continue
     if (JSON.stringify(style.run[key] ?? null) !== JSON.stringify(value ?? null)) runPatch[key] = value
   }
   if ((sourceId ?? DEFAULT_PARAGRAPH_STYLE_ID) !== styleId) {
@@ -332,7 +335,7 @@ export function updateStyleToMatch(editor: Editor, doc: Y.Doc, model: DocumentMo
       const type = state.schema.marks[name]
       // Preserve other runs' emphasis and colours when sampling a mixed paragraph.
       const mark = type?.isInSet(marks)
-      if (mark && name !== 'highlight') tr.removeMark(paragraph.pos, paragraph.pos + node.nodeSize, mark)
+      if (mark && name !== 'highlight' && name !== 'subscript' && name !== 'superscript') tr.removeMark(paragraph.pos, paragraph.pos + node.nodeSize, mark)
     }
   }
   editor.view.dispatch(tr)

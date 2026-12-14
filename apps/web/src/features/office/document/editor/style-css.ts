@@ -114,6 +114,7 @@ export function stylePreview(sheet: StyleSheet, styleId: string): Record<string,
   if (run.fontSize) preview.fontSize = `${Math.min(run.fontSize, 18)}pt`
   if (run.bold) preview.fontWeight = '700'
   if (run.italic) preview.fontStyle = 'italic'
-  if (run.color && run.color !== '#000000') preview.color = run.color
+  // A document colour chosen for white paper can disappear on a dark popover.
+  if (run.color && run.color !== '#000000') preview.color = `color-mix(in oklab, var(--popover-foreground) 70%, ${run.color})`
   return preview
 }

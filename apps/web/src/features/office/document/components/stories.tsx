@@ -21,7 +21,7 @@ function hydrate(element: HTMLElement, assets: DocumentAssets, page: StoryPage |
   for (const image of element.querySelectorAll<HTMLImageElement>('img[data-asset]')) {
     const asset = image.dataset.asset!
     image.style.maxWidth = '100%'
-    void assets.url(asset).then((url) => { image.src = url }).catch(() => undefined)
+    void assets.url(asset).then((url) => { if (image.isConnected) image.src = url }).catch(() => undefined)
   }
   for (const math of element.querySelectorAll<HTMLElement>('[data-type="inline-math"], [data-type="block-math"]')) {
     renderLatex(math, math.textContent ?? '', math.dataset.type === 'block-math', '')

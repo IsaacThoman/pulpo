@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { ColorPicker } from '@/features/office/chrome/ColorPicker'
 import { ui, uit } from '@/i18n/ui'
 import { cn } from '@/lib/utils'
-import { PaintBucket } from 'lucide-react'
+import { PaintBucket, Square } from 'lucide-react'
 import {
   distributeColumns,
   insertEquation,
@@ -57,8 +57,10 @@ export function ImageOptionsDialog({ controller, tab }: { controller: DocumentCo
   const [width, setWidth] = useState(String(Math.round((attrs.width as number | null) ?? 0) || ''))
   const [height, setHeight] = useState(String(Math.round((attrs.height as number | null) ?? 0) || ''))
   const [lock, setLock] = useState(true)
-  const [wrap, setWrap] = useState<string>((attrs.wrap as string | null) === 'topAndBottom' ? 'break' : attrs.wrap ? 'wrap' : 'inline')
-  const [side, setSide] = useState<string>((attrs.anchor as { horizontal?: { align?: string } } | null)?.horizontal?.align === 'right' ? 'right' : 'left')
+  const currentWrap = attrs.wrap === 'topAndBottom' ? 'break' : attrs.wrap ? 'wrap' : 'inline'
+  const [wrap, setWrap] = useState<string>(currentWrap)
+  const currentSide = (attrs.anchor as { horizontal?: { align?: string } } | null)?.horizontal?.align === 'right' ? 'right' : 'left'
+  const [side, setSide] = useState<string>(currentSide)
   const [alt, setAlt] = useState((attrs.alt as string | null) ?? '')
   const [title, setTitle] = useState((attrs.title as string | null) ?? '')
   if (!editor || !image) return null
@@ -73,10 +75,13 @@ export function ImageOptionsDialog({ controller, tab }: { controller: DocumentCo
   }
   const submit = () => {
     updateImage(editor, image.pos, {
-      width: Number(width) > 0 ? Number(width) : attrs.width,
-      height: Number(height) > 0 ? Number(height) : attrs.height,
-      wrap: wrap === 'inline' ? null : wrap === 'break' ? 'topAndBottom' : 'square',
-      anchor: wrap === 'wrap' ? { horizontal: { relativeTo: 'column', align: side } } : null,
+      // Do not round imported fractional sizes or discard precise anchors on a metadata edit.
+      ...(tab === 'size' && Number(width) > 0 && Number(width) !== Math.round(attrs.width) ? { width: Number(width) } : {}),
+      ...(tab === 'size' && Number(height) > 0 && Number(height) !== Math.round(attrs.height) ? { height: Number(height) } : {}),
+      ...(wrap !== currentWrap || side !== currentSide ? {
+        wrap: wrap === 'inline' ? null : wrap === 'break' ? 'topAndBottom' : 'square',
+        anchor: wrap === 'wrap' ? { horizontal: { relativeTo: 'column', align: side } } : null,
+      } : {}),
       alt: alt.trim() || null,
       title: title.trim() || null,
     })
@@ -97,6 +102,9 @@ export function ImageOptionsDialog({ controller, tab }: { controller: DocumentCo
             <SelectField label={ui("Wrapping")} value={wrap} onChange={setWrap} options={[{ value: 'inline', label: ui("In line") }, { value: 'wrap', label: ui("Wrap text") }, { value: 'break', label: ui("Break text") }]} />
             {wrap === 'wrap' && <SelectField label={ui("Position")} value={side} onChange={setSide} options={[{ value: 'left', label: ui("Left") }, { value: 'right', label: ui("Right") }]} />}
           </fieldset>
+          {wrap === 'wrap' && !controller.pageless && (
+            <p className="text-sm text-muted-foreground">{ui("Text wraps around the image in pageless view and Word downloads. Print layout shows it in line.")}</p>
+          )}
         </>
       )}
       <Field label={ui("Alt text")} hint={ui("Describe the image for people who use screen readers.")}>
@@ -206,7 +214,10 @@ export function TableDialog({ controller }: { controller: DocumentController }) 
   const [hover, setHover] = useState<[number, number] | null>(null)
   const [background, setBackground] = useState<string | null>(null)
   const cell = editor?.isActive('tableHeader') ? editor.getAttributes('tableHeader') : editor?.getAttributes('tableCell')
-  const [verticalAlign, setVerticalAlign] = useState<string>(cell?.verticalAlign ?? 'top')
+  const [verticalAlign, setVerticalAlign] = useState<string | null>(null)
+  const [borderStyle, setBorderStyle] = useState('')
+  const [borderWidth, setBorderWidth] = useState('1')
+  const [borderColor, setBorderColor] = useState<string | null>(null)
   const [align, setAlign] = useState<string>((table?.node.attrs.align as string | null) ?? 'left')
   const [equal, setEqual] = useState(false)
   if (!editor) return null
@@ -257,8 +268,14 @@ export function TableDialog({ controller }: { controller: DocumentController }) 
     )
   }
   const submit = () => {
-    setCellAttributes(editor, { verticalAlign: verticalAlign === 'top' ? null : verticalAlign, ...(background !== null ? { backgroundColor: background || null } : {}) })
-    setTableAttributes(editor, { align: align === 'left' ? null : align })
+    const border = { style: borderStyle, width: Number(borderWidth), color: borderColor }
+    const patch = {
+      ...(verticalAlign !== null ? { verticalAlign: verticalAlign === 'top' ? null : verticalAlign } : {}),
+      ...(background !== null ? { backgroundColor: background || null } : {}),
+      ...(borderStyle ? { borders: { top: border, right: border, bottom: border, left: border } } : {}),
+    }
+    if (Object.keys(patch).length) setCellAttributes(editor, patch)
+    if (align !== (table.node.attrs.align ?? 'left')) setTableAttributes(editor, { align: align === 'left' ? null : align })
     if (equal) {
       const element = editor.view.nodeDOM(table.pos)
       if (element instanceof HTMLElement) distributeColumns(editor, element.clientWidth)
@@ -272,8 +289,20 @@ export function TableDialog({ controller }: { controller: DocumentController }) 
           <span className="text-sm font-medium">{ui("Cell background color")}</span>
           <ColorPicker label={ui("Cell background color")} icon={<PaintBucket />} value={background ?? cell?.backgroundColor ?? null} onChange={(color) => setBackground(color ?? '')} resetLabel={ui("None")} />
         </div>
-        <SelectField label={ui("Cell vertical alignment")} value={verticalAlign} onChange={setVerticalAlign} options={[{ value: 'top', label: ui("Top") }, { value: 'middle', label: ui("Middle") }, { value: 'bottom', label: ui("Bottom") }]} />
+        <SelectField label={ui("Cell vertical alignment")} value={verticalAlign ?? cell?.verticalAlign ?? 'top'} onChange={setVerticalAlign} options={[{ value: 'top', label: ui("Top") }, { value: 'middle', label: ui("Middle") }, { value: 'bottom', label: ui("Bottom") }]} />
+        <SelectField label={ui("Cell borders")} value={borderStyle} onChange={setBorderStyle} options={[
+          { value: '', label: ui("Keep existing") }, { value: 'none', label: ui("None") },
+          { value: 'single', label: ui("Solid") }, { value: 'dashed', label: ui("Dashed") },
+          { value: 'dotted', label: ui("Dotted") }, { value: 'double', label: ui("Double") },
+        ]} />
         <SelectField label={ui("Table alignment")} value={align} onChange={setAlign} options={[{ value: 'left', label: ui("Left") }, { value: 'center', label: ui("Center") }, { value: 'right', label: ui("Right") }]} />
+        {borderStyle && borderStyle !== 'none' && <>
+          <div className="grid gap-1.5">
+            <span className="text-sm font-medium">{ui("Border color")}</span>
+            <ColorPicker label={ui("Border color")} icon={<Square />} value={borderColor} onChange={setBorderColor} resetLabel={ui("Automatic")} />
+          </div>
+          <SelectField label={ui("Border width")} value={borderWidth} onChange={setBorderWidth} options={[0.5, 1, 1.5, 2, 3, 4, 6].map((width) => ({ value: String(width), label: `${width} ${ui("pt")}` }))} />
+        </>}
       </div>
       <CheckField label={ui("Make columns the same width")} checked={equal} onChange={setEqual} />
     </FormDialog>

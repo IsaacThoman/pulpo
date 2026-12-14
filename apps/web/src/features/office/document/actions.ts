@@ -34,6 +34,12 @@ export function documentActions(controller: DocumentController) {
     if (!editor || editor.isDestroyed || !controller.canEdit) return
     action()
   }
+  // Menus and pickers take DOM focus. Return it after their focus trap closes so the
+  // next keystroke continues at the selection, including after a paragraph style change.
+  const format = (action: () => unknown) => edit(() => {
+    action()
+    editor!.commands.focus()
+  })
   const mark = (name: string) => edit(() => editor!.chain().focus().toggleMark(name).run())
   return {
     undo: edit(() => controller.undoAction()),
@@ -50,25 +56,25 @@ export function documentActions(controller: DocumentController) {
     strike: mark('strike'),
     superscript: mark('superscript'),
     subscript: mark('subscript'),
-    caps: (caps: 'all' | 'small') => edit(() => toggleCaps(editor!, caps, controller.formatting?.caps ?? null))(),
-    changeCase: (to: 'upper' | 'lower' | 'title') => edit(() => changeCase(editor!, to))(),
-    fontFamily: (family: string) => edit(() => setRunStyle(editor!, { fontFamily: family }))(),
-    fontSize: (size: number) => edit(() => setRunStyle(editor!, { fontSize: size }))(),
+    caps: (caps: 'all' | 'small') => format(() => toggleCaps(editor!, caps, controller.formatting?.caps ?? null))(),
+    changeCase: (to: 'upper' | 'lower' | 'title') => format(() => changeCase(editor!, to))(),
+    fontFamily: (family: string) => format(() => setRunStyle(editor!, { fontFamily: family }))(),
+    fontSize: (size: number) => format(() => setRunStyle(editor!, { fontSize: size }))(),
     stepFontSize: (direction: 1 | -1) => edit(() => setRunStyle(editor!, { fontSize: stepFontSize(controller.formatting?.fontSize ?? 11, direction) }))(),
-    color: (color: string | null) => edit(() => setRunStyle(editor!, { color }))(),
-    highlight: (color: string | null) => edit(() => setHighlight(editor!, color))(),
-    style: (styleId: string) => edit(() => setParagraphStyle(editor!, styleId))(),
-    updateStyle: (styleId: string) => edit(() => { if (runtime && model) updateStyleToMatch(editor!, runtime.doc, model, styleId) })(),
-    align: (align: TextAlign) => edit(() => setTextAlign(editor!, align))(),
-    lineSpacing: (value: number) => edit(() => setLineSpacing(editor!, value))(),
-    spaceBefore: (add: boolean) => edit(() => setParagraphSpacing(editor!, { before: add ? 10 : 0 }))(),
-    spaceAfter: (add: boolean) => edit(() => setParagraphSpacing(editor!, { after: add ? 10 : 0 }))(),
-    indent: (delta: 1 | -1) => edit(() => { if (model) changeIndent(editor!, model, delta) })(),
-    list: (kind: ListKind) => edit(() => { if (runtime && model) toggleList(editor!, runtime.doc, model, kind) })(),
-    listPreset: (preset: ListPreset) => edit(() => { if (runtime && model) applyListPreset(editor!, runtime.doc, model, preset) })(),
-    restartNumbering: edit(() => { if (runtime && model) restartNumbering(editor!, runtime.doc, model) }),
-    continueNumbering: edit(() => { if (model) continueNumbering(editor!, model) }),
-    clearFormatting: edit(() => clearFormatting(editor!)),
+    color: (color: string | null) => format(() => setRunStyle(editor!, { color }))(),
+    highlight: (color: string | null) => format(() => setHighlight(editor!, color))(),
+    style: (styleId: string) => format(() => setParagraphStyle(editor!, styleId))(),
+    updateStyle: (styleId: string) => format(() => { if (runtime && model) updateStyleToMatch(editor!, runtime.doc, model, styleId) })(),
+    align: (align: TextAlign) => format(() => setTextAlign(editor!, align))(),
+    lineSpacing: (value: number) => format(() => setLineSpacing(editor!, value))(),
+    spaceBefore: (add: boolean) => format(() => setParagraphSpacing(editor!, { before: add ? 10 : 0 }))(),
+    spaceAfter: (add: boolean) => format(() => setParagraphSpacing(editor!, { after: add ? 10 : 0 }))(),
+    indent: (delta: 1 | -1) => format(() => { if (model) changeIndent(editor!, model, delta) })(),
+    list: (kind: ListKind) => format(() => { if (runtime && model) toggleList(editor!, runtime.doc, model, kind) })(),
+    listPreset: (preset: ListPreset) => format(() => { if (runtime && model) applyListPreset(editor!, runtime.doc, model, preset) })(),
+    restartNumbering: format(() => { if (runtime && model) restartNumbering(editor!, runtime.doc, model) }),
+    continueNumbering: format(() => { if (model) continueNumbering(editor!, model) }),
+    clearFormatting: format(() => clearFormatting(editor!)),
     paintFormat: run(() => {
       if (controller.paintFormat) controller.setPaintFormat(null)
       else controller.setPaintFormat(copyFormat(editor!.state))

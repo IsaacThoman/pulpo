@@ -51,7 +51,7 @@ let server
 let browser
 let rooms = 0
 try {
-  server = await createServer({ root, logLevel: 'error', server: { host: '127.0.0.1', port: 0, hmr: false } })
+  server = await createServer({ root, logLevel: 'error', server: { host: '127.0.0.1', port: Number(process.env.PULPO_DOCUMENT_TEST_PORT ?? 0), strictPort: true, hmr: false } })
   await server.listen()
   const origin = server.resolvedUrls.local[0]
   browser = await chromium.launch()
@@ -125,9 +125,42 @@ try {
     await page.close()
   }
 
+  // Pickers and menus must put the keyboard back in the document, even on a no-op choice.
+  {
+    const { page, body, errors, editor, menu } = await open(`?seed&dark&${room('picker-focus')}`)
+    const focused = () => page.waitForFunction(() => document.activeElement?.classList.contains('pulpo-document-body'))
+    await focused()
+    for (const style of ['Title', 'Subtitle', 'Heading 1', 'Heading 2', 'Heading 3', 'Heading 4', 'Heading 5', 'Heading 6', 'Quote', 'Normal text']) {
+      await page.getByRole('combobox', { name: 'Styles' }).click()
+      await page.getByRole('option', { name: style, exact: true }).click()
+      await focused()
+      await page.keyboard.type(style)
+      await page.keyboard.press('Enter')
+    }
+    assert.equal(await body.locator('h1,h2,h3,h4,h5,h6').count(), 6)
+    assert.ok((await body.innerText()).includes('Normal text'))
+    await menu('Format', 'align-indent', 'align-center')
+    await focused()
+    await page.keyboard.type('Sample')
+    await selectText(editor, 'Sample')
+    await page.getByRole('button', { name: 'Highlight color' }).click()
+    await page.locator('[data-swatch][aria-label="Yellow"]').first().click()
+    await focused()
+    await menu('Format', 'text', 'subscript')
+    await menu('Format', 'paragraph-styles', 'style-Quote', 'update-Quote')
+    await focused()
+    const quote = body.locator('[data-style-id="Quote"]').first()
+    assert.equal(await quote.evaluate((node) => getComputedStyle(node).textAlign), 'center')
+    assert.equal(await quote.evaluate((node) => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)')
+    assert.equal(await body.locator('sub').textContent(), 'Sample')
+    assert.equal(await body.locator('mark').textContent(), 'Sample')
+    assert.deepEqual(errors, [])
+    await page.close()
+  }
+
   // Lists: autoformat, nesting, numbering, and checklists.
   {
-    const { page, errors, body, editor } = await open(`?seed&${room('lists')}`)
+    const { page, errors, body, editor, menu } = await open(`?seed&${room('lists')}`)
     await body.click()
     await page.keyboard.type('- First')
     await page.keyboard.press('Enter')
@@ -152,6 +185,9 @@ try {
     assert.ok(find('Task').listId, '"[] " starts a checklist')
     const markers = await page.locator('.pulpo-list-marker').allTextContents()
     assert.ok(markers.includes('1.') && markers.includes('2.'), `numbered markers render (${markers.join(' ')})`)
+    await selectText(editor, 'Two')
+    await menu('Format', 'lists', 'restart-numbering')
+    await page.waitForFunction(() => [...document.querySelectorAll('.pulpo-list-marker')].filter((item) => item.textContent === '1.').length === 2)
     // A checklist box toggles on click.
     await page.locator('.pulpo-checkbox').last().click()
     assert.equal(await editor((e) => e.state.doc.lastChild.attrs.checked), true, 'clicking the box checks the item')
@@ -301,6 +337,35 @@ try {
     assert.equal(table.content[0].content.length, 3, 'three columns')
     assert.equal(await page.locator('.pulpo-document-body td').first().textContent(), 'Name')
     assert.equal(await page.locator('.pulpo-document-body td').nth(1).textContent(), 'Role', 'Tab moves to the next cell')
+    const cells = body.locator('td')
+    const tableAction = (id) => menu('Format', 'table-format', id)
+    for (const [action, count] of [['row-above', 9], ['column-right', 12], ['delete-row', 8], ['delete-column', 6]]) {
+      await tableAction(action)
+      assert.equal(await cells.count(), count)
+    }
+    const left = await cells.first().boundingBox()
+    const right = await cells.nth(1).boundingBox()
+    await page.mouse.move(left.x + 10, left.y + 12)
+    await page.mouse.down()
+    await page.mouse.move(right.x + 24, right.y + 12, { steps: 8 })
+    await page.mouse.up()
+    await tableAction('merge-cells')
+    assert.equal(await cells.count(), 5)
+    await tableAction('split-cell')
+    assert.equal(await cells.count(), 6)
+    await cells.first().click()
+    await tableAction('table-properties')
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('Cell borders').selectOption('dashed')
+    await dialog.getByLabel('Border width').selectOption('3')
+    for (const [label, color] of [['Border color', 'Red'], ['Cell background color', 'Yellow']]) {
+      await dialog.getByRole('button', { name: label }).click()
+      await page.locator(`[data-swatch][aria-label="${color}"]`).first().click()
+    }
+    await dialog.getByRole('button', { name: 'OK' }).click()
+    const style = await cells.first().evaluate((cell) => [cell.style.borderTopStyle, cell.style.borderTopWidth, cell.style.borderTopColor, cell.style.backgroundColor])
+    assert.deepEqual(style, ['dashed', '3pt', 'rgb(255, 0, 0)', 'rgb(255, 255, 0)'])
+    assert.equal(await cells.nth(1).getAttribute('data-borders'), null)
     assert.deepEqual(errors, [])
     await page.close()
   }
@@ -332,6 +397,13 @@ try {
 
     // Alt text and size through Format › Image › Image options.
     await editor((e) => { let pos = -1; e.state.doc.descendants((node, at) => { if (pos < 0 && node.type.name === 'image') pos = at }); e.commands.setNodeSelection(pos) })
+    await editor((e) => {
+      const pos = e.state.selection.from
+      e.commands.updateAttributes('image', {
+        width: 80.25, height: 40.125, wrap: 'tight', anchor: { horizontal: { relativeTo: 'page', align: 'right' } },
+      })
+      e.commands.setNodeSelection(pos)
+    })
     await menu('Format', 'image-format', 'alt-text')
     const dialog = page.getByRole('dialog')
     await dialog.waitFor()
@@ -339,6 +411,8 @@ try {
     await dialog.getByRole('button', { name: 'OK' }).click()
     await dialog.waitFor({ state: 'detached' })
     assert.equal(await image.getAttribute('alt'), 'A red rectangle')
+    const original = await editor((e) => e.state.selection.node.attrs)
+    assert.deepEqual([original.width, original.height, original.wrap, original.anchor.horizontal.relativeTo], [80.25, 40.125, 'tight', 'page'])
     await menu('Format', 'image-format', 'image-options')
     await dialog.getByLabel('Width').fill('160')
     await dialog.getByRole('button', { name: 'OK' }).click()
@@ -500,6 +574,32 @@ try {
     await page.close()
   }
 
+  // Unsupported drawing previews show their label. A stale URL must never load after disposal.
+  {
+    const { page, errors, body, editor } = await open(`?seed&${room('drawing')}`)
+    await editor((e) => {
+      const preview = 'a'.repeat(64)
+      window.pulpoDocument.assets.add(preview, new Blob(['unsupported'], { type: 'image/x-emf' }))
+      e.commands.setContent({ type: 'doc', content: [{ type: 'paragraph', content: [
+        { type: 'preservedInline', attrs: { label: 'Embedded chart', preview } },
+      ] }] })
+    })
+    await body.locator('.pulpo-preserved', { hasText: 'Embedded chart' }).waitFor()
+    assert.equal(await body.locator('.pulpo-preserved img').count(), 0)
+    const stale = await editor(async (e) => {
+      const content = e.getJSON()
+      e.commands.clearContent()
+      e.commands.setContent(content)
+      const image = e.view.dom.querySelector('.pulpo-preserved img')
+      e.commands.clearContent()
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+      return image.hasAttribute('src')
+    })
+    assert.equal(stale, false)
+    assert.deepEqual(errors, [])
+    await page.close()
+  }
+
   // Find and replace, with match case, whole words, and regular expressions.
   {
     const { page, errors, body, editor, text } = await open(`?seed&${room('find')}`)
@@ -525,6 +625,15 @@ try {
     await page.getByRole('textbox', { name: 'Replace with' }).fill('X')
     await page.getByRole('button', { name: 'Replace', exact: true }).click()
     assert.equal(await text(), 'X dog category. The dog sat.', 'replace changes only the current match')
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.activeElement?.classList.contains('pulpo-document-body'))
+    await page.keyboard.press('ControlOrMeta+f')
+    await find.waitFor()
+    assert.equal(await page.getByRole('textbox', { name: 'Replace with' }).count(), 0)
+    assert.equal(await page.getByText(/Replaced .*matches/).count(), 0)
+    assert.equal(await find.inputValue(), 'category')
+    await page.keyboard.type('dog')
+    assert.equal(await find.inputValue(), 'dog', 'typing replaces the prefilled selection')
     await page.keyboard.press('Escape')
     await find.waitFor({ state: 'detached' })
     assert.deepEqual(errors, [])
@@ -590,6 +699,12 @@ try {
     const more = page.getByRole('toolbar', { name: 'More formatting' })
     await more.getByRole('button', { name: 'Font', exact: true }).waitFor()
     await more.getByRole('button', { name: 'Text color' }).waitFor()
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => document.activeElement?.classList.contains('pulpo-document-body'))
+    await page.keyboard.press('ControlOrMeta+Shift+h')
+    const search = page.getByRole('search')
+    await search.waitFor()
+    assert.ok(await search.evaluate((el) => el.scrollWidth <= el.clientWidth))
     await page.keyboard.press('Escape')
     assert.deepEqual(errors, [])
     await page.close()

@@ -94,6 +94,9 @@ export const DocumentFind = Extension.create({
         apply: (tr, value) => {
           const next = tr.getMeta(findKey) as Partial<FindState> | undefined
           if (next) {
+            if (!tr.docChanged && next.current !== undefined && next.query === undefined && !next.options) {
+              return { ...value, current: next.current }
+            }
             const query = next.query ?? value.query
             const options = next.options ?? value.options
             const { matches, error } = findMatches(tr.doc, query, options)

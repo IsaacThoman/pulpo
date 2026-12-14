@@ -159,8 +159,12 @@ export function DocumentToolbar({ controller, width }: { controller: DocumentCon
         value={state?.styleId}
         disabled={disabled}
         onChange={actions.style}
+        onClose={() => {
+          const editor = controller.editor
+          if (editor && !editor.isDestroyed) editor.view.focus()
+        }}
         options={styles.map((style) => ({ value: style.id, label: styleLabel(style), preview: model ? stylePreview(model.styles, style.id) : undefined }))}
-        className="w-[5.5rem] @sm/office:w-28 @3xl/office:w-32 [&_[data-slot=select-value]_span]:!font-[inherit] [&_[data-slot=select-value]_span]:!text-[length:inherit] [&_[data-slot=select-value]_span]:!text-current [&_[data-slot=select-value]_span]:!not-italic"
+        className="w-[6.25rem] px-1 text-xs @sm/office:w-28 @sm/office:px-2 @sm/office:text-sm @3xl/office:w-32 [&_[data-slot=select-value]_span]:!font-[inherit] [&_[data-slot=select-value]_span]:!text-[length:inherit] [&_[data-slot=select-value]_span]:!text-current [&_[data-slot=select-value]_span]:!not-italic"
       />
       {width >= 650 && font}
       <ToolbarSeparator />
@@ -182,7 +186,11 @@ export function DocumentToolbar({ controller, width }: { controller: DocumentCon
               <Ellipsis className="size-4" />
             </button>
           </PopoverTrigger>
-          <PopoverContent align="end" className="w-80 p-2" onCloseAutoFocus={(event) => event.preventDefault()}>
+          <PopoverContent align="end" className="w-80 p-2" onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            const editor = controller.editor
+            if (editor && !editor.isDestroyed && !controller.dialog) editor.view.focus()
+          }}>
             <Toolbar label={ui("More formatting")} className="flex-wrap gap-y-1 [&>[role=separator]]:hidden">
               {width < 384 && underline}
               {width < 800 && colours}

@@ -371,14 +371,19 @@ export class PreservedView implements NodeView {
     this.dom.replaceChildren()
     const width = node.attrs.width as number | null
     const height = node.attrs.height as number | null
-    if (width) this.dom.style.width = `${width}px`
-    if (height) this.dom.style.minHeight = `${height}px`
+    this.dom.style.width = width ? `${width}px` : ''
+    this.dom.style.minHeight = height ? `${height}px` : ''
     const preview = node.attrs.preview as string | null
     if (preview) {
       const image = document.createElement('img')
       image.alt = label
       this.dom.append(image)
-      void this.context.assets.url(preview).then((url) => { image.src = url }).catch(() => { image.replaceWith(label) })
+      const fallback = () => image.replaceWith(label)
+      image.onerror = fallback
+      void this.context.assets.url(preview).then((url) => {
+        // The view may already have been replaced or destroyed while the asset loaded.
+        if (image.parentNode === this.dom) image.src = url
+      }).catch(fallback)
     } else this.dom.textContent = label
   }
 
@@ -392,6 +397,7 @@ export class PreservedView implements NodeView {
   selectNode(): void { this.dom.classList.add('is-selected') }
   deselectNode(): void { this.dom.classList.remove('is-selected') }
   ignoreMutation(): boolean { return true }
+  destroy(): void { this.dom.replaceChildren() }
 }
 
 export interface OutlineEntry {

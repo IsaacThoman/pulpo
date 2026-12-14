@@ -127,11 +127,12 @@ export interface ToolbarSelectOption {
 }
 
 /** A compact choice from a list: paragraph style, number format, slide layout. */
-export function ToolbarSelect({ label, value, options, onChange, disabled, placeholder, className }: {
+export function ToolbarSelect({ label, value, options, onChange, onClose, disabled, placeholder, className }: {
   label: string
   value: string | undefined
   options: readonly ToolbarSelectOption[]
   onChange: (value: string) => void
+  onClose?: () => void
   disabled?: boolean
   /** Shown when the value is none of the options, e.g. a mixed selection. */
   placeholder?: string
@@ -148,7 +149,7 @@ export function ToolbarSelect({ label, value, options, onChange, disabled, place
       >
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
-      <SelectContent onCloseAutoFocus={keepEditorFocus}>
+      <SelectContent onCloseAutoFocus={(event) => { keepEditorFocus(event); onClose?.() }}>
         {options.map((option) => (
           <SelectItem key={option.value} value={option.value}>
             <span style={option.preview}>{option.label}</span>
