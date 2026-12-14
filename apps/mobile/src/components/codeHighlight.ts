@@ -156,3 +156,25 @@ export function highlightCode(code: string, language: string): CodeToken[] {
   if (plainStart < code.length) tokens.push({ kind: 'plain', text: code.slice(plainStart) })
   return tokens
 }
+
+/**
+ * Code still streaming in, cut into runs of `lines` whole lines so that only the last run changes as
+ * code arrives: highlighting each run on its own redoes the last run alone. Every run but the last
+ * keeps its closing newline, so the runs join back into the code. Too long to highlight, it stays
+ * whole, as `highlightCode` would leave it plain.
+ */
+export function streamingCodeChunks(code: string, lines: number): string[] {
+  if (code.length > MAX_HIGHLIGHTED_LENGTH) return [code]
+  const chunks: string[] = []
+  let start = 0
+  let count = 0
+  for (let index = code.indexOf('\n'); index !== -1; index = code.indexOf('\n', index + 1)) {
+    count += 1
+    if (count < lines) continue
+    chunks.push(code.slice(start, index + 1))
+    start = index + 1
+    count = 0
+  }
+  chunks.push(code.slice(start))
+  return chunks
+}
