@@ -17,7 +17,17 @@ runPage('spreadsheet', SPREADSHEET_LAYOUT.schemaVersion, (replica) => {
   const { init, doc, awareness } = replica
   const react = createRoot(root)
   let controller: SheetController | null = null
-  let subscription: { dispose(): void } | undefined
+  let unsubscribe: (() => void) | undefined
+  function setController(next: SheetController | null) {
+    unsubscribe?.()
+    unsubscribe = undefined
+    controller = next
+    if (!next) return
+    const commands = next.onCommand(report)
+    const state = next.subscribe(report)
+    unsubscribe = () => { commands.dispose(); state() }
+    report()
+  }
   let frame = 0
   // Search populated cells only. Recheck each value before replacing so a
   // remote edit cannot be overwritten while the native sheet is open.
@@ -72,14 +82,10 @@ runPage('spreadsheet', SPREADSHEET_LAYOUT.schemaVersion, (replica) => {
       }, editing)
     })
   }
-  const urls = new Map<string, string>()
   const assets = {
-    url: (sha: string) => urls.get(sha) ?? null,
-    async load(sha: string) { const url = await replica.asset(sha); urls.set(sha, url); return url },
-    lookup(url: string) {
-      for (const [sha256, src] of urls) if (src === url) return { sha256, mimeType: src.slice(5, src.indexOf(';')) }
-      return null
-    },
+    url: replica.assetUrl,
+    load: replica.asset,
+    lookup: replica.lookupAsset,
     async upload(): Promise<never> { throw new Error('Use the web app to add spreadsheet pictures.') },
   }
   function render() {
@@ -87,12 +93,7 @@ runPage('spreadsheet', SPREADSHEET_LAYOUT.schemaVersion, (replica) => {
       doc={doc} awareness={awareness} user={{ id: String(doc.clientID), name: init.user.name }}
       locale={init.locale.startsWith('es') ? 'es-ES' : 'en-US'} readOnly={!init.editable}
       assets={assets} onEditChart={() => replica.notice('Edit this chart on the web.')}
-      onController={(next) => {
-        subscription?.dispose()
-        controller = next
-        subscription = next?.onCommand(report)
-        report()
-      }}
+      onController={setController}
       onFatal={(error) => replica.post({ type: 'error', session: init.session, message: String(error) })}
       onNotice={replica.notice}
     />)
@@ -147,6 +148,7 @@ runPage('spreadsheet', SPREADSHEET_LAYOUT.schemaVersion, (replica) => {
       root.removeEventListener('touchstart', zoom)
       root.removeEventListener('touchmove', zoom)
       root.removeEventListener('touchend', zoom)
+      setController(null)
       react.unmount()
       cancelAnimationFrame(frame)
     },

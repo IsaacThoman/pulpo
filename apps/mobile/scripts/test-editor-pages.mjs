@@ -16,9 +16,13 @@ try {
     const errors = []
     page.on('pageerror', (error) => { console.error(error.message.slice(0, 450)); errors.push(error.message) })
     page.on('console', (message) => { if (message.type() === 'error') console.error(message.text().slice(0, 350)) })
-    await page.route('**/*', (route) => route.abort())
+    // WebKit also routes local Blob URLs through Playwright's request interceptor.
+    await page.route('**/*', (route) => route.request().url().startsWith('blob:') ? route.continue() : route.abort())
     await page.evaluate(() => {
       window.events = []
+      window.revoked = []
+      const revoke = URL.revokeObjectURL.bind(URL)
+      URL.revokeObjectURL = (url) => { window.revoked.push(url); revoke(url) }
       window.pulpoEditorAndroid = { postMessage(data) { window.events.push(JSON.parse(data)) } }
     })
     await page.setContent(readFileSync(new URL('../editor/dist/' + kind + '/index.html', import.meta.url), 'utf8'))
@@ -36,17 +40,22 @@ try {
       await command('image', { image })
       await wait(() => window.events.some((event) => event.type === 'assetRequest'))
       const pixel = await page.evaluate(() => document.createElement('canvas').toDataURL())
-      await send({ type: 'assetResponse', sha256: image.sha256, data: pixel.slice(0, 50), done: false })
-      await send({ type: 'assetResponse', sha256: image.sha256, data: pixel.slice(50), done: true })
+      await send({ type: 'assetResponse', sha256: image.sha256, data: pixel.slice(0, 51), done: false })
+      await send({ type: 'assetResponse', sha256: image.sha256, data: pixel.slice(51), done: true })
     }
-    await send({ type: 'init', kind, locale: 'en-US', user: { name: 'Test', color: '#123456' }, editable: true, placeholder: 'Text',
+    const init = { type: 'init', kind, locale: 'en-US', user: { name: 'Test', color: '#123456' }, editable: true, placeholder: 'Text',
       theme: { background: '#fff', foreground: '#111', muted: '#eee', primary: '#246', border: '#ddd', fontSize: 17, bottomPadding: 0 },
-      update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64') })
+      update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64') }
+    await send(init)
     await wait(() => window.events.some((event) => event.type === 'state'))
     if (kind === 'document') {
       await send({ type: 'focus', at: 'start' })
       await page.locator('[contenteditable=true]').first().click()
       await page.keyboard.type('Hello')
+      const before = await page.evaluate(() => window.pulpoEditorState())
+      await command('spacing', { value: '-1' })
+      await command('fontSize', { value: 'Infinity' })
+      assert.equal(await page.evaluate(() => window.pulpoEditorState()), before)
       await command('find', { value: 'Hello' })
       await wait(() => window.events.some((event) => event.state?.matches === 1))
       await command('clearFind')
@@ -56,7 +65,7 @@ try {
       await send({ type: 'review', action: 'acceptAll' })
       await command('suggest')
       await sendImage()
-      await wait(() => [...document.images].some((image) => image.complete && image.naturalWidth > 0))
+      await wait(() => [...document.images].some((image) => image.src.startsWith('blob:') && image.complete && image.naturalWidth > 0))
       await command('print')
       await wait(() => window.events.some((event) => event.state?.print))
       await command('table')
@@ -67,8 +76,9 @@ try {
       await command('textBox')
       await page.keyboard.type('Hello')
       await command('notes', { id: (await state()).slideId, value: 'Test notes' })
+      await command('image', { image: { ...image, width: 0, height: 0, sha256: 'a'.repeat(64) } })
       await sendImage()
-      await wait(() => document.querySelector('[href^="data:image/png"], [src^="data:image/png"]'))
+      await wait(() => document.querySelector('[href^="blob:"], [src^="blob:"]'))
       await send({ type: 'present' })
       assert.ok((await state()).presenting)
       await page.touchscreen.tap(300, 250)
@@ -90,8 +100,19 @@ try {
         assert.ok(before > 0 && after > before, 'drag should pan the grid from row ' + before + ' to a later row, got ' + after)
         await command('goTo', { value: 'A1' })
       }
+      const zoom = (await state()).zoom
+      await command('zoom', { value: '0' })
+      await command('zoom', { value: 'NaN' })
       await command('cell', { value: '=2+3', row: 0, col: 0 })
       await wait(() => window.events.some((event) => event.state?.raw === '=2+3'))
+      await wait(() => !window.events.findLast(e => e.type === 'state').state.disabled.includes('undo'))
+      assert.equal((await state()).zoom, zoom)
+      assert.ok((await state()).disabled.includes('redo'))
+      await command('undo')
+      await wait(() => !window.events.findLast(e => e.type === 'state').state.disabled.includes('redo'))
+      assert.ok((await state()).disabled.includes('undo'))
+      await command('redo')
+      await wait(() => window.events.findLast(e => e.type === 'state').state.raw === '=2+3')
       await command('cell', { value: 'Needle', row: 1, col: 0 })
       await command('find', { value: 'Needle' })
       await wait(() => window.events.some((event) => event.state?.matches === 1))
@@ -110,6 +131,7 @@ try {
     if (kind === 'presentation') assert.match(JSON.stringify(merged.getMap('slides').toJSON()), /e{64}/)
     if (kind === 'document') assert.match(merged.getXmlFragment('body').toString(), /Hello/)
     if (kind === 'presentation') {
+      assert.doesNotMatch(JSON.stringify(merged.getMap('slides').toJSON()), /a{64}/)
       assert.match(presentationText(merged), /Hello/)
       assert.match(JSON.stringify(merged.getMap('slides').toJSON()), /Test notes/)
     }
@@ -117,6 +139,10 @@ try {
       assert.equal(new Workbook(merged).sheets().length, 2)
       assert.match(JSON.stringify(merged.getMap('sheets').toJSON()), /Replaced/)
       assert.match(JSON.stringify(merged.getMap('sheets').toJSON()), /2\+3/)
+    }
+    if (kind !== 'spreadsheet') {
+      await send({ ...init, session: 2 })
+      assert.equal(await page.evaluate(() => window.revoked.filter(url => url.startsWith('blob:')).length), 1)
     }
     assert.deepEqual(await page.evaluate(() => window.events.filter((event) => event.type === 'error')), [])
     assert.deepEqual(errors, [])

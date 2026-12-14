@@ -12,6 +12,8 @@ export const clientCoreSource = join(repositoryRoot, 'packages/client-core/src')
 
 const SOURCE_DIRECTORIES = [
   join(mobileRoot, 'editor'),
+  join(repositoryRoot, 'packages/office/src'),
+  join(repositoryRoot, 'apps/web/src/features/office'),
   join(clientCoreSource, 'doc-editor'),
   join(clientCoreSource, 'doc-schema'),
 ]

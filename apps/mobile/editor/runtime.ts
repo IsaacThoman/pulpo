@@ -39,7 +39,7 @@ function applyTheme(theme: EditorTheme): void {
   document.documentElement.style.colorScheme = theme.dark ? 'dark' : 'light'
 }
 
-type PageMessage = Exclude<HostMessage, { type: 'init' | 'initChunk' | 'assetResponse' | 'update' | 'sync' | 'awareness' }>
+type PageMessage = Exclude<HostMessage, { type: 'init' | 'initChunk' | 'assetResponse' | 'update' | 'updateChunk' | 'sync' | 'awareness' }>
 export interface Surface {
   receive(message: PageMessage): void
   destroy(): void
@@ -51,6 +51,8 @@ export interface Replica {
   doc: Y.Doc
   awareness: Awareness
   asset(sha256: string): Promise<string>
+  assetUrl(sha256: string): string | null
+  lookupAsset(url: string): { sha256: string; mimeType: string } | null
   state(state: KindState, focused: boolean): void
   notice(message: string): void
   post: typeof post
@@ -64,17 +66,55 @@ if (!crypto.randomUUID) {
   }) as ReturnType<Crypto['randomUUID']>
 }
 
+interface PendingAsset {
+  promise: Promise<string>
+  resolve(url: string): void
+  reject(): void
+  parts: BlobPart[]
+  tail: string
+  mimeType?: string
+  url?: string
+}
+
+// Decode each bridge chunk immediately, keeping at most three base64 characters for the next.
+function appendAsset(item: PendingAsset, data: string, done: boolean) {
+  if (!item.mimeType) {
+    const header = /^data:(image\/(?:png|jpeg|gif|webp));base64,/.exec(data)
+    if (!header) throw new Error('Invalid image')
+    item.mimeType = header[1]
+    data = data.slice(header[0].length)
+  }
+  const encoded = item.tail + data
+  const end = done ? encoded.length : encoded.length - encoded.length % 4
+  item.parts.push(base64ToBytes(encoded.slice(0, end)))
+  item.tail = encoded.slice(end)
+  if (done) {
+    item.url = URL.createObjectURL(new Blob(item.parts, { type: item.mimeType }))
+    item.parts = []
+    item.resolve(item.url)
+  }
+}
+
 export function runPage(kind: Init['kind'], schemaVersion: number, mount: (replica: Replica) => Surface) {
   let pending: { init: Init; parts: string[] } | undefined
   let open: (Replica & { surface: Surface }) | undefined
-  const assets = new Map<string, { promise: Promise<string>; resolve: (url: string) => void; reject: () => void; parts: string[] }>()
+  let updateParts: string[] = []
+  const assets = new Map<string, PendingAsset>()
   const error = (reason: unknown) => post({ type: 'error', session: open?.init.session ?? null, message: String(reason) })
-  function start(init: Init) {
+  function destroy() {
     open?.surface.destroy()
     open?.awareness.destroy()
     open?.doc.destroy()
     open = undefined
+    updateParts = []
+    for (const item of assets.values()) {
+      if (item.url) URL.revokeObjectURL(item.url)
+      else item.reject()
+    }
     assets.clear()
+  }
+  function start(init: Init) {
+    destroy()
     root.replaceChildren()
     applyTheme(init.theme)
     const { session } = init
@@ -99,6 +139,13 @@ export function runPage(kind: Init['kind'], schemaVersion: number, mount: (repli
         if (key !== previous) post({ type: 'state', session, state, focused })
         previous = key
       },
+      assetUrl: (sha256) => assets.get(sha256)?.url ?? null,
+      lookupAsset(url) {
+        for (const [sha256, item] of assets) {
+          if (item.url === url && item.mimeType) return { sha256, mimeType: item.mimeType }
+        }
+        return null
+      },
       asset(sha256) {
         if (!/^[a-f0-9]{64}$/.test(sha256)) return Promise.reject(new Error('Invalid image'))
         const existing = assets.get(sha256)
@@ -113,7 +160,7 @@ export function runPage(kind: Init['kind'], schemaVersion: number, mount: (repli
             post({ type: 'assetRequest', session, sha256 })
           })
         })
-        assets.set(sha256, { promise, resolve: receive, reject: fail, parts: [] })
+        assets.set(sha256, { promise, resolve: receive, reject: fail, parts: [], tail: '' })
         return promise
       },
     }
@@ -149,14 +196,25 @@ export function runPage(kind: Init['kind'], schemaVersion: number, mount: (repli
     switch (message.type) {
       case 'assetResponse': {
         const item = assets.get(message.sha256)
-        if (!item) return
-        if (!message.data) {
+        if (!item || item.url) return
+        try {
+          if (!message.data) throw new Error('Missing image')
+          appendAsset(item, message.data, message.done)
+        } catch {
           assets.delete(message.sha256)
           item.reject()
-          return
         }
-        item.parts.push(message.data)
-        if (message.done) item.resolve(item.parts.splice(0).join(''))
+        return
+      }
+      case 'updateChunk': {
+        if (message.index === 0) updateParts = []
+        if (message.index !== updateParts.length) return
+        updateParts.push(message.data)
+        if (updateParts.length === message.chunks) {
+          const update = updateParts.join('')
+          updateParts = []
+          Y.applyUpdate(doc, base64ToBytes(update), HOST)
+        }
         return
       }
       case 'update': return Y.applyUpdate(doc, base64ToBytes(message.update), HOST)
@@ -168,6 +226,10 @@ export function runPage(kind: Init['kind'], schemaVersion: number, mount: (repli
       case 'theme': applyTheme(message.theme); break
     }
     if (message.type === 'command') {
+      if (message.command === 'fontSize' || message.command === 'spacing' || message.command === 'zoom') {
+        const value = Number(message.args?.value)
+        if (!Number.isFinite(value) || value <= 0) return
+      }
       try { surface.receive(message) } catch { open.notice('This change could not be applied.') }
       return
     }
@@ -177,6 +239,8 @@ export function runPage(kind: Init['kind'], schemaVersion: number, mount: (repli
   window.pulpoEditor = { receive: (data) => {
     try { receive(JSON.parse(data) as HostMessage) } catch (e) { error(e) }
   } }
+  window.addEventListener('pagehide', (event) => { if (!event.persisted) destroy() })
+  window.addEventListener('unhandledrejection', (event) => error(event.reason))
   window.addEventListener('error', (event) => error(event.message))
   Object.assign(window, { pulpoEditorState: () => {
     open?.surface.flush?.()

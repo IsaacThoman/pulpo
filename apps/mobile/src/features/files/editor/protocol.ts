@@ -72,6 +72,7 @@ export type HostMessage =
     awareness?: string
   }
   | { type: 'update'; session: number; update: string }
+  | { type: 'updateChunk'; session: number; index: number; chunks: number; data: string }
   /** Asks the editor for every update the app lacks, given the app's state vector (base64). */
   | { type: 'sync'; session: number; stateVector: string; requestId?: string }
   | { type: 'awareness'; session: number; update: string }

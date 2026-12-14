@@ -97,12 +97,12 @@ class PulpoDocEditorView(context: Context, appContext: AppContext) : ExpoView(co
         // Compare the complete encoded URL before handing a path to AssetManager.
         if (request.isForMainFrame && request.method == "GET" && request.url.toString() == editorUrl) {
           loader.shouldInterceptRequest(request.url)?.let { response ->
-            response.responseHeaders = mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff")
+            response.responseHeaders = mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff", "Referrer-Policy" to "no-referrer")
             return response
           }
         }
         return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden",
-          mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
+          mapOf("Cache-Control" to "no-store", "Referrer-Policy" to "no-referrer"), ByteArrayInputStream(ByteArray(0)))
       }
 
       override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -120,7 +120,11 @@ class PulpoDocEditorView(context: Context, appContext: AppContext) : ExpoView(co
       view.addJavascriptInterface(object {
         @JavascriptInterface
         fun postMessage(data: String) {
-          main.post { onMessage(mapOf("data" to data)) }
+          main.post {
+            if (!destroyed && view === webView && editorUrl != null && webView.url == editorUrl) {
+              onMessage(mapOf("data" to data))
+            }
+          }
         }
       }, CHANNEL)
     }

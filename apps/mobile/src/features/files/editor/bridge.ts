@@ -72,6 +72,8 @@ export class EditorBridge {
   private state: EditorBridgeState = INITIAL_STATE
   private readonly listeners = new Set<() => void>()
   private readonly requests = new Map<string, { resolve: (markdown: string) => void; reject: (error: Error) => void }>()
+  // Messages travel in order. Drain edits queued before the page confirms read-only mode.
+  private awaitingReadOnly = false
   private destroyed = false
   private options: EditorBridgeOptions
   /** Applies this page's edits, which are never sent back to it. */
@@ -117,12 +119,14 @@ export class EditorBridge {
   /** The page went away (its process ended, or it is reloading); a new `ready` starts over. */
   reset(): void {
     this.session += 1
+    this.awaitingReadOnly = false
     this.rejectRequests(new Error('The editor reloaded'))
     this.setState({ ...INITIAL_STATE, incompatible: this.state.incompatible })
   }
 
   setEditable(editable: boolean): void {
     if (this.options.editable === editable) return
+    this.awaitingReadOnly = !editable && this.state.formatting?.editable === true
     this.options = { ...this.options, editable }
     this.post({ type: 'editable', session: this.session, editable })
   }
@@ -194,7 +198,7 @@ export class EditorBridge {
 
   /** Merges the page's full state, e.g. pulled by the native host while it tears the view down. */
   mergeFinalState(update: string | null): void {
-    if (!update || this.destroyed || !this.options.editable || this.state.incompatible) return
+    if (!update || this.destroyed || (!this.options.editable && !this.awaitingReadOnly) || this.state.incompatible) return
     try {
       const bytes = base64ToBytes(update)
       if (!foreignRootNames(this.options.kind, bytes).length) Y.applyUpdate(this.options.doc, bytes, this.origin)
@@ -220,6 +224,7 @@ export class EditorBridge {
       return
     }
     this.session += 1
+    this.awaitingReadOnly = false
     this.rejectRequests(new Error('The editor reloaded'))
     this.setState(INITIAL_STATE)
     const { doc, awareness, editable, placeholder, user, theme } = this.options
@@ -268,10 +273,16 @@ export class EditorBridge {
         }
         break
       case 'sync':
-        this.post({ type: 'update', session: this.session, update: bytesToBase64(Y.encodeStateAsUpdate(this.options.doc, base64ToBytes(message.stateVector))) })
+        try {
+          this.sendUpdate(Y.encodeStateAsUpdate(this.options.doc, base64ToBytes(message.stateVector)))
+        } catch {
+          this.options.onError?.('Invalid editor state vector')
+        }
         break
       case 'state':
-        if (message.state.kind === this.options.kind) this.setState({ ...this.state, formatting: message.state, focused: message.focused })
+        if (message.state.kind !== this.options.kind) break
+        if (!message.state.editable) this.awaitingReadOnly = false
+        this.setState({ ...this.state, formatting: message.state, focused: message.focused })
         break
       case 'thumbnail':
         if (this.options.kind === 'presentation' && message.uri.startsWith('data:image/jpeg;base64,'))
@@ -315,7 +326,17 @@ export class EditorBridge {
   private readonly onDocUpdate = (update: Uint8Array, origin: unknown) => {
     // The page already has its own edits.
     if (origin === this.origin || !this.state.loaded) return
-    this.post({ type: 'update', session: this.session, update: bytesToBase64(update) })
+    this.sendUpdate(update)
+  }
+
+  private sendUpdate(bytes: Uint8Array): void {
+    const update = bytesToBase64(bytes)
+    const session = this.session
+    if (update.length <= CHUNK_SIZE) return this.post({ type: 'update', session, update })
+    const chunks = Math.ceil(update.length / CHUNK_SIZE)
+    for (let index = 0; index < chunks; index++) {
+      this.post({ type: 'updateChunk', session, index, chunks, data: update.slice(index * CHUNK_SIZE, (index + 1) * CHUNK_SIZE) })
+    }
   }
 
   private readonly onAwarenessUpdate = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }) => {

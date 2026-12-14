@@ -3,12 +3,14 @@ import * as Crypto from 'expo-crypto'
 import { File } from 'expo-file-system'
 import { apiRequest, apiUrl, nativeAuthorizationHeaders } from '../../../api/client'
 import { currentNamespace, officeDownload } from '../api'
+import { base64ToBytes } from './base64'
 
-function rasterType(base64: string) {
-  if (base64.startsWith('iVBORw0KGgo')) return 'image/png'
-  if (base64.startsWith('/9j/')) return 'image/jpeg'
-  if (base64.startsWith('R0lGOD')) return 'image/gif'
-  if (base64.startsWith('UklGR') && base64.slice(11, 16) === 'XRUJQ') return 'image/webp'
+function rasterType(bytes: Uint8Array) {
+  const header = String.fromCharCode(...bytes.subarray(0, 12))
+  if (header.startsWith('\x89PNG\r\n\x1a\n')) return 'image/png'
+  if (header.startsWith('\xff\xd8\xff')) return 'image/jpeg'
+  if (header.startsWith('GIF87a') || header.startsWith('GIF89a')) return 'image/gif'
+  if (header.startsWith('RIFF') && header.slice(8) === 'WEBP') return 'image/webp'
   throw new Error('Choose a JPEG, PNG, GIF or WebP image.')
 }
 
@@ -18,7 +20,7 @@ export async function editorAsset(namespace: string, id: string, sha256: string)
   if (file.size > 50 * 1024 * 1024) throw new Error('Image too large.')
   const data = await file.base64()
   if (currentNamespace() !== namespace) throw new Error('Account changed.')
-  return `data:${rasterType(data)};base64,${data}`
+  return `data:${rasterType(base64ToBytes(data.slice(0, 16)))};base64,${data}`
 }
 
 export async function uploadEditorImage(id: string, image: { uri: string; width: number; height: number }) {
@@ -26,10 +28,14 @@ export async function uploadEditorImage(id: string, image: { uri: string; width:
   function check() {
     if (!namespace || namespace !== currentNamespace()) throw new Error('Account changed.')
   }
+  if (!Number.isFinite(image.width) || !Number.isFinite(image.height) || image.width <= 0 || image.height <= 0) {
+    throw new Error('Choose an image with valid dimensions.')
+  }
   const file = new File(image.uri)
   if (file.size > 50 * 1024 * 1024) throw new Error('Choose an image smaller than 50 MB.')
-  const mimeType = rasterType(await file.base64())
-  const hash = await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, await file.bytes())
+  const bytes = await file.bytes()
+  const mimeType = rasterType(bytes)
+  const hash = await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, bytes)
   const sha256 = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')
   const asset = { sha256, mimeType, width: image.width, height: image.height }
   const path = `/api/files/${encodeURIComponent(id)}/assets`

@@ -181,6 +181,36 @@ describe('editor bridge with the built editor', () => {
     expect(ydocToMarkdown(doc).trim()).toBe('Draft\n\nTyped while closing')
   })
 
+  it('drains queued edits until the page acknowledges Reading mode, then rejects edits', () => {
+    const { bridge, page, doc } = open('Draft')
+    bridge.focus('end')
+    bridge.format('heading1')
+    page.deliverToPage()
+    bridge.setEditable(false)
+    page.flush()
+    expect(ydocToMarkdown(doc).trim()).toBe('# Draft')
+    expect(bridge.getState().formatting?.editable).toBe(false)
+    const rogue = new Y.Doc()
+    Y.applyUpdate(rogue, Y.encodeStateAsUpdate(doc))
+    applyMarkdownToYDoc(rogue, 'Unexpected')
+    bridge.receive(JSON.stringify({ type: 'update', session: 1, update: bytesToBase64(Y.encodeStateAsUpdate(rogue)) }))
+    expect(ydocToMarkdown(doc).trim()).toBe('# Draft')
+  })
+
+  it('reassembles large live and catch-up updates in the built page', () => {
+    const { doc, page, reload } = open('Draft')
+    const payload = new Uint8Array(500_000).fill(21)
+    const check = (view: Page, key: string) => {
+      const copy = new Y.Doc()
+      Y.applyUpdate(copy, base64ToBytes(view.window.pulpoEditorState()!))
+      expect(Buffer.compare(copy.getMap('payload').get(key) as Uint8Array, payload)).toBe(0)
+    }
+    doc.getMap('payload').set('live', payload)
+    page.flush()
+    check(page, 'live')
+    check(reload(() => doc.getMap('payload').set('catchup', payload)), 'catchup')
+  })
+
   it('waits for pending page edits before a server-side export', async () => {
     const { bridge, page } = open('Draft')
     const barrier = bridge.flush()
@@ -321,6 +351,21 @@ describe('native page protocol v2', () => {
     replica.getArray('sheetOrder').push(['unsolicited'])
     bridge.mergeFinalState(bytesToBase64(Y.encodeStateAsUpdate(replica, Y.encodeStateVector(doc))))
     expect(doc.getArray('sheetOrder').length).toBe(1)
+    close()
+  })
+
+  it('bounds live and sync messages and survives a malformed state vector', () => {
+    const { ready, bridge, doc, messages, close } = connect('spreadsheet')
+    ready()
+    bridge.receive(JSON.stringify({ type: 'loaded', session: 1 }))
+    const sync = (stateVector: string) => bridge.receive(JSON.stringify({ type: 'sync', session: 1, stateVector }))
+    messages.length = 0
+    sync('////')
+    expect(messages).toEqual([])
+    doc.getMap('workbook').set('data', new Uint8Array(700_000))
+    sync('AA==')
+    expect(messages.map((part) => part.type === 'updateChunk' && part.index)).toEqual([0, 1, 0, 1])
+    expect(messages.every((message) => JSON.stringify(message).length <= 512 * 1024)).toBe(true)
     close()
   })
 

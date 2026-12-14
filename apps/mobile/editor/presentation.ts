@@ -218,7 +218,7 @@ runPage('presentation', PRESENTATION_LAYOUT.schemaVersion, (replica) => {
         }
         case 'image': {
           const image = args?.image
-          if (!image) return
+          if (!image || !Number.isFinite(image.width) || !Number.isFinite(image.height) || image.width <= 0 || image.height <= 0) return
           const { cx, cy } = deck.size
           const scale = Math.min(cx / image.width, cy / image.height) * 0.65
           const w = Math.round(image.width * scale), h = Math.round(image.height * scale)
@@ -231,7 +231,7 @@ runPage('presentation', PRESENTATION_LAYOUT.schemaVersion, (replica) => {
         }
         case 'bold': case 'italic': case 'strike': case 'underline': editing?.chain().focus().toggleMark(command).run(); break
         case 'fontSize': editing?.chain().focus().setMark('size', { value: Number(value) * 100 }).run(); break
-        case 'color': editing?.chain().focus().setMark('color', { fill: { kind: 'solid', color: { kind: 'srgb', hex: value.slice(1) } } }).run(); break
+        case 'color': editing?.chain().focus().setMark('color', { fill: { kind: 'solid', color: { kind: 'srgb', hex: value.replace(/^#/, '') } } }).run(); break
         case 'left': case 'center': case 'right': editing?.chain().focus().updateAttributes('paragraph', { align: { left: 'l', center: 'ctr', right: 'r' }[command] }).run(); break
       }
       report()

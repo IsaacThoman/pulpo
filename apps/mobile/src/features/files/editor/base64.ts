@@ -31,7 +31,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return parts.join('')
 }
 
-export function base64ToBytes(text: string): Uint8Array {
+export function base64ToBytes(text: string): Uint8Array<ArrayBuffer> {
   const clean = text.replace(/[^A-Za-z0-9+/]/g, '')
   const length = Math.floor((clean.length * 3) / 4)
   const bytes = new Uint8Array(length)
