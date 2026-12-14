@@ -445,6 +445,9 @@ function chatScrollMetrics(event: NativeSyntheticEvent<NativeScrollEvent>, inver
 }
 
 /** Touching the chat hides the on-screen keyboard; typing on a hardware keyboard carries on in the composer. */
+/** How far (dp) a scroll without a drag must move the chat before it ends a text selection. */
+const WHEEL_SELECTION_CLEAR_DISTANCE = 4;
+
 function dismissOnScreenKeyboard(): void {
   if (!hardwareKeyboardAttached()) Keyboard.dismiss();
 }
@@ -6489,6 +6492,8 @@ const ChatView = memo(function ChatView({
   const [readerAnchor] = useState(createReaderAnchor);
   const setMaintainReaderAnchor = readerAnchor.set;
   const readerDragged = useRef(false);
+  /** Android: where a scroll without a drag (mouse wheel, touchpad) began, until it moves the chat. */
+  const wheelScrollStartOffset = useRef<number | null>(null);
   const [scrollToBottomVisible, setScrollToBottomVisibleState] = useState(false);
   const scrollToBottomShown = useRef(false);
   // Hides the jump button for the length of its own animated scroll, whose
@@ -7822,6 +7827,12 @@ const ChatView = memo(function ChatView({
 
   const updateBottomProximity = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const metrics = chatScrollMetrics(event, bottomAnchored);
+    // A mouse wheel or touchpad scroll ends a text selection once the chat actually moves.
+    const wheelStart = wheelScrollStartOffset.current;
+    if (wheelStart !== null && Math.abs(metrics.offsetY - wheelStart) > WHEEL_SELECTION_CLEAR_DISTANCE) {
+      wheelScrollStartOffset.current = null;
+      clearTextSelection();
+    }
     viewportMetrics.current = metrics;
     const nearBottom = isNearChatBottom(metrics);
     isNearBottom.current = nearBottom;
@@ -7902,14 +7913,18 @@ const ChatView = memo(function ChatView({
   // scroll begins here.
   const beginReaderMomentum = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (Platform.OS === 'android' && !readerDragged.current) {
-      readerDragStartDistance.current = chatBottomDistance(chatScrollMetrics(event, bottomAnchored));
-      clearTextSelection();
+      const metrics = chatScrollMetrics(event, bottomAnchored);
+      readerDragStartDistance.current = chatBottomDistance(metrics);
+      // Lifting a finger after a long press also reports momentum without a drag, while the text it
+      // selected must stay selected; only a scroll that moves the chat ends the selection.
+      wheelScrollStartOffset.current = metrics.offsetY;
     }
     readerDragged.current = false;
     beginReaderInteraction();
   }, [beginReaderInteraction, bottomAnchored]);
 
   const endReaderInteraction = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    wheelScrollStartOffset.current = null;
     // Native layout/keyboard adjustments can emit an end event without a drag.
     if (!readerInteracting.current) return;
     if (chatId && hasTranscriptPositionObserver()) recordTranscriptPosition({ chatId, at: Date.now(), kind: 'readerEnd' });
@@ -7948,6 +7963,7 @@ const ChatView = memo(function ChatView({
     // the touch then selects, opens or scrolls as usual.
     if (Platform.OS !== 'android') dismissOnScreenKeyboard();
     else clearTextSelection();
+    wheelScrollStartOffset.current = null;
     readerTouching.current = true;
     cancelPendingFollow();
     setMaintainReaderAnchor(true);
