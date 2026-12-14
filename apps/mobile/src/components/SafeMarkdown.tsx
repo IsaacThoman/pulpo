@@ -8,7 +8,7 @@ import { useSessionStore } from '../store/session'
 import { usePlatformThemeVersion } from '../platform/materialTheme'
 import { materialSelectionColors } from '../platform/selectionColors'
 import { useAppTheme } from '../theme'
-import { beginsWithMarkdownHeading, linkMarkdownImages, normalizeMathDelimiters, scaleMarkdownStyle, unwrapBoxedMinipages } from './markdown'
+import { beginsWithMarkdownHeading, linkMarkdownImages, normalizeMathDelimiters, scaleMarkdownStyle, unwrapBoxedMinipages, widestTextWidth, type MeasuredTextWidth } from './markdown'
 import { openMarkdownLink, showMarkdownLinkMenu } from './markdownActions'
 import { markdownLinkTarget } from './markdownLinks'
 
@@ -52,8 +52,12 @@ export const SafeMarkdown = memo(function SafeMarkdown({
   const textScale = usePrototypeStore((state) => TEXT_SIZE_SCALE[state.preferences.textSize] ?? 1)
   const { width: windowWidth, fontScale } = useWindowDimensions()
   const textFontScale = Math.min(fontScale, 2)
-  const [measuredWidth, setMeasuredWidth] = useState<number>()
-  const handleLayout = useCallback((event: LayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width), [])
+  const [measured, setMeasured] = useState<MeasuredTextWidth>()
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width } = event.nativeEvent.layout
+    setMeasured((previous) => widestTextWidth(previous, windowWidth, width))
+  }, [windowWidth])
+  const measuredWidth = measured?.windowWidth === windowWidth ? measured.width : undefined
   // Android's native inline math is a single bitmap span with no horizontal gesture handling, so a
   // formula wider than the text column moves into the scrollable display-math view.
   const maxInlineMathWidth = Platform.OS === 'android'

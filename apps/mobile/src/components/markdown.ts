@@ -18,3 +18,15 @@ export function scaleMarkdownStyle<T extends object>(style: T, scale: number): T
     ])),
   ])) as T
 }
+
+export interface MeasuredTextWidth { windowWidth: number; width: number }
+
+/**
+ * The text column's width for sizing inline math: the widest width measured since the window last
+ * changed size. In a bubble sized to its text, promoting a formula to its own line changes the
+ * bubble's width, which would change what is promoted again; never shrinking settles that.
+ */
+export function widestTextWidth(previous: MeasuredTextWidth | undefined, windowWidth: number, width: number): MeasuredTextWidth {
+  if (previous?.windowWidth !== windowWidth || width > previous.width) return { windowWidth, width }
+  return previous
+}

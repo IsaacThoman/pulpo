@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { beginsWithMarkdownHeading, normalizeMathDelimiters, scaleMarkdownStyle } from './markdown'
+import { beginsWithMarkdownHeading, normalizeMathDelimiters, scaleMarkdownStyle, widestTextWidth } from './markdown'
 
 describe('beginsWithMarkdownHeading', () => {
   it('recognizes a leading heading after blank lines', () => {
@@ -112,5 +112,19 @@ describe('scaleMarkdownStyle', () => {
   it('returns the same style at the default size', () => {
     const style = { paragraph: { fontSize: 16 } }
     expect(scaleMarkdownStyle(style, 1)).toBe(style)
+  })
+})
+
+describe('widestTextWidth', () => {
+  it('keeps the widest width measured, so a bubble resizing around promoted math settles', () => {
+    const first = widestTextWidth(undefined, 400, 120)
+    expect(first).toEqual({ windowWidth: 400, width: 120 })
+    const wider = widestTextWidth(first, 400, 300)
+    expect(wider).toEqual({ windowWidth: 400, width: 300 })
+    expect(widestTextWidth(wider, 400, 120)).toBe(wider)
+  })
+
+  it('starts over when the window changes size', () => {
+    expect(widestTextWidth({ windowWidth: 800, width: 700 }, 400, 360)).toEqual({ windowWidth: 400, width: 360 })
   })
 })
