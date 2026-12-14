@@ -8485,8 +8485,9 @@ const ChatView = memo(function ChatView({
           pointerEvents="none"
           style={[styles.chatOpeningOverlay, {
             top: Platform.OS === 'android' ? 36 : transcriptStart + 36,
-            left: horizontalPadding,
-            right: horizontalPadding,
+            // Absolute, so the pane's side insets don't move it; it keeps clear of them itself.
+            left: horizontalPadding + (sideInsets?.paddingLeft ?? 0),
+            right: horizontalPadding + (sideInsets?.paddingRight ?? 0),
           }]}
         >
           <View

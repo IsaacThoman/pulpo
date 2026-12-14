@@ -21,11 +21,20 @@ import expo.modules.kotlin.views.ExpoView
 class ContextMenuTargetView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   private val onContextMenu by EventDispatcher()
 
+  /** Off while the row has no actions, so a right-click or the Menu key goes on to what is inside. */
+  var menuEnabled = true
+
   // True from a secondary-button press until its release, which this view keeps from the row.
   private var secondaryPress = false
 
+  init {
+    // Like the React Native view it stands in for, it draws what overflows it (a badge, a state layer).
+    clipChildren = false
+    clipToPadding = false
+  }
+
   override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-    if (event.actionMasked == MotionEvent.ACTION_DOWN && isSecondaryClick(event)) {
+    if (menuEnabled && event.actionMasked == MotionEvent.ACTION_DOWN && isSecondaryClick(event)) {
       secondaryPress = true
       // React Native already saw the press begin; this cancels it, so the row doesn't open.
       NativeGestureUtil.notifyNativeGestureStarted(this, event)
@@ -41,8 +50,9 @@ class ContextMenuTargetView(context: Context, appContext: AppContext) : ExpoView
   }
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-    if (!hasFocus() || !isContextMenuKey(event)) return super.dispatchKeyEvent(event)
-    if (event.action == KeyEvent.ACTION_UP) report(width / 2f, height / 2f)
+    if (!menuEnabled || !hasFocus() || !isContextMenuKey(event)) return super.dispatchKeyEvent(event)
+    // Opens on the press, as other shortcuts do, so letting go of Shift first still counts.
+    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) report(width / 2f, height / 2f)
     return true
   }
 

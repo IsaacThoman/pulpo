@@ -89,6 +89,7 @@ class PulpoShortcutsModule : Module() {
 
     View(ContextMenuTargetView::class) {
       Events("onContextMenu")
+      Prop("menuEnabled") { view: ContextMenuTargetView, enabled: Boolean -> view.menuEnabled = enabled }
     }
   }
 

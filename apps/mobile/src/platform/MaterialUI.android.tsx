@@ -1,6 +1,6 @@
-import { Fragment, memo, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Keyboard, Modal, StyleSheet, Text as RNText, View, useWindowDimensions, type AlertButton } from 'react-native';
-import { Gesture, GestureDetector, MouseButton } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { KeyboardAvoidingView as FrameSyncedKeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-controller';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -14,6 +14,7 @@ import { clickable, defaultMinSize, fillMaxSize, fillMaxWidth, imePadding, paddi
 import { closeAlert, getMaterialAlert, getMaterialOverlay, showActions, subscribe, update, type MaterialAlert } from './materialActions.android';
 import { androidDialogBodyHeight, clampMenuAnchor } from './androidLayout';
 import { AppPressable } from './AppPressable';
+import { ContextMenuTarget } from '../native/ContextMenuTarget';
 import { Haptics } from './haptics';
 import { windowSizeClass } from '../responsive';
 import { materialTint } from './materialTint';
@@ -207,10 +208,12 @@ export function MaterialDialog({ visible, title, onClose, children, contentHeigh
   // A page for phones only: a tablet or unfolded foldable gets a bounded dialog with the same top bar.
   if (fullScreen === 'compact' && !compactWindow(screenWidth, screenHeight)) {
     const pageWidth = Math.min(screenWidth - 48, LARGE_DIALOG_MAX_WIDTH);
+    // The page shrinks with the space the keyboard leaves (it can open with the search field
+    // focused), so its top bar and field stay on screen.
     return <Modal visible transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
-      <FrameSyncedKeyboardAvoidingView behavior="padding" style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-        <AppPressable accessible={false} importantForAccessibility="no" android_ripple={null} onPress={onClose} style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.32)' }]} />
-        <View onAccessibilityEscape={onClose} style={{ width: pageWidth, height: Math.min(screenHeight - 48, LARGE_DIALOG_MAX_HEIGHT), borderRadius: 28, overflow: 'hidden', backgroundColor: colors.surfaceContainerHigh }}>
+      <AppPressable accessible={false} importantForAccessibility="no" android_ripple={null} onPress={onClose} style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.32)' }]} />
+      <SafeAreaView edges={['top', 'bottom']} pointerEvents="box-none" style={{ flex: 1 }}><FrameSyncedKeyboardAvoidingView behavior="padding" pointerEvents="box-none" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 24 }}>
+        <View style={{ width: pageWidth, height: LARGE_DIALOG_MAX_HEIGHT, flexShrink: 1, borderRadius: 28, overflow: 'hidden', backgroundColor: colors.surfaceContainerHigh }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: 64, paddingHorizontal: 8, gap: 8 }}>
             <MaterialIconButton label={`Close ${title.toLowerCase()}`} icon="xmark" onPress={onClose} />
             <RNText accessibilityRole="header" style={{ flex: 1, color: colors.onSurface, fontSize: 24, paddingVertical: 12 }}>{title}</RNText>
@@ -218,7 +221,7 @@ export function MaterialDialog({ visible, title, onClose, children, contentHeigh
           </View>
           <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 16, paddingBottom: 16 }}>{children}</View>
         </View>
-      </FrameSyncedKeyboardAvoidingView>
+      </FrameSyncedKeyboardAvoidingView></SafeAreaView>
     </Modal>;
   }
   // Inside the safe area, the keyboard-controller view's frame already ends at the navigation bar.
@@ -262,26 +265,20 @@ export function MaterialContextMenu({ title, actions, children, style }: Context
   // long-clickable view gives is supplied here: a state layer and the tick.
   // Without actions the gesture stays out of the way, so a long press reaches the native view.
   const enabled = actions.length > 0;
-  const gesture = useMemo(() => {
-    const open = (anchor: { x: number; y: number }) => {
-      const current = menu.current;
-      if (!current.actions.length) return false;
-      setShown(current.actions);
-      setPressed(false);
-      showActions(current.title, current.actions, anchor);
-      return true;
-    };
-    const longPress = Gesture.LongPress().minDuration(400).runOnJS(true).enabled(enabled)
-      .onBegin(() => { if (menu.current.actions.length) pressTimer.current = setTimeout(() => setPressed(true), CONTEXT_PRESS_FEEDBACK_DELAY_MS); })
-      .onStart((event) => {
-        if (open({ x: event.absoluteX, y: event.absoluteY })) void Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Long_Press);
-      })
-      .onFinalize(() => { clearTimeout(pressTimer.current); setPressed(false); });
-    // A mouse's right-click (or a touchpad's two-finger click) opens the same menu at the pointer.
-    const secondaryClick = Gesture.Tap().mouseButton(MouseButton.RIGHT).runOnJS(true).enabled(enabled)
-      .onStart((event) => { open({ x: event.absoluteX, y: event.absoluteY }); });
-    return Gesture.Race(longPress, secondaryClick);
-  }, [enabled]);
+  const open = useCallback((anchor: { x: number; y: number }) => {
+    const current = menu.current;
+    if (!current.actions.length) return false;
+    setShown(current.actions);
+    setPressed(false);
+    showActions(current.title, current.actions, anchor);
+    return true;
+  }, []);
+  const longPress = useMemo(() => Gesture.LongPress().minDuration(400).runOnJS(true).enabled(enabled)
+    .onBegin(() => { if (menu.current.actions.length) pressTimer.current = setTimeout(() => setPressed(true), CONTEXT_PRESS_FEEDBACK_DELAY_MS); })
+    .onStart((event) => {
+      if (open({ x: event.absoluteX, y: event.absoluteY })) void Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Long_Press);
+    })
+    .onFinalize(() => { clearTimeout(pressTimer.current); setPressed(false); }), [enabled, open]);
   useEffect(() => () => clearTimeout(pressTimer.current), []);
   // The wrapped view stays highlighted for as long as its own menu is open.
   useEffect(() => {
@@ -293,11 +290,13 @@ export function MaterialContextMenu({ title, actions, children, style }: Context
   // The wrapper is deliberately not an accessibility element: TalkBack would
   // read everything inside it as one item and hide its links. Screen reader
   // users reach the same actions on an accessible child, or by double-tap-and-hold.
-  return <GestureDetector gesture={gesture}>
-    <View collapsable={false} style={style}>
+  // A mouse's right-click (or a touchpad's two-finger click) and the Menu key open the same menu,
+  // natively: a gesture handler can't tell a finger's tap from a secondary click.
+  return <GestureDetector gesture={longPress}>
+    <ContextMenuTarget enabled={enabled} style={style} onContextMenu={open}>
       {children}
       {pressed || shown ? <ContextStateLayer /> : null}
-    </View>
+    </ContextMenuTarget>
   </GestureDetector>;
 }
 function MenuItems({ actions, onSelect }: { actions: Action[]; onSelect: (action: Action) => void }) {
