@@ -14,6 +14,7 @@ import { getMaterialOverlay, showActions, subscribe, update } from './materialAc
 import { androidDialogBodyHeight } from './androidLayout';
 import { materialTint } from './materialTint';
 import { materialIcon } from './materialIcons';
+import { materialSelectionColors } from './selectionColors';
 import type { Action, ButtonProps, CardProps, SearchFieldProps, SuggestionButtonProps, NavigationRowProps, ContextMenuProps, FieldProps, IconButtonProps, PromptOptions, RowProps, DialogProps, MenuProps, MenuSection } from './MaterialUI.types';
 export type { Action } from './MaterialUI.types';
 
@@ -227,7 +228,7 @@ export function MaterialOverlays() {
   const colors = useMaterialColors();
   if (!state) return null;
   const dismiss = () => update(null);
-  if (state.kind === 'selection') return <MaterialDialog visible fullScreen title="Select text" onClose={dismiss}><ScrollView><RNText selectable style={{ color: colors.onSurface, fontSize: 16, lineHeight: 24, paddingBottom: 24 }}>{state.text}</RNText></ScrollView></MaterialDialog>;
+  if (state.kind === 'selection') return <MaterialDialog visible fullScreen title="Select text" onClose={dismiss}><ScrollView><RNText selectable selectionColor={materialSelectionColors(colors.primary)?.highlight} style={{ color: colors.onSurface, fontSize: 16, lineHeight: 24, paddingBottom: 24 }}>{state.text}</RNText></ScrollView></MaterialDialog>;
   if (state.kind === 'actions' && state.anchor) return <Host key="anchored-actions" style={{ position: 'absolute', left: state.anchor.x, top: state.anchor.y, width: 1, height: 1 }} ignoreSafeAreaKeyboardInsets>
     <DropdownMenu expanded onDismissRequest={dismiss}>
       <DropdownMenu.Trigger><Column modifiers={[size(1, 1)]} /></DropdownMenu.Trigger>

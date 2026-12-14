@@ -35,6 +35,7 @@ import type { MenuAnchor } from '../platform/MaterialUI.types';
 import { promptText, selectText, showActions } from '../platform/materialActions';
 import { announce, useAccessibilityAnnouncement } from '../platform/accessibilityAnnouncement';
 import { NativeMenuPicker } from '../platform/NativeMenuPicker';
+import { materialSelectionColors } from '../platform/selectionColors';
 import { refreshAccessibilityFrames } from '../native/accessibilityFrames';
 import { QueuedMessagesView } from '../native/QueuedMessagesView';
 import { AgentModeMenuView } from '../native/AgentModeMenuView';
@@ -1817,8 +1818,15 @@ function PrototypeRoot() {
     && keyboardHandedOffToken !== productionToken
     && systemKeyboardIsVisible();
   const isDark = themePreference === 'dark' || (themePreference === 'system' && appearance !== 'light');
+  const theme = useAppTheme();
   const navigationTheme = useMemo(() => {
     const base = isDark ? NavigationDarkTheme : NavigationLightTheme;
+    // Android screens paint the Material surface, so the stack behind them must match it or a
+    // neutral gray or black frame shows during transitions and the predictive back preview.
+    if (Platform.OS === 'android') return {
+      ...base,
+      colors: { ...base.colors, primary: theme.accent, background: theme.background, card: theme.background, text: theme.text, border: theme.separator },
+    };
     return {
       ...base,
       colors: {
@@ -1830,7 +1838,7 @@ function PrototypeRoot() {
         border: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.09)',
       },
     };
-  }, [isDark]);
+  }, [isDark, theme]);
   useEffect(() => {
     usePrototypeStore.setState((state) => ({
       instance: {
@@ -1893,7 +1901,7 @@ function PrototypeRoot() {
     <NavigationContainer key={productionUser?.id} theme={navigationTheme} onStateChange={() => speechPlayback.stop()}>
       <RootStack.Navigator
         initialRouteName="Chat"
-        screenOptions={{ animation: 'default', contentStyle: { backgroundColor: isDark ? '#000000' : '#F5F5F7' }, headerShown: false, headerShadowVisible: false }}
+        screenOptions={{ animation: 'default', contentStyle: { backgroundColor: navigationTheme.colors.background }, headerShown: false, headerShadowVisible: false }}
       >
         <RootStack.Screen name="Chat" component={AppContent} />
         <RootStack.Screen name="Settings" getComponent={getMemberSettingsScreen} options={{ headerShown: Platform.OS === 'ios', title: 'Settings' }} />
@@ -5456,6 +5464,8 @@ const ComposerTextField = memo(function ComposerTextField({
   pasteContext: () => string | null;
 }) {
   const { styles } = useChatStyles();
+  const { accent } = useAppTheme();
+  const selectionColors = useMemo(() => materialSelectionColors(accent), [accent]);
   const text = useComposerInputText(inputStore);
   const selectionRevision = useSyncExternalStore(
     inputStore.subscribeSelection,
@@ -5504,6 +5514,9 @@ const ComposerTextField = memo(function ComposerTextField({
         }}
         placeholder={placeholder}
         placeholderTextColor={placeholderTextColor}
+        cursorColor={selectionColors?.cursor}
+        selectionColor={selectionColors?.highlight}
+        selectionHandleColor={selectionColors?.handle}
         // iOS multiline measurement can retain the previous draft's height after a clear.
         // Derive the reset from the controlled value so synced clears work too, without remounting.
         style={[styles.input, styles.composerTextInput, emptyIosStyle]}
@@ -8986,12 +8999,12 @@ function ChatStylesProvider({ children }: { children: ReactNode }) {
       secondary: theme.fill, elevated: theme.elevated, line: theme.separator,
       lineSoft: theme.separator, text: theme.text, textSoft: theme.text,
       muted: theme.secondary, dim: theme.tertiary, fill: theme.fill,
-      fillStrong: theme.fillStrong, accent: theme.accent, link: theme.blue, expiry: '#14B8A6', positive: theme.green,
+      fillStrong: theme.fillStrong, accent: theme.accent, link: theme.blue, expiry: theme.isDark ? '#14B8A6' : '#0F766E', positive: theme.green,
       critical: theme.red, criticalAction: theme.red, warning: theme.orange,
       foregroundOnAccent: theme.accentText, mono: 'monospace',
     };
     return { COLORS: colors, styles: createChatStyles(colors) };
-  }, [theme.background, theme.elevated, theme.fill, theme.separator, theme.text, theme.secondary, theme.tertiary, theme.fillStrong, theme.accent, theme.blue, theme.green, theme.red, theme.orange, theme.accentText]);
+  }, [theme.isDark, theme.background, theme.elevated, theme.fill, theme.separator, theme.text, theme.secondary, theme.tertiary, theme.fillStrong, theme.accent, theme.blue, theme.green, theme.red, theme.orange, theme.accentText]);
   return <ChatStylesContext.Provider value={value}>{children}</ChatStylesContext.Provider>;
 }
 

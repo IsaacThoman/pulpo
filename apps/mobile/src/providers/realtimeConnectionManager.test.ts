@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { onlineManager } from '@tanstack/react-query'
 import { create } from 'zustand'
 
 const mocks = vi.hoisted(() => ({
   platform: 'android',
+  appState: 'background',
+  replayOutbox: vi.fn(async (..._args: unknown[]) => ({ replayed: 0, rejected: 0 })),
   io: vi.fn(),
   bindPhoneTools: vi.fn(),
   unbindPhoneTools: vi.fn(),
@@ -10,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('react-native', () => ({
   Platform: { get OS() { return mocks.platform } },
-  AppState: { currentState: 'background', addEventListener: () => ({ remove() {} }) },
+  AppState: { get currentState() { return mocks.appState }, addEventListener: () => ({ remove() {} }) },
 }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'client-id' }))
 vi.mock('socket.io-client', () => ({ io: mocks.io }))
@@ -22,7 +25,7 @@ vi.mock('../features/files/realtime', () => ({ bindMobileFilesSocket: () => () =
 vi.mock('../features/chat/chatStarted', () => ({ mobileChatStarted: { receive: vi.fn() } }))
 vi.mock('../features/phone-tools/service', () => ({ bindMobilePhoneToolsSocket: mocks.bindPhoneTools }))
 vi.mock('../features/phone-tools/store', () => ({ usePhoneToolsStore: { getState: () => ({ hydrate: mocks.hydratePhoneTools }) } }))
-vi.mock('../data/outbox', () => ({ replayOutbox: async () => ({ replayed: 0, rejected: 0 }) }))
+vi.mock('../data/outbox', () => ({ replayOutbox: mocks.replayOutbox }))
 vi.mock('../data/database', () => ({
   getValue: async () => 'tab-id', setValue: async () => {},
   responseCursors: async () => ({}), saveResponseCursors: async () => {},
@@ -55,6 +58,8 @@ const options = (token = 'token-1') => ({
 
 beforeEach(() => {
   mocks.platform = 'android'
+  mocks.appState = 'background'
+  mocks.replayOutbox.mockClear()
   sockets = []
   mocks.io.mockReset().mockImplementation(() => { const socket = fakeSocket(); sockets.push(socket); return socket })
   mocks.bindPhoneTools.mockReset().mockImplementation(() => mocks.unbindPhoneTools)
@@ -140,6 +145,36 @@ describe('acquireRealtimeConnection', () => {
     socket.connected = true
     socket.fire('connect')
     await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledWith('client.sync', expect.objectContaining({ accountRevision: 9 }), expect.any(Function)))
+    release()
+  })
+
+  it('retries queued changes without waiting out their backoff once the server is reachable again', async () => {
+    mocks.appState = 'active'
+    const release = acquireRealtimeConnection(options())
+    expect(mocks.replayOutbox).not.toHaveBeenCalled()
+
+    const socket = sockets[0]!
+    socket.connected = true
+    socket.fire('connect')
+    expect(mocks.replayOutbox).toHaveBeenCalledExactlyOnceWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: true })
+    // The sync that follows a connection runs its own ordinary pass.
+    await vi.waitFor(() => expect(mocks.replayOutbox).toHaveBeenCalledTimes(2))
+    expect(mocks.replayOutbox).toHaveBeenLastCalledWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: false })
+
+    onlineManager.setOnline(false)
+    expect(mocks.replayOutbox).toHaveBeenCalledTimes(2)
+    onlineManager.setOnline(true)
+    expect(mocks.replayOutbox).toHaveBeenCalledTimes(3)
+    expect(mocks.replayOutbox).toHaveBeenLastCalledWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: true })
+    release()
+  })
+
+  it('leaves queued changes alone while the app is in the background', () => {
+    const release = acquireRealtimeConnection(options())
+    const socket = sockets[0]!
+    socket.connected = true
+    socket.fire('connect')
+    expect(mocks.replayOutbox).not.toHaveBeenCalled()
     release()
   })
 })

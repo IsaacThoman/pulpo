@@ -120,6 +120,8 @@ declare class PulpoDeviceToolsNativeModule extends NativeModule {
   requestCapabilityPermission(capability: PhoneCapability): Promise<PhonePermissionRequestResult>
   isDeviceLocked(): Promise<boolean>
   openSystemPermissionSettings(capability?: PhoneCapability): Promise<void>
+  setNavigationBarTheme?(dark: boolean): Promise<void>
+  getInstallerPackageName?(): Promise<string | null>
 }
 
 export const ALL_PHONE_CAPABILITIES: readonly PhoneCapability[] = [
@@ -238,6 +240,20 @@ export async function openSystemPermissionSettings(capability?: PhoneCapability)
     return
   }
   return nativeModule.openSystemPermissionSettings(capability)
+}
+
+/**
+ * Styles the system navigation bar for a dark or light app surface, without the contrast scrim.
+ * React Native only does this once per activity, from the system theme. No-op off Android and in
+ * binaries built before the native function existed.
+ */
+export async function setNavigationBarTheme(dark: boolean): Promise<void> {
+  await getNativeModule()?.setNavigationBarTheme?.(dark)
+}
+
+/** The store or app that installed Pulpo (`com.android.vending` for Google Play), or null when unknown. */
+export async function getInstallerPackageName(): Promise<string | null> {
+  return await getNativeModule()?.getInstallerPackageName?.() ?? null
 }
 
 export interface PulpoDeviceToolsApi {

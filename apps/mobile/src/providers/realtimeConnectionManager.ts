@@ -1,6 +1,6 @@
 import { AppState, Platform } from 'react-native'
 import * as Crypto from 'expo-crypto'
-import type { QueryClient } from '@tanstack/react-query'
+import { onlineManager, type QueryClient } from '@tanstack/react-query'
 import { io } from 'socket.io-client'
 import {
   type ResponseEvent,
@@ -279,8 +279,8 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
   }
   const outboxScheduler = createOutboxScheduler({
     isActive: () => !disposed && appStateValue === 'active',
-    flush: async () => {
-      const { replayed, rejected } = await replayOutbox(namespace, queryClient)
+    flush: async ({ ignoreBackoff }) => {
+      const { replayed, rejected } = await replayOutbox(namespace, queryClient, { ignoreBackoff })
       if (disposed) return null
       if (replayed || rejected) {
         useRealtimeStore.getState().setSyncError(rejected
@@ -294,7 +294,7 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
     },
     onError: (error) => useRealtimeStore.getState().setSyncError(error instanceof Error ? error.message : 'Offline changes could not be synced.'),
   })
-  const { schedule: scheduleOutboxReplay, flush: flushOutbox } = outboxScheduler
+  const { schedule: scheduleOutboxReplay, flush: flushOutbox, retryNow: retryOutboxNow } = outboxScheduler
   const unsubscribeOutbox = subscribeToOutboxChanges((changedNamespace) => {
     if (changedNamespace === namespace) scheduleOutboxReplay()
   })
@@ -332,6 +332,7 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
     clearConnectionFailureTimer()
     useRealtimeStore.getState().setConnectionPhase('connected')
     useRealtimeStore.getState().setSyncError(null)
+    retryOutboxNow()
     void sync()
   })
   socket.on('disconnect', () => {
@@ -373,6 +374,10 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
   socket.on('account.revision', ({ revision, scopes }) => {
     queueRevisionInvalidation({ revision, scopes })
   })
+  // The HTTP outbox does not need the socket: a returning network is enough to retry.
+  const unsubscribeOnline = onlineManager.subscribe((online) => {
+    if (online) retryOutboxNow()
+  })
   const appState = AppState.addEventListener('change', (state) => {
     appStateValue = state
     if (state !== 'active') {
@@ -405,6 +410,7 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
     disposed = true
     unsubscribeSession()
     appState.remove()
+    unsubscribeOnline()
     unsubscribeOutbox()
     outboxScheduler.dispose()
     clearConnectionFailureTimer()
