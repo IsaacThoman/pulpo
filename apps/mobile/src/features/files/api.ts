@@ -328,13 +328,16 @@ export async function officeDownload(id: string, name: string, path: string, cac
   const directory = new Directory(Paths.cache, cache ? 'files' : EXPORT_DIRECTORY, id, Date.now() + '-' + Math.random().toString(36).slice(2))
   directory.create({ intermediates: true, idempotent: true })
   const url = apiUrl(`/api/files/${id}/${path}`)
-  const file = await File.downloadFileAsync(url, new File(directory, safeName(name)), { headers: nativeAuthorizationHeaders(url) })
-  if (currentNamespace() !== namespace) {
-    if (file.exists) file.delete()
-    throw new Error('Account changed.')
+  try {
+    const file = await File.downloadFileAsync(url, new File(directory, safeName(name)), { headers: nativeAuthorizationHeaders(url) })
+    if (currentNamespace() !== namespace) throw new Error('Account changed.')
+    if (cache) await recordCachedFile(namespace, cache.key, cache.version, file)
+    return file
+  } catch (error) {
+    // This directory belongs to this transfer alone, including any partial download.
+    try { directory.delete() } catch { /* Already gone. */ }
+    throw error
   }
-  if (cache) await recordCachedFile(namespace, cache.key, cache.version, file)
-  return file
 }
 
 export async function officeRendition(node: FileNode, signal: AbortSignal, retry: boolean) {

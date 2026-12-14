@@ -12,6 +12,7 @@ import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
 import { downloadFile, fetchOfficeImportPreview, fileContentVersion, importOfficeFile, officeRendition } from '../api'
 import { useDocSchemaSupported, useFilesEnabled, useOfficeConversion } from '../availability'
+import { forgetStaleDocCopies } from '../cache'
 import { FilesTurnedOff } from '../components/FilesTurnedOff'
 import { fileKindLabel, filesErrorMessage } from '../display'
 import { shareFileItem } from '../open'
@@ -74,6 +75,8 @@ export function FileOfficePreviewScreen({ navigation, route }: Props) {
         setReport({ preview: result, checksum: node.contentChecksum })
       } else {
         leaving.current = true
+        // A previous document with this id must never merge into the new import.
+        await forgetStaleDocCopies(namespace, [node]).catch(() => undefined)
         const result = await importOfficeFile(fileId, report.checksum)
         setReport(undefined)
         client.setQueryData(filesQueryKeys.node(namespace, fileId), { ...lookup.data, node: result.node })
