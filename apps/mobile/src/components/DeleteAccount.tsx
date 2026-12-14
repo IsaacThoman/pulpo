@@ -112,9 +112,10 @@ export function DeleteAccountForm({ onClose }: { onClose: () => void }) {
     <PageHeader title="Delete account" onBack={onClose} />
     <Card style={{ marginBottom: 16 }}><ListRow icon="person.crop.circle" title={user?.email ?? ''} detail={instanceUrl} /></Card>
     <View style={{ gap: 16 }}>
-      {(!settings || (settings.accountDeletionEnabled && !requirements)) && !error ? <LoadingState label="Loading account deletion settings" /> : null}
+      {/* A rejected deletion keeps its error while the requirements are checked again. */}
+      {(!settings || (settings.accountDeletionEnabled && !requirements)) && (!error || checking) ? <LoadingState label="Loading account deletion settings" /> : null}
       {unavailable}
-      {!requirements && error ? <LoadError title="Couldn’t check account deletion" message={error} onRetry={retry} /> : null}
+      {!requirements && error && !checking ? <LoadError title="Couldn’t check account deletion" message={error} onRetry={retry} /> : null}
       {form}
       {requirements && error ? <Text accessibilityRole="alert" style={{ color: theme.red }}>{error}</Text> : null}
     </View>

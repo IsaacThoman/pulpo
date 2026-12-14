@@ -173,6 +173,19 @@ describe('Android account deletion', () => {
     expect(container.querySelector('input[aria-label="Current password"]')).not.toBeNull()
     expect(container.querySelector('[role=alert]')).toBeNull()
   })
+  it('keeps a rejected deletion’s error out of the load error while it checks again', async () => {
+    await mount({ accountDeletionEnabled: true }); await enterPassword(); await requestDeletion()
+    let recheck: (value: object) => void = () => {}
+    mocks.request.mockReturnValueOnce(new Promise((resolve) => { recheck = resolve }))
+    mocks.deleteAccount.mockRejectedValueOnce(new Error('Incorrect password'))
+    await act(async () => { void (mocks.alert.mock.calls.at(-1)![2] as Array<{ text: string; onPress?: () => void }>).find((value) => value.text === 'Delete account')!.onPress!() })
+    expect(container.querySelector('[role=progressbar]')).not.toBeNull()
+    expect(container.querySelector('[role=alert]')).toBeNull()
+    await act(async () => recheck({ accountDeletionEnabled: true }))
+    expect(container.querySelector('[role=alert]')).toBeNull()
+    expect(container.textContent).toContain('Incorrect password')
+    expect(container.querySelector('input[aria-label="Current password"]')).not.toBeNull()
+  })
   it('explains where to cancel an App Store subscription, without an Apple-only button', async () => {
     mocks.request.mockImplementation(async (path: string) => path === '/api/me/deletion' ? { twoFactorEnabled: false, appStoreSubscriptionRenews: true } : { accountDeletionEnabled: true })
     await act(async () => root.render(<DeleteAccountForm onClose={() => {}} />))

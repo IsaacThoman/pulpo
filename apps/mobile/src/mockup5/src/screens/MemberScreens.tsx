@@ -374,7 +374,8 @@ export function SettingsDetailScreen({ navigation, route }: NativeStackScreenPro
   const trashAllChats = usePrototypeStore((state) => state.trashAllChats);
   const queryClient = useQueryClient();
   // Pulling down on Usage reloads the plan and limits, which change as the user chats elsewhere.
-  const refreshUsage = () => queryClient.refetchQueries({ queryKey: ['usage-limits'] });
+  // Only the queries on screen: cached ones for other signed-in accounts would fetch with this session.
+  const refreshUsage = () => queryClient.refetchQueries({ queryKey: ['usage-limits'], type: 'active' });
   // The trash is a folder of My files, as on the web.
   const openTrash = () => navigation.push('FilesFolder', { folderId: TRASH_FOLDER_ID, name: 'Trash' });
   const instanceUrl = useSessionStore((state) => state.instanceUrl);
