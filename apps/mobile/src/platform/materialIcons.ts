@@ -71,6 +71,7 @@ const icons: Record<string, ImageSourcePropType> = {
   'more_horiz': require('../../assets/material/more_horiz.xml'),
   'more_vert': require('../../assets/material/more_vert.xml'),
   'movie': require('../../assets/material/movie.xml'),
+  'open_in_full': require('../../assets/material/open_in_full.xml'),
   'open_in_new': require('../../assets/material/open_in_new.xml'),
   'passkey': require('../../assets/material/passkey.xml'),
   'password': require('../../assets/material/password.xml'),
