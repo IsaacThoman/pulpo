@@ -13,9 +13,9 @@ it('starts long transcripts at the tail without changing document order or messa
 
 it('keeps short conversations in their existing order and layout', () => {
   const short = rows.slice(0, 8)
-  expect(usesBottomAnchoredTranscript(short)).toBe(false)
+  expect(usesBottomAnchoredTranscript(short.length)).toBe(false)
   expect(transcriptListMessages(short)).toBe(short)
-  expect(usesBottomAnchoredTranscript(rows.slice(0, 9))).toBe(true)
+  expect(usesBottomAnchoredTranscript(9)).toBe(true)
   expect(transcriptListMessages([])).toEqual([])
 })
 
