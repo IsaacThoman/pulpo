@@ -27,4 +27,14 @@ describe('Android vector icons', () => {
   ])('%s has its own Android icon', (name) => {
     expect(materialIcon(name)).not.toBe(materialIcon('info'));
   });
+
+  // The nearest bundled drawable is not always the Material glyph for the job.
+  it.each([
+    ['chevron.left', 'chevron_left'], ['chevron.right', 'chevron_right'], ['arrow.left', 'arrow_back'],
+    ['gobackward.10', 'replay_10'], ['goforward.10', 'forward_10'],
+    ['ellipsis', 'more_vert'], ['ellipsis.circle', 'more_vert'],
+    ['plus.square.on.square', 'library_add'], ['doc.on.doc', 'content_copy'],
+  ])('%s draws the Material %s glyph', (name, drawable) => {
+    expect(materialIcon(name)).toBe(join(directory, `${drawable}.xml`));
+  });
 });

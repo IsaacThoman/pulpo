@@ -27,9 +27,9 @@ describe('iOS file saving', () => {
 
   it('exports a copy under the attachment name and reports cancellation', async () => {
     expect(supportsSaveToDevice).toBe(true)
-    await expect(saveFileToDevice('file:///tmp/cache/report.pdf', 'Q3 report.pdf')).resolves.toBe(true)
+    await expect(saveFileToDevice('file:///tmp/cache/report.pdf', 'Q3 report.pdf')).resolves.toEqual({ place: 'chosen' })
     expect(mocks.exportFile).toHaveBeenCalledWith('file:///tmp/cache/report.pdf', 'Q3 report.pdf')
     mocks.exportFile.mockResolvedValueOnce(false)
-    await expect(saveFileToDevice('file:///tmp/cache/report.pdf', 'Q3 report.pdf')).resolves.toBe(false)
+    await expect(saveFileToDevice('file:///tmp/cache/report.pdf', 'Q3 report.pdf')).resolves.toBeNull()
   })
 })

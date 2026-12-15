@@ -122,6 +122,17 @@ describe('split transcript cache', () => {
     expect(db.prepare('SELECT count(*) AS count FROM chat_details').get()).toEqual({ count: 0 })
   })
 
+  it('measures a stored document in the insert instead of sending it to SQLite twice', async () => {
+    const api = await import('./database')
+    statements = []
+    const document = { ...chat(), responses: [], title: '🐙 café' }
+    await api.cacheOpenedChat('n', document)
+    expect(statements.some((sql) => sql.includes('SELECT length('))).toBe(false)
+    const stored = db.prepare('SELECT payload, payload_bytes AS bytes FROM chat_details').get() as { payload: string; bytes: number }
+    expect(stored.bytes).toBe(Buffer.byteLength(stored.payload))
+    expect(await api.cachedChatBytes('n', 'a')).toBe(stored.bytes)
+  })
+
   it('releases the SQLite queue while transcript decoding waits for the transition', async () => {
     const api = await import('./database')
     await api.cacheOpenedChat('n', chat())

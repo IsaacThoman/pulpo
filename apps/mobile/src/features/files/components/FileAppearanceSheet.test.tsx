@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../../theme', () => ({ useAppTheme: () => ({ text: '#111', background: '#fff', elevated: '#fff', elevated2: '#eee', separator: '#ddd', secondary: '#666', blue: '#00f', fillStrong: '#eee', isDark: false }) }))
 vi.mock('../../../api/client', () => ({ ApiError: class extends Error {}, isNetworkError: () => false }))
-vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }))
+vi.mock('../../../platform/haptics', () => ({ Haptics: { selectionAsync: vi.fn() } }))
 vi.mock('../../../platform/SymbolView', () => ({ SymbolView: ({ name }: { name: string }) => createElement('i', { 'data-symbol': name }) }))
 vi.mock('../../../platform/MaterialUI', () => ({ MaterialDialog: () => null }))
 vi.mock('react-native', () => {

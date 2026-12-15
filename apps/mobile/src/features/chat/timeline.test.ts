@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { recalledChatLabel } from './recall-label'
-import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, pendingPhoneConfirmation, phoneConfirmationLabel, timelineActivityIsActive, usedWorkspaceScreen, waitingPhoneConfirmation } from './timeline'
+import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, buildMessageTimeline, completedActivityLabel, computerWorkspaceLabel, filesPermissionLabel, filesPermissionPlace, pendingFilesPermission, pendingPhoneConfirmation, phoneConfirmationLabel, promptedFilesPermission, promptedPhoneConfirmation, promptExpiryLabel, timelineActivityIsActive, usedWorkspaceScreen, waitingPhoneConfirmation } from './timeline'
 
 describe('buildMessageTimeline', () => {
   it('ignores empty active reasoning while ordinary answer text streams', () => {
@@ -294,6 +294,14 @@ describe('Files permission requests', () => {
     expect(pendingFilesPermission([request('allowed')], true, now)).toBeUndefined()
   })
 
+  it('keeps prompting for the latest request while the reply runs, expired or not, until it is answered', () => {
+    expect(promptedFilesPermission([request('denied', { id: 'first' }), request('awaiting_decision')], true)?.id).toBe('response:files-permission:1')
+    expect(promptedFilesPermission([request('expired')], true)?.status).toBe('expired')
+    expect(promptedFilesPermission([request('awaiting_decision', { id: 'first' }), request('allowed')], true)).toBeUndefined()
+    expect(promptedFilesPermission([request('awaiting_decision')], false)).toBeUndefined()
+    expect(promptedFilesPermission([request('awaiting_decision'), { type: 'pulpo_files_permission', status: 'nope' }], true)?.status).toBe('awaiting_decision')
+  })
+
   it('describes each answer', () => {
     const parse = (status: string) => buildMessageTimeline([request(status)], true)
     const label = (status: string, live = false) => {
@@ -343,6 +351,13 @@ describe('phone confirmations', () => {
     expect(pendingPhoneConfirmation([request('allowed')], true, now)).toBeUndefined()
     expect(waitingPhoneConfirmation(steps(output), true, now)?.id).toBe('response:phone-confirmation:1')
     expect(waitingPhoneConfirmation(steps(output), false, now)).toBeUndefined()
+  })
+
+  it('keeps prompting for an unanswered confirmation while the reply runs', () => {
+    expect(promptedPhoneConfirmation([request('awaiting_decision')], true)?.id).toBe('response:phone-confirmation:1')
+    expect(promptedPhoneConfirmation([request('expired')], true)?.status).toBe('expired')
+    expect(promptedPhoneConfirmation([request('denied')], true)).toBeUndefined()
+    expect(promptedPhoneConfirmation([request('awaiting_decision')], false)).toBeUndefined()
   })
 
   it('describes each answer', () => {
@@ -401,5 +416,18 @@ describe('usedWorkspaceScreen', () => {
     ], true)
     const blocks = timeline.filter((segment) => segment.kind === 'activity')
     expect(blocks.map((segment) => activityUsesApps(segment.steps))).toEqual([false, true])
+  })
+})
+
+describe('promptExpiryLabel', () => {
+  it('counts down in minutes and seconds, rounding up to the next second', () => {
+    expect(promptExpiryLabel(272_000)).toBe('Expires in 4:32')
+    expect(promptExpiryLabel(59_001)).toBe('Expires in 1:00')
+    expect(promptExpiryLabel(5_000)).toBe('Expires in 0:05')
+  })
+
+  it('shows hours for long requests and never goes below zero', () => {
+    expect(promptExpiryLabel(3_725_000)).toBe('Expires in 1:02:05')
+    expect(promptExpiryLabel(-1_000)).toBe('Expires in 0:00')
   })
 })

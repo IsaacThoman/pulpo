@@ -19,6 +19,7 @@ private object PreviewActions : AssistantPanelActions {
   override fun openExternalUrl(url: String) = Unit
   override fun openAppDirectly() = Unit
   override fun pickPhoto() = Unit
+  override fun keepAlive() = Unit
 }
 
 private val previewScreen = PanelScreenContext(available = true, included = false, label = "Chrome", hasScreenshot = true)

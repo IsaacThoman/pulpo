@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createElement, type ReactElement, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 
-const mocks = vi.hoisted(() => ({ platform: 'android', alert: vi.fn(), uuid: 0 }))
+const mocks = vi.hoisted(() => ({ platform: 'android', alert: vi.fn(), uuid: 0, preventRemove: { enabled: false, onRemove: (_event: { data: { action: unknown } }) => {} } }))
 const { passthrough } = vi.hoisted(() => ({ passthrough: ({ children }: { children?: unknown }) => children }))
 vi.mock('react-native', () => ({
   Platform: { get OS() { return mocks.platform } },
@@ -12,6 +12,10 @@ vi.mock('react-native', () => ({
   Button: ({ title, onPress, disabled }: { title: string; onPress: () => void; disabled?: boolean }) => createElement('button', { onClick: onPress, disabled }, title),
   Text: ({ children }: { children: ReactNode }) => createElement('p', null, children),
   View: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+}))
+vi.mock('../../platform/materialActions', () => ({ showAlert: mocks.alert }))
+vi.mock('@react-navigation/native', () => ({
+  usePreventRemove: (enabled: boolean, onRemove: typeof mocks.preventRemove.onRemove) => { mocks.preventRemove = { enabled, onRemove } },
 }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => `shortcut-${++mocks.uuid}` }))
 vi.mock('@expo/ui/swift-ui', () => ({
@@ -33,11 +37,12 @@ vi.mock('../../mockup5/src/components/NativeSettingsRows', () => ({
   NativeToggleRow: ({ title, value, onChange }: { title: string; value: boolean; onChange: (value: boolean) => void }) => createElement('input', { type: 'checkbox', 'aria-label': title, checked: value, onChange: () => onChange(!value) }),
 }))
 vi.mock('../../platform/MaterialUI', () => ({
+  MaterialButton: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) => createElement('button', { onClick: onPress, disabled }, label),
   MaterialToggleRow: ({ title, value, onChange }: { title: string; value: boolean; onChange: (value: boolean) => void }) => createElement('input', { type: 'checkbox', 'aria-label': title, checked: value, onChange: () => onChange(!value) }),
 }))
 vi.mock('../../mockup5/src/components/PrototypeUI', () => ({
   Screen: passthrough, Card: passthrough,
-  PageHeader: ({ title }: { title: string }) => createElement('h1', null, title),
+  PageHeader: ({ title, right }: { title: string; right?: ReactNode }) => createElement('header', null, createElement('h1', null, title), right),
   SectionTitle: ({ children }: { children: ReactNode }) => createElement('h2', null, children),
   ListRow: ({ title, onPress }: { title: string; onPress?: () => void }) => createElement('button', { onClick: onPress }, title),
   Field: ({ label, value, onChangeText }: { label: string; value: string; onChangeText: (value: string) => void }) => createElement('input', { 'aria-label': label, value, onChange: (event: { target: { value: string } }) => onChangeText(event.target.value) }),
@@ -47,7 +52,7 @@ vi.mock('../../mockup5/src/components/PrototypeUI', () => ({
 import { usePhoneToolsStore } from './store'
 import { PhoneShortcutScreen } from './PhoneShortcutScreen'
 
-const navigation = { goBack: vi.fn(), setOptions: vi.fn() }
+const navigation = { goBack: vi.fn(), setOptions: vi.fn(), dispatch: vi.fn() }
 let header: { headerRight?: () => ReactElement } = {}
 navigation.setOptions.mockImplementation((options: typeof header) => { header = options })
 const mount = (shortcutId?: string) => render(<PhoneShortcutScreen navigation={navigation as never} route={{ key: 'PhoneShortcut', name: 'PhoneShortcut', params: shortcutId ? { shortcutId } : undefined } as never} />)
@@ -88,6 +93,22 @@ it('names the value that can’t be saved', async () => {
   await settle()
   expect(mocks.alert).toHaveBeenCalledWith('Couldn’t save shortcut', 'Value 1: Parameter name must be lowercase letters, numbers, or underscores')
   expect(usePhoneToolsStore.getState().settings.customShortcuts).toEqual([])
+})
+
+it('asks before Android back discards an unsaved shortcut', () => {
+  mount()
+  expect(screen.getByText('New shortcut')).toBeTruthy()
+  expect(mocks.preventRemove.enabled).toBe(false)
+  type('Name', 'Lights')
+  expect(mocks.preventRemove.enabled).toBe(true)
+
+  const action = { type: 'GO_BACK' }
+  act(() => mocks.preventRemove.onRemove({ data: { action } }))
+  expect(mocks.alert).toHaveBeenCalledWith('Discard changes?', 'This shortcut hasn’t been saved.', expect.any(Array))
+  const buttons = mocks.alert.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[]
+  expect(navigation.dispatch).not.toHaveBeenCalled()
+  buttons.find((button) => button.text === 'Discard')!.onPress!()
+  expect(navigation.dispatch).toHaveBeenCalledWith(action)
 })
 
 it('edits and deletes a shortcut from the iOS form sheet', async () => {

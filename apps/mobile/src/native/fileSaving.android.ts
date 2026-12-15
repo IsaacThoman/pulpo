@@ -1,53 +1,28 @@
-import { Directory, File, FileMode } from 'expo-file-system'
+import { Platform } from 'react-native'
+import PulpoAndroidFiles from '../../modules/pulpo-android-files'
+import type { SavedCopy } from './fileSaving'
 
-const CHUNK_BYTES = 1024 * 1024
+export type { SavedCopy } from './fileSaving'
 
-export const supportsSaveToPhotos = false
-export const supportsSaveToDevice = true
+/** Android 10 added the MediaStore collections an app writes to without a storage permission. */
+const mediaStore = PulpoAndroidFiles !== null && Number(Platform.Version) >= 29
 
-export async function saveImageToPhotos(_uri: string): Promise<void> {
-  throw new Error('Saving to Photos is unavailable on this device.')
+export const supportsSaveToPhotos = mediaStore
+export const supportsSaveToDevice = PulpoAndroidFiles !== null
+/** One tap saves into Downloads; before Android 10 the system's save dialog asks where. */
+export const saveFileToDeviceLabel = mediaStore ? 'Save to Downloads' : 'Download…'
+/** Whether files go straight into Downloads, so several can be saved at once without a dialog each. */
+export const savesStraightToDownloads = mediaStore
+
+/** Adds a local photo or video to the gallery, in a Pulpo album. */
+export async function saveImageToPhotos(uri: string, name: string, mimeType?: string): Promise<void> {
+  if (!mediaStore || !PulpoAndroidFiles) throw new Error('Saving to the gallery is unavailable on this device.')
+  await PulpoAndroidFiles.saveToGallery(uri, name, mimeType ?? '')
 }
 
-function isPickerCancelled(error: unknown): boolean {
-  const { code, message } = error as { code?: string; message?: string }
-  return code === 'ERR_PICKER_CANCELLED' || /cancel/i.test(message ?? '')
-}
-
-/** Asks for a folder (Storage Access Framework) and copies the file there; `false` when cancelled. */
-export async function saveFileToDevice(uri: string, name: string, mimeType?: string): Promise<boolean> {
-  let directory: Directory
-  try {
-    directory = await Directory.pickDirectoryAsync()
-  } catch (error) {
-    if (isPickerCancelled(error)) return false
-    throw error
-  }
-  // Open the source first: it can disappear while the picker is open (a cached download evicted),
-  // and failing then must not leave an empty file in the user's folder.
-  const input = new File(uri).open(FileMode.ReadOnly)
-  try {
-    // The provider numbers the name when the folder already has it.
-    const destination = directory.createFile(name, mimeType || 'application/octet-stream')
-    try {
-      const output = destination.open(FileMode.WriteOnly)
-      try {
-        for (;;) {
-          const chunk = input.readBytes(CHUNK_BYTES)
-          if (!chunk.length) break
-          output.writeBytes(chunk)
-          // Large files copy in steps so the interface keeps responding.
-          await new Promise((resolve) => setTimeout(resolve, 0))
-        }
-      } finally {
-        output.close()
-      }
-    } catch (error) {
-      try { destination.delete() } catch { /* The partial copy is the user's to remove. */ }
-      throw error
-    }
-  } finally {
-    input.close()
-  }
-  return true
+/** Saves a copy of a local file into Downloads, or where the user picks before Android 10; null when cancelled. */
+export async function saveFileToDevice(uri: string, name: string, mimeType?: string): Promise<SavedCopy | null> {
+  if (!PulpoAndroidFiles) throw new Error('Saving files is unavailable on this device.')
+  if (mediaStore) return { place: 'downloads', uri: await PulpoAndroidFiles.saveToDownloads(uri, name, mimeType ?? '') }
+  return (await PulpoAndroidFiles.saveAs(uri, name, mimeType ?? '')) ? { place: 'chosen' } : null
 }

@@ -5,7 +5,7 @@ const user = { name: 'Isaac', username: 'isaac' }
 
 describe('profile draft', () => {
   it('sends nothing when the fields match the account', () => {
-    expect(profileDraft(user, ' Isaac ', 'isaac')).toEqual({ patch: {}, usernameError: null, canSave: true })
+    expect(profileDraft(user, ' Isaac ', 'isaac')).toEqual({ patch: {}, usernameError: null, canSave: true, dirty: false })
   })
 
   it('sends only the changed, normalized fields', () => {
@@ -32,6 +32,15 @@ describe('profile draft', () => {
     expect(profileDraft(shared, 'Isaac', 'isaac', 'public').patch).toEqual({})
     expect(profileDraft(shared, 'Isaac T', 'isaac', 'pool').patch).toEqual({ name: 'Isaac T', usageVisibility: 'pool' })
     expect(profileDraft(shared, 'Isaac', '_isaac', 'friends')).toMatchObject({ patch: { usageVisibility: 'friends' }, canSave: false })
+  })
+
+  it('counts unsaved edits, including ones that are not valid yet', () => {
+    expect(profileDraft(user, 'Isaac', 'isaac').dirty).toBe(false)
+    expect(profileDraft(user, 'Isaac T', 'isaac').dirty).toBe(true)
+    expect(profileDraft(user, '  ', 'isaac').dirty).toBe(true)
+    expect(profileDraft(user, 'Isaac', '_isaac').dirty).toBe(true)
+    expect(profileDraft(user, 'Isaac', 'isaac', 'public').dirty).toBe(true)
+    expect(profileDraft(null, 'Isaac', 'isaac', 'public').dirty).toBe(false)
   })
 
   it('reads a cached account without the setting as visible to friends', () => {

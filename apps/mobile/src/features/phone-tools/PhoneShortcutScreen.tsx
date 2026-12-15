@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
-import { Alert, Platform, Button as RNButton, StyleSheet, Text, View } from 'react-native'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Platform, Button as RNButton, StyleSheet, Text, View } from 'react-native'
+import { usePreventRemove } from '@react-navigation/native'
+import { showAlert } from '../../platform/materialActions'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import * as Crypto from 'expo-crypto'
 import { Button, Form, Host, Section, Text as NativeText, TextField, Toggle, useNativeState } from '@expo/ui/swift-ui'
@@ -9,7 +11,7 @@ import { Card, Field, ListRow, PageHeader, PrimaryButton, Screen, SectionTitle }
 import { NativeToggleRow } from '../../mockup5/src/components/NativeSettingsRows'
 import { useAppTheme } from '../../mockup5/src/theme'
 import type { RootStackParamList } from '../../mockup5/src/navigation'
-import { MaterialToggleRow } from '../../platform/MaterialUI'
+import { MaterialButton, MaterialToggleRow } from '../../platform/MaterialUI'
 import { usePhoneToolsStore } from './store'
 
 const MAX_VALUES = 8
@@ -48,8 +50,12 @@ export function PhoneShortcutScreen({ navigation, route }: NativeStackScreenProp
   const shortcutId = route.params?.shortcutId
   const existing = usePhoneToolsStore((state) => state.settings.customShortcuts.find((shortcut) => shortcut.id === shortcutId))
   const [id] = useState(() => existing?.id ?? Crypto.randomUUID())
-  const [draft, setDraft] = useState<Draft>(() => existing ? { ...existing, params: existing.params.map((param) => ({ ...param })) } : emptyDraft())
-  const title = existing ? 'Edit Shortcut' : 'New Shortcut'
+  const [initialDraft] = useState<Draft>(() => existing ? { ...existing, params: existing.params.map((param) => ({ ...param })) } : emptyDraft())
+  const [draft, setDraft] = useState<Draft>(initialDraft)
+  const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(initialDraft), [draft, initialDraft])
+  // Set once the shortcut is saved or deleted, so leaving the screen then doesn't ask to discard.
+  const leaving = useRef(false)
+  const title = Platform.OS === 'ios' ? (existing ? 'Edit Shortcut' : 'New Shortcut') : (existing ? 'Edit shortcut' : 'New shortcut')
   const filled = Boolean(draft.name.trim() && draft.description.trim() && draft.urlTemplate.trim())
     && draft.params.every((param) => param.name.trim() && param.description.trim())
 
@@ -61,18 +67,28 @@ export function PhoneShortcutScreen({ navigation, route }: NativeStackScreenProp
   const save = useCallback(() => {
     if (!filled) return
     const error = draftError(id, draft)
-    if (error) { Alert.alert('Couldn’t save shortcut', error); return }
+    if (error) { showAlert('Couldn’t save shortcut', error); return }
     const store = usePhoneToolsStore.getState()
     void store.upsertCustomShortcut(phoneCustomShortcutSchema.parse({ id, ...draft })).then(async () => {
       // A new shortcut is no use while shortcuts are off, so it starts out asking first.
       if (store.settings.capabilities.custom_shortcuts === 'off') await store.setCapabilityPolicy('custom_shortcuts', 'ask')
+      leaving.current = true
       navigation.goBack()
     })
   }, [draft, filled, id, navigation])
-  const remove = () => Alert.alert(`Delete “${existing?.name}”?`, 'Pulpo won’t be able to run this shortcut anymore.', [
+  const remove = () => showAlert(`Delete “${existing?.name}”?`, 'Pulpo won’t be able to run this shortcut anymore.', [
     { text: 'Cancel', style: 'cancel' },
-    { text: 'Delete', style: 'destructive', onPress: () => { void usePhoneToolsStore.getState().removeCustomShortcut(id); navigation.goBack() } },
+    { text: 'Delete', style: 'destructive', onPress: () => { void usePhoneToolsStore.getState().removeCustomShortcut(id); leaving.current = true; navigation.goBack() } },
   ])
+
+  // Android's back button and gesture, like the close icon, would otherwise drop a long draft without a word.
+  usePreventRemove(Platform.OS === 'android' && dirty, ({ data }) => {
+    if (leaving.current) { navigation.dispatch(data.action); return }
+    showAlert('Discard changes?', 'This shortcut hasn’t been saved.', [
+      { text: 'Keep editing', style: 'cancel' },
+      { text: 'Discard', style: 'destructive', onPress: () => navigation.dispatch(data.action) },
+    ])
+  })
 
   useLayoutEffect(() => {
     if (Platform.OS !== 'ios') return
@@ -106,7 +122,9 @@ export function PhoneShortcutScreen({ navigation, route }: NativeStackScreenProp
     {existing ? <Section><Button label="Delete Shortcut" role="destructive" systemImage="trash" onPress={remove} /></Section> : null}
   </Form></Host>
 
-  return <Screen><PageHeader title={title} onBack={() => navigation.goBack()} />
+  // Material's full-screen edit: close on the left, Save in the top app bar.
+  return <Screen><PageHeader title={title} backIcon="xmark" backLabel="Close" onBack={() => navigation.goBack()}
+    right={<MaterialButton label="Save" variant="plain" dense disabled={!filled} onPress={save} />} />
     <Field label="Name" maxLength={80} value={draft.name} onChangeText={(name) => change({ name })} />
     <Field label="Description" multiline maxLength={300} value={draft.description} onChangeText={(description) => change({ description })} />
     <Text style={[styles.helper, { color: theme.secondary }]}>{NAME_HINT}</Text>
@@ -124,7 +142,6 @@ export function PhoneShortcutScreen({ navigation, route }: NativeStackScreenProp
     <PrimaryButton label="Add value" icon="plus" variant="secondary" disabled={draft.params.length >= MAX_VALUES} onPress={addValue} />
     <Text style={[styles.helper, { color: theme.secondary }]}>{VALUE_HINT}</Text>
     <Card style={styles.confirm}><MaterialToggleRow title="Ask before running" detail={CONFIRM_DETAIL} value={draft.confirmBeforeRun} onChange={(confirmBeforeRun) => change({ confirmBeforeRun })} /></Card>
-    <PrimaryButton label="Save" disabled={!filled} onPress={save} />
     {existing ? <PrimaryButton label="Delete shortcut" variant="destructive" onPress={remove} /> : null}
   </Screen>
 }

@@ -343,3 +343,42 @@ export function pendingPhoneConfirmation(output: readonly unknown[] | undefined,
   }
   return undefined
 }
+
+/**
+ * The latest request of `type` a running reply shows a prompt for: one waiting for an answer, or
+ * one that went unanswered, which stays in place as expired. An answered request shows none.
+ */
+function promptedRequest<T extends { status: string }>(
+  output: readonly unknown[] | undefined,
+  inProgress: boolean,
+  type: string,
+  parse: (item: unknown) => { success: true; data: T } | { success: false },
+): T | undefined {
+  if (!inProgress) return undefined
+  for (const item of [...output ?? []].reverse()) {
+    if ((item as { type?: unknown } | null)?.type !== type) continue
+    const parsed = parse(item)
+    if (!parsed.success) continue
+    return parsed.data.status === 'awaiting_decision' || parsed.data.status === 'expired' ? parsed.data : undefined
+  }
+  return undefined
+}
+
+/** The Files permission request a running reply keeps a prompt for, expired ones included. */
+export function promptedFilesPermission(output: readonly unknown[] | undefined, inProgress: boolean): FilesPermissionItem | undefined {
+  return promptedRequest(output, inProgress, 'pulpo_files_permission', (item) => filesPermissionItemSchema.safeParse(item))
+}
+
+/** The phone tool confirmation a running reply keeps a prompt for, expired ones included. */
+export function promptedPhoneConfirmation(output: readonly unknown[] | undefined, inProgress: boolean): PhoneConfirmationItem | undefined {
+  return promptedRequest(output, inProgress, 'pulpo_phone_confirmation', (item) => phoneConfirmationItemSchema.safeParse(item))
+}
+
+/** How long a prompt can still be answered, like “Expires in 4:32”. */
+export function promptExpiryLabel(remainingMs: number): string {
+  const total = Math.max(0, Math.ceil(remainingMs / 1000))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = String(total % 60).padStart(2, '0')
+  return hours ? `Expires in ${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `Expires in ${minutes}:${seconds}`
+}

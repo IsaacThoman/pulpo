@@ -166,9 +166,12 @@ class RemindersPlugin : PhoneToolPlugin {
     reminders.add(record)
     saveReminders(toolContext.context, reminders)
 
+    var timingNote = ""
     if (dueAtMs != null && dueAtMs > System.currentTimeMillis()) {
       PulpoReminderReceiver.ensureNotificationChannel(toolContext.context)
-      scheduleAlarm(toolContext.context, record)
+      if (!scheduleAlarm(toolContext.context, record)) {
+        timingNote = " Android may deliver it a few minutes late while the phone is idle."
+      }
     }
 
     var geofenceNote = ""
@@ -196,7 +199,7 @@ class RemindersPlugin : PhoneToolPlugin {
       record.toMap()
     }
     return PhoneToolResult.Success(
-      text = "Created reminder \"$title\"$dueSuffix$geofenceNote.",
+      text = "Created reminder \"$title\"$dueSuffix$geofenceNote.$timingNote",
       data = data,
     )
   }
@@ -261,12 +264,23 @@ class RemindersPlugin : PhoneToolPlugin {
     open.filter { it.latitude != null && it.longitude != null }.forEach { scheduleGeofence(context, it) }
   }
 
-  private fun scheduleAlarm(context: Context, record: ReminderRecord) {
-    val triggerAt = record.dueAtMs ?: return
-    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+  /**
+   * Arms the reminder's alarm. Returns true when it is exact: before Android 12, where exact alarms
+   * need no permission, or whenever Android reports they are allowed. Otherwise it is inexact, which
+   * Doze can delay: Pulpo declares neither SCHEDULE_EXACT_ALARM nor USE_EXACT_ALARM, to stay Play safe.
+   */
+  private fun scheduleAlarm(context: Context, record: ReminderRecord): Boolean {
+    val triggerAt = record.dueAtMs ?: return false
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
     val pendingIntent = buildAlarmPendingIntent(context, record.id, record.title, record.notes)
-    // Play Store safe: setAndAllowWhileIdle does not require SCHEDULE_EXACT_ALARM.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()) {
+      val exact = runCatching {
+        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+      }.isSuccess
+      if (exact) return true
+    }
     alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+    return false
   }
 
   @SuppressLint("MissingPermission")

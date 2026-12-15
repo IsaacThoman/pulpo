@@ -1,4 +1,5 @@
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native'
+import { AppPressable } from '../../platform/AppPressable'
 import { Button, LabeledContent, Section, Text as NativeText } from '@expo/ui/swift-ui'
 import { disabled, font, foregroundStyle, monospacedDigit } from '@expo/ui/swift-ui/modifiers'
 import type { CreditSummary, SignupPromoOffer } from '@pulpo/contracts'
@@ -103,7 +104,7 @@ export function CreditsCard({ surface, subscribed }: { surface: string; subscrib
       {summary
         ? <Text style={[styles.balance, { color: theme.text }]}>{formatUsdMicros(summary.availableBalanceMicros)}</Text>
         : credits.isError
-          ? <Pressable accessibilityRole="button" onPress={() => void credits.refetch()} style={styles.linkTarget}><Text style={[styles.link, { color: theme.blue }]}>Credits couldn’t be loaded. Try Again</Text></Pressable>
+          ? <AppPressable accessibilityRole="button" onPress={() => void credits.refetch()} style={styles.linkTarget}><Text style={[styles.link, { color: theme.blue }]}>Credits couldn’t be loaded. Try Again</Text></AppPressable>
           : <ActivityIndicator style={styles.loading} />}
       {summary ? <View style={styles.details}>
         {balanceDetails(summary).map((row) => <View key={row.label} style={styles.detailLine} accessible accessibilityLabel={`${row.label}: ${row.value}`}>
@@ -120,7 +121,7 @@ export function CreditsCard({ surface, subscribed }: { surface: string; subscrib
         ? <CardButton theme={theme} label={promo.button} busy={claim.claiming} prominent onPress={() => void claim.claim()} />
         : null}
       <CardButton theme={theme} label="Add Credits" prominent={promo?.kind !== 'available'} busy={opening === 'topup'} disabled={opening !== null} hint={`Opens ${host} in your browser`} onPress={addCredits} />
-      <Pressable
+      <AppPressable
         accessibilityRole="link"
         accessibilityHint={`Opens ${host} in your browser`}
         accessibilityState={{ disabled: opening !== null, busy: opening === 'billing' }}
@@ -129,7 +130,7 @@ export function CreditsCard({ surface, subscribed }: { surface: string; subscrib
         style={[styles.linkTarget, styles.centered, opening !== null && styles.dimmed]}
       >
         <Text style={[styles.link, { color: theme.blue }]}>{opening === 'billing' ? 'Opening…' : 'Manage Billing on Web'}</Text>
-      </Pressable>
+      </AppPressable>
     </View>
     <Text style={[styles.footer, { color: theme.secondary }]}>{creditsFooter(host, subscribed)}</Text>
   </View>
@@ -146,7 +147,7 @@ function CardButton({ theme, label, onPress, prominent, busy = false, disabled: 
 }) {
   const background = prominent ? theme.blue : theme.isDark ? 'rgba(10,132,255,0.22)' : 'rgba(0,122,255,0.12)'
   const color = prominent ? '#FFFFFF' : theme.blue
-  return <Pressable
+  return <AppPressable
     accessibilityRole="button"
     accessibilityHint={hint}
     accessibilityState={{ disabled: inactive, busy }}
@@ -155,7 +156,7 @@ function CardButton({ theme, label, onPress, prominent, busy = false, disabled: 
     style={({ pressed }) => [styles.button, { backgroundColor: background, opacity: inactive && !busy ? 0.5 : pressed ? 0.8 : 1 }]}
   >
     {busy ? <ActivityIndicator color={color} /> : <Text style={[styles.buttonText, { color }]}>{label}</Text>}
-  </Pressable>
+  </AppPressable>
 }
 
 const styles = StyleSheet.create({
@@ -174,7 +175,7 @@ const styles = StyleSheet.create({
   note: { fontSize: 14, lineHeight: 20, marginTop: 12 },
   button: { marginTop: 14, borderRadius: 14, paddingVertical: 15, minHeight: 52, alignItems: 'center', justifyContent: 'center' },
   buttonText: { fontSize: 17, fontWeight: '700' },
-  linkTarget: { minHeight: 44, justifyContent: 'center' },
+  linkTarget: { minHeight: Platform.OS === 'android' ? 48 : 44, justifyContent: 'center', borderRadius: Platform.OS === 'android' ? 24 : undefined },
   centered: { alignSelf: 'center', paddingHorizontal: 4 },
   link: { fontSize: 15, fontWeight: '600', textAlign: 'center' },
   footer: { fontSize: 12, lineHeight: 17, marginHorizontal: 4 },

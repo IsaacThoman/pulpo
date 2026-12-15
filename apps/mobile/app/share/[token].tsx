@@ -1,42 +1,7 @@
-import { useEffect, useState } from 'react'
-import { ActivityIndicator, ScrollView, Share, StyleSheet, Text, View } from 'react-native'
 import { router, useLocalSearchParams } from 'expo-router'
-import { SafeAreaView } from 'react-native-safe-area-context'
-import { GlassIconButton } from '@/components/GlassIconButton'
-import { SharedTranscript } from '@/features/chat/SharedTranscript'
-import { sharedChatSchema, type SharedChat } from '@pulpo/contracts'
-import { useAppTheme } from '@/theme'
-import { CHAT_CONTENT_MAX } from '@/responsive'
+import { SharedChatView } from '@/features/chat/SharedChatView'
 
 export default function SharedChatRoute() {
   const { token } = useLocalSearchParams<{ token: string }>()
-  const theme = useAppTheme()
-  const [data, setData] = useState<SharedChat | null>(null)
-  const [error, setError] = useState('')
-  const instance = process.env.EXPO_PUBLIC_DEFAULT_INSTANCE_URL ?? 'https://pulpo.baby'
-  const url = `${instance.replace(/\/+$/, '')}/share/${token}`
-  useEffect(() => {
-    let cancelled = false
-    setData(null)
-    setError('')
-    void fetch(`${instance.replace(/\/+$/, '')}/api/shares/${encodeURIComponent(token)}`)
-      .then(async (response) => {
-        if (!response.ok) throw new Error('This share does not exist or has expired.')
-        const share = sharedChatSchema.parse(await response.json())
-        if (!cancelled) setData(share)
-      }).catch(() => { if (!cancelled) setError('This share does not exist or has expired.') })
-    return () => { cancelled = true }
-  }, [instance, token])
-  return <SafeAreaView style={[styles.root, { backgroundColor: theme.background }]} edges={['top', 'bottom', 'left', 'right']}>
-    <View style={styles.header}><GlassIconButton icon="xmark" label="Close" onPress={() => router.replace('/')} /><Text accessibilityRole="header" style={[styles.headerTitle, { color: theme.text }]}>Shared Chat</Text><GlassIconButton icon="square.and.arrow.up" label="Share link" onPress={() => { void Share.share({ message: data ? `${data.chat.title}\n${url}` : url, url }) }} /></View>
-    {!data && !error ? <View style={styles.center}><ActivityIndicator /></View> : null}
-    {error ? <View style={styles.center}><Text style={[styles.errorTitle, { color: theme.text }]}>Link unavailable</Text><Text style={[styles.error, { color: theme.secondary }]}>{error}</Text></View> : null}
-    {data ? <ScrollView contentContainerStyle={styles.content}>
-      <SharedTranscript data={data} />
-    </ScrollView> : null}
-  </SafeAreaView>
+  return <SharedChatView token={token} onClose={() => router.replace('/')} />
 }
-
-const styles = StyleSheet.create({
-  root: { flex: 1 }, header: { width: '100%', maxWidth: CHAT_CONTENT_MAX, alignSelf: 'center', height: 62, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 8 }, headerTitle: { flex: 1, textAlign: 'center', fontSize: 17, fontWeight: '700' }, content: { width: '100%', maxWidth: CHAT_CONTENT_MAX, alignSelf: 'center', paddingHorizontal: 18, paddingBottom: 40 }, center: { flex: 1, maxWidth: CHAT_CONTENT_MAX, width: '100%', alignSelf: 'center', alignItems: 'center', justifyContent: 'center', padding: 30 }, errorTitle: { fontSize: 20, fontWeight: '700' }, error: { textAlign: 'center', marginTop: 8, lineHeight: 20 },
-})

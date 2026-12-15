@@ -27,6 +27,8 @@ vi.mock('../../mockup5/src/theme', () => ({ useAppTheme: () => ({ secondary: 'gr
 vi.mock('../../mockup5/src/components/PrototypeUI', () => ({
   Card: passthrough,
   SectionTitle: ({ children }: { children: ReactNode }) => createElement('h2', null, children),
+  LoadError: ({ title, onRetry }: { title: string; onRetry: () => void }) => createElement('div', { role: 'alert' }, title, createElement('button', { onClick: onRetry }, 'Retry')),
+  LoadingState: ({ label }: { label: string }) => createElement('div', { role: 'progressbar', 'aria-label': label }),
   ListRow: ({ title, value, detail, onPress }: { title: string; value?: string; detail?: string; onPress?: () => void }) => createElement(onPress ? 'button' : 'div', { onClick: onPress }, ...[title, value, detail].filter(Boolean).map(text => createElement('span', { key: text }, text))),
 }))
 vi.mock('../app-store/AppStoreSubscriptionSection', () => ({ AppStoreSubscriptionSection: () => null }))
@@ -70,9 +72,17 @@ it.each(['ios', 'android'])('retries after a failed load on %s', async platform 
   mocks.platform = platform
   mocks.usageLimits.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(limits)
   mount()
-  fireEvent.click(await screen.findByText(/Usage limits could not be loaded/))
+  fireEvent.click(await screen.findByText(platform === 'ios' ? /Usage limits could not be loaded/ : 'Retry'))
   await screen.findByText('Pulpo Eight')
   expect(mocks.usageLimits).toHaveBeenCalledTimes(2)
+})
+
+it('shows progress, not a placeholder plan, while Android loads the limits', async () => {
+  mocks.platform = 'android'
+  mocks.usageLimits.mockReturnValue(new Promise(() => {}))
+  mount()
+  expect(screen.getByRole('progressbar', { name: 'Loading usage limits' })).toBeTruthy()
+  expect(screen.queryByText('Loading…')).toBeNull()
 })
 
 it('adds credits to the iOS form where the app shows them', async () => {

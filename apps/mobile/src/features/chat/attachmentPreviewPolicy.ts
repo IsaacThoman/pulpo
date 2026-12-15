@@ -62,7 +62,13 @@ export function initialNativeImageSource(
   return { previewOnly: true }
 }
 
-export function previewFallbackMessage(errorCode?: string): string {
+/** Why a file didn't open, before offering to share it instead. Android hands files to other apps rather than previewing them. */
+export function previewFallbackMessage(errorCode?: string, platform = 'ios'): string {
+  if (platform === 'android') {
+    return errorCode === 'ERR_ATTACHMENT_PREVIEW_UNSUPPORTED'
+      ? 'No other app on this device can open this file. You can share it instead.'
+      : 'The file couldn’t be opened. You can share it instead.'
+  }
   return errorCode === 'ERR_ATTACHMENT_PREVIEW_UNSUPPORTED'
     ? 'iOS cannot preview this file type, but you can open it in another app.'
     : 'The file could not be previewed. You can open it in another app instead.'

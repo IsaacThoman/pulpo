@@ -1,5 +1,6 @@
 import { MaterialIconButton } from '../platform/MaterialUI'
-import { Platform, Pressable, StyleSheet, View } from 'react-native'
+import { Platform, StyleSheet, View } from 'react-native'
+import { AppPressable } from '../platform/AppPressable'
 import { SymbolView } from '../platform/SymbolView'
 import {
   Button as SwiftUIButton,
@@ -40,7 +41,7 @@ export function GlassIconButton({ colorScheme, icon, label, onPress }: {
     </SwiftUIHost>
   }
   if (Platform.OS === 'android') return <MaterialIconButton icon={icon} label={label} onPress={onPress} color={foreground} />
-  return <Pressable
+  return <AppPressable
     accessibilityLabel={label}
     accessibilityRole="button"
     onPress={onPress}
@@ -49,7 +50,7 @@ export function GlassIconButton({ colorScheme, icon, label, onPress }: {
     <View style={[styles.glassFill, { backgroundColor: theme.fillStrong }]}>
       <SymbolView name={icon as never} size={18} tintColor={foreground} weight="semibold" />
     </View>
-  </Pressable>
+  </AppPressable>
 }
 
 const styles = StyleSheet.create({

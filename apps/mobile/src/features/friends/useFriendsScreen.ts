@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert } from 'react-native'
+import { Platform } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import { useQuery } from '@tanstack/react-query'
 import { canInviteToPool, friendRequestAge, friendsOverview } from '@pulpo/client-core'
 import type { FriendConnection, FriendProfile, FriendSearchResult, FriendSuggestion, PoolInvitation, PoolMember } from '@pulpo/contracts'
+import { showAlert } from '../../platform/materialActions'
 import { friendsApi, friendsListQuery, inviteCodesQuery, poolQuery } from './api'
 import { mutualFriendsLabel, poolDisclosure } from './format'
 import { useFriendActions, useFriendSearch, useFriendsContext } from './hooks'
@@ -20,6 +21,9 @@ export interface FriendMenuAction {
 }
 
 const COPIED_MS = 1_500
+
+/** iOS menus and buttons use title case; Material uses sentence case. Pool is a name in both. */
+const platformLabel = (titleCase: string, sentenceCase: string) => Platform.OS === 'ios' ? titleCase : sentenceCase
 
 /** Everything the Friends screen shows and does, shared by its iOS and Android layouts. */
 export function useFriendsScreen({ openProfile }: { openProfile: (profile: FriendProfile) => void }) {
@@ -46,7 +50,7 @@ export function useFriendsScreen({ openProfile }: { openProfile: (profile: Frien
   }
 
   const confirm = (title: string, message: string | undefined, label: string, onConfirm: () => void, destructive = true) => {
-    Alert.alert(title, message, [{ text: 'Cancel', style: 'cancel' }, { text: label, style: destructive ? 'destructive' : 'default', onPress: onConfirm }])
+    showAlert(title, message, [{ text: 'Cancel', style: 'cancel' }, { text: label, style: destructive ? 'destructive' : 'default', onPress: onConfirm }])
   }
 
   const actions = {
@@ -84,7 +88,7 @@ export function useFriendsScreen({ openProfile }: { openProfile: (profile: Frien
     }, false),
     dismissPoolInvitation: (invitation: PoolInvitation) => void run(`decline-pool:${invitation.id}`, () => friendsApi.dismissPoolInvitation(invitation.id)),
     cancelPoolInvitation: (invitation: PoolInvitation) => void run(`cancel-pool:${invitation.id}`, () => friendsApi.cancelPoolInvitation(invitation.id)),
-    makeOwner: (member: PoolMember) => confirm(`Make ${member.profile.displayName} the Pool owner?`, 'Only the owner can invite and remove members.', 'Make Owner', () => {
+    makeOwner: (member: PoolMember) => confirm(`Make ${member.profile.displayName} the Pool owner?`, 'Only the owner can invite and remove members.', platformLabel('Make Owner', 'Make owner'), () => {
       void run(`owner:${member.profile.id}`, () => friendsApi.makePoolOwner(member.profile.id))
     }, false),
     removeMember: (member: PoolMember) => confirm(`Remove ${member.profile.displayName} from the Pool?`, 'Usage already in progress may still count against their account.', 'Remove', () => {
@@ -100,21 +104,21 @@ export function useFriendsScreen({ openProfile }: { openProfile: (profile: Frien
   }
 
   const friendMenu = (profile: FriendProfile): FriendMenuAction[] => [
-    { label: 'Remove Friend', icon: 'person.badge.minus', onPress: () => actions.removeFriend(profile), disabled: busy },
+    { label: platformLabel('Remove Friend', 'Remove friend'), icon: 'person.badge.minus', onPress: () => actions.removeFriend(profile), disabled: busy },
     { label: 'Block', icon: 'hand.raised', onPress: () => actions.block(profile), destructive: true, disabled: busy },
   ]
 
   /** Inviting is offered to friends outside the Pool when the viewer owns it or has none yet. */
   const friendRowMenu = (profile: FriendProfile): FriendMenuAction[] => [
     ...(overview.canInvite && !overview.invitedIds.has(profile.id)
-      ? [{ label: overview.poolFull ? 'Pool Full' : 'Invite to Pool', icon: 'person.2.badge.plus', onPress: () => actions.inviteToPool(profile), disabled: overview.poolFull || busy }]
+      ? [{ label: overview.poolFull ? platformLabel('Pool Full', 'Pool full') : 'Invite to Pool', icon: 'person.2.badge.plus', onPress: () => actions.inviteToPool(profile), disabled: overview.poolFull || busy }]
       : []),
     ...friendMenu(profile),
   ]
 
   const memberMenu = (member: PoolMember): FriendMenuAction[] => [
     ...(overview.isOwner ? [
-      { label: 'Make Owner', icon: 'crown', onPress: () => actions.makeOwner(member), disabled: busy },
+      { label: platformLabel('Make Owner', 'Make owner'), icon: 'crown', onPress: () => actions.makeOwner(member), disabled: busy },
       { label: 'Remove from Pool', icon: 'person.crop.circle.badge.minus', onPress: () => actions.removeMember(member), destructive: true, disabled: busy },
     ] : []),
     ...(overview.friendIds.has(member.profile.id)
@@ -123,12 +127,12 @@ export function useFriendsScreen({ openProfile }: { openProfile: (profile: Frien
   ]
 
   const requestMenu = (connection: FriendConnection): FriendMenuAction[] => [
-    { label: 'Decline Request', icon: 'xmark', onPress: () => actions.decline(connection), disabled: pending.has(`decline:${connection.requestId}`) },
+    { label: platformLabel('Decline Request', 'Decline request'), icon: 'xmark', onPress: () => actions.decline(connection), disabled: pending.has(`decline:${connection.requestId}`) },
     { label: 'Block', icon: 'hand.raised', onPress: () => actions.block(connection.profile), destructive: true, disabled: busy, separated: true },
   ]
 
   const poolInvitationMenu = (invitation: PoolInvitation): FriendMenuAction[] => [
-    { label: 'Dismiss Invitation', icon: 'xmark', onPress: () => actions.dismissPoolInvitation(invitation), disabled: busy },
+    { label: platformLabel('Dismiss Invitation', 'Dismiss invitation'), icon: 'xmark', onPress: () => actions.dismissPoolInvitation(invitation), disabled: busy },
   ]
 
   const codes = inviteCodes.data
@@ -137,6 +141,8 @@ export function useFriendsScreen({ openProfile }: { openProfile: (profile: Frien
   return {
     user,
     list,
+    /** Pull-to-refresh: everything the screen shows, settling when all of it has. */
+    refresh: () => Promise.all([list.refetch(), ...(poolsEnabled ? [pool.refetch()] : []), ...(inviteCodesEnabled ? [inviteCodes.refetch()] : [])]),
     pool,
     poolsEnabled,
     currentPool: poolSummary?.pool ?? null,

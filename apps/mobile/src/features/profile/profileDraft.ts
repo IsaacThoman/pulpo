@@ -25,6 +25,8 @@ export interface ProfileDraft {
   /** Shown under the username field; null while it is unchanged or valid. */
   usernameError: string | null
   canSave: boolean
+  /** Any field differs from the account, even one that is not valid yet, so leaving would lose it. */
+  dirty: boolean
 }
 
 /**
@@ -46,5 +48,6 @@ export function profileDraft(
     ...(usernameChanged && !usernameError ? { username: nextUsername } : {}),
     ...(user && usageVisibility !== usageVisibilityOf(user) ? { usageVisibility } : {}),
   }
-  return { patch, usernameError, canSave: Boolean(user && trimmedName && !usernameError) }
+  const dirty = Boolean(user) && (trimmedName !== user!.name || usernameChanged || usageVisibility !== usageVisibilityOf(user))
+  return { patch, usernameError, canSave: Boolean(user && trimmedName && !usernameError), dirty }
 }

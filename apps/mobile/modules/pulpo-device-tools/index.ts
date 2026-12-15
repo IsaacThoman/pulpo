@@ -3,10 +3,12 @@ export {
   ALL_PHONE_CAPABILITIES,
   executeTool,
   getCapabilityStatuses,
+  getInstallerPackageName,
   isDeviceLocked,
   isDeviceToolsAvailable,
   openSystemPermissionSettings,
   requestCapabilityPermission,
+  setNavigationBarTheme,
 } from './src/PulpoDeviceToolsModule'
 
 export type {

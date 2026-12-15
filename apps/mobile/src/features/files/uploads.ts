@@ -4,9 +4,14 @@ import * as Crypto from 'expo-crypto'
 import * as DocumentPicker from 'expo-document-picker'
 import { Directory, File, Paths } from 'expo-file-system'
 import * as ImagePicker from 'expo-image-picker'
+import { Platform } from 'react-native'
 import { create } from 'zustand'
 import { isNetworkError } from '../../api/client'
 import { cacheNamespace, getValue, setValue } from '../../data/database'
+import { pickedPhotoName } from '../../native/pickedPhotoName'
+import { withPickerRecovery } from '../../native/pickerRecovery'
+import { showSnackbar } from '../../platform/snackbar'
+import { withDelayedNotice } from '../chat/attachmentDownloads'
 import { useSessionStore } from '../../store/session'
 import { cacheUploadedFile, deleteFileNode, fetchFileNode, uploadFile, type LocalUpload } from './api'
 import { filesCapability, isFilesDisabledError } from './availability'
@@ -293,6 +298,17 @@ export async function enqueueUploads(namespace: string, parentId: string | null,
   pump()
 }
 
+/**
+ * `enqueueUploads` with a snackbar on Android while the picked files are copied, which for large
+ * or cloud files (copied there only after the picker closes) can take a while.
+ */
+export async function enqueueUploadsWithNotice(namespace: string, parentId: string | null, uploads: LocalUpload[], client: QueryClient): Promise<void> {
+  const staged = enqueueUploads(namespace, parentId, uploads, client)
+  if (Platform.OS !== 'android') return staged
+  const message = uploads.length === 1 ? `Adding “${uploads[0]!.name}”…` : `Adding ${uploads.length} files…`
+  return withDelayedNotice(staged, () => showSnackbar({ message, durationMs: 120_000 }))
+}
+
 /** Loads the account's interrupted uploads (once) and retries any that are waiting or failed offline. */
 const loaded = new Set<string>()
 export async function resumeUploads(namespace: string, client: QueryClient): Promise<void> {
@@ -352,35 +368,61 @@ export async function clearUploads(namespace: string): Promise<void> {
 }
 
 function photoName(asset: ImagePicker.ImagePickerAsset, index: number): string {
-  if (asset.fileName) return asset.fileName
+  const stem = `Photo ${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}${index ? ` ${index + 1}` : ''}`
+  const picked = pickedPhotoName(asset.fileName, stem)
+  if (picked) return picked
   const extension = asset.mimeType?.split('/')[1]?.replace('jpeg', 'jpg') ?? 'jpg'
-  return `Photo ${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}${index ? ` ${index + 1}` : ''}.${extension}`
+  return `${stem}.${extension}`
 }
 
-/** Lets the user pick what to upload; resolves empty when they cancel. */
-export async function pickUploads(source: 'photos' | 'camera' | 'files'): Promise<LocalUpload[]> {
-  if (source === 'files') {
-    const result = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true, multiple: true, type: '*/*' })
-    if (result.canceled) return []
-    return result.assets.map((asset) => ({ uri: asset.uri, name: asset.name, mimeType: asset.mimeType ?? 'application/octet-stream', sizeBytes: asset.size ?? new File(asset.uri).size }))
-  }
-  if (source === 'camera') {
-    const permission = await ImagePicker.requestCameraPermissionsAsync()
-    if (!permission.granted) throw new Error('Allow Pulpo to use the camera in Settings to take photos.')
-  }
-  const result = source === 'camera'
-    ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images', 'videos'], quality: 1 })
-    : await ImagePicker.launchImageLibraryAsync({
-      allowsMultipleSelection: true,
-      mediaTypes: ['images', 'videos'],
-      quality: 1,
-      preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
-    })
-  if (result.canceled) return []
-  return result.assets.map((asset, index) => ({
+/** Uploads for photos and videos from the camera or the library. */
+export function pickedPhotoUploads(assets: readonly ImagePicker.ImagePickerAsset[]): LocalUpload[] {
+  return assets.map((asset, index) => ({
     uri: asset.uri,
     name: photoName(asset, index),
     mimeType: asset.mimeType ?? (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
     sizeBytes: asset.fileSize ?? new File(asset.uri).size,
   }))
+}
+
+/** Camera access was refused; `canAskAgain` is false once only Settings can grant it. */
+export class CameraPermissionError extends Error {
+  constructor(readonly canAskAgain: boolean) {
+    super('Allow Pulpo to use the camera in Settings to take photos.')
+    this.name = 'CameraPermissionError'
+  }
+}
+
+/**
+ * Lets the user pick what to upload; resolves empty when they cancel. `destination` is where a
+ * photo goes if Android ends Pulpo while the camera or photo picker is open.
+ */
+export async function pickUploads(
+  source: 'photos' | 'camera' | 'files',
+  destination?: { namespace: string; folderId: string | null },
+): Promise<LocalUpload[]> {
+  if (source === 'files') {
+    // Android would copy each file on the main thread as the picker closes, freezing the app for
+    // large or cloud files; staging copies them in the background instead.
+    const result = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: Platform.OS !== 'android', multiple: true, type: '*/*' })
+    if (result.canceled) return []
+    return result.assets.map((asset) => ({ uri: asset.uri, name: asset.name, mimeType: asset.mimeType ?? 'application/octet-stream', sizeBytes: asset.size ?? new File(asset.uri).size }))
+  }
+  if (source === 'camera') {
+    const permission = await ImagePicker.requestCameraPermissionsAsync()
+    if (!permission.granted) throw new CameraPermissionError(permission.canAskAgain)
+  }
+  const launch = () => source === 'camera'
+    ? ImagePicker.launchCameraAsync({ mediaTypes: ['images', 'videos'], quality: 1 })
+    : ImagePicker.launchImageLibraryAsync({
+      allowsMultipleSelection: true,
+      mediaTypes: ['images', 'videos'],
+      quality: 1,
+      preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+    })
+  const result = destination
+    ? await withPickerRecovery({ kind: 'files', namespace: destination.namespace, folderId: destination.folderId }, launch)
+    : await launch()
+  if (result.canceled) return []
+  return pickedPhotoUploads(result.assets)
 }

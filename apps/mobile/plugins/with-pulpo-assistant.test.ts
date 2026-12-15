@@ -240,6 +240,7 @@ describe('with-pulpo-assistant config plugin', () => {
         s.$['android:name'] === 'expo.modules.pulpoassistant.PulpoAssistantTileService',
     )
     expect(tileService.$['android:permission']).toBe('android.permission.BIND_QUICK_SETTINGS_TILE')
+    expect(tileService.$['android:icon']).toBe('@drawable/pulpo_assistant_ic_mic')
     expect(tileService['intent-filter'][0].action[0].$['android:name']).toBe(
       'android.service.quicksettings.action.QS_TILE',
     )

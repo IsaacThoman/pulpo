@@ -7,7 +7,7 @@ vi.mock('../../api/client', () => ({
   },
 }))
 
-import { UPLOAD_STALL_TIMEOUT_MS, uploadFileWithStallTimeout } from './nativeUpload'
+import { UPLOAD_STALL_TIMEOUT_MS, isInterruptedTransfer, uploadFileWithStallTimeout } from './nativeUpload'
 
 function pendingUpload() {
   let options: UploadOptions | undefined
@@ -86,5 +86,23 @@ describe('stall-guarded native uploads', () => {
     task.reject(new Error('Connection lost'))
     await expect(result).rejects.toThrow('Connection lost')
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('marks stalls and dropped connections as interrupted transfers', async () => {
+    const stalled = pendingUpload()
+    const stalledResult = uploadFileWithStallTimeout(stalled.file, 'https://example.com/upload', { httpMethod: 'PUT' }, 1_000)
+    const stalledError = stalledResult.catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(isInterruptedTransfer(await stalledError)).toBe(true)
+
+    const dropped = pendingUpload()
+    const droppedResult = uploadFileWithStallTimeout(dropped.file, 'https://example.com/upload', { httpMethod: 'PUT' })
+    dropped.reject(new Error('Connection lost'))
+    expect(isInterruptedTransfer(await droppedResult.catch((error: unknown) => error))).toBe(true)
+  })
+
+  it('does not treat other failures as interrupted transfers', () => {
+    expect(isInterruptedTransfer(new Error('The storage service refused the upload.'))).toBe(false)
+    expect(isInterruptedTransfer(undefined)).toBe(false)
   })
 })

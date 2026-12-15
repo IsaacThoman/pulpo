@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type PickerProps = { limit: number; pickedIds: string[]; onConfirm: (items: Array<{ id: string; name: string; kind: string }>, folder: { id: string | null; name: string }) => void }
 const picker = vi.hoisted(() => ({ props: null as PickerProps | null }))
-vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn(), notificationAsync: vi.fn(), NotificationFeedbackType: { Success: 'success' } }))
+vi.mock('../../../platform/haptics', () => ({ Haptics: { selectionAsync: vi.fn(), notificationAsync: vi.fn(), NotificationFeedbackType: { Success: 'success' } } }))
 vi.mock('./FolderPickerSheet', () => ({ FolderPickerSheet: (props: PickerProps) => { picker.props = props; return null } }))
 vi.mock('react-native', () => {
   const container = ({ children }: { children?: ReactNode }) => createElement('div', null, children)

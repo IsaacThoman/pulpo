@@ -39,6 +39,8 @@ vi.mock('../../mockup5/src/components/PrototypeUI', () => ({
   Screen: passthrough, Card: passthrough,
   PageHeader: ({ title }: { title: string }) => createElement('h1', null, title),
   SectionTitle: ({ children, trailing }: { children: ReactNode; trailing?: ReactNode }) => createElement('h2', null, children, trailing),
+  LoadingState: ({ label }: { label: string }) => createElement('div', { role: 'progressbar', 'aria-label': label }),
+  LoadError: ({ title, message, onRetry }: { title: string; message?: string; onRetry: () => void }) => createElement('div', { role: 'alert' }, title, message, createElement('button', { onClick: onRetry }, 'Retry')),
   ListRow: ({ title, detail, onPress, children }: { title: string; detail?: string; onPress?: () => void; children?: ReactNode }) => createElement('div', null, onPress ? createElement('button', { onClick: onPress }, title) : createElement('span', null, title), detail ? createElement('span', null, detail) : null, children),
 }))
 vi.mock('../../api/client', () => ({

@@ -26,4 +26,10 @@ describe('response cost', () => {
     expect(responseMetaLabel('12→34 tok', undefined, true)).toBe('12→34 tok')
     expect(responseMetaLabel(undefined, undefined, true)).toBeUndefined()
   })
+
+  it('leaves out the token counts when they are hidden', () => {
+    expect(responseMetaLabel('12→34 tok', 4_200, true, false)).toBe('$0.0042')
+    expect(responseMetaLabel('12→34 tok', 4_200, false, false)).toBeUndefined()
+    expect(responseMetaLabel('12→34 tok', undefined, true, false)).toBeUndefined()
+  })
 })

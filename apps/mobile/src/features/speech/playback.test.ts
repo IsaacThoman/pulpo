@@ -9,13 +9,14 @@ const mocks = vi.hoisted(() => ({
   dirDelete: vi.fn(), dirCreate: vi.fn(),
   preferences: { modelId: 'speech', models: {} } as SpeechPreferences, request: vi.fn(),
 }))
-vi.mock('react-native', () => ({ AppState: { get currentState() { return mocks.appState }, addEventListener: (_event: string, fn: typeof mocks.onAppState) => { mocks.onAppState = fn } } }))
+vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, AppState: { get currentState() { return mocks.appState }, addEventListener: (_event: string, fn: typeof mocks.onAppState) => { mocks.onAppState = fn } } }))
 vi.mock('expo-audio', () => ({ setAudioModeAsync: mocks.audioMode, setIsAudioActiveAsync: mocks.audioActive, createAudioPlayer: () => ({ play: mocks.play, pause: mocks.pause, remove: mocks.remove, setActiveForLockScreen: mocks.lockScreen, clearLockScreenControls: mocks.clearLockScreen, get playing() { return mocks.playing }, seekTo: mocks.seekTo, setPlaybackRate: mocks.setPlaybackRate, currentTime: 4, duration: 12, shouldCorrectPitch: false, addListener: (_event: string, listener: typeof mocks.status) => { mocks.status = listener; return { remove: vi.fn() } } }) }))
 vi.mock('expo-file-system', () => ({
   Paths: { cache: 'cache' },
   Directory: class { exists = true; delete = mocks.dirDelete; create = mocks.dirCreate },
   File: class { exists = true; uri = 'cache/speech/audio.wav'; write = mocks.write; delete = mocks.deleteFile },
 }))
+vi.mock('../../../modules/pulpo-audio-focus', () => ({ default: null }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => '11111111-1111-4111-8111-111111111111' }))
 vi.mock('../../api/client', () => ({ apiRequest: mocks.request, apiUrl: (url: string) => `https://instance.example${url}`, nativeAuthorizationHeaders: () => ({ authorization: 'Bearer session' }) }))
 vi.mock('../../store/preferences', () => ({ usePreferencesStore: { getState: () => ({ speech: mocks.preferences }) } }))

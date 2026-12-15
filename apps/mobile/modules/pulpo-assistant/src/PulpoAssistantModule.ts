@@ -50,6 +50,8 @@ declare class PulpoAssistantNativeModule extends NativeModule<PulpoAssistantEven
   dismissAssistantOverlay(): Promise<void>
   /** Temporarily hides/restores the active native assistant panel without ending the session. */
   setPanelObscured(obscured: boolean): Promise<boolean>
+  /** Hides the native panel if one is showing, ending its session. Absent from older binaries. */
+  endPanelSession?(): Promise<boolean>
   /** Renders a JSON-encoded `AssistantPanelState` in every attached native panel. */
   setPanelState(json: string): void
   /** Marks the JS controller ready; native flushes queued `onPanelIntent` events. */
@@ -129,6 +131,13 @@ export async function dismissAssistantOverlay(): Promise<void> {
   const nativeModule = getNativeModule()
   if (!nativeModule) return
   return nativeModule.dismissAssistantOverlay()
+}
+
+/** Ends the native panel's session if a panel is showing; resolves whether one was. */
+export async function endPanelSession(): Promise<boolean> {
+  const nativeModule = getNativeModule()
+  if (!nativeModule?.endPanelSession) return false
+  return nativeModule.endPanelSession()
 }
 
 export async function setPanelObscured(obscured: boolean): Promise<boolean> {

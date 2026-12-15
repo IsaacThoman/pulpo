@@ -1,24 +1,20 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ActivityIndicator, Alert, AppState, Button, Platform, Text, View } from 'react-native'
+import { ActivityIndicator, AppState, Button, Platform, StyleSheet, Text, View } from 'react-native'
 import { useFocusEffect } from '@react-navigation/native'
 import type { DeviceSession, DeviceSessionList } from '@pulpo/contracts'
 import { mobileApi } from '../api/client'
 import { useSessionStore } from '../store/session'
 import { unsyncedEditsNote } from '../features/files/doc/accountSessions'
-import { Card, PageHeader, Screen } from '../mockup5/src/components/PrototypeUI'
+import { Card, ListRow, LoadError, LoadingState, PageHeader, Screen } from '../mockup5/src/components/PrototypeUI'
 import { useAppTheme } from '../mockup5/src/theme'
-import { MaterialButton } from '../platform/MaterialUI'
-
-const platforms = { ios: 'iOS', android: 'Android', windows: 'Windows', macos: 'macOS', linux: 'Linux', unknown: 'Unknown platform' }
-const apps = { web: 'Web', mobile: 'Mobile app', desktop: 'Desktop app', cli: 'CLI', search: 'Search', unknown: 'Unknown app' }
+import { MaterialMenu } from '../platform/MaterialUI'
+import { showAlert } from '../platform/materialActions'
+import { sessionApps as apps, sessionDetails, sessionIcon, sessionPlatforms as platforms, sessionSummary } from './deviceSessions'
 
 type DeviceButtonProps = { title: string; onPress: () => void; disabled?: boolean; accessibilityLabel?: string; variant?: 'primary' | 'secondary' | 'destructive' }
 
-// Android's legacy Button is a full-width, all-caps slab in fixed colors; use the
-// Material button the rest of the Android app uses. iOS keeps its native text button.
 function DeviceButton({ title, onPress, disabled, accessibilityLabel, variant = 'primary' }: DeviceButtonProps) {
   const theme = useAppTheme()
-  if (Platform.OS === 'android') return <MaterialButton label={title} accessibilityLabel={accessibilityLabel} onPress={onPress} disabled={disabled} variant={variant} />
   return <Button title={title} accessibilityLabel={accessibilityLabel} color={variant === 'destructive' ? theme.red : undefined} disabled={disabled} onPress={onPress} />
 }
 
@@ -57,16 +53,34 @@ export function DevicesScreen({ navigation }: { navigation: { goBack(): void } }
     // Signing this device out deletes what it has not uploaded yet.
     const { instanceUrl, user } = useSessionStore.getState()
     const note = current && user ? await unsyncedEditsNote(instanceUrl, [user.id]).catch(() => '') : ''
-    Alert.alert(
+    showAlert(
       session === 'others' ? 'Sign out all other devices?' : `Sign out ${session.deviceLabel}?`,
       current ? `This is your current device. You will return to sign-in.${note}` : 'These sessions will need to sign in again.',
       [{ text: 'Cancel', style: 'cancel' }, { text: 'Sign out', style: 'destructive', onPress: () => { void revoke(session) } }],
     )
   }
+  // Refreshes on focus and resume keep the list in place; only the first load shows progress.
+  if (Platform.OS === 'android') return <Screen onRefresh={refresh}>
+    <PageHeader title="Devices" onBack={() => navigation.goBack()} />
+    <Text style={[styles.intro, { color: theme.secondary }]}>Each entry is a signed-in session. Different browsers on one device can appear separately.</Text>
+    {!data && loading ? <LoadingState label="Loading devices" /> : null}
+    {!data && !loading && error ? <LoadError title="Devices couldn’t load" message={error} onRetry={() => void refresh()} /> : null}
+    {data && error ? <Text accessibilityRole="alert" style={[styles.error, { color: theme.red }]}>{error}</Text> : null}
+    {data?.sessions.length === 0 ? <Card><Text style={[styles.empty, { color: theme.secondary }]}>No signed-in devices.</Text></Card> : null}
+    {data?.sessions.length ? <Card>{data.sessions.map((session) => <ListRow key={session.id} icon={sessionIcon(session)} title={session.deviceLabel} detail={sessionSummary(session)}>
+      <MaterialMenu icon="ellipsis" label={`${session.deviceLabel} options`} disabled={busy} actions={[
+        { label: 'Details', icon: 'info.circle', onPress: () => showAlert(session.deviceLabel, sessionDetails(session)) },
+        { label: 'Sign out', icon: 'rectangle.portrait.and.arrow.right', destructive: true, onPress: () => { void confirm(session) } },
+      ]} />
+    </ListRow>)}</Card> : null}
+    {data?.sessions.some((session) => !session.isCurrent) ? <Card style={styles.signOutOthers}>
+      <ListRow icon="rectangle.portrait.and.arrow.right" iconColor={theme.red} title="Sign out all other devices" destructive disabled={busy} onPress={() => { void confirm('others') }} />
+    </Card> : null}
+  </Screen>
   return <Screen>
     <PageHeader title="Devices" onBack={() => navigation.goBack()} />
     <Text style={{ color: theme.secondary, marginBottom: 12 }}>Each entry is a signed-in session. Different browsers on one device can appear separately.</Text>
-    <View style={Platform.OS === 'android' ? { gap: 8 } : undefined}>
+    <View>
       <DeviceButton title="Refresh" variant="secondary" disabled={loading || busy} onPress={() => void refresh()} />
       <DeviceButton title="Sign out all other devices" variant="destructive" disabled={busy || !data?.sessions.some((session) => !session.isCurrent)} onPress={() => { void confirm('others') }} />
     </View>
@@ -87,3 +101,10 @@ export function DevicesScreen({ navigation }: { navigation: { goBack(): void } }
     </Card>)}
   </Screen>
 }
+
+const styles = StyleSheet.create({
+  intro: { fontSize: 14, lineHeight: 20, marginBottom: 16, paddingHorizontal: 4 },
+  error: { fontSize: 14, lineHeight: 20, marginBottom: 12, paddingHorizontal: 4 },
+  empty: { fontSize: 14, lineHeight: 20, padding: 16 },
+  signOutOthers: { marginTop: 16 },
+})
