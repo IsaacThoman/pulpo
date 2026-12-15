@@ -85,6 +85,25 @@ describe('spreadsheet codec', () => {
     expect(projected).toContain('Sheet1!C1 = 1.5 (shown as 36:00)')
   })
 
+  it('resolves cell -> row -> column inherited number formats in CSV exports including spills', ENGINE, async () => {
+    const doc = ydocFromState(adapter.initialState())
+    const wb = new Workbook(doc)
+    const sheet = wb.sheets()[0]!
+    // Column A formatted as dates, row 2 formatted as currency (overrides column A), B1 explicit percent.
+    const dateStyle = wb.internStyle({ numFmt: 'yyyy-mm-dd' })
+    const currencyStyle = wb.internStyle({ numFmt: '$#,##0.00' })
+    sheet.patchColumns(0, 0, { style: dateStyle })
+    sheet.patchRows(1, 1, { style: currencyStyle })
+    sheet.setFormula(0, 0, 'SEQUENCE(3,1,46037)')
+    sheet.setValue(0, 1, 0.25)
+    sheet.setStyle(0, 1, { numFmt: '0%' })
+    const exported = await adapter.exportFile!(doc, {
+      nodeId: 'n1', name: 'Inherited.xlsx', format: 'csv', readAsset: async () => null,
+    })
+    const text = new TextDecoder().decode(exported.bytes).replace(/^﻿/, '')
+    expect(text).toBe('2026-01-15,25%\r\n"$46,038.00",\r\n2026-01-17,\r\n')
+  })
+
   it('projects cells synchronously, with formula values only once computed', ENGINE, async () => {
     const doc = workbookWithFormulas()
     expect(spreadsheetText(doc)).toMatch(/Sheet1!D2 = =B2\*C2$/m)

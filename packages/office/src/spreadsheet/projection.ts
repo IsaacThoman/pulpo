@@ -72,26 +72,39 @@ function cellLines(sheetName: string, sheet: SheetSnapshot, snapshot: WorkbookSn
   const prefix = `${quoteSheetName(sheetName)}!`
   const out: Array<{ row: number; col: number; lines: string[] }> = []
   const seen = new Set<string>()
+  const rowStyles = new Map<number, string>()
+  for (const rowMeta of sheet.rows) if (rowMeta.style) rowStyles.set(rowMeta.index, rowMeta.style)
+  const colStyles = new Map<number, string>()
+  for (const colMeta of sheet.cols) if (colMeta.style) colStyles.set(colMeta.index, colMeta.style)
   for (const cell of sheet.cells) {
     if (range && !rangeContains(range, cell.row, cell.col)) continue
+    const key = positionKey(cell.row, cell.col)
     const address = prefix + formatCellAddress({ row: cell.row, column: cell.col })
     const lines: string[] = []
     const content: CellContent | undefined = cell.content
     if (content?.f !== undefined) {
-      const computed = values?.get(positionKey(cell.row, cell.col))
+      const computed = values?.get(key)
       lines.push(`${address} = =${content.f}${computed ? ` → ${projectScalar(computed.v, computed.t === 'e')}` : ''}`)
+      seen.add(key)
     } else if (content?.v !== undefined) {
       let line = `${address} = ${projectScalar(content.v, content.t === 'e')}`
-      const numFmt = cell.style ? snapshot.styles[cell.style]?.numFmt : undefined
+      const styleId = cell.style ?? rowStyles.get(cell.row) ?? colStyles.get(cell.col)
+      const numFmt = styleId ? snapshot.styles[styleId]?.numFmt : undefined
       if (numFmt && typeof content.v === 'number' && options.format) {
         const shown = options.format(content.v, numFmt)
         if (shown && shown !== scalarText(content.v)) line += ` (shown as ${shown})`
       }
       lines.push(line)
+      seen.add(key)
+    } else {
+      const spilled = values?.get(key)
+      if (spilled && spilled.v !== null) {
+        lines.push(`${address} → ${projectScalar(spilled.v, spilled.t === 'e')}`)
+        seen.add(key)
+      }
     }
     if (cell.note) lines.push(`${address} note: ${oneLine(cell.note.text)}`)
     if (cell.link) lines.push(`${address} link: ${cell.link.url ?? cell.link.location ?? ''}`)
-    seen.add(positionKey(cell.row, cell.col))
     if (lines.length) out.push({ row: cell.row, col: cell.col, lines })
   }
   // Values a formula spilled into cells that hold nothing themselves.

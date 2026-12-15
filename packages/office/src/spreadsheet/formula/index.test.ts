@@ -47,10 +47,19 @@ describe('evaluateWorkbook (headless Univer)', () => {
   it('includes values spilled by dynamic-array formulas', async () => {
     const { wb, sheet } = workbook()
     sheet.setValues(0, 0, [[3, { f: 'SORT(A1:A3)' }], [1], [2]])
+    sheet.setStyle(1, 1, { font: { bold: true } })
+    sheet.setNote(2, 1, { text: 'Third sorted item' })
     const result = await evaluateWorkbook(wb.doc)
     expect(Object.fromEntries(result.values.get(sheet.id)!)).toEqual({ '0:1': { v: 1 }, '1:1': { v: 2 }, '2:1': { v: 3 } })
     expect(projectWorkbook(wb, { values: result.values }).split('\n')).toEqual([
-      '## Sheet1 (A1:B3)', 'Sheet1!A1 = 3', 'Sheet1!B1 = =SORT(A1:A3) → 1', 'Sheet1!A2 = 1', 'Sheet1!B2 → 2', 'Sheet1!A3 = 2', 'Sheet1!B3 → 3',
+      '## Sheet1 (A1:B3)',
+      'Sheet1!A1 = 3',
+      'Sheet1!B1 = =SORT(A1:A3) → 1',
+      'Sheet1!A2 = 1',
+      'Sheet1!B2 → 2',
+      'Sheet1!A3 = 2',
+      'Sheet1!B3 → 3',
+      'Sheet1!B3 note: Third sorted item',
     ])
   })
 

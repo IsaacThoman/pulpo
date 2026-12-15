@@ -389,19 +389,21 @@ async function exportWorkbookFile(doc: Y.Doc, context: DocExportContext): Promis
       : snapshot.sheets.find((candidate) => candidate.state === 'visible') ?? snapshot.sheets[0]
     if (!sheet) throw new AppError(404, 'sheet_not_found', `This workbook has no sheet named "${context.sheet}"`, 'invalid_request_error', 'sheet')
     const sheetValues = values?.get(sheet.id)
-    const formats = new Map<string, string>()
-    for (const cell of sheet.cells) {
-      const numFmt = cell.style ? snapshot.styles[cell.style]?.numFmt : undefined
-      if (numFmt) formats.set(positionKey(cell.row, cell.col), numFmt)
-    }
+    const cellStyles = new Map<string, string>()
+    for (const cell of sheet.cells) if (cell.style) cellStyles.set(positionKey(cell.row, cell.col), cell.style)
+    const rowStyles = new Map<number, string>()
+    for (const rowMeta of sheet.rows) if (rowMeta.style) rowStyles.set(rowMeta.index, rowMeta.style)
+    const colStyles = new Map<number, string>()
+    for (const colMeta of sheet.cols) if (colMeta.style) colStyles.set(colMeta.index, colMeta.style)
     const text = workbookToDelimited(doc, {
       sheet: sheet.name,
       bom: true,
       guardFormulas: true,
       computedValues: sheetValues,
-      // Numbers as their formats show them, as Excel writes CSV.
+      // Numbers as their effective style shows them (cell -> row -> column), as Excel writes CSV.
       format: (value, row, col) => {
-        const numFmt = formats.get(positionKey(row, col))
+        const styleId = cellStyles.get(positionKey(row, col)) ?? rowStyles.get(row) ?? colStyles.get(col)
+        const numFmt = styleId ? snapshot.styles[styleId]?.numFmt : undefined
         if (typeof value === 'number' && numFmt) return formatNumber(value, numFmt, { date1904: snapshot.calc.date1904 }) ?? scalarText(value)
         return scalarText(value)
       },
