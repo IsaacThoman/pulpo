@@ -239,6 +239,26 @@ describe('xlsx writing', () => {
     expect(cellAt(back, 'A2')).toBeUndefined()
   })
 
+  it('writes cached spill values inside styled empty XLSX cells while preserving their style', async () => {
+    const doc = new Y.Doc()
+    const workbook = new Workbook(doc)
+    buildWorkbook(doc, { ...emptyBook(), sheets: [blankSheetSnapshot('Sheet1', 'one')] })
+    const sheet = workbook.sheets()[0]!
+    sheet.setValues(0, 0, [[{ f: 'SEQUENCE(3)', d: true }]])
+    sheet.setStyle(1, 0, { font: { bold: true } })
+    sheet.setStyle(4, 0, { font: { italic: true } })
+    const values = (await evaluateWorkbook(doc)).values
+    const bytes = await writeXlsx(doc, { values })
+    const xml = partText(bytes, 'xl/worksheets/sheet1.xml')
+    expect(xml).toMatch(/<c r="A2" s="\d+"><v>2<\/v><\/c>/)
+    expect(xml).toMatch(/<c r="A5" s="\d+"\/>/)
+    const read = readXlsx(bytes).snapshot
+    const back = read.sheets[0]!
+    expect(cellAt(back, 'A2')?.content).toBeUndefined()
+    expect(read.styles[cellAt(back, 'A2')!.style!]?.font?.bold).toBe(true)
+    expect(read.styles[cellAt(back, 'A5')!.style!]?.font?.italic).toBe(true)
+  })
+
   it('writes threaded comments with their legacy placeholders, and notes', async () => {
     const snapshot = emptyBook()
     const sheet = blankSheetSnapshot('Notes', 'n')

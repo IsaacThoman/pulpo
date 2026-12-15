@@ -403,20 +403,22 @@ async function writeSheet(sheet: SheetSnapshot, index: number, context: ExportCo
   }
   const written = new Set<string>()
   const formulaCells = new Set<string>()
+  const styledEmpty = new Map<string, { row: number; col: number; s: number }>()
   /** Where array formulas put their results: only there do computed values fill empty cells. */
   const arrays: CellRange[] = []
   for (const cell of sheet.cells) {
     const content = cell.content
+    const key = positionKey(cell.row, cell.col)
     const s = xfOf(cell.style)
     const sAttr = s ? ` s="${s}"` : ''
     const at = ref(cell.row, cell.col)
     let xml: string
     if (!content) {
-      if (!s) continue
-      xml = `<c r="${at}"${sAttr}/>`
+      if (s) styledEmpty.set(key, { row: cell.row, col: cell.col, s })
+      continue
     } else if (content.f !== undefined && content.f.length <= MAX_FORMULA) {
-      formulaCells.add(positionKey(cell.row, cell.col))
-      const cached = cachedValue(values?.get(positionKey(cell.row, cell.col)))
+      formulaCells.add(key)
+      const cached = cachedValue(values?.get(key))
       const formula = escapeXmlText(formulaToFile(content.f))
       let f: string
       let cm = ''
@@ -447,13 +449,13 @@ async function writeSheet(sheet: SheetSnapshot, index: number, context: ExportCo
       xml = `<c r="${at}"${sAttr} t="s"><v>${strings.text(content.v)}</v></c>`
     } else if (content.f !== undefined) {
       // A formula over Excel's length limit: its last value only.
-      const cached = cachedValue(values?.get(positionKey(cell.row, cell.col)))
+      const cached = cachedValue(values?.get(key))
       xml = cached ? `<c r="${at}"${sAttr}${cached.t && cached.t !== 'str' ? ` t="${cached.t}"` : cached.t === 'str' ? ' t="s"' : ''}><v>${cached.t === 'str' ? strings.text(cached.v) : escapeXmlText(cached.v)}</v></c>` : `<c r="${at}"${sAttr}/>`
     } else {
-      if (!s) continue
-      xml = `<c r="${at}"${sAttr}/>`
+      if (s) styledEmpty.set(key, { row: cell.row, col: cell.col, s })
+      continue
     }
-    written.add(positionKey(cell.row, cell.col))
+    written.add(key)
     pushCell(cell.row, cell.col, xml)
     extend(cell.row, cell.col)
   }
@@ -467,12 +469,20 @@ async function writeSheet(sheet: SheetSnapshot, index: number, context: ExportCo
       if (!arrays.some((range) => row >= range.startRow && row <= range.endRow && col >= range.startColumn && col <= range.endColumn)) continue
       const cached = cachedValue(value)
       if (!cached || row >= MAX_ROWS || col >= MAX_COLUMNS) continue
+      const styled = styledEmpty.get(key)
+      if (styled) styledEmpty.delete(key)
+      const sAttr = styled ? ` s="${styled.s}"` : ''
       const xml = cached.t === 'str'
-        ? `<c r="${ref(row, col)}" t="s"><v>${strings.text(cached.v)}</v></c>`
-        : `<c r="${ref(row, col)}"${cached.t ? ` t="${cached.t}"` : ''}><v>${escapeXmlText(cached.v)}</v></c>`
+        ? `<c r="${ref(row, col)}"${sAttr} t="s"><v>${strings.text(cached.v)}</v></c>`
+        : `<c r="${ref(row, col)}"${sAttr}${cached.t ? ` t="${cached.t}"` : ''}><v>${escapeXmlText(cached.v)}</v></c>`
+      written.add(key)
       pushCell(row, col, xml)
       extend(row, col)
     }
+  }
+  for (const { row, col, s } of styledEmpty.values()) {
+    pushCell(row, col, `<c r="${ref(row, col)}" s="${s}"/>`)
+    extend(row, col)
   }
 
   const rowMeta = new Map(sheet.rows.map((meta) => [meta.index, meta]))
