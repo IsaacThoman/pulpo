@@ -293,6 +293,7 @@ internal class PanelSpeechRecognizer(
   private var sessionGeneration = 0
   private var recognizerGeneration = 0
   private var lastPartial = ""
+  private var speechBegun = false
   private var stopping = false
   private var active = false
   private var inStart = false
@@ -324,6 +325,7 @@ internal class PanelSpeechRecognizer(
     val mySession = ++sessionGeneration
     active = true
     stopping = false
+    speechBegun = false
     lastPartial = ""
     recoveryAttemptsUsed = 0
     onDeviceRetried = false
@@ -361,6 +363,7 @@ internal class PanelSpeechRecognizer(
   fun destroy() {
     active = false
     stopping = false
+    speechBegun = false
     sessionGeneration++
     cancelPendingStart()
     releaseRecognizer()
@@ -412,7 +415,9 @@ internal class PanelSpeechRecognizer(
         if (current()) callbacks.onSpeechReady()
       }
 
-      override fun onBeginningOfSpeech() = Unit
+      override fun onBeginningOfSpeech() {
+        if (current()) speechBegun = true
+      }
 
       override fun onRmsChanged(rmsdB: Float) {
         if (!current()) return
@@ -430,7 +435,7 @@ internal class PanelSpeechRecognizer(
             SpeechSupport.logWarn(
               "SpeechRecognizer error=$error (${SpeechSupport.technicalMessage(error)}) " +
                 "mode=$mode component=${component?.flattenToShortString()} " +
-                "partialLen=${lastPartial.length} stopping=$stopping",
+                "speechBegun=$speechBegun partialLen=${lastPartial.length} stopping=$stopping",
             )
             handleFailure(session, locale, mode, component, error, suppressTerminalCallback = false)
           }
@@ -493,7 +498,7 @@ internal class PanelSpeechRecognizer(
   ): Boolean {
     if (session != sessionGeneration || !active) return false
     val partial = lastPartial
-    if (!stopping && partial.isBlank()) {
+    if (!stopping && !speechBegun && partial.isBlank()) {
       val hasSystem = SpeechSupport.systemRecognizerComponent(
         context,
         preferNonIntelligence = startedWithOnDevice,
