@@ -154,7 +154,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
     // Files on this instance open in the app rather than the browser.
     if (openFilesLinkInApp(url, instanceUrl)) return
     if (Platform.OS === 'android') {
-      // So do chats shared on it, as their links do from any other app.
+      // Only intercept shares the built-in viewer can load from their original instance.
       if (openShareLinkInApp(url, instanceUrl)) return
       const target = markdownLinkTarget(url)
       if (target.kind !== 'unsupported') openMarkdownLink(target)

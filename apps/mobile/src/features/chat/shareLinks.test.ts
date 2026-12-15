@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it } from 'vitest'
-import { openShareLinkInApp, parseShareLink, redirectShareLink, useShareLinkInbox } from './shareLinks'
+import { openShareLinkInApp, parseShareLink, redirectShareLink, SHARED_CHAT_INSTANCE, useShareLinkInbox } from './shareLinks'
 
 beforeEach(() => useShareLinkInbox.setState({ pending: null }))
 
@@ -46,9 +46,15 @@ describe('shared chat links', () => {
 })
 
 describe('a shared chat link tapped in a reply', () => {
-  it('opens a chat shared on the signed-in instance over the app', () => {
-    expect(openShareLinkInApp('https://pulpo.baby/share/abc123', 'https://pulpo.baby')).toBe(true)
+  it('opens a share in the app when signed in to the viewer’s instance', () => {
+    const link = new URL('/share/abc123', SHARED_CHAT_INSTANCE).href
+    expect(openShareLinkInApp(link, SHARED_CHAT_INSTANCE)).toBe(true)
     expect(useShareLinkInbox.getState().pending).toBe('abc123')
+  })
+
+  it('keeps a custom instance’s share in the browser even when signed in there', () => {
+    expect(openShareLinkInApp('https://custom.example/share/abc123', 'https://custom.example')).toBe(false)
+    expect(useShareLinkInbox.getState().pending).toBeNull()
   })
 
   it('leaves other instances’ shares and other links to the browser', () => {

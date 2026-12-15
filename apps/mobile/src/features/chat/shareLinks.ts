@@ -1,5 +1,7 @@
 import { create } from 'zustand'
 
+export const SHARED_CHAT_INSTANCE = process.env.EXPO_PUBLIC_DEFAULT_INSTANCE_URL ?? 'https://pulpo.baby'
+
 /**
  * The token of a shared-chat link: `https://<instance>/share/<token>`, `pulpo://share/<token>`, or
  * the bare `/share/<token>` path.
@@ -52,13 +54,14 @@ export function redirectShareLink(path: string): string {
 }
 
 /**
- * Opens a link to a chat shared on the signed-in instance over the app, as the link would from
- * another app, and returns true; any other link is left to the caller.
+ * The inbox carries only a token. Leave custom-instance links to the browser so the viewer
+ * never sends their tokens to the default instance.
  */
 export function openShareLinkInApp(url: string, instanceUrl: string): boolean {
   let sameInstance = false
   try {
-    sameInstance = new URL(url).origin === new URL(instanceUrl).origin
+    const origin = new URL(url).origin
+    sameInstance = origin === new URL(instanceUrl).origin && origin === new URL(SHARED_CHAT_INSTANCE).origin
   } catch {
     return false
   }

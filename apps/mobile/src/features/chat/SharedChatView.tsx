@@ -9,13 +9,14 @@ import { useAppTheme } from '../../theme'
 import { CHAT_CONTENT_MAX } from '../../responsive'
 import type { RootStackParamList } from '../../mockup5/src/navigation'
 import { SharedTranscript, SharedTranscriptList } from './SharedTranscript'
+import { SHARED_CHAT_INSTANCE } from './shareLinks'
 
 /** A public shared chat, read from the default instance. `onClose` leaves it. */
 export function SharedChatView({ token, onClose }: { token: string; onClose: () => void }) {
   const theme = useAppTheme()
   const [data, setData] = useState<SharedChat | null>(null)
   const [error, setError] = useState('')
-  const instance = process.env.EXPO_PUBLIC_DEFAULT_INSTANCE_URL ?? 'https://pulpo.baby'
+  const instance = SHARED_CHAT_INSTANCE
   const url = `${instance.replace(/\/+$/, '')}/share/${token}`
   useEffect(() => {
     let cancelled = false
