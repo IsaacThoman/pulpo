@@ -104,6 +104,16 @@ describe('spreadsheet codec', () => {
     expect(text).toBe('2026-01-15,25%\r\n"$46,038.00",\r\n2026-01-17,\r\n')
   })
 
+  it('rejects sparse CSV exports whose rectangular area exceeds the budget with 413', async () => {
+    const doc = ydocFromState(adapter.initialState())
+    const sheet = new Workbook(doc).sheets()[0]!
+    sheet.ensureSize(50_000, 50)
+    sheet.setValue(49_999, 49, 'far')
+    await expect(adapter.exportFile!(doc, {
+      nodeId: 'n1', name: 'Sparse.xlsx', format: 'csv', readAsset: async () => null,
+    })).rejects.toMatchObject({ statusCode: 413, code: 'office_file_too_large' })
+  })
+
   it('projects cells synchronously, with formula values only once computed', ENGINE, async () => {
     const doc = workbookWithFormulas()
     expect(spreadsheetText(doc)).toMatch(/Sheet1!D2 = =B2\*C2$/m)

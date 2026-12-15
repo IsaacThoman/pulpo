@@ -1,6 +1,7 @@
 import * as Y from 'yjs'
 import { describe, expect, it } from 'vitest'
 import {
+  CsvExportLimitError,
   decodeDelimitedBytes,
   inferCell,
   parseDelimited,
@@ -184,5 +185,16 @@ describe('workbookFromDelimited / workbookToDelimited', () => {
     const sheet = new Workbook(doc).sheets()[0]!
     expect(() => writeDelimitedRows(sheet, rows)).not.toThrow()
     expect(sheet.getCell(134_999, 0)).toEqual({ v: 'tail' })
+  })
+
+  it('rejects sparse rectangular CSV exports exceeding cell or character limits without hanging', () => {
+    const doc = new Y.Doc()
+    const wb = new Workbook(doc)
+    workbookFromDelimited(doc, 'a\n')
+    const sheet = wb.sheets()[0]!
+    sheet.ensureSize(100, 100)
+    sheet.setValue(99, 99, 'far')
+    expect(() => sheetToDelimited(sheet, { maxCells: 5_000 })).toThrow(CsvExportLimitError)
+    expect(() => sheetToDelimited(sheet, { maxCells: 20_000, maxChars: 500 })).toThrow(CsvExportLimitError)
   })
 })

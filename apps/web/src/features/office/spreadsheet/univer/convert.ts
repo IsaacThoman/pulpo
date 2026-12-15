@@ -28,6 +28,7 @@ import {
   ERROR_CODES,
   definedNameKey,
   formatRange,
+  isDynamicArrayFormula,
   parseRangeReference,
   quoteSheetName,
   sanitizeExternalUrl,
@@ -446,6 +447,8 @@ export function contentFromUniver(cell: Nullable<ICellData>, formula: Nullable<s
     if (previous?.f === f) {
       if (previous.a) content.a = previous.a
       if (previous.d) content.d = previous.d
+    } else if (isDynamicArrayFormula(f)) {
+      content.d = true
     }
     return { content, link: null }
   }

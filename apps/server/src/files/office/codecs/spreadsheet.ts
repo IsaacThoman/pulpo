@@ -5,6 +5,7 @@ import type { OfficeImportIssue } from '@pulpo/contracts'
 import { ZipError } from '@pulpo/office/ooxml'
 import {
   buildWorkbook,
+  CsvExportLimitError,
   decodeDelimitedBytes,
   initialWorkbookState,
   modelHash,
@@ -395,19 +396,25 @@ async function exportWorkbookFile(doc: Y.Doc, context: DocExportContext): Promis
     for (const rowMeta of sheet.rows) if (rowMeta.style) rowStyles.set(rowMeta.index, rowMeta.style)
     const colStyles = new Map<number, string>()
     for (const colMeta of sheet.cols) if (colMeta.style) colStyles.set(colMeta.index, colMeta.style)
-    const text = workbookToDelimited(doc, {
-      sheet: sheet.name,
-      bom: true,
-      guardFormulas: true,
-      computedValues: sheetValues,
-      // Numbers as their effective style shows them (cell -> row -> column), as Excel writes CSV.
-      format: (value, row, col) => {
-        const styleId = cellStyles.get(positionKey(row, col)) ?? rowStyles.get(row) ?? colStyles.get(col)
-        const numFmt = styleId ? snapshot.styles[styleId]?.numFmt : undefined
-        if (typeof value === 'number' && numFmt) return formatNumber(value, numFmt, { date1904: snapshot.calc.date1904 }) ?? scalarText(value)
-        return scalarText(value)
-      },
-    })
+    let text: string
+    try {
+      text = workbookToDelimited(doc, {
+        sheet: sheet.name,
+        bom: true,
+        guardFormulas: true,
+        computedValues: sheetValues,
+        // Numbers as their effective style shows them (cell -> row -> column), as Excel writes CSV.
+        format: (value, row, col) => {
+          const styleId = cellStyles.get(positionKey(row, col)) ?? rowStyles.get(row) ?? colStyles.get(col)
+          const numFmt = styleId ? snapshot.styles[styleId]?.numFmt : undefined
+          if (typeof value === 'number' && numFmt) return formatNumber(value, numFmt, { date1904: snapshot.calc.date1904 }) ?? scalarText(value)
+          return scalarText(value)
+        },
+      })
+    } catch (error) {
+      if (error instanceof CsvExportLimitError) throw new AppError(413, 'office_file_too_large', error.message)
+      throw error
+    }
     return { bytes: new TextEncoder().encode(text), mimeType: 'text/csv; charset=utf-8', extension: '.csv' }
   }
   if (context.format !== 'xlsx') throw new AppError(400, 'file_export_format', `Workbooks cannot be downloaded as .${context.format}`, 'invalid_request_error', 'format')

@@ -290,6 +290,22 @@ export interface ExportDelimitedOptions {
    * (OWASP CSV injection guidance). Numbers are never changed.
    */
   guardFormulas?: boolean
+  /** Maximum rectangular cell positions `(rows * cols)` to materialize (default 2,000,000). */
+  maxCells?: number
+  /** Maximum output characters to accumulate before aborting (default 32,000,000). */
+  maxChars?: number
+}
+
+/** Default rectangular cell budget for synchronous CSV exports. */
+export const MAX_CSV_EXPORT_CELLS = 2_000_000
+/** Default output character budget for synchronous CSV exports. */
+export const MAX_CSV_EXPORT_CHARS = 32_000_000
+
+export class CsvExportLimitError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'CsvExportLimitError'
+  }
 }
 
 export function scalarText(value: CellScalar): string {
@@ -320,7 +336,16 @@ export function sheetToDelimited(sheet: Sheet, options: ExportDelimitedOptions =
   }
   const lines: string[] = []
   if (endRow >= 0 && endColumn >= 0) {
+    const maxCells = options.maxCells ?? MAX_CSV_EXPORT_CELLS
+    const maxChars = options.maxChars ?? MAX_CSV_EXPORT_CHARS
+    const totalCells = (endRow + 1) * (endColumn + 1)
+    if (totalCells > maxCells) {
+      throw new CsvExportLimitError(
+        `This sheet's export range (${endRow + 1} × ${endColumn + 1} cells) is too large to export as CSV`,
+      )
+    }
     const axes = sheet.axes()
+    let totalChars = options.bom ? 1 : 0
     for (let row = 0; row <= endRow; row++) {
       const fields: string[] = []
       for (let col = 0; col <= endColumn; col++) {
@@ -339,7 +364,12 @@ export function sheetToDelimited(sheet: Sheet, options: ExportDelimitedOptions =
         }
         fields.push(quoteField(text, delimiter))
       }
-      lines.push(fields.join(delimiter))
+      const line = fields.join(delimiter)
+      totalChars += line.length + lineEnding.length
+      if (totalChars > maxChars) {
+        throw new CsvExportLimitError('This sheet produces too much text to export as CSV')
+      }
+      lines.push(line)
     }
   }
   const body = lines.length ? lines.join(lineEnding) + lineEnding : ''

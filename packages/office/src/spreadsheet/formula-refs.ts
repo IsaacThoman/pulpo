@@ -379,3 +379,133 @@ export function removeSheetFromFormula(formula: string, sheet: string): string {
 export function formulaReferencesSheet(formula: string, sheet: string, host?: string): boolean {
   return findReferences(formula).some((ref) => ref.sheet === null ? host !== undefined && sameSheet(host, sheet) : sameSheet(ref.sheet, sheet))
 }
+
+const DYNAMIC_ARRAY_FUNCTIONS: ReadonlySet<string> = new Set([
+  'ARRAY_CONSTRAIN', 'BYCOL', 'BYROW', 'CHOOSECOLS', 'CHOOSEROWS', 'DROP', 'EXPAND', 'FILTER',
+  'FLATTEN', 'FREQUENCY', 'GROUPBY', 'GROWTH', 'HSTACK', 'LINEST', 'LOGEST', 'MAKEARRAY', 'MAP',
+  'MINVERSE', 'MMULT', 'MODE.MULT', 'MUNIT', 'PIVOTBY', 'RANDARRAY', 'SCAN', 'SEQUENCE', 'SORT',
+  'SORTBY', 'TAKE', 'TEXTSPLIT', 'TOCOL', 'TOROW', 'TRANSPOSE', 'TREND', 'TRIMRANGE', 'UNIQUE',
+  'VSTACK', 'WRAPCOLS', 'WRAPROWS',
+])
+
+const DYNAMIC_ARRAY_WRAPPERS: ReadonlySet<string> = new Set([
+  'CHOOSE', 'IF', 'IFERROR', 'IFNA', 'IFS', 'LET', 'SWITCH',
+])
+
+/** Splits a parenthesized argument list at top-level commas, respecting quotes and nesting. */
+function splitFormulaArgs(body: string): string[] {
+  const args: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!
+    if (ch === '"' || ch === "'") {
+      i++
+      while (i < body.length) {
+        if (body[i] === ch) {
+          if (body[i + 1] === ch) i++
+          else break
+        }
+        i++
+      }
+    } else if (ch === '(' || ch === '{' || ch === '[') {
+      depth++
+    } else if (ch === ')' || ch === '}' || ch === ']') {
+      depth = Math.max(0, depth - 1)
+    } else if (ch === ',' && depth === 0) {
+      args.push(body.slice(start, i))
+      start = i + 1
+    }
+  }
+  args.push(body.slice(start))
+  return args
+}
+
+/** Finds the index of the `)` matching `(` at `open`, respecting quotes, or -1. */
+function matchingParen(text: string, open: number): number {
+  let depth = 0
+  for (let i = open; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch === '"' || ch === "'") {
+      i++
+      while (i < text.length) {
+        if (text[i] === ch) {
+          if (text[i + 1] === ch) i++
+          else break
+        }
+        i++
+      }
+    } else if (ch === '(') {
+      depth++
+    } else if (ch === ')') {
+      if (--depth === 0) return i
+    }
+  }
+  return -1
+}
+
+/** Strips quoted string literals so structural checks ignore text inside `"..."`. */
+function stripStringLiterals(text: string): string {
+  let out = ''
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch === '"') {
+      i++
+      while (i < text.length) {
+        if (text[i] === '"') {
+          if (text[i + 1] === '"') i++
+          else break
+        }
+        i++
+      }
+      out += '""'
+    } else {
+      out += ch
+    }
+  }
+  return out
+}
+
+/**
+ * Whether a formula has dynamic-array (spilling) semantics in Excel 365: its outermost result is
+ * produced by a dynamic-array function (possibly wrapped in IF/IFERROR/IFNA/IFS/SWITCH/LET/CHOOSE),
+ * a spill-range expression (`=A1#`, `=A1#*2`), or an array constant (`={1,2;3,4}`). Scalar
+ * aggregations like `=SUM(A1#)` and legacy range expressions like `=G1:G3*2` return false.
+ */
+export function isDynamicArrayFormula(formula: string, depth = 0): boolean {
+  if (depth > 12) return false
+  let text = formula.trim().replace(/^=+/, '').trim()
+  while (text.startsWith('(') && matchingParen(text, 0) === text.length - 1) {
+    text = text.slice(1, -1).trim()
+  }
+  if (!text) return false
+  // Leading unary +/- keeps the operand's arrayness.
+  if ((text.startsWith('+') || text.startsWith('-')) && text.length > 1) {
+    return isDynamicArrayFormula(text.slice(1), depth + 1)
+  }
+  // Outermost function call: FN(...) spanning the whole expression.
+  const callMatch = /^(?:(?:_xlfn|_xlws)\.)*([A-Za-z_][A-Za-z0-9_.]*)\s*\(/.exec(text)
+  if (callMatch) {
+    const open = text.indexOf('(', callMatch.index)
+    const close = matchingParen(text, open)
+    if (close === text.length - 1) {
+      const name = callMatch[1]!.toUpperCase()
+      if (DYNAMIC_ARRAY_FUNCTIONS.has(name)) return true
+      if (DYNAMIC_ARRAY_WRAPPERS.has(name)) {
+        const args = splitFormulaArgs(text.slice(open + 1, close))
+        if (name === 'LET') return args.length > 0 && isDynamicArrayFormula(args.at(-1)!, depth + 1)
+        return args.some((arg) => isDynamicArrayFormula(arg, depth + 1))
+      }
+      return false
+    }
+  }
+  // Non-call expression (e.g. `=A1#`, `=A1#*2`, `={1,2;3,4}`, `=SEQUENCE(3)*2`).
+  if (findReferences(text).some((ref) => ref.area.spill)) return true
+  const stripped = stripStringLiterals(text)
+  if (stripped.includes('{')) return true
+  // Top-level binary expression containing a dynamic-array call (e.g. `SEQUENCE(3)+1`).
+  for (const match of stripped.matchAll(/(?:(?:_xlfn|_xlws)\.)*([A-Za-z_][A-Za-z0-9_.]*)\s*\(/g)) {
+    if (DYNAMIC_ARRAY_FUNCTIONS.has(match[1]!.toUpperCase())) return true
+  }
+  return false
+}

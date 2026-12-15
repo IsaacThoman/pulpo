@@ -20,6 +20,19 @@ describe('workbook to grid conversion', () => {
     expect(contentFromUniver({ f: '=A1', v: 25 }, '=A1', cells.at(-1)).content).toEqual({ f: 'A1' })
   })
 
+  it('records dynamic-array semantics for newly entered and edited spilling formulas', () => {
+    expect(contentFromUniver({ f: '=SEQUENCE(3)' }, '=SEQUENCE(3)', null).content).toEqual({ f: 'SEQUENCE(3)', d: true })
+    expect(contentFromUniver({ f: '=SEQUENCE(4)' }, '=SEQUENCE(4)', { f: 'SEQUENCE(3)', d: true }).content).toEqual({ f: 'SEQUENCE(4)', d: true })
+    expect(contentFromUniver({ f: '=IFERROR(FILTER(A1:A5,B1:B5>0),"")' }, '=IFERROR(FILTER(A1:A5,B1:B5>0),"")', null).content).toEqual({
+      f: 'IFERROR(FILTER(A1:A5,B1:B5>0),"")',
+      d: true,
+    })
+    expect(contentFromUniver({ f: '=A1#*2' }, '=A1#*2', null).content).toEqual({ f: 'A1#*2', d: true })
+    expect(contentFromUniver({ f: '=SUM(A1#)' }, '=SUM(A1#)', null).content).toEqual({ f: 'SUM(A1#)' })
+    expect(contentFromUniver({ f: '=G1:G3*2' }, '=G1:G3*2', null).content).toEqual({ f: 'G1:G3*2' })
+    expect(contentFromUniver({ f: '=A1' }, '=A1', { f: 'SEQUENCE(3)', d: true }).content).toEqual({ f: 'A1' })
+  })
+
   it('round-trips external links and sheet references with escaped characters', () => {
     for (const link of [{ url: 'https://example.org/?a=b', tooltip: 'Go' }, { location: "'Q1 & Q2'!A1" }]) {
       const cell = { v: 'Open report' }
