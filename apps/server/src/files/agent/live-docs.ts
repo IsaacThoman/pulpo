@@ -189,7 +189,9 @@ async function formatWorkbookProjection(snapshot: WorkbookSnapshot, selectors?: 
   if (!snapshot.sheets.length) return ''
   const values = await computeWorkbookValues(snapshot)
   const hasFormats = Object.values(snapshot.styles).some((style) => style.numFmt)
-  const format = hasFormats ? (await import('@pulpo/office/spreadsheet/formula/helpers')).formatNumber : undefined
+  const formatFn = hasFormats ? (await import('@pulpo/office/spreadsheet/formula/helpers')).formatNumber : undefined
+  const date1904 = snapshot.calc.date1904
+  const format = formatFn ? (value: number, numFmt: string) => formatFn(value, numFmt, { date1904 }) : undefined
   try {
     const projected = projectWorkbook(snapshot, {
       sheet: selectors?.sheet,

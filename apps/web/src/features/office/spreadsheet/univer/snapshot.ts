@@ -6,6 +6,7 @@
  */
 import {
   BooleanNumber,
+  DateSystem,
   LocaleType,
   normalizeWorkbookCalculationSettings,
   WorksheetHiddenState,
@@ -141,6 +142,7 @@ export function workbookToUniver(model: Workbook, name: string): IWorkbookData {
     name,
     appVersion: '1.6.3',
     locale: LocaleType.EN_US,
+    dateSystem: model.calcSettings().date1904 ? DateSystem.Date1904 : DateSystem.Date1900,
     styles: Object.fromEntries(Object.entries(styles).filter((entry): entry is [string, IStyleData] => entry[1] !== null)),
     calculationSettings: calculationSettings(model),
     sheetOrder: order,

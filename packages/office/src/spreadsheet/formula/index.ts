@@ -8,7 +8,7 @@
  * disposes the instance. Formatting plays no part. Bounded by cell and formula counts and a
  * timeout; past them it answers with a status instead of values.
  */
-import { CellValueType, LocaleType, Univer, type ICellData, type IWorkbookData } from '@univerjs/core'
+import { CellValueType, DateSystem, LocaleType, normalizeWorkbookCalculationSettings, Univer, type ICellData, type IWorkbookData } from '@univerjs/core'
 import { FUniver } from '@univerjs/core/facade'
 import { UniverDocsPlugin } from '@univerjs/docs'
 import { FormulaDataModel, UniverFormulaEnginePlugin } from '@univerjs/engine-formula'
@@ -84,6 +84,12 @@ export function univerFormulaData(snapshot: WorkbookSnapshot, unitId = 'pulpo-ev
     name: unitId,
     appVersion: '',
     locale: LocaleType.EN_US,
+    dateSystem: snapshot.calc.date1904 ? DateSystem.Date1904 : DateSystem.Date1900,
+    calculationSettings: normalizeWorkbookCalculationSettings({
+      iterativeCalculation: snapshot.calc.iterate,
+      maxIterations: snapshot.calc.iterateCount,
+      maxChange: snapshot.calc.iterateDelta,
+    }),
     styles: {},
     sheetOrder: snapshot.sheets.map((sheet) => sheet.id),
     sheets,
@@ -165,4 +171,4 @@ export async function evaluateWorkbook(source: Y.Doc | Workbook | WorkbookSnapsh
   }
 }
 
-export { formatNumber, IMPLEMENTED_FUNCTIONS, unsupportedFunctions } from './helpers.js'
+export { formatNumber, IMPLEMENTED_FUNCTIONS, unsupportedFunctions, type FormatNumberOptions } from './helpers.js'

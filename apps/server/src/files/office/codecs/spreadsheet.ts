@@ -214,7 +214,9 @@ export async function spreadsheetTextWithValues(doc: Y.Doc): Promise<string> {
   const values = await computeWorkbookValues(snapshot)
   // Lightweight number formatter (no docs/sheets/formula plugins in the main API process).
   const formats = Object.values(snapshot.styles).some((style) => style.numFmt)
-  const format = formats ? (await import('@pulpo/office/spreadsheet/formula/helpers')).formatNumber : undefined
+  const formatFn = formats ? (await import('@pulpo/office/spreadsheet/formula/helpers')).formatNumber : undefined
+  const date1904 = snapshot.calc.date1904
+  const format = formatFn ? (value: number, numFmt: string) => formatFn(value, numFmt, { date1904 }) : undefined
   return projectWorkbook(snapshot, { values: values ?? undefined, format })
 }
 
@@ -400,7 +402,7 @@ async function exportWorkbookFile(doc: Y.Doc, context: DocExportContext): Promis
       // Numbers as their formats show them, as Excel writes CSV.
       format: (value, row, col) => {
         const numFmt = formats.get(positionKey(row, col))
-        if (typeof value === 'number' && numFmt) return formatNumber(value, numFmt) ?? scalarText(value)
+        if (typeof value === 'number' && numFmt) return formatNumber(value, numFmt, { date1904: snapshot.calc.date1904 }) ?? scalarText(value)
         return scalarText(value)
       },
     })

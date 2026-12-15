@@ -68,9 +68,23 @@ describe('evaluateWorkbook (headless Univer)', () => {
     const { wb, sheet } = workbook()
     sheet.setValues(0, 0, [[1, 'x', false, { f: 'A1' }]])
     sheet.setStyle(0, 0, { font: { bold: true } })
+    wb.setCalcSettings({ iterate: true, iterateCount: 7, iterateDelta: 0.05, date1904: true })
     const data = univerFormulaData(workbookSnapshot(wb))
     expect(data.sheets[sheet.id]!.cellData).toEqual({ 0: { 0: { v: 1, t: 2 }, 1: { v: 'x', t: 1 }, 2: { v: 0, t: 3 }, 3: { f: '=A1' } } })
     expect(data.styles).toEqual({})
+    expect(data.dateSystem).toBe('date1904')
+    expect(data.calculationSettings).toEqual({ iterativeCalculation: true, maxIterations: 7, maxChange: 0.05 })
+  })
+
+  it('honors iterative calculation settings and date1904 in headless evaluation', async () => {
+    const { wb, sheet } = workbook()
+    wb.setCalcSettings({ iterate: true, iterateCount: 5, iterateDelta: 0.0001, date1904: true })
+    sheet.setFormula(0, 0, 'A1+1')
+    sheet.setFormula(0, 1, 'DATE(2026,1,15)')
+    const result = await evaluateWorkbook(wb)
+    expect(result.status).toBe('ok')
+    expect(result.values.get(sheet.id)!.get('0:0')).toEqual({ v: 5 })
+    expect(result.values.get(sheet.id)!.get('0:1')).toEqual({ v: 44575 })
   })
 
   it('evaluates 50 000 cells with 2 500 formulas quickly, repeatedly, without leaking', async () => {
@@ -96,6 +110,13 @@ describe('formatNumber', () => {
     expect(formatNumber(0.125, '0.0%')).toBe('12.5%')
     expect(formatNumber(1.5, '[h]:mm')).toBe('36:00')
     expect(formatNumber(1, 'bogus[[')).toBeNull()
+  })
+
+  it('honors date1904 for dates without shifting numbers or durations', () => {
+    expect(formatNumber(0, 'yyyy-mm-dd', { date1904: true })).toBe('1904-01-01')
+    expect(formatNumber(44575, 'yyyy-mm-dd', { date1904: true })).toBe('2026-01-15')
+    expect(formatNumber(1250.5, '$#,##0.00', { date1904: true })).toBe('$1,250.50')
+    expect(formatNumber(1.5, '[h]:mm', { date1904: true })).toBe('36:00')
   })
 
   it('keeps lightweight IMPLEMENTED_FUNCTIONS in exact sync with @univerjs/engine-formula', () => {

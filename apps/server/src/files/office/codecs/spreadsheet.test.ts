@@ -63,6 +63,28 @@ describe('spreadsheet codec', () => {
     expect(text).toBe('1\r\n2\r\n3\r\n')
   })
 
+  it('honors workbook date1904 when formatting dates for CSV and text projections', ENGINE, async () => {
+    const doc = ydocFromState(adapter.initialState())
+    const wb = new Workbook(doc)
+    wb.setCalcSettings({ date1904: true })
+    const sheet = wb.sheets()[0]!
+    sheet.setValue(0, 0, 0)
+    sheet.setStyle(0, 0, { numFmt: 'yyyy-mm-dd' })
+    sheet.setValue(0, 1, 1250.5)
+    sheet.setStyle(0, 1, { numFmt: '$#,##0.00' })
+    sheet.setValue(0, 2, 1.5)
+    sheet.setStyle(0, 2, { numFmt: '[h]:mm' })
+    const exported = await adapter.exportFile!(doc, {
+      nodeId: 'n1', name: 'Dates1904.xlsx', format: 'csv', readAsset: async () => null,
+    })
+    const text = new TextDecoder().decode(exported.bytes).replace(/^﻿/, '')
+    expect(text).toBe('1904-01-01,"$1,250.50",36:00\r\n')
+    const projected = await spreadsheetTextWithValues(doc)
+    expect(projected).toContain('Sheet1!A1 = 0 (shown as 1904-01-01)')
+    expect(projected).toContain('Sheet1!B1 = 1250.5 (shown as $1,250.50)')
+    expect(projected).toContain('Sheet1!C1 = 1.5 (shown as 36:00)')
+  })
+
   it('projects cells synchronously, with formula values only once computed', ENGINE, async () => {
     const doc = workbookWithFormulas()
     expect(spreadsheetText(doc)).toMatch(/Sheet1!D2 = =B2\*C2$/m)

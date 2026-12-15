@@ -4,7 +4,7 @@
  * format numbers and check unsupported function names without loading `@univerjs/docs`,
  * `@univerjs/sheets`, `@univerjs/sheets-formula`, `@univerjs/engine-formula`, or any facades.
  */
-import { numfmt } from '@univerjs/core'
+import { DateSystem, numfmt } from '@univerjs/core'
 
 /**
  * Upper-case names of the functions `@univerjs/engine-formula` implements. Verified for exact
@@ -75,13 +75,20 @@ export function unsupportedFunctions(names: Iterable<string>): string[] {
   return [...out].sort()
 }
 
+export interface FormatNumberOptions {
+  /** Interpret date serials under the Excel 1904 date system (serial 0 = 1904-01-01). */
+  date1904?: boolean
+}
+
 /**
  * A number as it reads in an Excel number format (`$#,##0.00` → `$1,250.50`, `yyyy-mm-dd` → a
  * date), with Univer's formatter (the editor's); null for a format it cannot read.
  */
-export function formatNumber(value: number, numFmt: string): string | null {
+export function formatNumber(value: number, numFmt: string, options?: FormatNumberOptions): string | null {
   try {
-    const text = numfmt.format(numFmt, value)
+    const text = options?.date1904
+      ? numfmt.format(numFmt, value, { dateSystem: DateSystem.Date1904 })
+      : numfmt.format(numFmt, value)
     return typeof text === 'string' ? text : null
   } catch {
     return null

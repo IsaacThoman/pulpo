@@ -47,8 +47,11 @@ export async function parseSpreadsheetPreview(bytes: Uint8Array, format: Preview
   const hasFormats = Object.values(snapshot.styles).some((style) => style.numFmt)
   if (!hasFormulas && !hasFormats) return buildPreview(snapshot)
   // Load the lightweight number formatter separately so non-formula workbooks skip the formula engine.
-  const numberFormat = hasFormats
+  const numberFormatFn = hasFormats
     ? await import('@pulpo/office/spreadsheet/formula/helpers').then((module) => module.formatNumber).catch(() => undefined)
+    : undefined
+  const numberFormat = numberFormatFn
+    ? (value: number, numFmt: string) => numberFormatFn(value, numFmt, { date1904: snapshot.calc.date1904 })
     : undefined
   let values: Map<string, PreviewValues> | undefined
   if (hasFormulas) values = await import('./evaluate').then((module) => module.evaluatePreview(snapshot)).catch(() => undefined)
