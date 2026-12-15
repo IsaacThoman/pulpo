@@ -17,7 +17,6 @@ import {
   workbookFromDelimited,
   workbookSnapshot,
   workbookToDelimited,
-  type CellScalar,
   type ComputedValue,
   type ComputedValues,
   type WorkbookSnapshot,
@@ -397,10 +396,7 @@ async function exportWorkbookFile(doc: Y.Doc, context: DocExportContext): Promis
       sheet: sheet.name,
       bom: true,
       guardFormulas: true,
-      computed: (row, col) => {
-        const value = sheetValues?.get(positionKey(row, col))
-        return value ? value.v as CellScalar | null : null
-      },
+      computedValues: sheetValues,
       // Numbers as their formats show them, as Excel writes CSV.
       format: (value, row, col) => {
         const numFmt = formats.get(positionKey(row, col))

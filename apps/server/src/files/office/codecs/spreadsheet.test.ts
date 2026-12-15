@@ -53,6 +53,16 @@ describe('spreadsheet codec', () => {
     expect(output.trim()).toBe('42')
   })
 
+  it('exports spilled dynamic-array formula results to CSV', ENGINE, async () => {
+    const doc = ydocFromState(adapter.initialState())
+    new Workbook(doc).sheets()[0]!.setFormula(0, 0, 'SEQUENCE(3)')
+    const exported = await adapter.exportFile!(doc, {
+      nodeId: 'n1', name: 'Seq.xlsx', format: 'csv', readAsset: async () => null,
+    })
+    const text = new TextDecoder().decode(exported.bytes).replace(/^﻿/, '')
+    expect(text).toBe('1\r\n2\r\n3\r\n')
+  })
+
   it('projects cells synchronously, with formula values only once computed', ENGINE, async () => {
     const doc = workbookWithFormulas()
     expect(spreadsheetText(doc)).toMatch(/Sheet1!D2 = =B2\*C2$/m)

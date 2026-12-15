@@ -3,6 +3,7 @@
  * Windows-1252 fallback), delimiter sniffing, and type inference for imported cells.
  */
 import { MAX_COLUMNS, MAX_ROWS } from './address.js'
+import { positionKey, type ComputedValue } from './projection.js'
 import type { CellContent, CellScalar } from './types.js'
 import { DEFAULT_COLUMN_COUNT, DEFAULT_ROW_COUNT, type Sheet, Workbook } from './workbook.js'
 import { createWorkbook } from './initial.js'
@@ -277,6 +278,11 @@ export interface ExportDelimitedOptions {
   bom?: boolean
   /** A formula cell's computed value; formula cells without one are written empty. */
   computed?: (row: number, col: number) => CellScalar | null | undefined
+  /**
+   * Computed formula values and dynamic-array spill values keyed by `positionKey(row, col)`.
+   * Extends export bounds to include spilled positions and supplies values for empty spill cells.
+   */
+  computedValues?: ReadonlyMap<string, ComputedValue>
   /** How a value reads (e.g. through its number format); default: its plain text. */
   format?: (value: CellScalar, row: number, col: number) => string
   /**
@@ -294,19 +300,37 @@ export function scalarText(value: CellScalar): string {
 
 const PLAIN_FORMATTED_NUMBER = /^[+-]?(?:\d[\d,]*\.?\d*|\.\d+)(?:e[+-]?\d+)?%?$/i
 
-/** A sheet's used range (contents only) as delimited text. */
+/** A sheet's used range (contents and any computed dynamic-array spills) as delimited text. */
 export function sheetToDelimited(sheet: Sheet, options: ExportDelimitedOptions = {}): string {
   const delimiter = options.delimiter ?? ','
   const lineEnding = options.lineEnding ?? '\r\n'
   const used = sheet.usedRange({ styles: false })
+  let endRow = used ? used.endRow : -1
+  let endColumn = used ? used.endColumn : -1
+  if (options.computedValues) {
+    for (const [key, entry] of options.computedValues) {
+      if (entry.v === null) continue
+      const colon = key.indexOf(':')
+      if (colon <= 0) continue
+      const row = Number(key.slice(0, colon))
+      const col = Number(key.slice(colon + 1))
+      if (Number.isInteger(row) && row >= 0 && row < MAX_ROWS && row > endRow) endRow = row
+      if (Number.isInteger(col) && col >= 0 && col < MAX_COLUMNS && col > endColumn) endColumn = col
+    }
+  }
   const lines: string[] = []
-  if (used) {
+  if (endRow >= 0 && endColumn >= 0) {
     const axes = sheet.axes()
-    for (let row = 0; row <= used.endRow; row++) {
+    for (let row = 0; row <= endRow; row++) {
       const fields: string[] = []
-      for (let col = 0; col <= used.endColumn; col++) {
+      for (let col = 0; col <= endColumn; col++) {
         const content = sheet.getCell(row, col, axes)
-        const value = content?.f !== undefined ? options.computed?.(row, col) ?? null : content?.v ?? null
+        const computed = options.computedValues?.get(positionKey(row, col))?.v
+        const value = content?.f !== undefined
+          ? (computed !== undefined ? computed : options.computed?.(row, col) ?? null)
+          : content?.v !== undefined
+            ? content.v
+            : computed ?? null
         let text = value === null ? '' : options.format ? options.format(value, row, col) : scalarText(value)
         if (options.guardFormulas && text) {
           if (/^[=@\t\r]/.test(text) || (/^[+-]/.test(text) && (typeof value === 'string' || !PLAIN_FORMATTED_NUMBER.test(text)))) {

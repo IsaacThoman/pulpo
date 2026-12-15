@@ -160,6 +160,22 @@ describe('workbookFromDelimited / workbookToDelimited', () => {
     ])
   })
 
+  it('extends export bounds and emits spilled dynamic-array values from computedValues', () => {
+    const doc = new Y.Doc()
+    workbookFromDelimited(doc, '1\n')
+    const sheet = new Workbook(doc).sheets()[0]!
+    sheet.setFormula(0, 0, 'SEQUENCE(3, 2)')
+    const computedValues = new Map([
+      ['0:0', { v: 1 }],
+      ['0:1', { v: 2 }],
+      ['1:0', { v: 3 }],
+      ['1:1', { v: 4 }],
+      ['2:0', { v: 5 }],
+      ['2:1', { v: 6 }],
+    ])
+    expect(sheetToDelimited(sheet, { lineEnding: '\n', computedValues })).toBe('1,2\n3,4\n5,6\n')
+  })
+
   it('handles >130,000 rows without stack overflow in width calculation', () => {
     const rows = Array.from({ length: 135_000 }, () => [] as string[])
     rows[134_999] = ['tail']
