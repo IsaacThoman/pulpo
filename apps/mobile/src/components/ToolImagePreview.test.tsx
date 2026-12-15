@@ -4,10 +4,11 @@ import type { ToolImagePreview as Preview } from '@pulpo/contracts'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ download: vi.fn() }))
-vi.mock('../features/chat/api', () => ({ downloadAttachmentThumbnail: mocks.download }))
+const mocks = vi.hoisted(() => ({ download: vi.fn(), cached: vi.fn(), platform: { OS: 'ios' } }))
+vi.mock('../features/chat/api', () => ({ downloadAttachmentThumbnail: mocks.download, cachedAttachmentThumbnailUri: mocks.cached }))
 vi.mock('react-native', () => ({
-  View: ({ children }: { children?: React.ReactNode }) => createElement('div', null, children),
+  Platform: mocks.platform,
+  View: ({ children, style }: { children?: React.ReactNode; style?: { height?: number } }) => createElement('div', { 'data-height': style?.height }, children),
   Text: ({ children }: { children?: React.ReactNode }) => createElement('span', null, children),
   Image: ({ accessibilityLabel, source, onError, resizeMode, style }: {
     accessibilityLabel: string; source: { uri: string }; onError: () => void; resizeMode: string; style: { height: number }
@@ -24,6 +25,8 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   container?.remove()
   mocks.download.mockReset()
+  mocks.cached.mockReset()
+  mocks.platform.OS = 'ios'
 })
 async function render(expanded: boolean, metadata: Preview | undefined = preview) {
   if (!root) {
@@ -66,6 +69,26 @@ describe('mobile tool image preview', () => {
     expect(container.querySelector('[role=status]')?.getAttribute('aria-label')).toBe('Loading image preview')
     await act(async () => reject(new Error('Unavailable')))
     expect(container.textContent).toBe('Image preview unavailable')
+  })
+
+  it('shows a thumbnail resolved earlier this session without downloading or a placeholder', async () => {
+    mocks.cached.mockReturnValue('file:///cached-thumbnail.webp')
+    await render(true)
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('file:///cached-thumbnail.webp')
+    expect(container.querySelector('[role=status]')).toBeNull()
+    expect(mocks.download).not.toHaveBeenCalled()
+  })
+
+  it('reserves the image height on Android while it loads', async () => {
+    mocks.download.mockReturnValue(new Promise(() => undefined))
+    await render(true)
+    expect(container.querySelector('div')?.dataset.height).toBe('96')
+    await act(async () => root!.unmount())
+    root = undefined
+    container.remove()
+    mocks.platform.OS = 'android'
+    await render(true)
+    expect(container.querySelector('div')?.dataset.height).toBe('192')
   })
 
   it('handles image decode failure without showing a broken image', async () => {

@@ -48,7 +48,7 @@ class PulpoReminderReceiver : BroadcastReceiver() {
     )
 
     val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-      .setSmallIcon(android.R.drawable.ic_popup_reminder)
+      .setSmallIcon(R.drawable.pulpo_ic_stat_reminder)
       .setContentTitle(title)
       .apply { if (notes != null) setContentText(notes) }
       .setPriority(NotificationCompat.PRIORITY_HIGH)

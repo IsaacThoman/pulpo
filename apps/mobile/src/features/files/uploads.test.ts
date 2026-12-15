@@ -19,6 +19,10 @@ const mocks = vi.hoisted(() => {
     unreadable: new Set<string>(),
     /** What each directory holds, by its URI. */
     listing: new Map<string, string[]>(),
+    platform: { OS: 'ios' as string },
+    snackbars: [] as Array<{ message: string; dismissed: boolean }>,
+    /** Holds every copy until it resolves, like a large or cloud file. */
+    copying: null as Promise<void> | null,
   }
 })
 
@@ -26,6 +30,15 @@ vi.mock('expo-crypto', () => {
   let next = 0
   return { randomUUID: () => `id-${next++}` }
 })
+vi.mock('react-native', () => ({ Platform: mocks.platform }))
+vi.mock('../../native/pickerRecovery', () => ({ withPickerRecovery: (_target: unknown, launch: () => Promise<unknown>) => launch() }))
+vi.mock('../../platform/snackbar', () => ({
+  showSnackbar: ({ message }: { message: string }) => {
+    const snackbar = { message, dismissed: false }
+    mocks.snackbars.push(snackbar)
+    return () => { snackbar.dismissed = true }
+  },
+}))
 vi.mock('expo-document-picker', () => ({}))
 vi.mock('expo-image-picker', () => ({}))
 vi.mock('expo-file-system', () => {
@@ -45,6 +58,7 @@ vi.mock('expo-file-system', () => {
     get parentDirectory() { return new Directory(this.uri.split('/').slice(0, -1).join('/')) }
     async copy(destination: File) {
       if (mocks.unreadable.has(this.uri)) throw new Error('unreadable')
+      await mocks.copying
       mocks.events.push(`copy ${destination.uri}`)
     }
     delete() { mocks.deleted.push(this.uri) }
@@ -67,7 +81,7 @@ vi.mock('./availability', () => ({
   isFilesDisabledError: (error: unknown) => (error as { code?: string } | null)?.code === 'files_disabled',
 }))
 
-const { cancelUpload, clearUploads, enqueueUploads, resumeUploads, retryUpload, useFileUploads } = await import('./uploads')
+const { cancelUpload, clearUploads, enqueueUploads, enqueueUploadsWithNotice, resumeUploads, retryUpload, useFileUploads } = await import('./uploads')
 
 const A = 'https://pulpo.test|a'
 const B = 'https://pulpo.test|b'
@@ -89,6 +103,9 @@ beforeEach(() => {
   mocks.filesEnabled = true
   mocks.unreadable.clear()
   mocks.listing.clear()
+  mocks.platform.OS = 'ios'
+  mocks.snackbars.length = 0
+  mocks.copying = null
   useFileUploads.setState({ items: [] })
 })
 
@@ -219,6 +236,33 @@ describe('Files uploads', () => {
     const copied = mocks.events.find((event) => event.endsWith('/good.jpg'))!.slice('copy '.length)
     expect(mocks.deleted).toContain(copied)
     expect(mocks.deleted.some((uri) => uri.endsWith('/bad.jpg') || copied.startsWith(`${uri}/`))).toBe(true)
+  })
+
+  it('tells Android users while slow picked files are copied, and says nothing when the copy is quick', async () => {
+    mocks.uploadFile.mockImplementation(async (_parent: string | null, upload: { name: string }) => ({ id: `node-${upload.name}`, name: upload.name }))
+    mocks.platform.OS = 'android'
+    await enqueueUploadsWithNotice(A, null, [photo('quick.jpg')], client)
+    expect(mocks.snackbars).toEqual([])
+
+    let finishCopy!: () => void
+    mocks.copying = new Promise((resolve) => { finishCopy = resolve })
+    const adding = enqueueUploadsWithNotice(A, null, [photo('big.mov'), photo('large.zip')], client)
+    await new Promise((resolve) => setTimeout(resolve, 450))
+    expect(mocks.snackbars).toEqual([{ message: 'Adding 2 files…', dismissed: false }])
+    finishCopy()
+    await adding
+    expect(mocks.snackbars).toEqual([{ message: 'Adding 2 files…', dismissed: true }])
+  })
+
+  it('shows no notice on iOS, where the picker copied the files already', async () => {
+    mocks.uploadFile.mockImplementation(async (_parent: string | null, upload: { name: string }) => ({ id: `node-${upload.name}`, name: upload.name }))
+    let finishCopy!: () => void
+    mocks.copying = new Promise((resolve) => { finishCopy = resolve })
+    const adding = enqueueUploadsWithNotice(A, null, [photo('big.mov')], client)
+    await new Promise((resolve) => setTimeout(resolve, 450))
+    finishCopy()
+    await adding
+    expect(mocks.snackbars).toEqual([])
   })
 
   it('removes staged copies its queue no longer knows when it first resumes', async () => {

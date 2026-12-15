@@ -16,7 +16,8 @@ export function useIncomingFileImport(queue: IncomingFileQueue, options: {
     // Accept synchronously in delivery order; attachment refs reflect earlier imports
     // before React renders. Acknowledge only after the draft has reached disk.
     for (const item of items) {
-      if (item.namespace !== options.namespace || (!item.file && !item.error) || attempted.current.has(item.id)) continue
+      const pending = !item.file && !item.error && item.text === undefined
+      if (item.namespace !== options.namespace || pending || attempted.current.has(item.id)) continue
       if (!queue.getSnapshot().some((current) => current.id === item.id && current.namespace === options.namespace)) continue
       attempted.current.add(item.id)
       const result = item.error

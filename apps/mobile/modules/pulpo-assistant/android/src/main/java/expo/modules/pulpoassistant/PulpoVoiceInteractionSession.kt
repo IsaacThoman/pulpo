@@ -9,6 +9,9 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
 import android.service.voice.VoiceInteractionSession
 import android.view.View
 import android.view.ViewGroup
@@ -18,24 +21,32 @@ import androidx.core.view.WindowCompat
 import expo.modules.pulpoassistant.panel.AssistantPanelController
 import expo.modules.pulpoassistant.panel.AssistantPanelHost
 import expo.modules.pulpoassistant.panel.PanelComposeOwner
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Pulpo's system assistant layer. Renders the native Compose panel inside the voice interaction
  * window (so the app underneath is never paused) and captures optional on-device screen context &
- * screenshot locally into [AssistContextStore] for the JS controller.
+ * screenshot locally into [AssistContextStore] for the JS controller. Walking the structure and
+ * encoding the screenshot run on a background thread so the panel's entry animation stays smooth.
  *
  * A session isn't a LifecycleOwner, so [PanelComposeOwner] provides the lifecycle, saved-state
  * and view-model owners Compose needs: CREATED in onCreate, RESUMED in onShow, back to CREATED in
  * onHide, DESTROYED in onDestroy.
  */
 class PulpoVoiceInteractionSession(context: Context) : VoiceInteractionSession(context), AssistantPanelHost {
-  private val composeOwner = PanelComposeOwner()
+  private val composeOwner = PanelComposeOwner(onUnhandledBack = ::hide)
 
   // Whether this invocation's assist structure / screenshot has arrived (reset on hide).
   private var assistReceived = false
   private var screenshotReceived = false
   private var waitingForAssist = false
   private var waitingForScreenshot = false
+
+  /** Bumped on hide so capture work still running for an earlier showing is dropped. */
+  private val captureGeneration = AtomicInteger(0)
+  private val main = Handler(Looper.getMainLooper())
 
   override val hostContext: Context get() = context
 
@@ -74,6 +85,15 @@ class PulpoVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
     super.onCreate()
     composeOwner.create()
     configureWindow()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      // Lets the sheet's predictive-back handler take system back gestures on this window.
+      window?.let { composeOwner.onBackPressedDispatcher.setOnBackInvokedDispatcher(it.onBackInvokedDispatcher) }
+    }
+  }
+
+  /** Back slides the sheet away (see AssistantPanelSheet) instead of hiding the window at once. */
+  override fun onBackPressed() {
+    composeOwner.onBackPressedDispatcher.onBackPressed()
   }
 
   private fun configureWindow() {
@@ -110,7 +130,7 @@ class PulpoVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
 
   override fun onCreateContentView(): View {
     window?.window?.decorView?.let(composeOwner::install)
-    return composeOwner.createComposeView(context, AssistantPanelController)
+    return composeOwner.createComposeView(context, AssistantPanelController, window?.window)
   }
 
   override fun onShow(args: Bundle?, showFlags: Int) {
@@ -137,9 +157,12 @@ class PulpoVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
     screenshotReceived = false
     waitingForAssist = false
     waitingForScreenshot = false
+    captureGeneration.incrementAndGet()
   }
 
   override fun onDestroy() {
+    captureGeneration.incrementAndGet()
+    main.removeCallbacksAndMessages(null)
     AssistantPanelController.onHostHidden(this)
     composeOwner.destroy()
     super.onDestroy()
@@ -147,10 +170,13 @@ class PulpoVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
 
   @RequiresApi(Build.VERSION_CODES.Q)
   override fun onHandleAssist(state: AssistState) {
-    val extracted = AssistContextStore.extractFromStructure(state.assistStructure, context)
-    storeAssist(extracted, state.assistContent?.webUri?.toString())
+    val structure = state.assistStructure
+    val webUrl = state.assistContent?.webUri?.toString()
     // With multi-window the system delivers one AssistState per visible activity.
-    if (state.index >= state.count - 1) onAssistDelivered()
+    val isLast = state.index >= state.count - 1
+    runCapture(onDone = if (isLast) ::onAssistDelivered else null) { appContext ->
+      storeAssist(AssistContextStore.extractFromStructure(structure, appContext), webUrl)
+    }
   }
 
   @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
@@ -160,15 +186,35 @@ class PulpoVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
     content: AssistContent?,
   ) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return
-    val extracted = AssistContextStore.extractFromStructure(structure, context)
-    storeAssist(extracted, content?.webUri?.toString())
-    onAssistDelivered()
+    val webUrl = content?.webUri?.toString()
+    runCapture(onDone = ::onAssistDelivered) { appContext ->
+      storeAssist(AssistContextStore.extractFromStructure(structure, appContext), webUrl)
+    }
   }
 
   override fun onHandleScreenshot(screenshot: Bitmap?) {
-    if (screenshot != null) {
-      AssistContextStore.saveScreenshot(context, screenshot)
+    runCapture(onDone = ::onScreenshotDelivered) { appContext ->
+      if (screenshot != null) AssistContextStore.saveScreenshot(appContext, screenshot)
     }
+  }
+
+  /**
+   * Runs [work] on the capture thread, in arrival order, then [onDone] back on the main thread.
+   * Both are skipped once the session has been hidden since the data arrived.
+   */
+  private fun runCapture(onDone: (() -> Unit)?, work: (Context) -> Unit) {
+    val generation = captureGeneration.get()
+    val appContext = context.applicationContext ?: context
+    captureExecutor.execute {
+      if (captureGeneration.get() != generation) return@execute
+      runCatching { work(appContext) }
+      if (onDone != null) {
+        main.post { if (captureGeneration.get() == generation) onDone() }
+      }
+    }
+  }
+
+  private fun onScreenshotDelivered() {
     screenshotReceived = true
     if (waitingForScreenshot) {
       waitingForScreenshot = false
@@ -209,5 +255,12 @@ class PulpoVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
 
   private companion object {
     const val SOURCE = "voice_interaction"
+
+    val captureExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+      Thread({
+        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+        runnable.run()
+      }, "PulpoAssistCapture").apply { isDaemon = true }
+    }
   }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { FriendProfile, PoolSummary } from '@pulpo/contracts'
-import { friendsEntryDetail, invitationMembersLabel, poolDisclosure, poolMembersLabel, poolUsageRows, profileDetail } from './format'
+import { friendsEntryDetail, invitationMembersLabel, menuSections, poolDisclosure, poolMembersLabel, poolUsageRows, profileDetail } from './format'
 
 const profile = (id: string): FriendProfile => ({ id, displayName: id, username: id.toLowerCase(), avatarUrl: null, profileColor: null })
 const pool = (members: string[], invited: string[] = []): NonNullable<PoolSummary['pool']> => ({
@@ -57,5 +57,13 @@ describe('Pool disclosure', () => {
     const copy = [poolDisclosure.invite('Alice'), poolDisclosure.join].flatMap((item) => [item.title, item.message, item.confirm]).join(' ')
     expect(copy).toMatch(/usage/)
     expect(copy).not.toMatch(/\$|credit|balance|price|money|spend/i)
+  })
+
+  it('groups menu actions, starting a group at each separated action', () => {
+    const sections = menuSections([{ label: 'Make owner' }, { label: 'Remove from Pool' }, { label: 'Remove friend', separated: true }, { label: 'Block' }])
+    expect(sections.map((section) => section.id)).toEqual(['group-0', 'group-1'])
+    expect(sections.map((section) => section.actions.map((action) => action.label))).toEqual([['Make owner', 'Remove from Pool'], ['Remove friend', 'Block']])
+    expect(menuSections([{ label: 'Block', separated: true }]).map((section) => section.actions.length)).toEqual([1])
+    expect(menuSections([])).toEqual([])
   })
 })

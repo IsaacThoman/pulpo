@@ -5,9 +5,10 @@ import type { FileNode, TrashItem } from '@pulpo/contracts'
 import { DEFAULT_FILE_SORT, parseFileSort, sortFileNodes, type FileSort, type FileSortKey } from '@pulpo/client-core/files'
 import type { NativeStackHeaderItem, NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import * as Haptics from 'expo-haptics'
+import { Haptics } from '../../../platform/haptics'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
-import { ActivityIndicator, Alert, BackHandler, FlatList, Platform, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Alert, BackHandler, FlatList, Linking, Platform, RefreshControl, StyleSheet, Text, View } from 'react-native'
+import { AppPressable } from '../../../platform/AppPressable'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { create } from 'zustand'
 import { getValue, setValue } from '../../../data/database'
@@ -18,12 +19,12 @@ import { TRASH_FOLDER_ID, trashFolderNode, trashFolderRef, trashLocation } from 
 import { useTrashOperations } from '../../trash/operations'
 import { usePreferencesStore } from '../../../store/preferences'
 import { PageHeader, Screen } from '../../../mockup5/src/components/PrototypeUI'
-import { showActions, promptText } from '../../../platform/materialActions'
-import { MaterialIconButton, MaterialSearchField } from '../../../platform/MaterialUI'
+import { showActions, promptText, showAlert } from '../../../platform/materialActions'
+import { MaterialButton, MaterialIconButton, MaterialMenu, MaterialSearchField, type Action } from '../../../platform/MaterialUI'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
 import { refreshFilesCapability, useFilesEnabled, isFilesDisabledError } from '../availability'
-import { appearanceShortTitle, styledNodes } from '../appearance'
+import { appearanceActionTitle, appearanceShortTitle, styledNodes } from '../appearance'
 import { FileAppearanceSheet } from '../components/FileAppearanceSheet'
 import { FilesTurnedOff } from '../components/FilesTurnedOff'
 import { FileRow } from '../components/FileRow'
@@ -31,16 +32,42 @@ import { FilesToastHost } from '../components/FilesToastHost'
 import { FolderPickerSheet } from '../components/FolderPickerSheet'
 import { UrlImportRows } from '../components/UrlImportRows'
 import { filesErrorMessage, isBuiltIn } from '../display'
-import { fileItemActions, trashItemActions, type FileItemActionId, type TrashItemActionId } from '../itemActions'
-import { shareFileItem, useFileDownloads, useOpenFileItem } from '../open'
+import { fileItemActions, isGalleryMedia, trashItemActions, type FileItemActionContext, type FileItemActionId, type TrashItemActionId } from '../itemActions'
+import type { ContextMenuAction } from '../../../native/ItemContextMenuView'
+import { saveFileToDeviceLabel, savesStraightToDownloads, supportsSaveToDevice, supportsSaveToPhotos } from '../../../native/fileSaving'
+import { supportsSharingFiles } from '../../../native/shareFile'
+import { nextFileSort, sentenceCase, sortDirectionLabel } from '../materialFiles'
+import { saveFileItems, shareFileItem, shareFileItems, useFileDownloads, useOpenFileItem } from '../open'
 import { useFileOperations } from '../operations'
 import { useItemAppearance } from '../itemAppearance'
 import { folderQuery } from '../queries'
-import { cancelUpload, enqueueUploads, pickUploads, resumeUploads, retryUpload, useFileUploads, type QueuedUpload } from '../uploads'
+import { CameraPermissionError, cancelUpload, enqueueUploadsWithNotice, pickUploads, resumeUploads, retryUpload, useFileUploads, type QueuedUpload } from '../uploads'
 import { useFilesNamespace } from '../useFilesNamespace'
 import { promptUrlImport, usePendingUrlImports, useUrlImportEnabled } from '../urlImport'
 
 type Props = NativeStackScreenProps<RootStackParamList, 'FilesFolder'>
+
+/** Android's menus also keep copies of files on the phone. */
+const FILE_ACTION_CONTEXT: FileItemActionContext = {
+  agent: 'none',
+  selectable: true,
+  deviceSaving: Platform.OS === 'android' && supportsSaveToDevice ? { gallery: supportsSaveToPhotos, deviceLabel: saveFileToDeviceLabel } : undefined,
+}
+
+/** An uploaded file whose bytes can be fetched, to share or keep a copy of. */
+const readyFile = (node: FileNode) => node.kind === 'blob' && node.status === 'ready'
+
+interface SelectionAction {
+  icon: string
+  label: string
+  /** Offered only in Android's contextual app bar. */
+  androidOnly?: boolean
+  /** Where Android words it or draws it differently, or keeps it in the overflow menu. */
+  android?: { label: string; icon?: string; overflow?: boolean }
+  destructive?: boolean
+  disabled: boolean
+  onPress: () => void
+}
 
 /** iOS 26 puts the search field in a bar at the bottom of an iPhone's screen; toasts sit above it. */
 const BOTTOM_SEARCH_HEIGHT = Platform.OS === 'ios' && !Platform.isPad && Number.parseInt(String(Platform.Version), 10) >= 26 ? 64 : 0
@@ -172,14 +199,27 @@ export function FilesFolderScreen({ navigation, route }: Props) {
   useEffect(() => {
     if (Platform.OS !== 'android' || !selecting) return
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      // A folder under another screen (a document opened while selecting) leaves Back to that screen.
+      if (!navigation.isFocused()) return false
       exitSelection()
       return true
     })
     return () => subscription.remove()
-  }, [exitSelection, selecting])
+  }, [exitSelection, navigation, selecting])
+  // Then it clears a search, as the chats drawer's does, before it leaves the folder.
+  const searching = search.length > 0
+  useEffect(() => {
+    if (Platform.OS !== 'android' || selecting || !searching) return
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!navigation.isFocused()) return false
+      setSearch('')
+      return true
+    })
+    return () => subscription.remove()
+  }, [navigation, searching, selecting])
 
   const newFolder = useCallback(() => promptName('New Folder', 'Untitled folder', 'Create', (name) => {
-    void operations.createFolder(folderId, name).then((created) => { if (created) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success) })
+    void operations.createFolder(folderId, name).then((created) => { if (created) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics) })
   }), [folderId, operations])
   const types = useNewDocumentTypes()
   const newDocument = useCallback(async (kind: DocKind) => {
@@ -189,10 +229,16 @@ export function FilesFolderScreen({ navigation, route }: Props) {
   const importUrl = useCallback(() => promptUrlImport({ namespace, parentId: folderId, queryClient }), [folderId, namespace, queryClient])
   const upload = useCallback(async (source: 'photos' | 'camera' | 'files') => {
     try {
-      const picked = await pickUploads(source)
-      if (picked.length) await enqueueUploads(namespace, folderId, picked, queryClient)
+      const picked = await pickUploads(source, { namespace, folderId })
+      if (picked.length) await enqueueUploadsWithNotice(namespace, folderId, picked, queryClient)
     } catch (error) {
-      Alert.alert('Couldn’t add files', filesErrorMessage(error))
+      if (Platform.OS === 'android' && error instanceof CameraPermissionError) {
+        showAlert('Camera access is required', 'Allow Pulpo to use the camera to take photos.', error.canAskAgain
+          ? [{ text: 'OK' }]
+          : [{ text: 'Cancel', style: 'cancel' }, { text: 'Open settings', onPress: () => void Linking.openSettings() }])
+        return
+      }
+      showAlert('Couldn’t add files', filesErrorMessage(error))
     }
   }, [folderId, namespace, queryClient])
 
@@ -213,9 +259,9 @@ export function FilesFolderScreen({ navigation, route }: Props) {
     }
     const subject = nodes.length === 1 ? `“${nodes[0]!.name}”` : `${nodes.length} items`
     if (!deletesChats) {
-      Alert.alert(`Move ${subject} to the trash?`, undefined, [
+      showAlert(`Move ${subject} to the trash?`, undefined, [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Move to Trash', style: 'destructive', onPress: run },
+        { text: Platform.OS === 'android' ? 'Move to trash' : 'Move to Trash', style: 'destructive', onPress: run },
       ])
       return
     }
@@ -225,7 +271,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       : chats === nodes.length
         ? [`Delete ${nodes.length} chats?`, 'They will be removed from your history.']
         : [`Delete ${nodes.length} items?`, 'Chats are deleted for good. Everything else moves to the trash.']
-    Alert.alert(title, message, [
+    showAlert(title, message, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: run },
     ])
@@ -263,18 +309,18 @@ export function FilesFolderScreen({ navigation, route }: Props) {
         ? `“${first!.name}” and everything inside it will be permanently deleted. This cannot be undone.`
         : `“${first!.name}” will be permanently deleted. This cannot be undone.`
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning)
-    Alert.alert('Delete forever?', message, [
+    showAlert('Delete forever?', message, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete Forever', style: 'destructive', onPress: () => { void trashOperations.deleteForever(nodes).then(() => then?.()) } },
+      { text: Platform.OS === 'android' ? 'Delete forever' : 'Delete Forever', style: 'destructive', onPress: () => { void trashOperations.deleteForever(nodes).then(() => then?.()) } },
     ])
   }, [trashOperations])
 
   const confirmEmptyTrash = useCallback(() => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning)
-    Alert.alert('Empty the trash?', 'Everything in the trash will be permanently deleted. This cannot be undone.', [
+    showAlert('Empty the trash?', 'Everything in the trash will be permanently deleted. This cannot be undone.', [
       { text: 'Cancel', style: 'cancel' },
       {
-        text: 'Delete Forever',
+        text: Platform.OS === 'android' ? 'Delete forever' : 'Delete Forever',
         style: 'destructive',
         onPress: () => { void trashOperations.empty().then((done) => {
           // The trashed folder shown goes with everything else.
@@ -322,9 +368,14 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       case 'pin': void operations.setPinned([node], true); return
       case 'unpin': void operations.setPinned([node], false); return
       case 'share': void shareFileItem(node).catch((error) => operations.fail(error, node.name)); return
+      case 'save-to-gallery':
+      case 'save-to-device':
+        void saveFileItems([node], id === 'save-to-gallery' ? 'gallery' : 'device')
+          .then((saved) => { if (saved) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success) }, (error) => operations.fail(error, node.name))
+        return
       case 'accept-suggestion': void operations.resolveSuggestion(node, 'accept'); return
       case 'reject-suggestion':
-        Alert.alert(`Remove “${node.name}”?`, 'The agent suggested this item. Removing it deletes it, and anything you added inside moves up a level.', [
+        showAlert(`Remove “${node.name}”?`, 'The agent suggested this item. Removing it deletes it, and anything you added inside moves up a level.', [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Remove', style: 'destructive', onPress: () => { void operations.resolveSuggestion(node, 'reject') } },
         ])
@@ -339,9 +390,18 @@ export function FilesFolderScreen({ navigation, route }: Props) {
 
   // Trashed items are restored into a chosen folder only while Files is on.
   const restoreTo = Boolean(trashView?.files && filesEnabled)
-  const actionsFor = useCallback((node: FileNode) => inTrash
-    ? trashItemActions(node, { files: restoreTo, selectable: true })
-    : fileItemActions(node, { agent: 'none', selectable: true }), [inTrash, restoreTo])
+  // Each item keeps its actions while it is unchanged, so rows the screen re-renders skip their work.
+  const actionsFor = useMemo(() => {
+    const cache = new WeakMap<FileNode, ContextMenuAction[]>()
+    return (node: FileNode) => {
+      let actions = cache.get(node)
+      if (!actions) {
+        actions = inTrash ? trashItemActions(node, { files: restoreTo, selectable: true }) : fileItemActions(node, FILE_ACTION_CONTEXT)
+        cache.set(node, actions)
+      }
+      return actions
+    }
+  }, [inTrash, restoreTo])
   const press = useCallback((node: FileNode) => {
     if (!selecting) {
       openNode(node)
@@ -356,14 +416,23 @@ export function FilesFolderScreen({ navigation, route }: Props) {
     })
   }, [openNode, selecting])
   const longPress = useCallback((node: FileNode) => {
+    if (Platform.OS === 'android' && selecting) {
+      press(node)
+      return
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium)
+    // As in Google Files and Photos, a long press selects; each row's menu button has its actions.
+    if (Platform.OS === 'android') {
+      startSelection(node)
+      return
+    }
     showActions(node.name, actionsFor(node).map((action) => ({
       label: action.title,
       icon: action.systemImage,
       destructive: action.destructive,
       onPress: () => runAction(node, action.id),
     })))
-  }, [actionsFor, runAction])
+  }, [actionsFor, press, runAction, selecting, startSelection])
 
   const sortLabels = inTrash ? TRASH_SORT_LABELS : SORT_LABELS
   const sortMenu: NativeStackHeaderItem = {
@@ -463,14 +532,15 @@ export function FilesFolderScreen({ navigation, route }: Props) {
   }
 
   const renderUpload = (upload: QueuedUpload) => (
-    <Pressable
+    <AppPressable
       key={upload.id}
       // Only a stopped upload offers anything (try again or remove).
       accessibilityRole={upload.state === 'failed' || upload.state === 'offline' ? 'button' : undefined}
+      android_ripple={upload.state === 'failed' || upload.state === 'offline' ? undefined : null}
       accessibilityLabel={`${upload.name}, ${upload.state === 'failed' ? `upload failed: ${upload.error}` : upload.state === 'offline' ? 'waiting for a connection' : 'uploading'}`}
       onPress={() => {
         if (upload.state !== 'failed' && upload.state !== 'offline') return
-        Alert.alert(upload.name, upload.error ?? 'Waiting for a connection.', [
+        showAlert(upload.name, upload.error ?? 'Waiting for a connection.', [
           { text: 'Remove', style: 'destructive', onPress: () => { void cancelUpload(upload.id) } },
           { text: 'Try Again', onPress: () => retryUpload(upload.id) },
           { text: 'Close', style: 'cancel' },
@@ -489,39 +559,99 @@ export function FilesFolderScreen({ navigation, route }: Props) {
           {upload.state === 'failed' ? upload.error ?? 'Upload failed' : upload.state === 'offline' ? 'Waiting for a connection' : upload.state === 'waiting' ? 'Waiting to upload' : 'Uploading…'}
         </Text>
       </View>
-    </Pressable>
+    </AppPressable>
   )
 
-  // Android draws its own header, above the list so that it stays in every state.
+  const saveSelection = (place: 'gallery' | 'device') => {
+    void saveFileItems(selectedNodes, place).then((saved) => {
+      if (!saved) return
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+      exitSelection()
+    }, (error) => operations.fail(error))
+  }
+  // What can be done with the selection: iOS shows each in its bottom toolbar; Android's contextual
+  // top app bar shows the icons and keeps the rest in its overflow menu.
+  const selectionActions: SelectionAction[] = !selecting ? [] : inTrash ? [
+    { icon: 'arrow.uturn.backward.circle', label: 'Restore', disabled: !selectedNodes.length, onPress: () => { void trashOperations.restore(selectedNodes).then(exitSelection) } },
+    ...(restoreTo ? [{ icon: 'folder', label: 'Restore To', android: { label: 'Restore to…', overflow: true }, disabled: !selectedNodes.length, onPress: () => setRestoring(selectedNodes) }] : []),
+    { icon: 'trash', label: 'Delete', android: { label: 'Delete forever', icon: 'trash.slash' }, destructive: true, disabled: !selectedNodes.length, onPress: () => confirmDeleteForever(selectedNodes, exitSelection) },
+  ] : [
+    { icon: 'folder', label: 'Move', disabled: !selectedNodes.length || selectedNodes.some(isBuiltIn), onPress: () => setMoving(selectedNodes) },
+    { icon: 'paintpalette', label: appearanceShortTitle(styledSelection), android: { label: sentenceCase(appearanceActionTitle(styledSelection)), overflow: true }, disabled: !styledSelection.length, onPress: () => setStyling(styledSelection) },
+    { icon: 'plus.square.on.square', label: 'Duplicate', android: { label: 'Duplicate', overflow: true }, disabled: !selectedNodes.some((node) => node.kind !== 'chat') || selectedNodes.some(isBuiltIn), onPress: () => { void operations.duplicate(selectedNodes, folderId).then(exitSelection) } },
+    ...(Platform.OS === 'android' && supportsSharingFiles ? [{
+      icon: 'square.and.arrow.up', label: 'Share', android: { label: 'Share', overflow: true }, androidOnly: true,
+      disabled: !selectedNodes.length || !selectedNodes.every(readyFile),
+      onPress: () => { void shareFileItems(selectedNodes).catch((error) => operations.fail(error)) },
+    }] : []),
+    ...(Platform.OS === 'android' && supportsSaveToPhotos ? [{
+      icon: 'photo.on.rectangle', label: 'Save to gallery', android: { label: 'Save to gallery', overflow: true }, androidOnly: true,
+      disabled: !selectedNodes.length || !selectedNodes.every((node) => readyFile(node) && isGalleryMedia(node)),
+      onPress: () => saveSelection('gallery'),
+    }] : []),
+    ...(Platform.OS === 'android' && savesStraightToDownloads ? [{
+      icon: 'square.and.arrow.down', label: saveFileToDeviceLabel, android: { label: saveFileToDeviceLabel, overflow: true }, androidOnly: true,
+      disabled: !selectedNodes.length || !selectedNodes.every(readyFile),
+      onPress: () => saveSelection('device'),
+    }] : []),
+    { icon: 'trash', label: 'Trash', android: { label: 'Move to trash' }, destructive: true, disabled: !selectedNodes.length || selectedNodes.some(isBuiltIn), onPress: () => trashItems(selectedNodes, { confirm: true, then: exitSelection }) },
+  ]
+  const selectionTitle = selectedNodes.length ? `${selectedNodes.length} selected` : 'Select items'
+  const iosSelectionActions = selectionActions.filter((action) => !action.androidOnly)
+  const showsSelectionBar = selecting && Platform.OS !== 'android'
+  const sortActions: Action[] = (Object.keys(sortLabels) as FileSortKey[]).map((key) => ({
+    id: key,
+    label: sentenceCase(sortLabels[key]),
+    detail: sort.key === key ? sortDirectionLabel(sort) : undefined,
+    selected: sort.key === key,
+    onPress: () => setSort(nextFileSort(sort, key)),
+  }))
+
+  // Android draws its own header, above the list so that it stays in every state. While selecting it
+  // is a contextual top app bar: close, the count, the selection's actions, and an overflow menu.
   const androidHeader = Platform.OS !== 'android' ? null : selecting ? (
-    <PageHeader
-      title={selectedNodes.length ? `${selectedNodes.length} selected` : 'Select items'}
-      onBack={exitSelection}
-      right={<MaterialIconButton icon="checkmark" label="Done" onPress={exitSelection} />}
-    />
+    <View style={styles.androidSelectionBar}>
+      <MaterialIconButton icon="xmark" label="Clear selection" onPress={exitSelection} />
+      <Text accessibilityRole="header" accessibilityLiveRegion="polite" numberOfLines={1} style={[styles.androidSelectionTitle, { color: theme.text }]}>{selectionTitle}</Text>
+      {selectionActions.filter((action) => !action.android?.overflow).map((action) => (
+        <MaterialIconButton key={action.label} icon={action.android?.icon ?? action.icon} label={action.android?.label ?? action.label} disabled={action.disabled} onPress={action.onPress} />
+      ))}
+      {selectionActions.some((action) => action.android?.overflow) ? (
+        <MaterialMenu label="More selection actions" icon="ellipsis" actions={selectionActions.filter((action) => action.android?.overflow).map((action) => ({
+          id: action.label,
+          label: action.android?.label ?? action.label,
+          icon: action.icon,
+          disabled: action.disabled,
+          onPress: action.onPress,
+        }))} />
+      ) : null}
+    </View>
   ) : (
     <View>
       <PageHeader
         title={title}
         onBack={() => navigation.goBack()}
         right={<View style={styles.androidActions}>
-          {inTrash ? null : <MaterialIconButton icon="plus" label="Add" onPress={() => showActions('Add', [
-            { label: 'New folder', icon: 'folder.badge.plus', onPress: newFolder },
-            ...types.map(({ kind, label, icon }) => ({ label, icon, onPress: () => { void newDocument(kind) } })),
-            ...(urlImportEnabled ? [{ label: 'Import from URL', icon: 'link', onPress: importUrl }] : []),
-            { label: 'Photo library', icon: 'photo.on.rectangle', onPress: () => { void upload('photos') } },
-            { label: 'Take photo', icon: 'camera', onPress: () => { void upload('camera') } },
-            { label: 'Choose files', icon: 'folder', onPress: () => { void upload('files') } },
-          ])} />}
-          <MaterialIconButton icon="ellipsis" label="More" onPress={() => showActions(title, [
-            ...(items.length ? [{ label: 'Select', icon: 'checkmark.circle', onPress: () => setSelecting(true) }] : []),
-            ...(inTrash && (trash.folderId || items.length) ? [{ label: 'Empty trash', icon: 'trash', destructive: true, onPress: confirmEmptyTrash }] : []),
-            ...(Object.keys(sortLabels) as FileSortKey[]).map((key) => ({
-              label: `Sort by ${sortLabels[key].toLowerCase()}`,
-              selected: sort.key === key,
-              onPress: () => setSort(sort.key === key ? { key, direction: sort.direction === 'asc' ? 'desc' : 'asc' } : { key, direction: key === 'modified' || key === 'size' ? 'desc' : 'asc' }),
-            })),
-          ])} />
+          {inTrash ? (
+            <MaterialButton dense variant="plain" label="Empty trash" disabled={!trash.folderId && !items.length} onPress={confirmEmptyTrash} />
+          ) : (
+            <MaterialMenu label="Add" icon="plus" sections={[
+              { id: 'new', actions: [
+                ...types.map(({ kind, label, icon }) => ({ label, icon, onPress: () => { void newDocument(kind) } })),
+                { label: 'New folder', icon: 'folder.badge.plus', onPress: newFolder },
+                ...(urlImportEnabled ? [{ label: 'Import from URL', icon: 'link', onPress: importUrl }] : []),
+              ] },
+              { id: 'upload', title: 'Upload', actions: [
+                { label: 'Photo library', icon: 'photo.on.rectangle', onPress: () => { void upload('photos') } },
+                { label: 'Take photo', icon: 'camera', onPress: () => { void upload('camera') } },
+                { label: 'Choose files', icon: 'folder', onPress: () => { void upload('files') } },
+              ] },
+            ]} />
+          )}
+          <MaterialMenu label="More options" icon="ellipsis" sections={[
+            { id: 'select', actions: [{ label: 'Select', icon: 'checkmark.circle', disabled: !items.length, onPress: () => setSelecting(true) }] },
+            { id: 'sort', title: 'Sort by', actions: sortActions },
+          ]} />
         </View>}
       />
       <MaterialSearchField value={search} onChange={setSearch} onFocusChange={() => {}} placeholder={!inTrash && folderId === null ? 'Search My files' : `Search ${title}`} />
@@ -548,14 +678,14 @@ export function FilesFolderScreen({ navigation, route }: Props) {
           {trashView.folder ? (
             <>
               <Text style={[styles.bannerText, { color: theme.secondary }]}>This folder is in the trash. {trashDeletesLabel(trashView.folder.purgeAt, now)}.</Text>
-              <Pressable accessibilityRole="button" onPress={() => { void restoreShownFolder() }}><Text style={[styles.bannerAction, { color: theme.blue }]}>Restore</Text></Pressable>
+              <AppPressable accessibilityRole="button" onPress={() => { void restoreShownFolder() }} style={styles.bannerTarget}><Text style={[styles.bannerAction, { color: theme.blue }]}>Restore</Text></AppPressable>
             </>
           ) : (
             <>
               <Text style={[styles.bannerText, { color: theme.secondary }]}>
                 {trashRetentionSummary(trashView.retention, trashView.files)}{trashView.files ? ' Files in the trash still count toward your storage.' : ''}
               </Text>
-              <Pressable accessibilityRole="button" accessibilityLabel="Change retention" onPress={() => navigation.navigate('SettingsDetail', { section: 'trash' })}><Text style={[styles.bannerAction, { color: theme.blue }]}>Change</Text></Pressable>
+              <AppPressable accessibilityRole="button" accessibilityLabel="Change retention" onPress={() => navigation.navigate('SettingsDetail', { section: 'trash' })} style={styles.bannerTarget}><Text style={[styles.bannerAction, { color: theme.blue }]}>Change</Text></AppPressable>
             </>
           )}
         </View>
@@ -564,8 +694,8 @@ export function FilesFolderScreen({ navigation, route }: Props) {
         <View style={[styles.banner, { backgroundColor: theme.fill }]}>
           <SymbolView name="sparkles" size={15} tintColor={theme.green} />
           <Text style={[styles.bannerText, { color: theme.text }]}>The agent suggested this folder.</Text>
-          <Pressable accessibilityRole="button" onPress={() => runAction(folder, 'accept-suggestion')}><Text style={[styles.bannerAction, { color: theme.blue }]}>Keep</Text></Pressable>
-          <Pressable accessibilityRole="button" onPress={() => runAction(folder, 'reject-suggestion')}><Text style={[styles.bannerAction, { color: theme.red }]}>Remove</Text></Pressable>
+          <AppPressable accessibilityRole="button" onPress={() => runAction(folder, 'accept-suggestion')} style={styles.bannerTarget}><Text style={[styles.bannerAction, { color: theme.blue }]}>Keep</Text></AppPressable>
+          <AppPressable accessibilityRole="button" onPress={() => runAction(folder, 'reject-suggestion')} style={styles.bannerTarget}><Text style={[styles.bannerAction, { color: theme.red }]}>Remove</Text></AppPressable>
         </View>
       ) : null}
       {localUploads.map(renderUpload)}
@@ -580,9 +710,9 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       <SymbolView name={isFilesDisabledError(listing.error) ? 'folder.badge.questionmark' : 'exclamationmark.triangle'} size={40} tintColor={theme.tertiary} />
       <Text style={[styles.emptyTitle, { color: theme.text }]}>{inTrash && !trash.folderId ? 'Couldn’t open the trash' : 'Couldn’t open this folder'}</Text>
       <Text style={[styles.emptyBody, { color: theme.secondary }]}>{filesErrorMessage(listing.error)}</Text>
-      <Pressable accessibilityRole="button" onPress={() => { void listing.refetch() }} style={styles.retry}><Text style={[styles.retryLabel, { color: theme.blue }]}>Try Again</Text></Pressable>
+      <AppPressable accessibilityRole="button" onPress={() => { void listing.refetch() }} style={styles.retry}><Text style={[styles.retryLabel, { color: theme.blue }]}>Try Again</Text></AppPressable>
       {/* A trashed folder that was restored or deleted meanwhile is gone from the trash. */}
-      {trash?.folderId ? <Pressable accessibilityRole="button" onPress={showTrashRoot} style={styles.retry}><Text style={[styles.retryLabel, { color: theme.blue }]}>Back to Trash</Text></Pressable> : null}
+      {trash?.folderId ? <AppPressable accessibilityRole="button" onPress={showTrashRoot} style={styles.retry}><Text style={[styles.retryLabel, { color: theme.blue }]}>Back to Trash</Text></AppPressable> : null}
     </View>
   ) : (
     <FlatList
@@ -591,8 +721,8 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       contentInsetAdjustmentBehavior="automatic"
       keyboardDismissMode="on-drag"
       ListHeaderComponent={header}
-      contentContainerStyle={{ paddingLeft: leftInset, paddingRight: rightInset, paddingBottom: bottomInset + (selecting ? 96 : 32) }}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { void onRefresh() }} />}
+      contentContainerStyle={{ paddingLeft: leftInset, paddingRight: rightInset, paddingBottom: bottomInset + (showsSelectionBar ? 96 : 32) }}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { void onRefresh() }} colors={[theme.blue]} progressBackgroundColor={theme.elevated2} />}
       ListEmptyComponent={localUploads.length || pendingImports.length ? null : inTrash ? (
         <View style={styles.empty}>
           <SymbolView name={search ? 'magnifyingglass' : trash.folderId ? 'folder' : 'trash'} size={44} tintColor={theme.tertiary} />
@@ -604,10 +734,10 @@ export function FilesFolderScreen({ navigation, route }: Props) {
           <Text style={[styles.emptyTitle, { color: theme.text }]}>{search ? 'No matches' : 'This folder is empty'}</Text>
           {!search ? <Text style={[styles.emptyBody, { color: theme.secondary }]}>Create a document or folder, or upload photos and files.</Text> : null}
           {!search ? (
-            <Pressable accessibilityRole="button" onPress={() => { if (types[0]) void newDocument(types[0].kind) }} style={[styles.emptyButton, { backgroundColor: theme.fillStrong }]} testID="files-empty-new-document">
+            <AppPressable accessibilityRole="button" onPress={() => { if (types[0]) void newDocument(types[0].kind) }} style={[styles.emptyButton, { backgroundColor: theme.fillStrong }]} testID="files-empty-new-document">
               <SymbolView name="doc.badge.plus" size={17} tintColor={theme.blue} />
               <Text style={[styles.emptyButtonLabel, { color: theme.blue }]}>{types[0] ? 'New ' + types[0].label : 'Update Pulpo to edit'}</Text>
-            </Pressable>
+            </AppPressable>
           ) : null}
         </View>
       )}
@@ -629,24 +759,15 @@ export function FilesFolderScreen({ navigation, route }: Props) {
     />
   )
 
-  const selectionBar = selecting ? (
+  const selectionBar = showsSelectionBar ? (
     <View style={[styles.selectionBar, { paddingLeft: 16 + leftInset, paddingRight: 16 + rightInset, paddingBottom: bottomInset + 8, backgroundColor: theme.isDark ? theme.elevated : theme.elevated, borderTopColor: theme.separator }]}>
-      <Text style={[styles.selectionCount, { color: theme.secondary }]}>{selectedNodes.length ? `${selectedNodes.length} selected` : 'Select items'}</Text>
+      <Text style={[styles.selectionCount, { color: theme.secondary }]}>{selectionTitle}</Text>
       <View style={styles.selectionActions}>
-        {(inTrash ? [
-          { icon: 'arrow.uturn.backward.circle', label: 'Restore', disabled: !selectedNodes.length, onPress: () => { void trashOperations.restore(selectedNodes).then(exitSelection) } },
-          ...(restoreTo ? [{ icon: 'folder', label: 'Restore To', disabled: !selectedNodes.length, onPress: () => setRestoring(selectedNodes) }] : []),
-          { icon: 'trash', label: 'Delete', destructive: true, disabled: !selectedNodes.length, onPress: () => confirmDeleteForever(selectedNodes, exitSelection) },
-        ] : [
-          { icon: 'folder', label: 'Move', disabled: !selectedNodes.length || selectedNodes.some(isBuiltIn), onPress: () => setMoving(selectedNodes) },
-          { icon: 'paintpalette', label: appearanceShortTitle(styledSelection), disabled: !styledSelection.length, onPress: () => setStyling(styledSelection) },
-          { icon: 'plus.square.on.square', label: 'Duplicate', disabled: !selectedNodes.some((node) => node.kind !== 'chat') || selectedNodes.some(isBuiltIn), onPress: () => { void operations.duplicate(selectedNodes, folderId).then(exitSelection) } },
-          { icon: 'trash', label: 'Trash', destructive: true, disabled: !selectedNodes.length || selectedNodes.some(isBuiltIn), onPress: () => trashItems(selectedNodes, { confirm: true, then: exitSelection }) },
-        ]).map((action: { icon: string; label: string; destructive?: boolean; disabled: boolean; onPress: () => void }) => (
-          <Pressable key={action.label} accessibilityLabel={action.label} accessibilityRole="button" accessibilityState={{ disabled: action.disabled }} disabled={action.disabled} onPress={action.onPress} style={({ pressed }) => [styles.selectionAction, pressed && { opacity: 0.6 }]} testID={`files-selection-${action.label.toLowerCase().replace(/ /g, '-')}`}>
+        {iosSelectionActions.map((action) => (
+          <AppPressable key={action.label} accessibilityLabel={action.label} accessibilityRole="button" accessibilityState={{ disabled: action.disabled }} disabled={action.disabled} onPress={action.onPress} style={({ pressed }) => [styles.selectionAction, pressed && { opacity: 0.6 }]} testID={`files-selection-${action.label.toLowerCase().replace(/ /g, '-')}`}>
             <SymbolView name={action.icon as never} size={22} tintColor={action.disabled ? theme.tertiary : action.destructive ? theme.red : theme.blue} />
             <Text style={[styles.selectionLabel, { color: action.disabled ? theme.tertiary : action.destructive ? theme.red : theme.blue }]}>{action.label}</Text>
-          </Pressable>
+          </AppPressable>
         ))}
       </View>
     </View>
@@ -657,7 +778,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       {androidHeader}
       {content}
       {selectionBar}
-      <FilesToastHost bottomOffset={selecting ? 72 : BOTTOM_SEARCH_HEIGHT} />
+      <FilesToastHost bottomOffset={showsSelectionBar ? 72 : BOTTOM_SEARCH_HEIGHT} />
       {moving ? (
         <FolderPickerSheet
           namespace={namespace}
@@ -716,11 +837,15 @@ const styles = StyleSheet.create({
   banner: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 16, marginTop: 8, marginBottom: 4, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10 },
   bannerText: { flex: 1, fontSize: 14, lineHeight: 19 },
   bannerAction: { fontSize: 15, fontWeight: '600', paddingHorizontal: 4 },
+  // Android: a banner action's own bounds reach 48 dp; the negative margins keep the banner's layout.
+  bannerTarget: Platform.OS === 'android' ? { minHeight: 48, justifyContent: 'center', paddingVertical: 14, marginVertical: -14, paddingHorizontal: 4, marginHorizontal: -4, borderRadius: 24 } : {},
   uploadRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingLeft: 24, paddingRight: 16, minHeight: 60 },
   uploadText: { flex: 1 },
   uploadName: { fontSize: 17 },
   uploadState: { fontSize: 13, marginTop: 1 },
   androidActions: { flexDirection: 'row', alignItems: 'center' },
+  androidSelectionBar: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 14 },
+  androidSelectionTitle: { flex: 1, fontSize: 22, lineHeight: 28, marginLeft: 6 },
   selectionBar: { position: 'absolute', left: 0, right: 0, bottom: 0, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 8, paddingHorizontal: 16 },
   selectionCount: { textAlign: 'center', fontSize: 13, marginBottom: 4 },
   selectionActions: { flexDirection: 'row', justifyContent: 'space-around' },

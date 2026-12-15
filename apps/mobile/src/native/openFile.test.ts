@@ -2,13 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   contentUri: vi.fn(),
-  launch: vi.fn(),
+  openWith: vi.fn(),
   previewFile: vi.fn(),
   previewWebDocument: vi.fn(),
   webPreviewSupported: { value: true },
 }))
 vi.mock('expo-file-system/legacy', () => ({ getContentUriAsync: mocks.contentUri }))
-vi.mock('expo-intent-launcher', () => ({ startActivityAsync: mocks.launch }))
+vi.mock('../../modules/pulpo-android-files', () => ({ default: { openWith: mocks.openWith } }))
 vi.mock('./attachmentPreview', () => {
   class AttachmentPreviewError extends Error {
     constructor(message: string, readonly code: string) { super(message) }
@@ -28,22 +28,34 @@ describe('Android file opening', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.contentUri.mockResolvedValue('content://pulpo/cache/report.pdf')
-    mocks.launch.mockResolvedValue({ resultCode: 0 })
+    mocks.openWith.mockResolvedValue(undefined)
   })
-  it('grants read access to the downloaded file without granting write access', async () => {
-    await openAttachmentFile('file:///cache/report.pdf', 'Report', 'application/pdf')
-    expect(mocks.launch).toHaveBeenCalledWith('android.intent.action.VIEW', {
-      data: 'content://pulpo/cache/report.pdf', type: 'application/pdf', flags: 1,
-    })
+  it('hands another app a content URI for the downloaded file, never its path', async () => {
+    await openAttachmentFile('file:///cache/report.pdf', 'Report.pdf', 'application/pdf')
+    expect(mocks.contentUri).toHaveBeenCalledWith('file:///cache/report.pdf')
+    expect(mocks.openWith).toHaveBeenCalledWith('content://pulpo/cache/report.pdf', 'Report.pdf', 'application/pdf')
   })
-  it('preserves content URIs and propagates missing viewer errors for the share fallback', async () => {
-    mocks.launch.mockRejectedValue(new Error('No viewer'))
-    await expect(openAttachmentFile('content://pulpo/report', 'Report')).rejects.toThrow('No viewer')
+  it('keeps content URIs and leaves an unknown type for the name to decide', async () => {
+    await openAttachmentFile('content://media/external/downloads/12', 'notes.py')
     expect(mocks.contentUri).not.toHaveBeenCalled()
+    expect(mocks.openWith).toHaveBeenCalledWith('content://media/external/downloads/12', 'notes.py', '')
+  })
+  it('reports a type no other app opens as unsupported, for the share fallback', async () => {
+    mocks.openWith.mockRejectedValue(Object.assign(new Error('No app on this device can open this file.'), { code: 'ERR_NO_APP' }))
+    const error = await openAttachmentFile('content://pulpo/report', 'Report').catch((cause: unknown) => cause)
+    expect(error).toBeInstanceOf(AttachmentPreviewError)
+    expect(error).toMatchObject({ code: 'ERR_ATTACHMENT_PREVIEW_UNSUPPORTED' })
+  })
+  it('does not show the system’s own failure text', async () => {
+    mocks.openWith.mockRejectedValue(Object.assign(new Error('android.content.ActivityNotFoundException: No Activity found to handle Intent'), { code: 'ERR_UNEXPECTED' }))
+    await expect(openAttachmentFile('content://pulpo/report', 'Report')).rejects.toMatchObject({
+      code: 'ERR_ATTACHMENT_PREVIEW_UNAVAILABLE',
+      message: 'The file couldn’t be opened.',
+    })
   })
   it('does not send remote URLs or session credentials to another app', async () => {
     await expect(openAttachmentFile('https://pulpo.example/api/attachments/1', 'Report')).rejects.toThrow('Download')
-    expect(mocks.launch).not.toHaveBeenCalled()
+    expect(mocks.openWith).not.toHaveBeenCalled()
   })
 })
 

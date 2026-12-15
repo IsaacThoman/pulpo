@@ -8,6 +8,8 @@ declare class PulpoFileClipboardModule extends NativeModule {
   exportFile?(uri: string, name: string): Promise<boolean>
   /** Re-reports hosted SwiftUI controls' accessibility frames after a transform moved them. Absent from older binaries. */
   refreshAccessibilityFrames?(): void
+  /** Android: copies text marked sensitive, which the system's copy preview and keyboards' clipboard history leave out. Absent from older binaries. */
+  copySensitiveText?(text: string): Promise<void>
 }
 
 export default requireOptionalNativeModule<PulpoFileClipboardModule>('PulpoFileClipboard')

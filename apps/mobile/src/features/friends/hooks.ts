@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert } from 'react-native'
 import { useQueryClient } from '@tanstack/react-query'
 import { friendSearchErrorMessage, normalizedFriendSearchQuery, shouldSearchFriends } from '@pulpo/client-core'
 import type { FriendSearchResult } from '@pulpo/contracts'
@@ -7,6 +6,7 @@ import { ApiError, isNetworkError } from '../../api/client'
 import { cacheNamespace } from '../../data/schema'
 import { useSessionStore } from '../../store/session'
 import { refreshFriends, searchFriends } from './api'
+import { showAlert } from '../../platform/materialActions'
 
 export const FRIEND_SEARCH_DEBOUNCE_MS = 250
 
@@ -104,7 +104,7 @@ export function useFriendActions(namespace: string) {
       onSuccess?.(result)
       await refreshFriends(queryClient, namespace)
     } catch (cause) {
-      Alert.alert('Couldn’t update friends', cause instanceof Error ? cause.message : undefined)
+      showAlert('Couldn’t update friends', cause instanceof Error ? cause.message : undefined)
     } finally {
       active.current.delete(key)
       setPending(new Set(active.current))

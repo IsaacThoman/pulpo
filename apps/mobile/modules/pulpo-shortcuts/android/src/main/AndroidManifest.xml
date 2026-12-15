@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!--
+      Target of the launcher's static shortcuts (res/xml/pulpo_shortcuts.xml, written by
+      plugins/with-pulpo-android.js). Android starts those in a cleared task, so this invisible
+      activity lives in a task of its own and the app's task is left as it is.
+    -->
+    <activity
+      android:name="expo.modules.pulposhortcuts.PulpoShortcutActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:taskAffinity=""
+      android:theme="@android:style/Theme.NoDisplay" />
+  </application>
+</manifest>

@@ -1,8 +1,10 @@
 import type { KindState } from '../editor/protocol'
 import { toolbarItems } from '../editor/toolbar'
-import * as Haptics from 'expo-haptics'
-import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { AppPressable } from '../../../platform/AppPressable'
+import { Haptics } from '../../../platform/haptics'
+import { Platform, ScrollView, StyleSheet, View } from 'react-native'
 import { KeyboardStickyView } from 'react-native-keyboard-controller'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { showActions } from '../../../platform/materialActions'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
@@ -21,6 +23,7 @@ export function FormattingBar({ formatting, visible, onCommand, onDismissKeyboar
   onDismissKeyboard: () => void
 }) {
   const theme = useAppTheme()
+  const insets = useSafeAreaInsets()
   if (Platform.OS !== 'android' || !visible || !formatting) return null
   const active = new Set(formatting.active)
   const disabled = new Set(formatting.disabled)
@@ -30,14 +33,15 @@ export function FormattingBar({ formatting, visible, onCommand, onDismissKeyboar
   }
   return (
     <KeyboardStickyView style={styles.sticky}>
-      <View style={[styles.bar, { backgroundColor: theme.elevated, borderTopColor: theme.separator }]} testID="formatting-bar">
+      {/* The bar spans the window; its buttons stay clear of a side navigation bar or cutout. */}
+      <View style={[styles.bar, { backgroundColor: theme.elevated, borderTopColor: theme.separator, paddingLeft: 4 + insets.left, paddingRight: 4 + insets.right }]} testID="formatting-bar">
         <ScrollView horizontal keyboardShouldPersistTaps="always" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.items}>
           {toolbarItems(formatting.kind).map((item, index) => {
             if ('separator' in item) return <View key={`separator-${index}`} style={[styles.separator, { backgroundColor: theme.separator }]} />
             if ('menu' in item) {
               const on = item.options.some((option) => option.command !== 'paragraph' && active.has(option.command))
               return (
-                <Pressable
+                <AppPressable
                   key={item.menu}
                   accessibilityLabel={item.label}
                   accessibilityRole="button"
@@ -49,13 +53,13 @@ export function FormattingBar({ formatting, visible, onCommand, onDismissKeyboar
                   style={[styles.button, on && { backgroundColor: theme.fillStrong }]}
                 >
                   <SymbolView name={item.symbol as never} size={22} tintColor={on ? theme.blue : theme.text} />
-                </Pressable>
+                </AppPressable>
               )
             }
             const on = active.has(item.command)
             const off = disabled.has(item.command)
             return (
-              <Pressable
+              <AppPressable
                 key={item.command}
                 accessibilityLabel={item.label}
                 accessibilityRole="button"
@@ -66,13 +70,13 @@ export function FormattingBar({ formatting, visible, onCommand, onDismissKeyboar
                 testID={`formatting-${item.command}`}
               >
                 <SymbolView name={item.symbol as never} size={22} tintColor={on ? theme.blue : theme.text} />
-              </Pressable>
+              </AppPressable>
             )
           })}
         </ScrollView>
-        <Pressable accessibilityLabel="Hide keyboard" accessibilityRole="button" onPress={onDismissKeyboard} style={styles.button}>
+        <AppPressable accessibilityLabel="Hide keyboard" accessibilityRole="button" onPress={onDismissKeyboard} style={styles.button}>
           <SymbolView name="keyboard.chevron.compact.down" size={22} tintColor={theme.text} />
-        </Pressable>
+        </AppPressable>
       </View>
     </KeyboardStickyView>
   )

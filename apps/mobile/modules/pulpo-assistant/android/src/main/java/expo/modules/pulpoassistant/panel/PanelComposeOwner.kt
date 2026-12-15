@@ -2,6 +2,10 @@ package expo.modules.pulpoassistant.panel
 
 import android.content.Context
 import android.view.View
+import android.view.Window
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
@@ -17,11 +21,15 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 
 /**
- * Lifecycle / SavedState / ViewModelStore owner for hosting Compose in a window that isn't an
- * Activity (a `VoiceInteractionSession`). The host drives it:
- * [create] from onCreate, [resume] from onShow, [stop] from onHide, [destroy] from onDestroy.
+ * Lifecycle / SavedState / ViewModelStore / back-dispatcher owner for hosting Compose in a window
+ * that isn't an Activity (a `VoiceInteractionSession`). The host drives it:
+ * [create] from onCreate, [resume] from onShow, [stop] from onHide, [destroy] from onDestroy, and
+ * forwards back presses to [onBackPressedDispatcher]. [onUnhandledBack] runs when no Compose back
+ * handler is enabled.
  */
-internal class PanelComposeOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
+internal class PanelComposeOwner(
+  onUnhandledBack: () -> Unit,
+) : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner, OnBackPressedDispatcherOwner {
   private val registry = LifecycleRegistry(this)
   private val savedStateController = SavedStateRegistryController.create(this)
   private val store = ViewModelStore()
@@ -29,6 +37,7 @@ internal class PanelComposeOwner : LifecycleOwner, SavedStateRegistryOwner, View
   override val lifecycle: Lifecycle get() = registry
   override val savedStateRegistry: SavedStateRegistry get() = savedStateController.savedStateRegistry
   override val viewModelStore: ViewModelStore get() = store
+  override val onBackPressedDispatcher = OnBackPressedDispatcher { onUnhandledBack() }
 
   fun create() {
     if (registry.currentState != Lifecycle.State.INITIALIZED) return
@@ -61,12 +70,13 @@ internal class PanelComposeOwner : LifecycleOwner, SavedStateRegistryOwner, View
     view.setViewTreeLifecycleOwner(this)
     view.setViewTreeSavedStateRegistryOwner(this)
     view.setViewTreeViewModelStoreOwner(this)
+    view.setViewTreeOnBackPressedDispatcherOwner(this)
   }
 
-  fun createComposeView(context: Context, actions: AssistantPanelActions): ComposeView =
+  fun createComposeView(context: Context, actions: AssistantPanelActions, window: Window?): ComposeView =
     ComposeView(context).apply {
       install(this)
       setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnLifecycleDestroyed(this@PanelComposeOwner))
-      setContent { AssistantPanelRoot(AssistantPanelController.model, actions) }
+      setContent { AssistantPanelRoot(AssistantPanelController.model, actions, window) }
     }
 }

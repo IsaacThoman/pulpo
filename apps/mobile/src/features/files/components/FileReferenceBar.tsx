@@ -1,5 +1,5 @@
 import { MAX_MESSAGE_FILE_REFERENCES, type FileNode, type FileReference } from '@pulpo/contracts'
-import * as Haptics from 'expo-haptics'
+import { Haptics } from '../../../platform/haptics'
 import { useFileReferencePicker } from '../scopePicker'
 import { FolderPickerSheet } from './FolderPickerSheet'
 

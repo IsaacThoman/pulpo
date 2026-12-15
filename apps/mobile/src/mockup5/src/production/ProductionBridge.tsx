@@ -22,6 +22,7 @@ import { mapModel } from '../modelIdentity'
 import { warmModelCatalogIcons } from './AiIconAssets'
 import { EMPTY_PROTOTYPE_MESSAGES, selectChatDetailLoaded, selectChatMessages, selectChatQueuedMessages, usePrototypeStore, type PrototypeStore } from '../store/prototypeStore'
 import { configureProductionActions } from './productionActions'
+import { chatLoadIssue, nextModelCatalogStatus, serverLoadStatus } from './loadStatus'
 import { reuseProjectedMessages } from './messageReuse'
 import { mergeServerFolders } from './folderMetadata'
 import { archiveSidebarItems } from '../../../features/sidebar/api'
@@ -247,6 +248,9 @@ function clearProductionScopeState(): void {
     productionScopeReady: false,
     modelPickerScopeReady: false,
     modelCatalogReady: false,
+    modelCatalogStatus: 'loading',
+    chatListStatus: 'loading',
+    chatLoadIssue: null,
     chats: [],
     messagesByChatId: {},
     detailLoadedByChatId: {},
@@ -290,6 +294,7 @@ export async function hydrateProductionScope(namespace: string): Promise<void> {
       return {
         modelPickerScopeReady: true,
         modelCatalogReady: catalog !== null,
+        modelCatalogStatus: catalog !== null ? 'ready' : state.modelCatalogStatus,
         models: (catalog?.data ?? []).map((model) => mapModel(model, preferences.favoriteModelIds)),
         defaultModelId: preferences.defaultModelId ?? catalog?.data[0]?.id ?? '',
         agentAvailable: catalog?.agentAvailable ?? false,
@@ -386,6 +391,30 @@ export async function hydrateProductionChatPreview(
     publish()
   } finally { unsubscribe() }
 
+}
+
+function refetchInProductionScope(queryClient: QueryClient, keys: (namespace: string) => readonly (readonly unknown[])[]): Promise<void> {
+  const namespace = usePrototypeStore.getState().productionNamespace
+  if (!namespace) return Promise.resolve()
+  return Promise.all(keys(namespace).map((queryKey) => queryClient.refetchQueries({ queryKey, exact: true }))).then(() => undefined)
+}
+
+/** Asks the server for the model catalog again after it failed to load. */
+// oxlint-disable-next-line react/only-export-components -- retry API for load states
+export function refetchModelCatalog(queryClient: QueryClient): Promise<void> {
+  return refetchInProductionScope(queryClient, (namespace) => [queryKeys.models(namespace)])
+}
+
+/** Asks the server for the chat list and the trash again. */
+// oxlint-disable-next-line react/only-export-components -- retry API for load states
+export function refetchChatList(queryClient: QueryClient): Promise<void> {
+  return refetchInProductionScope(queryClient, (namespace) => [queryKeys.chats(namespace), queryKeys.deletedChats(namespace)])
+}
+
+/** Asks the server for a chat's transcript again after it failed to load. */
+// oxlint-disable-next-line react/only-export-components -- retry API for load states
+export function refetchChatDetail(queryClient: QueryClient, chatId: string): Promise<void> {
+  return refetchInProductionScope(queryClient, (namespace) => [queryKeys.chat(namespace, chatId)])
 }
 
 async function offlineCapableMutation<T>(input: {
@@ -654,6 +683,22 @@ export const ProductionBridge = memo(function ProductionBridge({ activeChatId }:
     })
   }, [models.data, models.isError, namespace, preferences])
 
+  const modelsLoadStatus = serverLoadStatus({ hasData: Boolean(models.data), isError: models.isError, fetchStatus: models.fetchStatus })
+  useEffect(() => {
+    usePrototypeStore.setState((state) => {
+      if (state.productionNamespace !== namespace) return state
+      const modelCatalogStatus = nextModelCatalogStatus(state.modelCatalogStatus, modelsLoadStatus)
+      return modelCatalogStatus === state.modelCatalogStatus ? state : { modelCatalogStatus }
+    })
+  }, [modelsLoadStatus, namespace])
+
+  const chatListStatus = serverLoadStatus({ hasData: Boolean(chats.data), isError: chats.isError, fetchStatus: chats.fetchStatus })
+  useEffect(() => {
+    usePrototypeStore.setState((state) => state.productionNamespace !== namespace || state.chatListStatus === chatListStatus
+      ? state
+      : { chatListStatus })
+  }, [chatListStatus, namespace])
+
   useEffect(() => {
     if (!chats.data && !deleted.data && !folders.data) return
     serverHydrated.current = true
@@ -704,6 +749,22 @@ export const ProductionBridge = memo(function ProductionBridge({ activeChatId }:
         : chat),
     }))
   }, [activeChatId, detail.error, namespace])
+
+  // A chat whose first send was refused exists only on this device, so the server not having it is expected.
+  const detailIssue = activeChatId && enabled && activeChatIsServerAddressable
+    ? chatLoadIssue(activeChatId, serverLoadStatus({ hasData: Boolean(detail.data), isError: detail.isError, fetchStatus: detail.fetchStatus }))
+    : null
+  const detailIssueKind = detailIssue && !pendingOptimisticChatIds(namespace).has(detailIssue.chatId) ? detailIssue.kind : null
+  useEffect(() => {
+    if (!activeChatId) return undefined
+    usePrototypeStore.setState((state) => {
+      if (state.productionNamespace !== namespace) return state
+      const current = state.chatLoadIssue?.chatId === activeChatId ? state.chatLoadIssue.kind : null
+      if (current === detailIssueKind) return state
+      return { chatLoadIssue: detailIssueKind ? { chatId: activeChatId, kind: detailIssueKind } : null }
+    })
+    return () => usePrototypeStore.setState((state) => state.chatLoadIssue?.chatId === activeChatId ? { chatLoadIssue: null } : state)
+  }, [activeChatId, detailIssueKind, namespace])
 
   useEffect(() => {
     if (!reconciledDetail || usePrototypeStore.getState().productionNamespace !== namespace) return

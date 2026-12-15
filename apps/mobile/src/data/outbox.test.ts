@@ -49,6 +49,14 @@ describe('queued-message outbox replay', () => {
     expect(mocks.complete).not.toHaveBeenCalled()
     expect(mocks.fail).toHaveBeenCalledWith('submission', 1, 'offline')
   })
+  it('waits out a retry delay unless told the server is reachable again', async () => {
+    mocks.pending.mockResolvedValue([{ ...row, attempts: 4, nextAttemptAt: Date.now() + 60_000 }])
+    mocks.request.mockResolvedValue({ queuedMessage: saved })
+    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 0, rejected: 0 })
+    expect(mocks.request).not.toHaveBeenCalled()
+    await expect(replayOutbox('account', client, { ignoreBackoff: true })).resolves.toEqual({ replayed: 1, rejected: 0 })
+    expect(mocks.complete).toHaveBeenCalledWith('submission')
+  })
   it('retains timed-out submissions for idempotent replay', async () => {
     mocks.request.mockRejectedValue(new ApiError(408, 'request_timeout', 'Timed out'))
     await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 0, rejected: 0 })
@@ -126,5 +134,21 @@ describe('chat start outbox replay', () => {
     const patches = mocks.request.mock.calls.filter(([path]) => path === '/api/chats/chat')
     expect(patches.map(([, options]) => options.body)).toEqual([{ fileScopeIds: ['live', 'gone'] }])
     expect(mocks.request).toHaveBeenLastCalledWith('/api/chats/start', expect.objectContaining({ body: expect.objectContaining({ chat: expect.objectContaining({ fileScopeIds: [] }) }) }))
+  })
+})
+describe('stopped response outbox replay', () => {
+  const start = { id: 'response', namespace: 'account', entityKey: 'response:response', method: 'POST', path: '/api/chats/chat/responses', body: JSON.stringify({ clientId: 'response', input: 'Hello' }), createdAt: 1, attempts: 0, nextAttemptAt: 0 }
+  const cancel = { id: 'cancel', namespace: 'account', entityKey: 'response-cancel:response', method: 'POST', path: '/api/responses/response/cancel', body: null, createdAt: 2, attempts: 0, nextAttemptAt: 0 }
+  it('cancels a turn that was stopped offline right after sending it', async () => {
+    mocks.pending.mockResolvedValue([cancel, start])
+    mocks.request.mockResolvedValue({})
+    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 2, rejected: 0 })
+    expect(mocks.request.mock.calls.map(([path]) => path)).toEqual([start.path, cancel.path])
+  })
+  it('settles a stop for a turn Pulpo never created without reporting a failed change', async () => {
+    mocks.pending.mockResolvedValue([cancel])
+    mocks.request.mockRejectedValue(new ApiError(404, 'not_found', 'Response not found'))
+    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 1, rejected: 0 })
+    expect(mocks.complete).toHaveBeenCalledWith('cancel')
   })
 })

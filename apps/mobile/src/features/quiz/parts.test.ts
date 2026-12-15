@@ -43,6 +43,47 @@ describe('assistant reply parts', () => {
   })
 })
 
+describe('assistant reply parts with code cards', () => {
+  const codeBlocks = { codeBlocks: true }
+
+  it('splits fenced code into code parts only when asked', () => {
+    const text = 'Intro\n\n```js\nconsole.log(1)\n```\n\nOutro'
+    expect(assistantMarkdownParts(text, false, codeBlocks)).toEqual([
+      { kind: 'markdown', text: 'Intro\n' },
+      { kind: 'code', language: 'js', code: 'console.log(1)' },
+      { kind: 'markdown', text: '\nOutro' },
+    ])
+    expect(assistantMarkdownParts(text, false)).toEqual([{ kind: 'markdown', text }])
+  })
+
+  it('shows code still streaming in at the end of the reply', () => {
+    expect(assistantMarkdownParts('Intro\n```py\nprint(', true, codeBlocks)).toEqual([
+      { kind: 'markdown', text: 'Intro' },
+      { kind: 'code', language: 'py', code: 'print(' },
+    ])
+  })
+
+  it('shows a quiz that cannot be shown as a code card', () => {
+    expect(assistantMarkdownParts('```quiz\n{"questions": []}\n```', false, codeBlocks)).toEqual([
+      { kind: 'code', language: 'quiz', code: '{"questions": []}' },
+    ])
+  })
+
+  it('keeps code cards beside quizzes', () => {
+    const parts = assistantMarkdownParts(`\`\`\`sh\nls\n\`\`\`\n\n\`\`\`quiz\n${quizJson}\n\`\`\``, false, codeBlocks)
+    expect(parts.map((part) => part.kind)).toEqual(['code', 'quiz'])
+  })
+
+  it('gives every Markdown part the reply’s reference link definitions', () => {
+    const parts = assistantMarkdownParts('See [the docs][1].\n\n```js\nx\n```\n\nMore.\n\n[1]: https://example.com', false, codeBlocks)
+    expect(parts).toEqual([
+      { kind: 'markdown', text: 'See [the docs][1].\n\n\n[1]: https://example.com' },
+      { kind: 'code', language: 'js', code: 'x' },
+      { kind: 'markdown', text: '\nMore.\n\n[1]: https://example.com' },
+    ])
+  })
+})
+
 describe('appending to the composer draft', () => {
   it('fills an empty draft, or adds after a blank line', () => {
     expect(appendDraftText('', 'Results')).toBe('Results')

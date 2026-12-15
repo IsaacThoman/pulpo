@@ -1,6 +1,7 @@
 import { AppState, Platform } from 'react-native'
 import * as Crypto from 'expo-crypto'
-import type { QueryClient } from '@tanstack/react-query'
+import * as Network from 'expo-network'
+import { onlineManager, type QueryClient } from '@tanstack/react-query'
 import { io } from 'socket.io-client'
 import {
   type ResponseEvent,
@@ -52,6 +53,7 @@ import {
   phaseAfterDisconnect,
   REALTIME_UNAVAILABLE_MESSAGE,
 } from './realtimeConnection'
+import { networkPathChanged, RESPONSE_STALL_MS, syncAckTimeout } from './realtimeLiveness'
 
 export interface RealtimeConnectionOptions {
   instanceUrl: string
@@ -116,6 +118,12 @@ async function realtimeClientId(namespace: string): Promise<string> {
   return created
 }
 
+/** What a failed sync tells the person: Android shows it in a snackbar, so it gets plain words instead of the exception's. */
+function syncFailureText(error: unknown, androidMessage: string, fallback: string): string {
+  if (Platform.OS === 'android') return androidMessage
+  return error instanceof Error ? error.message : fallback
+}
+
 function openRealtimeConnection({ token, userId, namespace, queryClient }: RealtimeConnectionOptions): () => void {
   // The account revision the client has applied; client.sync asks for invalidations after it.
   const sessionUser = useSessionStore.getState().user
@@ -150,6 +158,16 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
   let eventTimer: ReturnType<typeof setTimeout> | undefined
   let cursorTimer: ReturnType<typeof setTimeout> | undefined
   let revisionTimer: ReturnType<typeof setTimeout> | undefined
+  let stallTimer: ReturnType<typeof setTimeout> | undefined
+  // Liveness: which connection a sync went out on, how many syncs in a row went unanswered, and
+  // when a running response last showed signs of life.
+  let connectionId = 0
+  let syncsInFlight = 0
+  let unansweredSyncs = 0
+  let lastResponseActivityAt = Date.now()
+  // Anything the server sends shows the connection is alive, even while a heavy sync is still being prepared.
+  let lastInboundAt = 0
+  const noteInbound = () => { lastInboundAt = Date.now() }
   let pendingRevision: RevisionInvalidationBatch | undefined
   let cursorWriteTail: Promise<void> = Promise.resolve()
   const pendingEvents = new Map<string, ResponseEvent[]>()
@@ -167,6 +185,47 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
         useRealtimeStore.getState().setSyncError(REALTIME_UNAVAILABLE_MESSAGE)
       }
     }, INITIAL_CONNECTION_FAILURE_DELAY_MS)
+  }
+
+  /** Drops a socket that stopped answering so the manager reconnects at once instead of after ping timeouts. */
+  const forceReconnect = () => {
+    if (disposed || !socket.connected) return
+    socket.disconnect()
+    socket.connect()
+  }
+  const clearStallTimer = () => {
+    if (stallTimer) clearTimeout(stallTimer)
+    stallTimer = undefined
+  }
+  const hasResponseInProgress = () => {
+    const { snapshots } = useRealtimeStore.getState()
+    for (const [responseId] of responseSubscriptionEntries()) {
+      const snapshot = snapshots[responseId]
+      if (snapshot && !isTerminalSnapshot(snapshot)) return true
+    }
+    return false
+  }
+  const armStallTimer = (delay = RESPONSE_STALL_MS) => {
+    if (stallTimer || disposed) return
+    stallTimer = setTimeout(checkForStall, delay)
+  }
+  // A running response that has gone quiet gets a sync: it fills any gap, and its acknowledgement
+  // timeout finds a half-open socket long before the server's ping timeout would.
+  const checkForStall = () => {
+    stallTimer = undefined
+    if (disposed || !socket.connected || appStateValue !== 'active' || !hasResponseInProgress()) return
+    const quietFor = Date.now() - lastResponseActivityAt
+    if (quietFor < RESPONSE_STALL_MS) {
+      armStallTimer(RESPONSE_STALL_MS - quietFor)
+      return
+    }
+    lastResponseActivityAt = Date.now()
+    if (syncsInFlight === 0) void sync()
+    armStallTimer()
+  }
+  const noteResponseActivity = () => {
+    lastResponseActivityAt = Date.now()
+    armStallTimer()
   }
 
   const queueCursorWrite = (write: () => Promise<void>): Promise<void> => {
@@ -217,6 +276,7 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
     }
   }
   const queueEvent = (event: ResponseEvent) => {
+    noteResponseActivity()
     const events = pendingEvents.get(event.responseId)
     if (events) events.push(event)
     else pendingEvents.set(event.responseId, [event])
@@ -234,6 +294,7 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
     else if (current) rememberCursor(snapshot.responseId, current.sequence)
   }
   const applySnapshot = (snapshot: ResponseSnapshot) => {
+    noteResponseActivity()
     useRealtimeStore.getState().receiveSnapshot(snapshot)
     finishSnapshot(snapshot)
   }
@@ -279,8 +340,8 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
   }
   const outboxScheduler = createOutboxScheduler({
     isActive: () => !disposed && appStateValue === 'active',
-    flush: async () => {
-      const { replayed, rejected } = await replayOutbox(namespace, queryClient)
+    flush: async ({ ignoreBackoff }) => {
+      const { replayed, rejected } = await replayOutbox(namespace, queryClient, { ignoreBackoff })
       if (disposed) return null
       if (replayed || rejected) {
         useRealtimeStore.getState().setSyncError(rejected
@@ -292,9 +353,9 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
       const remaining = await pendingOutbox(namespace)
       return remaining.length ? Math.max(1_000, remaining[0]!.nextAttemptAt - Date.now()) : null
     },
-    onError: (error) => useRealtimeStore.getState().setSyncError(error instanceof Error ? error.message : 'Offline changes could not be synced.'),
+    onError: (error) => useRealtimeStore.getState().setSyncError(syncFailureText(error, 'Offline changes couldn’t sync yet. Pulpo will try again.', 'Offline changes could not be synced.')),
   })
-  const { schedule: scheduleOutboxReplay, flush: flushOutbox } = outboxScheduler
+  const { schedule: scheduleOutboxReplay, flush: flushOutbox, retryNow: retryOutboxNow } = outboxScheduler
   const unsubscribeOutbox = subscribeToOutboxChanges((changedNamespace) => {
     if (changedNamespace === namespace) scheduleOutboxReplay()
   })
@@ -304,15 +365,31 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
       const [tabId, cursors] = await Promise.all([realtimeClientId(namespace), responseCursors(namespace)])
       if (!socket.connected || disposed) return
       const activeChatId = activeChatSubscription()
-      socket.emit('client.sync', {
+      const sentOn = connectionId
+      const sentAt = Date.now()
+      syncsInFlight += 1
+      socket.timeout(syncAckTimeout(unansweredSyncs)).emit('client.sync', {
         tabId,
         accountRevision: stateRevision,
         ...(activeChatId ? { activeChatId } : {}),
         responseCursors: cursors,
-      }, (result) => {
+      }, (error, result) => {
+        syncsInFlight = Math.max(0, syncsInFlight - 1)
         if (disposed) return
+        if (error) {
+          // Unanswered on the connection it went out on. Only a connection that has since gone silent
+          // is half-open; one still delivering is answering slowly, so ask again and wait longer.
+          if (sentOn === connectionId && socket.connected) {
+            unansweredSyncs += 1
+            if (lastInboundAt > sentAt) void sync()
+            else forceReconnect()
+          }
+          return
+        }
+        unansweredSyncs = 0
         if (appStateValue === 'active') silentConnectionAttempt = false
         applySync(result, activeChatId)
+        noteResponseActivity()
       })
       for (const chatId of chatSubscriptionIds()) socket.emit('chat.subscribe', { chatId })
       for (const [responseId, subscription] of responseSubscriptionEntries()) {
@@ -324,18 +401,23 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
       void flushOutbox()
     } catch (error) {
       if (disposed) return
-      useRealtimeStore.getState().setSyncError(error instanceof Error ? error.message : 'Realtime sync failed.')
+      useRealtimeStore.getState().setSyncError(syncFailureText(error, 'Couldn’t sync with Pulpo.', 'Realtime sync failed.'))
     }
   }
 
+  socket.onAny(noteInbound)
+  socket.io.on('ping', noteInbound)
   socket.on('connect', () => {
+    connectionId += 1
     clearConnectionFailureTimer()
     useRealtimeStore.getState().setConnectionPhase('connected')
     useRealtimeStore.getState().setSyncError(null)
+    retryOutboxNow()
     void sync()
   })
   socket.on('disconnect', () => {
     if (disposed) return
+    clearStallTimer()
     const phase = phaseAfterDisconnect(
       !silentConnectionAttempt,
       appStateValue === 'active',
@@ -373,11 +455,25 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
   socket.on('account.revision', ({ revision, scopes }) => {
     queueRevisionInvalidation({ revision, scopes })
   })
+  // A new network path can leave an open-looking socket dead (a cell handoff, Wi-Fi to mobile data).
+  // Check it right away with a sync rather than waiting for the server's ping timeout.
+  let networkState: Network.NetworkState | undefined
+  const networkSubscription = Network.addNetworkStateListener((next) => {
+    const changed = networkPathChanged(networkState, next)
+    networkState = next
+    if (changed && !disposed && socket.connected && syncsInFlight === 0) void sync()
+  })
+  void Network.getNetworkStateAsync().then((state) => { networkState ??= state }, () => undefined)
+  // The HTTP outbox does not need the socket: a returning network is enough to retry.
+  const unsubscribeOnline = onlineManager.subscribe((online) => {
+    if (online) retryOutboxNow()
+  })
   const appState = AppState.addEventListener('change', (state) => {
     appStateValue = state
     if (state !== 'active') {
       silentConnectionAttempt = true
       clearConnectionFailureTimer()
+      clearStallTimer()
       useRealtimeStore.getState().setConnectionPhase('idle')
       return
     }
@@ -405,13 +501,17 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
     disposed = true
     unsubscribeSession()
     appState.remove()
+    networkSubscription.remove()
+    unsubscribeOnline()
     unsubscribeOutbox()
     outboxScheduler.dispose()
     clearConnectionFailureTimer()
+    clearStallTimer()
     if (eventTimer) clearTimeout(eventTimer)
     if (revisionTimer) clearTimeout(revisionTimer)
     flushEventBatches()
     void flushCursors().catch(() => undefined)
+    socket.io.off('ping', noteInbound)
     socket.disconnect()
     unbindShelf()
     unbindComposer()

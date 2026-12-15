@@ -7,6 +7,12 @@
     "react/exhaustive-deps": "warn",
     "react/no-object-type-as-default-prop": "warn",
     "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
+    "react/only-export-components": ["warn", { "allowConstantExport": true }],
+    "no-restricted-imports": ["error", { "paths": [{ "name": "expo-haptics", "message": "Import Haptics from apps/mobile/src/platform/haptics, which honours the in-app Haptics setting and plays Android view feedback." }] }]
+  },
+  "overrides": [
+    { "files": ["apps/mobile/src/**"], "rules": { "no-restricted-imports": ["error", { "paths": [{ "name": "expo-haptics", "message": "Import Haptics from apps/mobile/src/platform/haptics, which honours the in-app Haptics setting and plays Android view feedback." }, { "name": "react-native", "importNames": ["Pressable", "TouchableHighlight", "TouchableNativeFeedback", "TouchableOpacity", "TouchableWithoutFeedback"], "message": "Use AppPressable from apps/mobile/src/platform/AppPressable, which gives Android its ripple and focus layer." }] }] } },
+    { "files": ["apps/mobile/src/platform/**"], "rules": { "no-restricted-imports": ["error", { "paths": [{ "name": "expo-haptics", "message": "Import Haptics from apps/mobile/src/platform/haptics, which honours the in-app Haptics setting and plays Android view feedback." }] }] } },
+    { "files": ["apps/mobile/src/platform/haptics.ts"], "rules": { "no-restricted-imports": "off" } }
+  ]
 }

@@ -3,7 +3,8 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useQuery } from '@tanstack/react-query'
 import { File } from 'expo-file-system'
 import { useLayoutEffect, useMemo } from 'react'
-import { ActivityIndicator, Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { showAlert } from '../../../platform/materialActions'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { RootStackParamList } from '../../../mockup5/src/navigation'
 import { PageHeader } from '../../../mockup5/src/components/PrototypeUI'
@@ -41,7 +42,7 @@ export function FileQuizScreen({ navigation, route }: Props) {
   const unavailable = Boolean(fileId) && !filesEnabled
   // A file in Files is shared as it is; an attachment's card offers sharing and saving it.
   const share = node && filesEnabled ? () => {
-    void shareFileItem(node).catch((error) => Alert.alert('Couldn’t share', filesErrorMessage(error)))
+    void shareFileItem(node).catch((error) => showAlert('Couldn’t share', filesErrorMessage(error)))
   } : null
 
   useLayoutEffect(() => {
@@ -56,7 +57,7 @@ export function FileQuizScreen({ navigation, route }: Props) {
   })
 
   return (
-    <View style={[styles.flex, { backgroundColor: theme.isDark ? theme.background : theme.elevated, paddingTop: Platform.OS === 'android' ? insets.top : 0 }]}>
+    <View style={[styles.flex, { backgroundColor: theme.isDark ? theme.background : theme.elevated, paddingTop: Platform.OS === 'android' ? insets.top : 0, paddingLeft: Platform.OS === 'android' ? insets.left : 0, paddingRight: Platform.OS === 'android' ? insets.right : 0 }]}>
       {Platform.OS === 'android' ? (
         <PageHeader title={name} onBack={() => navigation.goBack()} right={share ? <MaterialIconButton icon="square.and.arrow.up" label="Share" onPress={share} /> : null} />
       ) : null}

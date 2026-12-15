@@ -215,6 +215,11 @@ export function confirmationVoicePrompt(item: Pick<PhoneConfirmationItem, 'title
   return `${question} Say yes or no.`
 }
 
+/** What the assistant says when a voice turn pauses at the spending limit. */
+export function costLimitVoicePrompt(limitMicros: number): string {
+  return `This reply paused at its ${formatUsdMicros(limitMicros)} spending limit. Continue? Say yes or no.`
+}
+
 export interface TurnPresentationInput {
   snapshot: ResponseSnapshot | undefined
   now: number

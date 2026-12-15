@@ -1,6 +1,7 @@
 import { importKindForName, type DocKind } from '@pulpo/contracts/doc-kinds'
 import type { FileNode } from '@pulpo/contracts'
 import { isMarkdownName } from '@pulpo/contracts'
+import { mediaMimeType } from '@pulpo/client-core/files'
 import { isQuizFileName } from '@pulpo/client-core/quiz'
 import type { ContextMenuAction } from '../../native/ItemContextMenuView'
 import { isTrashFolder } from '../trash/folder'
@@ -18,6 +19,8 @@ export type FileItemActionId =
   | 'pin'
   | 'unpin'
   | 'share'
+  | 'save-to-gallery'
+  | 'save-to-device'
   | 'accept-suggestion'
   | 'reject-suggestion'
   | 'trash'
@@ -28,6 +31,17 @@ export interface FileItemActionContext {
   agent: 'new-chat' | 'current-chat' | 'none'
   /** Whether the list can enter selection mode from this menu. */
   selectable: boolean
+  /**
+   * Where Android can keep a copy of an uploaded file: the gallery (photos and videos), and
+   * Downloads or a chosen place, under `deviceLabel`. iOS menus leave it out.
+   */
+  deviceSaving?: { gallery: boolean; deviceLabel: string }
+}
+
+/** Whether a file is a photo or video, which the gallery takes. */
+export function isGalleryMedia(node: Pick<FileNode, 'name' | 'mimeType'>): boolean {
+  const mime = (node.mimeType ?? '').toLowerCase()
+  return mime.startsWith('image/') || Boolean(mediaMimeType(node.name, mime)?.startsWith('video/'))
 }
 
 /** The menu for an item, as on the web's context menu, in the order iOS menus put them. */
@@ -59,6 +73,10 @@ export function fileItemActions(node: FileNode, context: FileItemActionContext):
   if (node.kind !== 'chat') actions.push({ id: 'duplicate', title: 'Duplicate', systemImage: 'plus.square.on.square', section: 2 })
   actions.push({ id: node.pinned ? 'unpin' : 'pin', title: node.pinned ? 'Unpin' : 'Pin', systemImage: node.pinned ? 'pin.slash' : 'pin', section: 2 })
   if ((node.kind === 'blob' || node.kind === 'doc') && node.status === 'ready') actions.push({ id: 'share', title: node.kind === 'doc' ? 'Export…' : 'Share…', systemImage: 'square.and.arrow.up', section: 2 })
+  if (context.deviceSaving && node.kind === 'blob' && node.status === 'ready') {
+    if (context.deviceSaving.gallery && isGalleryMedia(node)) actions.push({ id: 'save-to-gallery', title: 'Save to gallery', systemImage: 'photo.on.rectangle', section: 2 })
+    actions.push({ id: 'save-to-device', title: context.deviceSaving.deviceLabel, systemImage: 'square.and.arrow.down', section: 2 })
+  }
   if (context.selectable) actions.push({ id: 'select', title: 'Select', systemImage: 'checkmark.circle', section: 3 })
   actions.push({ id: 'trash', title: node.kind === 'chat' ? 'Delete Chat' : 'Move to Trash', systemImage: 'trash', section: 4, destructive: true })
   return actions

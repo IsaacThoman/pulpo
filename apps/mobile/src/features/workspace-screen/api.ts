@@ -13,6 +13,12 @@ import type { FrameAnswer } from './frameLoop'
 export const NOT_CONTROLLED_CODE = 'workspace_screen_not_controlled'
 /** The wait happens on the server; a frame request that outlasts it by this much is stuck. */
 const FRAME_TIMEOUT_MARGIN_MS = 15_000
+/**
+ * Input is answered once the workspace has carried it out, and the server gives that 70 s (a long
+ * paste is typed character by character). Giving up sooner would report a failure, and drop what
+ * followed, while the text is still being typed.
+ */
+const INPUT_TIMEOUT_MS = 75_000
 
 export async function fetchWorkspaceScreenStatus(chatId: string, signal?: AbortSignal): Promise<WorkspaceScreenStatus> {
   return workspaceScreenStatusSchema.parse(await apiRequest<unknown>(workspaceScreenPath(chatId), { signal }))
@@ -49,7 +55,15 @@ export async function postWorkspaceScreenControl(chatId: string, held: boolean):
 }
 
 export async function postWorkspaceScreenInput(chatId: string, events: WorkspaceScreenInputEventInput[]): Promise<void> {
-  await apiRequest<void>(`${workspaceScreenPath(chatId)}/input`, { method: 'POST', body: { events } })
+  await apiRequest<void>(`${workspaceScreenPath(chatId)}/input`, { method: 'POST', body: { events }, timeoutMs: INPUT_TIMEOUT_MS })
+}
+
+/**
+ * A control request the server answered by refusing it (the workspace is gone, the chat is not
+ * the user's to control), as opposed to one that timed out, was rate limited or never arrived.
+ */
+export function isControlRefusedError(error: unknown): boolean {
+  return error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429
 }
 
 export function isNotControlledError(error: unknown): boolean {

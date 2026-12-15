@@ -9,7 +9,7 @@ import { usePreferencesStore } from '../../store/preferences'
 import { useSessionStore } from '../../store/session'
 import { usePrototypeStore } from '../../mockup5/src/store/prototypeStore'
 import { useAppTheme } from '../../mockup5/src/theme'
-import { Card, Field, ListRow, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
+import { Card, Field, ListRow, LoadError, SectionFooter, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
 import { MaterialButton, MaterialIconButton } from '../../platform/MaterialUI'
 import { SpeechPicker } from './SpeechPicker'
 import { previewSpeech, speechPlayback } from './playback'
@@ -75,9 +75,8 @@ export function SpeechSettings() {
 
   return <>
     <SectionTitle>Speech</SectionTitle>
-    <Card>
-      {catalog.isError ? <MaterialButton label="Speech models could not be loaded. Tap to retry." variant="secondary" onPress={() => void catalog.refetch()} />
-        : <ListRow title="Model">{catalog.isLoading ? <ActivityIndicator color={theme.secondary} /> : modelPicker}</ListRow>}
+    {catalog.isError ? <LoadError title="Speech models couldn’t load" message="Check your connection and try again." onRetry={() => void catalog.refetch()} /> : <Card>
+      <ListRow title="Model">{catalog.isLoading ? <ActivityIndicator color={theme.secondary} /> : modelPicker}</ListRow>
       {catalog.data?.data.length === 0 && <ListRow title="An admin must configure a speech model first." last />}
       {voicePicker && <ListRow title="Voice" last={!model?.supportsSpeed}>{voicePicker}</ListRow>}
       {settings?.voice !== undefined && <ListRow title="Use default voice" onPress={resetVoice} />}
@@ -87,13 +86,13 @@ export function SpeechSettings() {
           <MaterialIconButton icon="plus" label="Increase speech speed" disabled={settings.speed >= model.speedMax} onPress={() => changeSpeed(settings.speed + 0.1)} />
         </View>
       </ListRow>}
-    </Card>
-    <Text style={{ color: theme.secondary, paddingHorizontal: 16 }}>Read messages aloud with an AI-generated voice.</Text>
+    </Card>}
+    <SectionFooter>Read messages aloud with an AI-generated voice.</SectionFooter>
     {model?.supportsInstructions && settings && <><SectionTitle>Speech instructions</SectionTitle><Field accessibilityLabel="Speech instructions" multiline maxLength={SPEECH_MAX_INSTRUCTIONS_LENGTH} value={settings.instructions} onChangeText={instructions => update({ instructions })} placeholder="Speak in a calm, friendly tone." /></>}
-    <Card>
+    <Card><View style={{ padding: 16, gap: 12 }}>
       <MaterialButton label={previewLabel} variant="secondary" disabled={!canPreview && !previewing} onPress={() => { if (previewing) speechPlayback.stop(); else void previewSpeech() }} />
-      {previewing && playback.phase === 'loading' && <View style={{ flexDirection: 'row', gap: 8, padding: 16 }}><ActivityIndicator color={theme.secondary} /><Text style={{ color: theme.secondary }}>Generating speech…</Text></View>}
-      {playback.error && <Text accessibilityRole="alert" style={{ color: theme.text, padding: 16 }}>{playback.error}</Text>}
-    </Card>
+      {previewing && playback.phase === 'loading' && <View style={{ flexDirection: 'row', gap: 8 }}><ActivityIndicator color={theme.secondary} /><Text style={{ color: theme.secondary }}>Generating speech…</Text></View>}
+      {playback.error && <Text accessibilityRole="alert" style={{ color: theme.text }}>{playback.error}</Text>}
+    </View></Card>
   </>
 }

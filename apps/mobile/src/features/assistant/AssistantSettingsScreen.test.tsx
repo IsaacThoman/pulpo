@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   requestPermission: vi.fn(async () => 'granted'),
   openPermissionSettings: vi.fn(async () => undefined),
   showActions: vi.fn(),
+  showAlert: vi.fn(),
+  showSnackbar: vi.fn(() => () => undefined),
   prototype: {
     models: [
       { id: 'agent', name: 'Agent Model', enabled: true, agentEnabled: true },
@@ -50,6 +52,7 @@ vi.mock('../phone-tools/nativeBridge', () => ({
     openSystemPermissionSettings: mocks.openPermissionSettings,
   }),
 }))
+vi.mock('./restrictedSettings', () => ({ confirmRestrictedSetting: async () => true }))
 vi.mock('../../data/database', () => ({ getValue: vi.fn(), setValue: vi.fn() }))
 vi.mock('../../mockup5/src/store/prototypeStore', () => ({ usePrototypeStore: (selector: (state: unknown) => unknown) => selector(mocks.prototype) }))
 vi.mock('../../mockup5/src/theme', () => ({ useAppTheme: () => ({ secondary: 'gray' }) }))
@@ -71,7 +74,8 @@ vi.mock('../../platform/NativeChoiceRow', () => ({
   NativeChoiceRow: ({ title, detail, value, options, onChange, children }: { title: string; detail?: string; value: string; options: Option[]; onChange: (value: string) => void; children?: ReactNode }) =>
     createElement('div', null, createElement('select', { 'aria-label': title, value, onChange: (event: { target: { value: string } }) => onChange(event.target.value) }, options.map((option) => createElement('option', { key: option.value, value: option.value }, option.label))), detail ? createElement('small', null, detail) : null, children),
 }))
-vi.mock('../../platform/materialActions', () => ({ showActions: mocks.showActions }))
+vi.mock('../../platform/materialActions', () => ({ showActions: mocks.showActions, showAlert: mocks.showAlert }))
+vi.mock('../../platform/snackbar', () => ({ showSnackbar: mocks.showSnackbar }))
 vi.mock('../speech/SpeechPicker', () => ({
   SpeechPicker: ({ label, value, options, onChange }: { label: string; value: string; options: Array<{ id: string; label: string }>; onChange: (value: string) => void }) =>
     createElement('select', { 'aria-label': label, value, onChange: (event: { target: { value: string } }) => onChange(event.target.value) }, options.map((option) => createElement('option', { key: option.id, value: option.id }, option.label))),
@@ -89,6 +93,13 @@ const mount = async () => {
 /** Picks a choice from the action sheet the last `showActions` call opened. */
 const shownActions = (): Action[] => mocks.showActions.mock.calls.at(-1)![1]
 const choose = (label: string) => act(() => shownActions().find((action) => action.label === label)!.onPress())
+type AlertCall = [string, string, Array<{ text: string; onPress: () => void }>, { onDismiss: () => void }]
+const lastAlert = () => mocks.showAlert.mock.calls.at(-1) as unknown as AlertCall
+/** Presses a button in the dialog the last `showAlert` call opened, then lets the follow-up work run. */
+const answerAlert = async (text: string) => {
+  await act(async () => { lastAlert()[2].find((button) => button.text === text)!.onPress() })
+  await act(async () => undefined)
+}
 
 beforeEach(() => {
   usePhoneToolsStore.getState().reset()
@@ -234,4 +245,42 @@ it('shows direct calling, Do Not Disturb, and system settings access under their
   expect(screen.getByText('Allowed')).toBeTruthy()
   fireEvent.click(screen.getByText('Do Not Disturb access'))
   expect(mocks.openPermissionSettings).toHaveBeenCalledWith('dnd')
+})
+
+it('turns on recommended settings without a run of system prompts, then asks for access one tool at a time', async () => {
+  mocks.statuses = {
+    calendar: { supported: true, permission: 'undetermined' },
+    contacts: { supported: true, permission: 'undetermined' },
+    reminders: { supported: true, permission: 'undetermined' },
+    device: { supported: true, permission: 'granted' },
+  }
+  await mount()
+  fireEvent.click(screen.getByText('Use recommended settings'))
+  await act(async () => undefined)
+  expect(usePhoneToolsStore.getState().settings.capabilities).toMatchObject({ calendar: 'allow', contacts: 'allow' })
+  expect(mocks.requestPermission).not.toHaveBeenCalled()
+  expect(mocks.showAlert).toHaveBeenCalledTimes(1)
+  expect(lastAlert()[0]).toBe('Give Pulpo access to Calendar?')
+
+  await answerAlert('Continue')
+  expect(mocks.requestPermission).toHaveBeenCalledTimes(1)
+  expect(mocks.requestPermission).toHaveBeenCalledWith('calendar')
+  expect(lastAlert()[0]).toBe('Give Pulpo access to Contacts?')
+
+  await answerAlert('Not now')
+  expect(mocks.requestPermission).toHaveBeenCalledTimes(1)
+  expect(lastAlert()[0]).toBe('Give Pulpo access to Reminders?')
+
+  await act(async () => { lastAlert()[3].onDismiss() })
+  expect(mocks.showAlert).toHaveBeenCalledTimes(3)
+  expect(mocks.requestPermission).toHaveBeenCalledTimes(1)
+})
+
+it('confirms recommended settings with a snackbar when no access is missing', async () => {
+  mocks.statuses = { calendar: { supported: true, permission: 'granted' } }
+  await mount()
+  fireEvent.click(screen.getByText('Use recommended settings'))
+  await act(async () => undefined)
+  expect(mocks.showAlert).not.toHaveBeenCalled()
+  expect(mocks.showSnackbar).toHaveBeenCalledWith({ message: 'Recommended settings are on' })
 })

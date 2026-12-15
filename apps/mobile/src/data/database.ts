@@ -300,15 +300,13 @@ async function cacheChatsInDatabase(database: SQLite.SQLiteDatabase, namespace: 
           ? { ...existingDetail, responses: merged.responses, attachments: merged.attachments }
           : merged)
         if (payload !== detail?.payload) {
-          const size = await database.getFirstAsync<{ bytes: number }>('SELECT length(CAST(? AS BLOB)) AS bytes', payload)
-          if (size!.bytes > MAX_CACHED_CHAT_DETAIL_BYTES) {
-            await database.runAsync('DELETE FROM chat_details WHERE namespace = ? AND chat_id = ?', namespace, chat.id)
-            await database.runAsync('DELETE FROM chat_access WHERE namespace = ? AND chat_id = ?', namespace, chat.id)
-          } else {
-            await database.runAsync(`INSERT INTO chat_details(namespace, chat_id, payload, payload_bytes) VALUES (?, ?, ?, ?)
-              ON CONFLICT(namespace, chat_id) DO UPDATE SET payload = excluded.payload, payload_bytes = excluded.payload_bytes`,
-            namespace, chat.id, payload, size!.bytes)
-          }
+          // SQLite measures the document as it stores it, so a multi-megabyte payload crosses
+          // the JS bridge once; an oversized one is dropped again inside this transaction.
+          await database.runAsync(`INSERT INTO chat_details(namespace, chat_id, payload, payload_bytes) VALUES (?1, ?2, ?3, length(CAST(?3 AS BLOB)))
+            ON CONFLICT(namespace, chat_id) DO UPDATE SET payload = excluded.payload, payload_bytes = excluded.payload_bytes`,
+          namespace, chat.id, payload)
+          const oversized = await database.runAsync('DELETE FROM chat_details WHERE namespace = ? AND chat_id = ? AND payload_bytes > ?', namespace, chat.id, MAX_CACHED_CHAT_DETAIL_BYTES)
+          if (oversized.changes > 0) await database.runAsync('DELETE FROM chat_access WHERE namespace = ? AND chat_id = ?', namespace, chat.id)
         }
       }
     }

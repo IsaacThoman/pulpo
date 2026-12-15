@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest'
 import { sentMessageReadableText } from '../files/messageReferences'
 
 vi.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
   View: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
   Text: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
@@ -22,6 +23,7 @@ vi.mock('../../mockup5/src/components/PrototypeUI', () => ({
 }))
 vi.mock('../quiz/QuizCard', () => ({ QuizCard: () => null, QuizBuildingCard: () => null }))
 vi.mock('../../components/SafeMarkdown', () => ({ SafeMarkdown: ({ children }: { children: string }) => createElement('p', null, children) }))
+vi.mock('../../components/CodeBlockCard', () => ({ CodeBlockCard: () => null }))
 
 const { CalculatorSendContext } = await import('./send')
 const { AssistantMarkdown } = await import('../quiz/AssistantMarkdown')

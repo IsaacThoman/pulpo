@@ -18,3 +18,34 @@ export function scaleMarkdownStyle<T extends object>(style: T, scale: number): T
     ])),
   ])) as T
 }
+
+/** The chat's side margins, for text not yet measured outside a chat. */
+const UNMEASURED_INSET = 32
+
+export interface MeasuredTextWidth { layoutWidth: number; width: number }
+
+/**
+ * The text's width for sizing inline math: the widest width measured since the layout it sits in
+ * (the chat's column, or the window outside a chat) last changed width. In a container sized to its
+ * text, promoting a formula to its own line changes the text's width, which would change what is
+ * promoted again; never shrinking settles that.
+ */
+export function widestTextWidth(previous: MeasuredTextWidth | undefined, layoutWidth: number, width: number): MeasuredTextWidth {
+  if (previous?.layoutWidth !== layoutWidth || width > previous.width) return { layoutWidth, width }
+  return previous
+}
+
+/**
+ * The width Android sizes inline math against. Text in a bubble sized to its content gives the
+ * width the bubble can grow to (`available`), since its measured width is only as wide as the text
+ * already is. Other text uses its measured width, and the chat's column (or the window less the
+ * chat's margins, outside a chat) until it has been measured.
+ */
+export function inlineMathTextWidth({ available, measured, columnWidth, windowWidth }: {
+  available?: number
+  measured?: number
+  columnWidth: number | null
+  windowWidth: number
+}): number {
+  return available ?? measured ?? columnWidth ?? windowWidth - UNMEASURED_INSET
+}

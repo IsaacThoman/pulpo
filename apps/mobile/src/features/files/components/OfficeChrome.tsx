@@ -1,7 +1,8 @@
 import * as Picker from 'expo-image-picker'
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { Alert, Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Alert, Image, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { AppPressable } from '../../../platform/AppPressable'
 import { promptText } from '../../../platform/materialActions'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
@@ -23,10 +24,10 @@ const sizes = ['8', '10', '11', '12', '14', '16', '18', '20', '24', '28', '32', 
 
 function Tool({ icon, label, onPress, active, disabled }: { icon: string; label: string; onPress(): void; active?: boolean; disabled?: boolean }) {
   const theme = useAppTheme()
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: active, disabled }} disabled={disabled} onPress={onPress}
+  return <AppPressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: active, disabled }} disabled={disabled} onPress={onPress}
     style={({ pressed }) => [styles.tool, { opacity: disabled ? 0.32 : pressed ? 0.5 : 1, backgroundColor: active ? theme.fillStrong : 'transparent' }]}>
     <SymbolView name={icon as never} size={20} tintColor={active ? theme.blue : theme.text} />
-  </Pressable>
+  </AppPressable>
 }
 
 /** Pin a formula draft to the cell where typing started, even if a tap also changes selection. */
@@ -48,10 +49,10 @@ function FormulaBar({ state, editor }: { state: Book; editor: EditorRef }) {
     field.current?.blur()
   }
   return <View style={[styles.row, styles.border, { borderColor: theme.separator }]}>
-    <Pressable accessibilityRole="button" accessibilityLabel={'Go to cell, ' + state.address} onPress={() => promptText({
+    <AppPressable accessibilityRole="button" accessibilityLabel={'Go to cell, ' + state.address} onPress={() => promptText({
       title: 'Go to cell', value: state.address.split(':')[0], confirmLabel: 'Go',
       onSubmit: (value) => editor.current?.command('goTo', { value: value.trim() }),
-    })}><Text numberOfLines={1} style={[styles.address, { color: theme.blue }]}>{state.address || 'A1'}</Text></Pressable>
+    })}><Text numberOfLines={1} style={[styles.address, { color: theme.blue }]}>{state.address || 'A1'}</Text></AppPressable>
     <Tool icon="function" label="Start formula" disabled={!state.editable} onPress={() => { field.current?.focus(); change('=') }} />
     <TextInput ref={field} style={[styles.input, styles.flex, { color: theme.text, backgroundColor: theme.fill }]} accessibilityLabel="Cell value or formula"
       value={draft?.value ?? state.raw} editable={state.editable} autoCapitalize="none" autoCorrect={false}
@@ -79,9 +80,9 @@ export function OfficeTop({ state, editor, open }: ChromeProps) {
       <Tool label="Redo" icon="arrow.uturn.forward" disabled={state.disabled.includes('redo')} onPress={() => editor.current?.command('redo')} />
     </>}
     {state.kind === 'document' ? <>
-      <Pressable accessibilityRole="button" style={styles.flex} disabled={!state.editable} onPress={() => editor.current?.command('suggest')}>
+      <AppPressable accessibilityRole="button" style={styles.flex} disabled={!state.editable} onPress={() => editor.current?.command('suggest')}>
         <Text numberOfLines={1} style={[styles.label, { color: state.suggesting ? theme.green : theme.secondary }]}>{!state.editable ? 'Reading' : state.suggesting ? 'Suggesting' : 'Editing'}</Text>
-      </Pressable>
+      </AppPressable>
       <Tool label="Find and replace" icon="magnifyingglass" onPress={() => open('find')} />
       <Tool label="Comments" icon="text.bubble" active={state.comments.some((item) => !item.resolved)} onPress={() => open('comments')} />
       {state.editable && <>
@@ -120,14 +121,14 @@ export function OfficeBottom({ state, editor, open, thumbnails }: ChromeProps & 
         {items.map((item, i) => {
           const selected = item.id === active
           const options = () => { if (slides || state.editable) open(slides ? 'slides' : 'sheet', item) }
-          return <Pressable key={item.id} accessibilityRole="tab" accessibilityLabel={item.name} accessibilityState={{ selected }} onLongPress={options}
+          return <AppPressable key={item.id} accessibilityRole="tab" accessibilityLabel={item.name} accessibilityState={{ selected }} onLongPress={options}
             onPress={() => selected ? options() : editor.current?.command(slides ? 'slide' : 'sheet', { id: item.id })}
             style={[styles.tab, { backgroundColor: selected ? theme.fillStrong : theme.fill, borderColor: selected ? theme.blue : theme.separator, opacity: item.hidden ? 0.5 : 1 }, slides && styles.slide]}>
             {slides && thumbnails?.[item.id] ? <Image source={{ uri: thumbnails[item.id] }} resizeMode="contain" style={styles.thumbnail} /> :
               <Text numberOfLines={slides ? 2 : 1} style={[styles.label, { color: selected ? theme.blue : theme.text }]}>{item.name}</Text>}
             {slides ? <Text style={[styles.number, { color: theme.text, backgroundColor: theme.elevated }]}>{i + 1}</Text> :
               <View style={[styles.accent, { backgroundColor: item.color || (selected ? theme.green : theme.separator) }]} />}
-          </Pressable>
+          </AppPressable>
         })}
       </ScrollView>
     </View>
@@ -150,9 +151,9 @@ export function OfficePanel({ panel, target, state, editor, fileId, close }: Omi
   const send = (command: string, args?: CommandArgs) => editor.current?.command(command, args)
   const finish = () => { if (panel === 'find') send('clearFind'); close() }
   const button = (label: string, onPress: () => void, selected = false, destructive = false) => (
-    <Pressable key={label} accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} style={({ pressed }) => [styles.chip, { backgroundColor: selected ? theme.fillStrong : theme.fill, opacity: pressed ? 0.5 : 1 }]}>
+    <AppPressable key={label} accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} style={({ pressed }) => [styles.chip, { backgroundColor: selected ? theme.fillStrong : theme.fill, opacity: pressed ? 0.5 : 1 }]}>
       <Text style={[styles.label, { color: destructive ? theme.red : selected ? theme.blue : theme.text }]}>{label}</Text>
-    </Pressable>
+    </AppPressable>
   )
   const group = (label: string, children: React.ReactNode) => <View style={styles.group}>
     <Text style={[styles.heading, { color: theme.secondary }]}>{label}</Text>
@@ -163,7 +164,7 @@ export function OfficePanel({ panel, target, state, editor, fileId, close }: Omi
     send(command, { value: option })
     if (panel !== 'format') finish()
   }, option === current))
-  const palette = (command: string) => colors.map((color) => <Pressable key={color} accessibilityRole="button" accessibilityLabel={color} onPress={() => {
+  const palette = (command: string) => colors.map((color) => <AppPressable key={color} accessibilityRole="button" accessibilityLabel={color} onPress={() => {
     send(command, { value: color, id: target?.id })
     if (panel !== 'format') finish()
   }} style={[styles.swatch, { backgroundColor: color, borderColor: theme.separator }]} />)
@@ -194,7 +195,7 @@ export function OfficePanel({ panel, target, state, editor, fileId, close }: Omi
   }
   return <Modal transparent animationType="slide" onRequestClose={finish} accessibilityViewIsModal>
     <KeyboardAvoidingView style={styles.overlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={finish} style={styles.flex} />
+      <AppPressable accessibilityRole="button" accessibilityLabel="Close" onPress={finish} style={styles.flex} />
       <View style={[styles.panel, { backgroundColor: theme.elevated, paddingBottom: Math.max(14, insets.bottom) }]}>
         <View style={[styles.row, styles.border, { borderColor: theme.separator }]}>
           <Tool icon="xmark" label="Close" onPress={finish} />
@@ -239,7 +240,7 @@ export function OfficePanel({ panel, target, state, editor, fileId, close }: Omi
           {panel === 'comments' && state.kind === 'document' && <>
             {!state.comments.length && <Text style={{ color: theme.secondary }}>Select text in the document to add the first comment.</Text>}
             {state.comments.map((item) => <View key={item.id} style={[styles.thread, { borderColor: theme.separator }]}>
-              {item.quote && <Pressable onPress={() => { send('jump', { id: item.id }); finish() }}><Text numberOfLines={2} style={{ color: theme.blue }}>“{item.quote}”</Text></Pressable>}
+              {item.quote && <AppPressable onPress={() => { send('jump', { id: item.id }); finish() }}><Text numberOfLines={2} style={{ color: theme.blue }}>“{item.quote}”</Text></AppPressable>}
               {[item, ...item.replies].map((entry, i) => <Text key={i} style={{ color: theme.text, lineHeight: 22 }}><Text style={styles.label}>{entry.author}  </Text>{entry.text}</Text>)}
               {state.editable && <View style={styles.wrap}>{button('Reply', () => setReply(item.id), reply === item.id)}
                 {button(item.resolved ? 'Reopen' : 'Resolve', () => send('resolve', { id: item.id, value: String(!item.resolved) }))}</View>}
@@ -260,9 +261,9 @@ export function OfficePanel({ panel, target, state, editor, fileId, close }: Omi
           </>}
           {panel === 'notes' && <TextInput multiline editable={state.editable} style={[field, styles.notes]} value={value} onChangeText={setValue} placeholder="Add speaker notes" placeholderTextColor={theme.secondary} />}
           {panel === 'layout' && state.kind === 'presentation' && <View style={styles.wrap}>
-            {state.layouts.map((layout) => <Pressable key={layout.id} accessibilityRole="button" style={[styles.layout, { backgroundColor: theme.fill }]} onPress={() => { send('addSlide', { id: layout.id }); finish() }}>
+            {state.layouts.map((layout) => <AppPressable key={layout.id} accessibilityRole="button" style={[styles.layout, { backgroundColor: theme.fill }]} onPress={() => { send('addSlide', { id: layout.id }); finish() }}>
               <SymbolView name="rectangle.dashed" size={32} tintColor={theme.blue} /><Text style={[styles.label, { color: theme.text }]}>{layout.name}</Text>
-            </Pressable>)}
+            </AppPressable>)}
           </View>}
           {panel === 'slides' && state.kind === 'presentation' && <>
             {button('Present from here', () => { editor.current?.present(target?.id ?? state.slideId); finish() })}

@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   fileWrite: vi.fn(),
   thumbnailExists: false,
   queueOfflineMutation: vi.fn(),
+  pendingOutbox: vi.fn(async () => [] as { entityKey: string }[]),
   removeSnapshot: vi.fn(),
   receiveSnapshot: vi.fn(),
   directoryCreate: vi.fn(),
@@ -16,6 +17,20 @@ const mocks = vi.hoisted(() => ({
   fileUpload: vi.fn(),
   recordCachedAttachment: vi.fn(),
   removeCachedAttachment: vi.fn(),
+  platform: 'ios',
+  appState: 'active',
+  appStateListeners: new Set<(state: string) => void>(),
+}))
+
+vi.mock('react-native', () => ({
+  Platform: { get OS() { return mocks.platform } },
+  AppState: {
+    get currentState() { return mocks.appState },
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      mocks.appStateListeners.add(listener)
+      return { remove: () => { mocks.appStateListeners.delete(listener) } }
+    },
+  },
 }))
 
 vi.mock('expo-file-system', () => {
@@ -60,6 +75,7 @@ vi.mock('../../api/client', () => ({
 vi.mock('../../data/database', () => ({
   cacheNamespace: () => 'namespace',
   cachedAttachmentUri: vi.fn(),
+  pendingOutbox: mocks.pendingOutbox,
   recordCachedAttachment: mocks.recordCachedAttachment,
   removeCachedAttachment: mocks.removeCachedAttachment,
 }))
@@ -79,7 +95,7 @@ vi.mock('../../store/session', () => ({
 }))
 
 import { UPLOAD_STALL_TIMEOUT_MS } from './nativeUpload'
-import { downloadAttachmentThumbnail, cacheUploadedAttachment, deleteUnreferencedAttachment, editMessage, persistChat, regenerateResponse, safeAttachmentFilename, sendMessage, startChat, uploadAttachment } from './api'
+import { cachedAttachmentThumbnailUri, downloadAttachmentThumbnail, cacheUploadedAttachment, deleteUnreferencedAttachment, editMessage, persistChat, regenerateResponse, safeAttachmentFilename, sendMessage, startChat, stopResponse, uploadAttachment } from './api'
 
 beforeEach(() => {
   mocks.apiRequest.mockReset().mockRejectedValue(new TypeError('offline'))
@@ -92,7 +108,14 @@ beforeEach(() => {
   mocks.fileUpload.mockReset()
   mocks.recordCachedAttachment.mockReset().mockResolvedValue([])
   mocks.removeCachedAttachment.mockReset().mockResolvedValue(null)
+  mocks.platform = 'ios'
+  mocks.appState = 'active'
 })
+
+function changeAppState(state: string) {
+  mocks.appState = state
+  for (const listener of [...mocks.appStateListeners]) listener(state)
+}
 
 describe('attachment cache filenames', () => {
   it('preserves user-facing names while removing unsafe path characters', () => {
@@ -345,6 +368,31 @@ describe('attachment uploads', () => {
     expect(mocks.apiRequest).toHaveBeenLastCalledWith('/api/attachments/reserved-1', { method: 'DELETE' })
   })
 
+  it('sends an upload again when Android cut it off in the background', async () => {
+    mocks.platform = 'android'
+    let cutOff: (error: Error) => void = () => {}
+    mocks.fileUpload
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { cutOff = reject }))
+      .mockResolvedValueOnce({ status: 204 })
+    mocks.apiRequest.mockImplementation(async (path: string, options?: { method?: string }) => {
+      if (path === '/api/attachments' && options?.method === 'POST') return reservation
+      if (path.endsWith('/confirm')) return { id: 'reserved-1', mimeType: 'text/plain' }
+      return undefined
+    })
+
+    const upload = uploadAttachment(draft, null)
+    await vi.waitFor(() => expect(mocks.fileUpload).toHaveBeenCalledOnce())
+    changeAppState('background')
+    cutOff(new Error('Software caused connection abort'))
+    await vi.waitFor(() => expect(mocks.apiRequest).toHaveBeenCalledWith('/api/attachments/reserved-1', { method: 'DELETE' }))
+    expect(mocks.fileUpload).toHaveBeenCalledOnce()
+
+    changeAppState('active')
+    await expect(upload).resolves.toMatchObject({ id: 'reserved-1' })
+    expect(mocks.fileUpload).toHaveBeenCalledTimes(2)
+    expect(mocks.appStateListeners.size).toBe(0)
+  })
+
   it('removes the promoted cache file when an upload becomes unreferenced', async () => {
     mocks.apiRequest.mockResolvedValueOnce(undefined)
     mocks.removeCachedAttachment.mockResolvedValueOnce('file:///cache/attachments/reserved-1/notes.bin')
@@ -426,5 +474,77 @@ describe('thumbnail downloads', () => {
     mocks.thumbnailExists = true
     await downloadAttachmentThumbnail('thumbnail-0')
     expect(mocks.thumbnailFetch).toHaveBeenCalledTimes(500)
+  })
+
+  it('remembers resolved thumbnails for synchronous reuse while their files stay cached', async () => {
+    mocks.thumbnailExists = true
+    expect(cachedAttachmentThumbnailUri('remembered')).toBeUndefined()
+    const file = await downloadAttachmentThumbnail('remembered')
+    await Promise.resolve()
+    expect(cachedAttachmentThumbnailUri('remembered')).toBe(file.uri)
+    mocks.thumbnailExists = false
+    expect(cachedAttachmentThumbnailUri('remembered')).toBeUndefined()
+    mocks.thumbnailExists = true
+    expect(cachedAttachmentThumbnailUri('remembered')).toBeUndefined()
+  })
+})
+
+describe('stopping a response', () => {
+  it('cancels a response Pulpo already has', async () => {
+    const snapshot = { responseId: 'response-1', status: 'cancelled' }
+    mocks.apiRequest.mockResolvedValueOnce(snapshot)
+    await stopResponse('response-1')
+    expect(mocks.apiRequest).toHaveBeenCalledWith('/api/responses/response-1/cancel', { method: 'POST' })
+    expect(mocks.receiveSnapshot).toHaveBeenCalledWith(snapshot)
+    expect(mocks.queueOfflineMutation).not.toHaveBeenCalled()
+  })
+
+  it('queues the cancel behind a turn that was queued offline', async () => {
+    await sendMessage({ clientId: 'response-1', chatId: 'chat-1', content: 'Hello', modelId: 'model-1' })
+    await stopResponse('response-1')
+    expect(mocks.queueOfflineMutation.mock.calls.map(([mutation]) => [mutation.entityKey, mutation.path])).toEqual([
+      ['response:response-1', '/api/chats/chat-1/responses'],
+      ['response-cancel:response-1', '/api/responses/response-1/cancel'],
+    ])
+  })
+
+  it('waits for a start still on its way so the cancel is queued after it', async () => {
+    let failStart: (error: Error) => void = () => undefined
+    mocks.apiRequest.mockImplementationOnce(() => new Promise((_resolve, reject) => { failStart = reject }))
+    const sending = startChat({ chatId: 'chat-1', responseId: 'response-1', content: 'Hello', modelId: 'model-1', title: 'Hello' })
+    const stopping = stopResponse('response-1')
+    await Promise.resolve()
+    expect(mocks.apiRequest).toHaveBeenCalledOnce()
+    failStart(new TypeError('offline'))
+    await sending
+    await stopping
+    expect(mocks.queueOfflineMutation.mock.calls.map(([mutation]) => mutation.entityKey)).toEqual(['response:response-1', 'response-cancel:response-1'])
+  })
+
+  it('queues the cancel when Pulpo does not know a turn whose start still waits in the queue', async () => {
+    const { ApiError } = await import('../../api/client')
+    mocks.apiRequest.mockRejectedValueOnce(new ApiError(404, 'not_found', 'Response not found'))
+    mocks.pendingOutbox.mockResolvedValueOnce([{ entityKey: 'response:response-1' }])
+    await stopResponse('response-1')
+    expect(mocks.queueOfflineMutation.mock.calls.map(([mutation]) => mutation.entityKey)).toEqual(['response-cancel:response-1'])
+  })
+
+  it('reports a cancel Pulpo refuses for a turn that is not queued', async () => {
+    const { ApiError } = await import('../../api/client')
+    mocks.apiRequest.mockRejectedValueOnce(new ApiError(404, 'not_found', 'Response not found'))
+    await expect(stopResponse('response-1')).rejects.toThrow('Response not found')
+    expect(mocks.queueOfflineMutation).not.toHaveBeenCalled()
+  })
+
+  it('does nothing more when the start failed and was never queued', async () => {
+    let failStart: (error: Error) => void = () => undefined
+    mocks.apiRequest.mockImplementationOnce(() => new Promise((_resolve, reject) => { failStart = reject }))
+    const sending = sendMessage({ clientId: 'response-1', chatId: 'chat-1', content: 'Hello', modelId: 'model-1', temporary: true })
+    const stopping = stopResponse('response-1')
+    failStart(new TypeError('offline'))
+    await expect(sending).rejects.toThrow('offline')
+    await stopping
+    expect(mocks.apiRequest).toHaveBeenCalledOnce()
+    expect(mocks.queueOfflineMutation).not.toHaveBeenCalled()
   })
 })

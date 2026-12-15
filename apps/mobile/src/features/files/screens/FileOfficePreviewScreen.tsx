@@ -4,10 +4,11 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { requireNativeViewManager, requireOptionalNativeModule } from 'expo-modules-core'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ActivityIndicator, Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, type ViewStyle } from 'react-native'
+import { ActivityIndicator, Alert, Modal, Platform, ScrollView, StyleSheet, Text, View, type ViewStyle } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { PageHeader } from '../../../mockup5/src/components/PrototypeUI'
 import type { RootStackParamList } from '../../../mockup5/src/navigation'
+import { AppPressable } from '../../../platform/AppPressable'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
 import { downloadFile, fetchOfficeImportPreview, fileContentVersion, importOfficeFile, officeRendition } from '../api'
@@ -103,7 +104,7 @@ export function FileOfficePreviewScreen({ navigation, route }: Props) {
           <SymbolView name="doc.text" size={48} tintColor={theme.secondary} />
           <Text style={[styles.title, { color: theme.text }]}>Preview unavailable</Text>
           <Text style={[styles.message, { color: theme.secondary }]}>{format && !direct && !conversion ? 'This server can’t generate a PDF preview. Share the file to open it in another app.' : problem ? filesErrorMessage(problem, name) : 'Share the file to open it in another app.'}</Text>
-          {Preview && <Pressable accessibilityRole="button" onPress={() => { setFailed(false); setPage(0); setPages(0); setRetry((n) => n + 1); void lookup.refetch() }}><Text style={{ color: theme.blue }}>Try again</Text></Pressable>}
+          {Preview && <AppPressable accessibilityRole="button" onPress={() => { setFailed(false); setPage(0); setPages(0); setRetry((n) => n + 1); void lookup.refetch() }}><Text style={{ color: theme.blue }}>Try again</Text></AppPressable>}
         </View>
       ) : preview.data && Preview ? (
         <Preview key={preview.data.uri} style={styles.flex} uri={preview.data.uri}
@@ -111,27 +112,27 @@ export function FileOfficePreviewScreen({ navigation, route }: Props) {
           onUnavailable={() => { if (format && direct) setPdf(true); else setFailed(true) }} />
       ) : <ActivityIndicator color={theme.secondary} style={styles.flex} />}
       {pages > 1 && <View style={styles.row}>
-        <Pressable accessibilityRole="button" disabled={!page} onPress={() => setPage(page - 1)}><Text style={{ color: page ? theme.blue : theme.tertiary }}>Previous</Text></Pressable>
+        <AppPressable accessibilityRole="button" disabled={!page} onPress={() => setPage(page - 1)}><Text style={{ color: page ? theme.blue : theme.tertiary }}>Previous</Text></AppPressable>
         <Text style={{ color: theme.text }}>{page + 1} / {pages}</Text>
-        <Pressable accessibilityRole="button" disabled={page + 1 >= pages} onPress={() => setPage(page + 1)}><Text style={{ color: page + 1 < pages ? theme.blue : theme.tertiary }}>Next</Text></Pressable>
+        <AppPressable accessibilityRole="button" disabled={page + 1 >= pages} onPress={() => setPage(page + 1)}><Text style={{ color: page + 1 < pages ? theme.blue : theme.tertiary }}>Next</Text></AppPressable>
       </View>}
       {preview.data?.truncated && <Text style={[styles.message, { color: theme.secondary }]}>Only the first pages are shown.</Text>}
       {format && message && <Text style={[styles.message, { color: theme.secondary }]}>{message}</Text>}
       <View style={[styles.row, { borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.separator }]}>
-        <Pressable accessibilityRole="button" onPress={share} disabled={!node} style={styles.row}>
+        <AppPressable accessibilityRole="button" onPress={share} disabled={!node} style={styles.row}>
           <SymbolView name="square.and.arrow.up" size={20} tintColor={theme.blue} /><Text style={{ color: theme.blue }}>Share</Text>
-        </Pressable>
-        {format && direct && conversion && <Pressable accessibilityRole="button" onPress={() => { setPdf(true); setFailed(false) }}><Text style={{ color: theme.blue }}>View PDF</Text></Pressable>}
-        {format && !message && <Pressable accessibilityRole="button" disabled={busy || !node || Boolean(node.trashedAt)} style={[styles.edit, { backgroundColor: theme.blue }]} onPress={() => { void edit() }}>
+        </AppPressable>
+        {format && direct && conversion && <AppPressable accessibilityRole="button" onPress={() => { setPdf(true); setFailed(false) }}><Text style={{ color: theme.blue }}>View PDF</Text></AppPressable>}
+        {format && !message && <AppPressable accessibilityRole="button" disabled={busy || !node || Boolean(node.trashedAt)} style={[styles.edit, { backgroundColor: theme.blue }]} onPress={() => { void edit() }}>
           {busy ? <ActivityIndicator color="white" /> : <Text style={styles.editText}>Edit in Pulpo</Text>}
-        </Pressable>}
+        </AppPressable>}
       </View>
       {report && <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={cancel}>
         <SafeAreaView edges={['bottom']} style={[styles.flex, { backgroundColor: theme.elevated }]}>
           <View style={styles.row}>
-            <Pressable accessibilityRole="button" onPress={cancel}><Text style={{ color: theme.blue }}>Cancel</Text></Pressable>
+            <AppPressable accessibilityRole="button" onPress={cancel}><Text style={{ color: theme.blue }}>Cancel</Text></AppPressable>
             <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>Review import</Text>
-            <Pressable accessibilityRole="button" disabled={busy} onPress={() => { void edit() }}>{busy ? <ActivityIndicator /> : <Text style={{ color: theme.blue, fontWeight: '600' }}>Import</Text>}</Pressable>
+            <AppPressable accessibilityRole="button" disabled={busy} onPress={() => { void edit() }}>{busy ? <ActivityIndicator /> : <Text style={{ color: theme.blue, fontWeight: '600' }}>Import</Text>}</AppPressable>
           </View>
           <ScrollView contentContainerStyle={styles.report}>
             <Text style={{ color: theme.secondary }}>{node && fileKindLabel(node)}</Text>
