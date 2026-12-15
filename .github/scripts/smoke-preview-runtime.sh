@@ -36,7 +36,7 @@ curl --fail --silent --show-error \
 catalog="$(curl --fail --silent --show-error \
   --cookie "${cookie_jar}" \
   "${PREVIEW_URL}/api/models")"
-for model_id in gpt-5.6-luna gpt-6-luna claude-opus-5.5 claude-haiku-4.5; do
+for model_id in glm-5.3-flash gpt-6-luna claude-haiku-5.5; do
   if ! jq -e --arg id "${model_id}" 'any(.data[]?; .id == $id and .enabled and .visible)' <<<"${catalog}" >/dev/null; then
     echo "Preview catalog is missing enabled, visible model ${model_id}." >&2
     exit 1
@@ -70,14 +70,14 @@ start_response() {
     '{
       chat: {
         clientId: $chat_id,
-        modelId: "gpt-5.6-luna",
+        modelId: "gpt-6-luna",
         title: "CI preview smoke",
         temporary: true
       },
       response: {
         clientId: $response_id,
         input: $prompt,
-        modelId: "gpt-5.6-luna",
+        modelId: "gpt-6-luna",
         maxOutputTokens: 256,
         presetSelections: {},
         attachmentIds: [],
