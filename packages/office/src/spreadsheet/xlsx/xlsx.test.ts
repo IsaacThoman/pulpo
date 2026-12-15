@@ -259,6 +259,20 @@ describe('xlsx writing', () => {
     expect(read.styles[cellAt(back, 'A5')!.style!]?.font?.italic).toBe(true)
   })
 
+  it('keeps adjacent dynamic-array spill ranges disjoint using evaluator ownership', async () => {
+    const doc = new Y.Doc()
+    const workbook = new Workbook(doc)
+    buildWorkbook(doc, { ...emptyBook(), sheets: [blankSheetSnapshot('Sheet1', 'one')] })
+    const sheet = workbook.sheets()[0]!
+    sheet.setCell(0, 1, { f: 'SEQUENCE(3)', d: true })
+    sheet.setCell(1, 0, { f: 'SEQUENCE(2)', d: true })
+    const values = (await evaluateWorkbook(doc)).values
+    const bytes = await writeXlsx(doc, { values })
+    const xml = partText(bytes, 'xl/worksheets/sheet1.xml')
+    expect(xml).toContain('<c r="B1" cm="1"><f t="array" ref="B1:B3">_xlfn.SEQUENCE(3)</f><v>1</v></c>')
+    expect(xml).toContain('<c r="A2" cm="1"><f t="array" ref="A2:A3">_xlfn.SEQUENCE(2)</f><v>1</v></c>')
+  })
+
   it('writes threaded comments with their legacy placeholders, and notes', async () => {
     const snapshot = emptyBook()
     const sheet = blankSheetSnapshot('Notes', 'n')

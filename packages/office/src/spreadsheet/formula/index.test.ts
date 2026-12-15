@@ -50,7 +50,11 @@ describe('evaluateWorkbook (headless Univer)', () => {
     sheet.setStyle(1, 1, { font: { bold: true } })
     sheet.setNote(2, 1, { text: 'Third sorted item' })
     const result = await evaluateWorkbook(wb.doc)
-    expect(Object.fromEntries(result.values.get(sheet.id)!)).toEqual({ '0:1': { v: 1 }, '1:1': { v: 2 }, '2:1': { v: 3 } })
+    expect(Object.fromEntries(result.values.get(sheet.id)!)).toEqual({
+      '0:1': { v: 1, spill: { rows: 3, cols: 1 } },
+      '1:1': { v: 2 },
+      '2:1': { v: 3 },
+    })
     expect(projectWorkbook(wb, { values: result.values }).split('\n')).toEqual([
       '## Sheet1 (A1:B3)',
       'Sheet1!A1 = 3',

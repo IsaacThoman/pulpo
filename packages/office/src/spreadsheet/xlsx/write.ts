@@ -357,10 +357,19 @@ function cachedValue(value: ComputedValue | undefined): { t?: string; v: string 
   return { t: 'str', v: clipText(value.v) }
 }
 
-/** The rectangle a dynamic-array formula spilled into, from the computed values. */
+/** The rectangle a dynamic-array formula spilled into, from evaluator ownership or fallback scan. */
 function spillRange(sheet: SheetSnapshot, cell: SnapshotCell, values: Map<string, ComputedValue> | undefined, occupied: Set<string>): CellRange {
   const range = { startRow: cell.row, startColumn: cell.col, endRow: cell.row, endColumn: cell.col }
   if (!values) return range
+  const owned = values.get(positionKey(cell.row, cell.col))?.spill
+  if (owned && owned.rows >= 1 && owned.cols >= 1) {
+    return {
+      startRow: cell.row,
+      startColumn: cell.col,
+      endRow: Math.min(MAX_ROWS - 1, cell.row + owned.rows - 1),
+      endColumn: Math.min(MAX_COLUMNS - 1, cell.col + owned.cols - 1),
+    }
+  }
   const spilled = (row: number, col: number) => values.has(positionKey(row, col)) && !occupied.has(positionKey(row, col))
   while (range.endColumn + 1 < sheet.colCount && spilled(cell.row, range.endColumn + 1)) range.endColumn++
   while (range.endRow + 1 < sheet.rowCount && spilled(range.endRow + 1, cell.col)) range.endRow++

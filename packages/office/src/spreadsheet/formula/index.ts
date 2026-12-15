@@ -146,13 +146,21 @@ export async function evaluateWorkbook(source: Y.Doc | Workbook | WorkbookSnapsh
       status = 'timeout'
       error = caught instanceof Error ? caught.message : String(caught)
     }
-    const arrays = univer.__getInjector().get(FormulaDataModel).getArrayFormulaCellData()[data.id] ?? {}
+    const formulaModel = univer.__getInjector().get(FormulaDataModel)
+    const arrays = formulaModel.getArrayFormulaCellData()[data.id] ?? {}
+    const arrayRanges = formulaModel.getArrayFormulaRange()[data.id] ?? {}
     for (const sheet of snapshot.sheets) {
       const sheetValues = new Map<string, ComputedValue>()
       const worksheet = workbook.getSheetBySheetId(sheet.id)?.getSheet()
+      const sheetRanges = arrayRanges[sheet.id] ?? {}
       for (const cell of sheet.cells) {
         if (cell.content?.f === undefined) continue
-        sheetValues.set(positionKey(cell.row, cell.col), computedValue(worksheet?.getCell(cell.row, cell.col) ?? null))
+        const entry = computedValue(worksheet?.getCell(cell.row, cell.col) ?? null)
+        const range = sheetRanges[cell.row]?.[cell.col]
+        if (range && range.endRow >= range.startRow && range.endColumn >= range.startColumn) {
+          entry.spill = { rows: range.endRow - range.startRow + 1, cols: range.endColumn - range.startColumn + 1 }
+        }
+        sheetValues.set(positionKey(cell.row, cell.col), entry)
       }
       const spilled = arrays[sheet.id] ?? {}
       for (const [row, columns] of Object.entries(spilled)) {

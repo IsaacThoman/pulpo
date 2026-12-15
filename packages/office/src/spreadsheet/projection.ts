@@ -29,6 +29,8 @@ export interface ComputedValue {
   v: CellScalar | null
   /** `'e'` marks `v` as an error code. */
   t?: 'e'
+  /** Exact dynamic-array spill dimensions owned by this formula anchor cell, when known. */
+  spill?: { rows: number; cols: number }
 }
 
 /** Computed values by sheet id, then by `row:col` position (zero-based). */
