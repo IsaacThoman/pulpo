@@ -1,5 +1,5 @@
 import { agentSettingsSchema, authSettingsSchema } from '@pulpo/contracts'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, notInArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { createPasswordHash } from '../auth/service.js'
 import { getConfig, getWorkspaceInstanceId, type Config } from '../config.js'
@@ -24,10 +24,11 @@ export const CI_PREVIEW_ADMIN_ID = '00000000-0000-7000-8000-000000000101'
 export const CI_PREVIEW_PROVIDER_ID = '00000000-0000-7000-8000-000000000102'
 export const CI_PREVIEW_LAB_ID = '00000000-0000-7000-8000-000000000103'
 export const CI_PREVIEW_PRICING_ID = '00000000-0000-7000-8000-000000000104'
-export const CI_PREVIEW_MODEL_ID = 'gpt-5.6-luna'
+export const CI_PREVIEW_MODEL_ID = 'gpt-6-luna'
 
 const ANTHROPIC_LAB_ID = '00000000-0000-7000-8000-000000000105'
-const CI_PREVIEW_BOOTSTRAP_VERSION = 2
+const ZHIPU_LAB_ID = '00000000-0000-7000-8000-000000000106'
+const CI_PREVIEW_BOOTSTRAP_VERSION = 3
 const PREVIEW_HOST_PATTERN = /^pulpo(?:-dev)?-pr-[1-9]\d*\.deathgrips\.org$/
 const LOCAL_PREVIEW_INSTANCE_ID = 'local-preview'
 const PROVIDER_BASE_URL = 'https://pulpo.baby/v1'
@@ -76,10 +77,9 @@ const previewModelDefaults = {
 }
 
 export const CI_PREVIEW_MODELS = [
-  { id: CI_PREVIEW_MODEL_ID, name: 'GPT-5.6 Luna', labId: CI_PREVIEW_LAB_ID, logo: 'openai' },
-  { id: 'gpt-6-luna', name: 'GPT-6 Luna', labId: CI_PREVIEW_LAB_ID, logo: 'openai' },
-  { id: 'claude-opus-5.5', name: 'Claude Opus 5.5', labId: ANTHROPIC_LAB_ID, logo: 'claude-color' },
-  { id: 'claude-haiku-4.5', name: 'Claude Haiku 4.5', labId: ANTHROPIC_LAB_ID, logo: 'claude-color' },
+  { id: 'glm-5.3-flash', name: 'GLM-5.3 Flash', labId: ZHIPU_LAB_ID, logo: 'zhipu-color' },
+  { id: CI_PREVIEW_MODEL_ID, name: 'GPT-6 Luna', labId: CI_PREVIEW_LAB_ID, logo: 'openai' },
+  { id: 'claude-haiku-5.5', name: 'Claude Haiku 5.5', labId: ANTHROPIC_LAB_ID, logo: 'claude-color' },
 ].map((model) => ({
   ...previewModelDefaults,
   ...model,
@@ -219,10 +219,14 @@ export async function runBootstrapPreset(
 
 type BootstrapTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
-async function seedPreviewModels(transaction: BootstrapTransaction): Promise<void> {
+async function seedPreviewModels(
+  transaction: BootstrapTransaction,
+  options: { useFixedDefaultPricingId: boolean },
+): Promise<void> {
   await transaction.insert(labs).values([
     { id: CI_PREVIEW_LAB_ID, name: 'OpenAI', logo: 'openai' },
     { id: ANTHROPIC_LAB_ID, name: 'Anthropic', logo: 'anthropic' },
+    { id: ZHIPU_LAB_ID, name: 'Zhipu AI', logo: 'zhipu' },
   ]).onConflictDoNothing()
   await transaction.insert(providerUpstreamModels).values(CI_PREVIEW_MODELS.map((model) => ({
     providerConnectionId: CI_PREVIEW_PROVIDER_ID,
@@ -232,7 +236,7 @@ async function seedPreviewModels(transaction: BootstrapTransaction): Promise<voi
     .onConflictDoNothing().returning({ id: models.id })
   if (addedModels.length) {
     await transaction.insert(modelPricingVersions).values(addedModels.map(({ id }) => ({
-      id: id === CI_PREVIEW_MODEL_ID ? CI_PREVIEW_PRICING_ID : newId(),
+      id: options.useFixedDefaultPricingId && id === CI_PREVIEW_MODEL_ID ? CI_PREVIEW_PRICING_ID : newId(),
       modelId: id,
       inputPriceMicros: 0,
       cachedInputPriceMicros: 0,
@@ -287,7 +291,7 @@ function lockedDatabaseStore(transaction: BootstrapTransaction): LockedBootstrap
         lastHealthAt: new Date(),
         upstreamModelsSyncedAt: new Date(),
       })
-      await seedPreviewModels(transaction)
+      await seedPreviewModels(transaction, { useFixedDefaultPricingId: true })
       await transaction.insert(userPreferences).values({
         userId: CI_PREVIEW_ADMIN_ID,
         values: {
@@ -315,7 +319,50 @@ function lockedDatabaseStore(transaction: BootstrapTransaction): LockedBootstrap
       })
     },
     async upgradeModels() {
-      await seedPreviewModels(transaction)
+      const currentModelIds = CI_PREVIEW_MODELS.map((model) => model.id)
+      const currentModelIdSet = new Set(currentModelIds)
+
+      await seedPreviewModels(transaction, { useFixedDefaultPricingId: false })
+      await transaction.update(models)
+        .set({ enabled: true, visible: true })
+        .where(and(
+          eq(models.providerConnectionId, CI_PREVIEW_PROVIDER_ID),
+          inArray(models.id, currentModelIds),
+        ))
+      await transaction.update(models)
+        .set({ enabled: false, visible: false })
+        .where(and(
+          eq(models.providerConnectionId, CI_PREVIEW_PROVIDER_ID),
+          notInArray(models.id, currentModelIds),
+        ))
+      await transaction.delete(providerUpstreamModels)
+        .where(and(
+          eq(providerUpstreamModels.providerConnectionId, CI_PREVIEW_PROVIDER_ID),
+          notInArray(providerUpstreamModels.modelId, currentModelIds),
+        ))
+
+      const [preferences] = await transaction.select({ values: userPreferences.values })
+        .from(userPreferences)
+        .where(eq(userPreferences.userId, CI_PREVIEW_ADMIN_ID))
+        .limit(1)
+      if (preferences && typeof preferences.values === 'object' && preferences.values !== null) {
+        const current = preferences.values as Record<string, unknown>
+        const defaultModelId = typeof current.defaultModelId === 'string' && currentModelIdSet.has(current.defaultModelId)
+          ? current.defaultModelId
+          : CI_PREVIEW_MODEL_ID
+        const favorites = Array.isArray(current.favoriteModelIds)
+          ? current.favoriteModelIds.filter((id): id is string => typeof id === 'string' && currentModelIdSet.has(id))
+          : []
+        await transaction.update(userPreferences).set({
+          values: {
+            ...current,
+            defaultModelId,
+            favoriteModelIds: favorites.length ? favorites : [CI_PREVIEW_MODEL_ID],
+          },
+          updatedAt: new Date(),
+        }).where(eq(userPreferences.userId, CI_PREVIEW_ADMIN_ID))
+      }
+
       await transaction.update(applicationSettings).set({
         value: sql`${applicationSettings.value} || ${JSON.stringify({ version: CI_PREVIEW_BOOTSTRAP_VERSION })}::jsonb`,
         updatedAt: new Date(),
