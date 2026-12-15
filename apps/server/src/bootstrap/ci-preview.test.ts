@@ -13,7 +13,7 @@ import {
 
 const imageDigest = `ghcr.io/isaacthoman/pulpo-agent-workspace@sha256:${'a'.repeat(64)}`
 const strongEncryptionKey = 'preview-encryption-key-that-is-long-enough'
-const previewModelIds = ['gpt-5.6-luna', 'gpt-6-luna', 'claude-opus-5.5', 'claude-haiku-4.5']
+const previewModelIds = ['glm-5.3-flash', 'gpt-6-luna', 'claude-haiku-5.5']
 
 function previewConfig(overrides: NodeJS.ProcessEnv = {}) {
   return parseConfig({
@@ -52,11 +52,11 @@ class MemoryBootstrapStore implements BootstrapStore {
           this.seeds.push(seed)
           this.encryptedProviderApiKey = seed.encryptedProviderApiKey
           this.hasUser = true
-          this.version = 2
+          this.version = 3
         },
         upgradeModels: async () => {
           this.upgrades += 1
-          this.version = 2
+          this.version = 3
         },
       })
     } finally {
@@ -126,9 +126,9 @@ describe('ci-preview bootstrap preset', () => {
     )).rejects.toThrow('not allowed')
   })
 
-  it('upgrades a Luna-only preview once using its stored provider key', async () => {
+  it('upgrades an older preview catalog once using its stored provider key', async () => {
     const store = new MemoryBootstrapStore()
-    store.version = 1
+    store.version = 2
     store.hasUser = true
     store.encryptedProviderApiKey = 'encrypted-provider-key'
     const config = parseConfig({
@@ -152,12 +152,12 @@ describe('ci-preview bootstrap preset', () => {
 
   it('can retry an upgrade after the provider key gains access to the remaining models', async () => {
     const store = new MemoryBootstrapStore()
-    store.version = 1
+    store.version = 2
     store.encryptedProviderApiKey = 'encrypted-provider-key'
     await expect(runBootstrapPreset(
       previewConfig(), 'pulpo-pr-48.deathgrips.org', dependencies(store, [CI_PREVIEW_MODEL_ID]),
-    )).rejects.toThrow('does not allow gpt-6-luna, claude-opus-5.5, claude-haiku-4.5')
-    expect(store.version).toBe(1)
+    )).rejects.toThrow('does not allow glm-5.3-flash, claude-haiku-5.5')
+    expect(store.version).toBe(2)
     expect(store.upgrades).toBe(0)
     await expect(runBootstrapPreset(
       previewConfig(), 'pulpo-pr-48.deathgrips.org', dependencies(store),
@@ -167,7 +167,7 @@ describe('ci-preview bootstrap preset', () => {
 
   it('rejects existing previews when the runtime encryption key cannot decrypt the seeded provider', async () => {
     const store = new MemoryBootstrapStore()
-    store.version = 2
+    store.version = 3
     store.hasUser = true
     store.encryptedProviderApiKey = 'encrypted-provider-key'
     const deps = dependencies(store)
@@ -231,9 +231,9 @@ describe('ci-preview bootstrap preset', () => {
     expect(invalidKeyStore.seeds).toHaveLength(0)
 
     const missingModelStore = new MemoryBootstrapStore()
-    const partialCatalog = previewModelIds.filter((id) => id !== 'claude-haiku-4.5')
+    const partialCatalog = previewModelIds.filter((id) => id !== 'claude-haiku-5.5')
     await expect(runBootstrapPreset(previewConfig(), 'pulpo-pr-48.deathgrips.org', dependencies(missingModelStore, partialCatalog)))
-      .rejects.toThrow('does not allow claude-haiku-4.5')
+      .rejects.toThrow('does not allow claude-haiku-5.5')
     expect(missingModelStore.seeds).toHaveLength(0)
   })
 
