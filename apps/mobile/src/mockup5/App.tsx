@@ -6375,6 +6375,7 @@ const ComposerTextField = memo(function ComposerTextField({
   const { styles } = useChatStyles();
   // Synced with the web's setting: off, Enter starts a new line and only Ctrl+Enter sends.
   const sendWithEnter = usePrototypeStore((state) => state.preferences.sendWithEnter);
+  const maxAttachmentBytes = useSessionStore((state) => state.config?.limits.maxAttachmentBytes);
   const { accent } = useAppTheme();
   const selectionColors = useMemo(() => materialSelectionColors(accent), [accent]);
   const text = useComposerInputText(inputStore);
@@ -6413,7 +6414,7 @@ const ComposerTextField = memo(function ComposerTextField({
   useEffect(() => { onOverflowChange?.(overflowing); }, [onOverflowChange, overflowing]);
 
   return (
-    <ComposerPasteView onPasteFiles={onPasteFiles} onSubmitKey={onSubmitKey} sendWithEnter={sendWithEnter} pasteContext={pasteContext} style={styles.composerPasteTarget}>
+    <ComposerPasteView onPasteFiles={onPasteFiles} onSubmitKey={onSubmitKey} sendWithEnter={sendWithEnter} maxAttachmentBytes={maxAttachmentBytes} pasteContext={pasteContext} style={styles.composerPasteTarget}>
       <TextInput
         ref={composerInputRef}
         // iOS reads the placeholder after the label ("Message, Message…"); while it shows, it names the field.
@@ -7798,7 +7799,7 @@ const ChatView = memo(function ChatView({
     return registerPickerRecovery({
       accepts: (target) => target.kind === 'composer' && target.scope === activeDraftRef.current?.scope,
       deliver: (target, assets) => {
-        if (target.kind !== 'composer') return;
+        if (target.kind !== 'composer' || target.scope !== activeDraftRef.current?.scope) return;
         addAttachments(target.source === 'camera'
           ? assets.map((asset) => cameraPhotoAttachment(asset, `camera:${Crypto.randomUUID()}`))
           : libraryPhotoAttachments(assets, attachmentsRef.current.length, () => `photo:${Crypto.randomUUID()}`));
@@ -9289,6 +9290,7 @@ const ChatView = memo(function ChatView({
         editable={composerEditable}
         placeholder={composerPlaceholder}
         maxFontSizeMultiplier={COMPOSER_MAX_FONT_SIZE_MULTIPLIER}
+        maxAttachmentBytes={useSessionStore.getState().config?.limits.maxAttachmentBytes}
         onChangeText={handleComposerTextChange}
         onFocus={handleComposerFocus}
         onBlur={handleComposerBlur}

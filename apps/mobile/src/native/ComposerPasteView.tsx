@@ -10,6 +10,7 @@ const NativeComposerPasteView = Platform.OS === 'ios' || Platform.OS === 'androi
   onPasteFiles: (event: { nativeEvent: NativePasteFiles }) => void
   onSubmitKey?: () => void
   sendWithEnter?: boolean
+  maxAttachmentBytes?: number
 }>('PulpoFileClipboard', 'ComposerPasteView') : null
 
 /**
@@ -26,11 +27,12 @@ const NativeComposerPasteView = Platform.OS === 'ios' || Platform.OS === 'androi
  * and for Enter while `sendWithEnter` is on (the default); Enter then no longer
  * starts a new line, which Shift+Enter still does.
  */
-export function ComposerPasteView<Context>({ children, onPasteFiles, onSubmitKey, sendWithEnter = true, pasteContext, style }: {
+export function ComposerPasteView<Context>({ children, onPasteFiles, onSubmitKey, sendWithEnter = true, maxAttachmentBytes, pasteContext, style }: {
   children: ReactNode
   onPasteFiles: (pasted: PastedFiles, context: Context) => void
   onSubmitKey?: () => void
   sendWithEnter?: boolean
+  maxAttachmentBytes?: number
   pasteContext: () => Context
   style?: StyleProp<ViewStyle>
 }) {
@@ -47,10 +49,18 @@ export function ComposerPasteView<Context>({ children, onPasteFiles, onSubmitKey
         if (!id || !pending.current.has(id)) return
         const context = pending.current.get(id) as Context
         pending.current.delete(id)
-        onPasteFiles({ files: nativeEvent.files ?? [], failed: nativeEvent.failed ?? 0 }, context)
+        const pasted: PastedFiles = {
+          files: nativeEvent.files ?? [],
+          failed: nativeEvent.failed ?? 0,
+          ...(nativeEvent.errors?.length ? { errors: nativeEvent.errors } : {}),
+        }
+        onPasteFiles(pasted, context)
       }}
       onSubmitKey={onSubmitKey}
-      {...(Platform.OS === 'android' && { sendWithEnter })}
+      {...(Platform.OS === 'android' && {
+        sendWithEnter,
+        ...(maxAttachmentBytes !== undefined ? { maxAttachmentBytes } : {}),
+      })}
     >
       {children}
     </NativeComposerPasteView>

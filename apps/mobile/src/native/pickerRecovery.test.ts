@@ -135,4 +135,36 @@ describe('picker recovery', () => {
     expect(mocks.storage.has(STORAGE_KEY)).toBe(false)
     unregister()
   })
+
+  it('drops late delivery if the recovery unregisters while reading the pending result', async () => {
+    store(composer)
+    const pending = Promise.withResolvers<unknown>()
+    const started = Promise.withResolvers<void>()
+    mocks.pending.mockImplementationOnce(() => { started.resolve(); return pending.promise })
+    const deliver = vi.fn()
+    const unregister = registerPickerRecovery({ accepts: (target) => target.kind === 'composer' && target.scope === 'chat:1', deliver })
+    await started.promise
+    unregister()
+    pending.resolve({ canceled: false, assets: [photo] })
+    await recoverPickerResult()
+    expect(deliver).not.toHaveBeenCalled()
+    expect(mocks.storage.has(STORAGE_KEY)).toBe(false)
+  })
+
+  it('drops late delivery if the active draft changed while reading the pending result', async () => {
+    store(composer)
+    const pending = Promise.withResolvers<unknown>()
+    const started = Promise.withResolvers<void>()
+    mocks.pending.mockImplementationOnce(() => { started.resolve(); return pending.promise })
+    let activeScope = 'chat:1'
+    const deliver = vi.fn()
+    const unregister = registerPickerRecovery({ accepts: (target) => target.kind === 'composer' && target.scope === activeScope, deliver })
+    await started.promise
+    activeScope = 'chat:2'
+    pending.resolve({ canceled: false, assets: [photo] })
+    await recoverPickerResult()
+    expect(deliver).not.toHaveBeenCalled()
+    expect(mocks.storage.has(STORAGE_KEY)).toBe(false)
+    unregister()
+  })
 })

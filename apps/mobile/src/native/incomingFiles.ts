@@ -21,12 +21,16 @@ export function releaseImportedFile(uri: string) {
   } catch { /* Logout or another cleanup may already have released the copy. */ }
 }
 
+function maxImportBytes(): number | null {
+  return useSessionStore.getState().config?.limits?.maxAttachmentBytes ?? null
+}
+
 /**
  * Android: copies a file picked with the system's document picker into the app's storage on a
  * background thread. Null where the module is missing (an older build).
  */
 export const importPickedFile = Platform.OS === 'android' && FileImport
-  ? (source: string) => FileImport!.importFile(source)
+  ? (source: string) => FileImport!.importFile(source, maxImportBytes())
   : null
 
 const STORAGE_KEY = 'pulpo:incoming-files:v1'
@@ -36,7 +40,9 @@ export const incomingFiles = new IncomingFileQueue({
   save: (items) => AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(items)),
   copy: async (source) => {
     if (!FileImport) throw new Error('File importing requires an updated iOS build of Pulpo.')
-    return FileImport.importFile(source)
+    return Platform.OS === 'android'
+      ? FileImport.importFile(source, maxImportBytes())
+      : FileImport.importFile(source)
   },
   release: (file) => releaseImportedFile(file.uri),
 })
