@@ -30,15 +30,16 @@ class PulpoFileImportModule : Module() {
 
     Function("takePendingShares") { IncomingShares.take().map(IncomingShare::toMap) }
 
-    AsyncFunction("importFile") { source: String, promise: Promise ->
+    AsyncFunction("importFile") { source: String, maxBytes: Double?, promise: Promise ->
       val context = appContext.reactContext?.applicationContext
       val executor = copies
+      val limit = maxBytes?.takeIf { it.isFinite() && it >= 0.0 }?.toLong()
       if (context == null || executor == null) {
         promise.reject(IMPORT_ERROR, FileImporter.UNREADABLE, null)
       } else {
         executor.execute {
           try {
-            promise.resolve(FileImporter.import(context, Uri.parse(source)))
+            promise.resolve(FileImporter.import(context, Uri.parse(source), limit))
           } catch (error: FileImportException) {
             promise.reject(IMPORT_ERROR, error.message, error)
           } catch (error: Exception) {

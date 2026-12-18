@@ -428,6 +428,70 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/setup-windows-signing.ps1
 
+  android-check:
+    name: Android native check
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CI: 1
+      EXPO_NO_TELEMETRY: 1
+      EXPO_PUBLIC_DEFAULT_INSTANCE_URL: https://pulpo.baby
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.22.1
+          cache: npm
+
+      - name: Set up Java
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-37.0' 'build-tools;37.0.0' 'platform-tools'
+
+      - name: Install dependencies
+        run: npm clean-install
+
+      - name: Build mobile workspace dependencies
+        run: |
+          npm run build -w @pulpo/contracts
+          npm run build -w @pulpo/client-core
+
+      - name: Generate the native Android project
+        working-directory: apps/mobile
+        run: npx expo prebuild --platform android --clean --no-install
+
+      - name: Compile Android native code and run module unit tests
+        working-directory: apps/mobile/android
+        run: |
+          set -euo pipefail
+          test_tasks=()
+          for test_dir in ../modules/*/android/src/test; do
+            if [[ -d "${test_dir}" ]]; then
+              module_name="$(basename "$(dirname "$(dirname "$(dirname "${test_dir}")")")")"
+              test_tasks+=(":${module_name}:testDebugUnitTest")
+            fi
+          done
+          ./gradlew \
+            :app:compileDebugKotlin \
+            :app:compileDebugJavaWithJavac \
+            :app:processDebugResources \
+            "${test_tasks[@]}" \
+            --no-daemon --no-configuration-cache --console=plain
+
   desktop-windows-check:
     name: Desktop / Windows / ${{ matrix.arch }} package check
     if: github.event_name != 'pull_request'
@@ -513,7 +577,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
-    needs: [checks, chat-search, cli-package, desktop-windows-check, windows-signing-tools-check]
+    needs: [checks, chat-search, cli-package, desktop-windows-check, windows-signing-tools-check, android-check]
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.release.outputs.version }}

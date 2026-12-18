@@ -2,7 +2,7 @@ import { attachmentValidationError } from '@pulpo/client-core'
 import { isImageAttachment } from './attachmentExperience'
 
 export type PastedFile = { uri: string; name: string; mimeType: string; size: number }
-export type PastedFiles = { files: PastedFile[]; failed: number }
+export type PastedFiles = { files: PastedFile[]; failed: number; errors?: string[] }
 
 /** Turns files pasted into the composer into attachments, and explains any it couldn't take. */
 export function pastedFileAttachments(pasted: PastedFiles, makeId: () => string, maxBytes?: number) {
@@ -25,6 +25,7 @@ export function pastedFileAttachments(pasted: PastedFiles, makeId: () => string,
       state: 'local' as const,
     }]
   })
+  if (pasted.errors?.length) problems.push(...pasted.errors)
   if (pasted.failed > 0) {
     problems.push(pasted.failed === 1
       ? 'One pasted item couldn’t be read.'

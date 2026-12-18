@@ -5,8 +5,9 @@ import { expect, it, vi } from 'vitest'
 
 type NativeProps = {
   onPasteStart: (event: { nativeEvent: { id?: string } }) => void
-  onPasteFiles: (event: { nativeEvent: { id?: string; files?: unknown[]; failed?: number } }) => void
+  onPasteFiles: (event: { nativeEvent: { id?: string; files?: unknown[]; failed?: number; errors?: string[] } }) => void
   onSubmitKey?: () => void
+  maxAttachmentBytes?: number
 }
 const native = vi.hoisted(() => ({ props: null as NativeProps | null }))
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }))
@@ -55,6 +56,26 @@ it('reports a hardware keyboard send key', async () => {
     ))
     native.props!.onSubmitKey!()
     expect(onSubmitKey).toHaveBeenCalledOnce()
+  } finally {
+    await act(async () => root.unmount())
+  }
+})
+
+it('forwards native copy-limit errors alongside pasted files', async () => {
+  const onPasteFiles = vi.fn()
+  const root = createRoot(document.createElement('div'))
+  try {
+    await act(async () => root.render(
+      <ComposerPasteView onPasteFiles={onPasteFiles} pasteContext={() => 'chat-a'}>{null}</ComposerPasteView>,
+    ))
+    native.props!.onPasteStart({ nativeEvent: { id: 'one' } })
+    native.props!.onPasteFiles({
+      nativeEvent: { id: 'one', files: [], failed: 0, errors: ['video.mp4: Attachment exceeds the 25 MB limit'] },
+    })
+    expect(onPasteFiles).toHaveBeenCalledWith(
+      { files: [], failed: 0, errors: ['video.mp4: Attachment exceeds the 25 MB limit'] },
+      'chat-a',
+    )
   } finally {
     await act(async () => root.unmount())
   }

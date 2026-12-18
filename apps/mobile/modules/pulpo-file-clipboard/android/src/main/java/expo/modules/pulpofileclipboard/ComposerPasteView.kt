@@ -52,6 +52,10 @@ class ComposerPasteView(context: Context, appContext: AppContext) : ExpoView(con
   /** The account's Send with Enter setting; off, a plain Enter starts a new line. */
   var sendWithEnter = true
 
+  /** The server's attachment size limit in bytes; null falls back to PastedFiles.MAX_COPY_BYTES. */
+  @Volatile
+  var maxAttachmentBytes: Long? = null
+
   // The right to read pasted content lasts as long as its payload is referenced.
   private val reading = HashSet<ContentInfoCompat>()
 
@@ -142,22 +146,28 @@ class ComposerPasteView(context: Context, appContext: AppContext) : ExpoView(con
     val uris = (0 until files.clip.itemCount).mapNotNull { files.clip.getItemAt(it).uri }
     val id = UUID.randomUUID().toString()
     val application = context.applicationContext
+    val maxBytes = maxAttachmentBytes
     onPasteStart(mapOf("id" to id))
     reading.add(payload)
     copies.execute {
-      val saved = uris.mapIndexedNotNull { index, uri -> save(application, uri, index, uris.size) }
+      val saved = ArrayList<Map<String, Any>>()
+      val errors = ArrayList<String>()
+      var failed = 0
+      uris.forEachIndexed { index, uri ->
+        try {
+          saved.add(PastedFiles.save(application, uri, if (uris.size == 1) "" else "-${index + 1}", maxBytes))
+        } catch (error: PastedFileLimitException) {
+          errors.add("${error.fileName}: ${error.message}")
+        } catch (_: Exception) {
+          // Reported as a failed item; the others still attach.
+          failed += 1
+        }
+      }
       main.post {
         reading.remove(payload)
-        onPasteFiles(mapOf("id" to id, "files" to saved, "failed" to uris.size - saved.size))
+        onPasteFiles(mapOf("id" to id, "files" to saved, "failed" to failed, "errors" to errors))
       }
     }
     return split.second
-  }
-
-  private fun save(context: Context, uri: Uri, index: Int, count: Int): Map<String, Any>? = try {
-    PastedFiles.save(context, uri, if (count == 1) "" else "-${index + 1}")
-  } catch (_: Exception) {
-    // Reported as a failed item; the others still attach.
-    null
   }
 }

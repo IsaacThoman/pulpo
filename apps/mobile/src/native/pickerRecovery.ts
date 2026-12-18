@@ -50,7 +50,10 @@ async function check(now: number): Promise<void> {
   const assets = result && 'canceled' in result && !result.canceled ? result.assets : null
   if (assets?.length) {
     await forgetPick(stored.id)
-    recovery.deliver(stored.target, assets)
+    const recipient = recoveries.has(recovery) && recovery.accepts(stored.target)
+      ? recovery
+      : [...recoveries].find((candidate) => candidate.accepts(stored.target))
+    recipient?.deliver(stored.target, assets)
     return
   }
   // Nothing was left behind: the picker is still open in this session, or it was cancelled.
