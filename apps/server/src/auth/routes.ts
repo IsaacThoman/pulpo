@@ -35,7 +35,7 @@ import { newUserStorageLimit } from '../billing/storage-entitlements.js'
 import { poolPeerIds } from '../pools/service.js'
 import { insertNewAccountPreferences } from '../settings/new-account-defaults.js'
 import { lockUserSettings } from '../settings/account-preferences.js'
-import { publishStateChange } from '../responses/events.js'
+import { publishSessionRevocation, publishStateChange } from '../responses/events.js'
 import {
   bumpAccountRevisions,
   friendPeerIds,
@@ -259,6 +259,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       await tx.update(passwordResetTokens).set({ consumedAt: new Date() }).where(eq(passwordResetTokens.id, reset.id))
       await tx.delete(sessions).where(eq(sessions.userId, reset.userId))
     })
+    await publishSessionRevocation(reset.userId)
     reply.code(204).send()
   })
 

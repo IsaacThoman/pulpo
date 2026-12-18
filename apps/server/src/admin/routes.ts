@@ -12,7 +12,7 @@ import { hashToken, randomToken } from '../lib/crypto.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { sendTwoFactorResetNotice } from '../lib/mail.js'
-import { publishStateChange } from '../responses/events.js'
+import { publishSessionRevocation, publishStateChange } from '../responses/events.js'
 import { parseAuthSettings } from '../settings/application-settings.js'
 import { profileAvatarUrl } from '../profile/service.js'
 import { insertNewAccountPreferences } from '../settings/new-account-defaults.js'
@@ -251,8 +251,10 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       })
       const friendChanges = friendVisibleChanged ? await bumpAccountRevisions(tx, await friendPeerIds(tx, id)) : []
       const poolChanges = balanceChanged ? await bumpAccountRevisions(tx, await poolPeerIds(tx, id)) : []
-      return { friendChanges, poolChanges }
+      const reauthenticate = updated!.blocked || Boolean(password) || current.role !== updated!.role
+      return { friendChanges, poolChanges, reauthenticate }
     })
+    if (relatedChanges.reauthenticate) await publishSessionRevocation(id)
     const [updated] = await db.select().from(users).where(eq(users.id, id)).limit(1)
     await publishStateChange({ userId: id, revision: updated!.stateRevision })
     await publishScopedStateChanges(relatedChanges.friendChanges, ['friends'])
@@ -299,6 +301,7 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
         id: newId(), actorUserId: admin.id, action: 'user.two_factor.admin_reset', targetType: 'user', targetId: id,
       })
     })
+    await publishSessionRevocation(id)
     await sendTwoFactorResetNotice(target.email).catch(() => {
       request.log.error('Two-factor reset email delivery failed')
     })

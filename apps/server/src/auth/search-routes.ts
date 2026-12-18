@@ -14,7 +14,7 @@ import { parseInstanceColorThemes } from '../settings/instance-color-themes.js'
 import { getBlobStore } from '../storage/index.js'
 import { invalidateSearchPreferences } from '../search/bootstrap.js'
 import { savedSearchPreferences, searchPreferencesAccountQuery, searchPreferencesUpdate } from '../settings/search-preferences.js'
-import { authenticateSession, authenticateSessionToken, currentSessionId, invalidateSessionCache, newSessionCredentials, requireUser } from './service.js'
+import { authenticateSession, authenticateSessionToken, currentSessionId, newSessionCredentials, requireUser } from './service.js'
 
 const SEARCH_API_PATH = '/api/search'
 const SKIP_LAST_SEEN_SEARCH_ROUTES = new Set([
@@ -150,10 +150,9 @@ export function registerSearchAuthRoutes(app: FastifyInstance) {
       ))
       const { token, session } = newSessionCredentials(row.user.id, request)
       await tx.insert(sessions).values({ ...session, appType: 'search', deviceLabel: 'Pulpo Search' })
-      return { token, expires: session.expiresAt, previousTokenHash, user: sessionUser(row.user, row.user.avatarObjectKey ? row.user.avatarVersion : null) }
+      return { token, expires: session.expiresAt, user: sessionUser(row.user, row.user.avatarObjectKey ? row.user.avatarVersion : null) }
     })
     if (!result) throw unauthorized('Search sign-in has expired. Start again from Pulpo Search.')
-    if (result.previousTokenHash) invalidateSessionCache(result.previousTokenHash)
 
     reply.setCookie(cookie.name, result.token, { ...cookie.options, expires: result.expires })
     reply.header('cache-control', 'no-store')
@@ -232,7 +231,6 @@ export function registerSearchAuthRoutes(app: FastifyInstance) {
     if (token) {
       const tokenHash = hashToken(token)
       await db.delete(sessions).where(and(eq(sessions.tokenHash, tokenHash), eq(sessions.appType, 'search')))
-      invalidateSessionCache(tokenHash)
     }
     reply.clearCookie(cookie.name, cookie.options)
     return reply.code(204).send()

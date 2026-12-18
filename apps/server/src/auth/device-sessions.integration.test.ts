@@ -69,6 +69,13 @@ describe.skipIf(!enabled)('device sessions with PostgreSQL and Redis', () => {
     await queryClient.end()
     redis.disconnect()
   })
+  it('checks the session scope and expiration on every authentication', async () => {
+    const search = await session(ownerId, { appType: 'search' })
+    expect((await authenticateSessionToken(search.token, null, 'search'))?.id).toBe(ownerId)
+    expect(await authenticateSessionToken(search.token)).toBeNull()
+    await db.update(sessions).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(sessions.id, search.id))
+    expect(await authenticateSessionToken(search.token, null, 'search')).toBeNull()
+  })
   it('lists only owned unexpired sessions, current first, without secrets', async () => {
     const current = await session(ownerId)
     const older = await session(ownerId, { lastSeenAt: new Date(Date.now() - 60_000) })

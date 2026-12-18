@@ -408,7 +408,7 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
 
   override fun startListening() = beginListening(requested = false)
 
-  private fun beginListening(requested: Boolean) {
+  private fun beginListening(requested: Boolean, deferToNextFrame: Boolean = false) {
     val ctx = appContext ?: return
     if (!SpeechSupport.hasMicPermission(ctx)) {
       model.localNotice = PanelNotice(SpeechSupport.MIC_PERMISSION_MESSAGE, PanelNotice.TONE_INFO)
@@ -424,7 +424,7 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
     // recognizer starts, so a recognizer that takes focus itself stacks on top of it.
     val focus = listeningFocus ?: ListeningAudioFocus(ctx).also { listeningFocus = it }
     focus.acquire()
-    if (!recognizer.start(model.panel.config.speechLocale)) {
+    if (!recognizer.start(model.panel.config.speechLocale, deferToNextFrame = deferToNextFrame)) {
       focus.release()
       model.listening = false
       model.localNotice = PanelNotice(SpeechSupport.UNAVAILABLE_MESSAGE, PanelNotice.TONE_INFO)
@@ -637,7 +637,9 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
       main.postDelayed(delayedAutoListen, SCREEN_READER_LISTEN_DELAY_MS)
       return
     }
-    startListening()
+    // Wait one looper turn so VoiceInteractionSession.doShow() finishes showing the window
+    // before binding the speech recognition service.
+    beginListening(requested = false, deferToNextFrame = true)
   }
 
   private fun submit(text: String, voice: Boolean, photoAttached: Boolean = false) {
