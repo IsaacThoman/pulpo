@@ -1,5 +1,6 @@
 import { activeModelWarning, dismissModelWarning, modelLinkTarget, unlinkUnavailableModelLinks } from '@pulpo/client-core';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
+import { AppPressable } from '../../../platform/AppPressable';
 import { SafeMarkdown } from '../../../components/SafeMarkdown';
 import { SymbolView } from '../../../platform/SymbolView';
 import type { PrototypeModel } from '../domain';
@@ -34,15 +35,16 @@ export function ModelWarningBanner({ model, onSelectModel }: {
       <View style={styles.message}>
         <SafeMarkdown compact selectable={false} onLinkPress={pressLink}>{unlinkUnavailableModelLinks(message, isModelAvailable)}</SafeMarkdown>
       </View>
-      <Pressable
+      <AppPressable
         accessibilityLabel="Dismiss warning"
         accessibilityRole="button"
+        android_ripple={{ borderless: true }}
         hitSlop={8}
         onPress={dismiss}
         style={styles.dismiss}
       >
         <SymbolView name="xmark" size={14} tintColor={theme.secondary} weight="semibold" />
-      </Pressable>
+      </AppPressable>
     </View>
   );
 }
@@ -50,5 +52,8 @@ export function ModelWarningBanner({ model, onSelectModel }: {
 const styles = StyleSheet.create({
   banner: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, borderRadius: 14, paddingLeft: 12, paddingRight: 6, paddingVertical: 8, marginBottom: 8 },
   message: { flex: 1, minWidth: 0, paddingTop: 2 },
-  dismiss: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
+  // A 28-point glyph box; Android gives it real 48 dp bounds without taking more room.
+  dismiss: Platform.OS === 'android'
+    ? { width: 48, height: 48, margin: -10, alignItems: 'center', justifyContent: 'center' }
+    : { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
 });

@@ -1,8 +1,8 @@
 import { ui, uit } from '@/i18n/ui'
-import { useState, type ReactNode } from 'react'
+import { memo, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 
-export function AttachmentWindow<T>({ items, children }: { items: T[]; children: (visible: T[]) => ReactNode }) {
+function AttachmentWindowInner<T>({ items, children }: { items: T[]; children: (visible: T[]) => ReactNode }) {
   const [page, setPage] = useState(0)
   const size = 20
   const last = Math.max(0, Math.ceil(items.length / size) - 1)
@@ -16,3 +16,5 @@ export function AttachmentWindow<T>({ items, children }: { items: T[]; children:
     {children(items.slice(current * size, (current + 1) * size))}
   </div>
 }
+
+export const AttachmentWindow = memo(AttachmentWindowInner) as typeof AttachmentWindowInner

@@ -11,20 +11,20 @@ vi.mock('../episodic-memory/automatic-recall.js', async (original) => ({
 
 import { readMemoryDocument } from '../memory-document/service.js'
 import { retrieveAutomaticRecall } from '../episodic-memory/automatic-recall.js'
-import { generationSystemPrompt, loadGenerationMemory } from './memory-context.js'
+import { loadGenerationMemory, recallDiagnostics } from './memory-context.js'
 
 const recall = {
   id: 'response:recall', type: 'pulpo_recall' as const, status: 'completed' as const,
   sources: [{ chat_id: '10000000-0000-4000-8000-000000000001', response_id: '20000000-0000-4000-8000-000000000001', title: 'Secret profile', updated_at: '2026-09-01T00:00:00.000Z', excerpt: 'The user builds secret submarines.' }],
 }
 const input = {
-  chat: { temporary: false }, memoryEnabled: true,
+  chat: { temporary: false }, memoryEnabled: true, episodicEnabled: true,
   userId: 'user', responseId: 'response', currentChatId: 'current', query: 'who am I', output: [],
 }
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(readMemoryDocument).mockResolvedValue({ content: 'The user is Captain Violet.', revision: 1, lastEditor: 'user', editSummary: '', sourceResponseId: null, updatedAt: null })
-  vi.mocked(retrieveAutomaticRecall).mockResolvedValue(recall)
+  vi.mocked(retrieveAutomaticRecall).mockResolvedValue({ item: recall, outcome: 'recalled' })
 })
 
 describe('generation memory isolation', () => {
@@ -34,7 +34,7 @@ describe('generation memory isolation', () => {
   ])('skips all account memory when disallowed: %j', async (policy) => {
     // Persisted recall must not bypass the policy on retries.
     const context = await loadGenerationMemory({ ...input, ...policy, output: [recall] })
-    expect(context).toEqual({ enabled: false, memoryContext: '', recallContext: '', recallItem: null, reusedRecall: false })
+    expect(context).toEqual({ outcome: 'disabled', enabled: false, memoryContext: '', recallContext: '', recallItem: null, reusedRecall: false })
     expect(readMemoryDocument).not.toHaveBeenCalled()
     expect(retrieveAutomaticRecall).not.toHaveBeenCalled()
   })
@@ -56,9 +56,31 @@ describe('generation memory isolation', () => {
     expect(retrieveAutomaticRecall).not.toHaveBeenCalled()
   })
 
-  it('rebuilds resumed system prompts when memory is disallowed', () => {
-    expect(generationSystemPrompt(false, 'Current instructions', 'Old instructions and Captain Violet')).toBe('Current instructions')
-    expect(generationSystemPrompt(true, 'Current instructions', 'Original prompt')).toBe('Original prompt')
-    expect(generationSystemPrompt(true, 'Current instructions', undefined)).toBe('Current instructions')
+  it('drops persisted excerpts even on retry when history was turned off, retaining the separate profile', async () => {
+    const context = await loadGenerationMemory({ ...input, episodicEnabled: false, output: [recall] })
+    expect(context.memoryContext).toContain('Captain Violet')
+    expect(context.recallItem).toBeNull()
+    expect(context.recallContext).not.toContain('submarines')
+    expect(context.outcome).toBe('disabled')
+    expect(retrieveAutomaticRecall).not.toHaveBeenCalled()
+  })
+
+  it('reports a complete duplicate of a profile fact without injecting it twice', async () => {
+    vi.mocked(retrieveAutomaticRecall).mockResolvedValue({
+      item: { ...recall, sources: [{ ...recall.sources[0]!, excerpt: 'User: The user is Captain Violet.' }] },
+      outcome: 'recalled',
+    })
+    const context = await loadGenerationMemory(input)
+    expect(context.recallItem).toBeNull()
+    expect(context.recallContext).not.toContain('Violet')
+    expect(context.outcome).toBe('covered_by_profile')
+  })
+
+  it('retains only counts, fixed categories and an allowlisted effort in diagnostics', async () => {
+    const memory = await loadGenerationMemory(input)
+    expect(recallDiagnostics(memory, 'high')).toEqual({
+      version: 1, outcome: 'recalled', profilePresent: true, sourceCount: 1, effort: 'high',
+    })
+    expect(recallDiagnostics(memory, 'secret value').effort).toBe('default')
   })
 })

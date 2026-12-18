@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useChat, wasStoppedByUser } from '@/stores/chat'
+import { chatById } from '@/lib/chat-index'
 import { ui } from '@/i18n/ui'
 
 type LatestReply = { chatId: string | null; id: string | null; done: boolean; failed: boolean }
@@ -11,7 +12,7 @@ type LatestReply = { chatId: string | null; id: string | null; done: boolean; fa
  */
 export function GenerationStatus({ chatId }: { chatId: string | null }) {
   const latest = useChat(useShallow((state): LatestReply => {
-    const messages = chatId ? state.chats.find((chat) => chat.id === chatId)?.messages : undefined
+    const messages = chatById(state.chats, chatId)?.messages
     const message = messages?.findLast((item) => item.role === 'assistant')
     return { chatId, id: message?.id ?? null, done: message?.done ?? true, failed: Boolean(message?.error) }
   }))

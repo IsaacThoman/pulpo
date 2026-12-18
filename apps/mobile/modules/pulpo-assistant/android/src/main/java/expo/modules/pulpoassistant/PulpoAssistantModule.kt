@@ -13,6 +13,7 @@ import android.service.voice.VoiceInteractionService
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.pulpoassistant.panel.AssistantPanelController
@@ -81,6 +82,11 @@ class PulpoAssistantModule : Module() {
 
     AsyncFunction("dismissAssistantOverlay") {
       dismissOverlay()
+    }
+
+    // Ends the native panel session when one is showing (never backgrounds the app). Resolves whether it did.
+    AsyncFunction("endPanelSession") { promise: Promise ->
+      mainHandler.post { promise.resolve(AssistantPanelController.dismissFromJs()) }
     }
 
     AsyncFunction("setPanelObscured") { obscured: Boolean ->

@@ -1,4 +1,4 @@
-import { AppState } from 'react-native'
+import { AppState, Platform } from 'react-native'
 import { createAudioPlayer, setAudioModeAsync, setIsAudioActiveAsync, type AudioMetadata } from 'expo-audio'
 import { File, Paths, Directory } from 'expo-file-system'
 import { randomUUID } from 'expo-crypto'
@@ -8,12 +8,25 @@ import { apiRequest, apiUrl, nativeAuthorizationHeaders } from '../../api/client
 import { usePreferencesStore } from '../../store/preferences'
 import { useSessionStore } from '../../store/session'
 
+import PulpoAudioFocus from '../../../modules/pulpo-audio-focus'
 import { speechPlayback } from './state'
+import { holdReadAloudFocus, supportsReadAloudFocus } from './readAloudFocus'
 export { speechPlayback } from './state'
-const directory = new Directory(Paths.cache, 'speech')
-// Clear files left behind if the OS killed the preceding playback session.
-if (directory.exists) directory.delete()
-directory.create({ intermediates: true, idempotent: true })
+
+/** Android: the reading holds focus itself, so each chunk's player must not take and drop it. */
+const readAloudFocus = Platform.OS === 'android' && supportsReadAloudFocus(PulpoAudioFocus) ? PulpoAudioFocus : null
+if (readAloudFocus) holdReadAloudFocus(speechPlayback, readAloudFocus)
+let speechDirectory: Directory | undefined
+
+/** Clear files left behind by a killed session on first playback rather than synchronously at cold start. */
+function ensureSpeechDirectory(): Directory {
+  if (speechDirectory) return speechDirectory
+  const directory = new Directory(Paths.cache, 'speech')
+  if (directory.exists) directory.delete()
+  directory.create({ intermediates: true, idempotent: true })
+  speechDirectory = directory
+  return directory
+}
 /**
  * `fromVisibleWindow`: the caller shows its own window while the app itself is in the background (the
  * Android assistant panel), so playing is allowed even though the app is not active.
@@ -49,7 +62,10 @@ async function playSpeech(key: string, markdown?: string, fromVisibleWindow = fa
     const chunks = speechChunks(text, model, instructions)
     if (!chunks.length) throw new Error('This message has no readable text')
     metadata = { title: markdown === undefined ? 'Voice preview' : speechTitle(text), artist: 'Pulpo' }
-    await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, shouldPlayInBackground: true })
+    await setAudioModeAsync({
+      allowsRecording: false, playsInSilentMode: true, shouldPlayInBackground: true,
+      ...(readAloudFocus ? { interruptionMode: 'mixWithOthers' as const } : {}),
+    })
     // Dictation hands audio back to other apps by deactivating it; reading aloud takes it again.
     await setIsAudioActiveAsync(true)
     return chunks
@@ -69,7 +85,7 @@ useSessionStore.subscribe((state, previous) => {
 
 function nativeSpeechAudio(bytes: Uint8Array, format: string, signal: AbortSignal, metadata: AudioMetadata) {
   if (signal.aborted) throw new Error('Cancelled')
-  const file = new File(directory, `${randomUUID()}.${format}`)
+  const file = new File(ensureSpeechDirectory(), `${randomUUID()}.${format}`)
   file.write(bytes)
   let player: ReturnType<typeof createAudioPlayer>
   try { player = createAudioPlayer(file.uri) } catch (error) { file.delete(); throw error }

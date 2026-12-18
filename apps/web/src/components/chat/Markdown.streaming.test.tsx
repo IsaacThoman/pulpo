@@ -54,7 +54,38 @@ describe('Markdown streaming interactions', () => {
     expect(view.container.querySelector('[data-custom]')).toBeTruthy()
     view.rerender(<Markdown content={content} breaks caret components={components} urlTransform={() => 'https://changed.example/'} />)
     expect(view.getByRole('link').getAttribute('href')).toBe('https://changed.example/')
-    expect(parseMarkdown).toHaveBeenCalledTimes(5)
+    // Two blocks: initial (2) + breaks (2) + caret on tail only (1) + components (2) + urlTransform (2).
+    expect(parseMarkdown).toHaveBeenCalledTimes(9)
+  })
+
+  it('skips re-parsing completed blocks while streaming later blocks', () => {
+    vi.useFakeTimers()
+    const block0 = 'First completed paragraph with **bold** text.'
+    const block1 = '```ts\nconst answer = 42\n```'
+    const view = render(<Markdown content={`${block0}\n\n${block1}\n\nTail`} streaming caret />)
+    expect(parseMarkdown).toHaveBeenCalledTimes(3)
+    parseMarkdown.mockClear()
+
+    view.rerender(<Markdown content={`${block0}\n\n${block1}\n\nTail growing`} streaming caret />)
+    act(() => { vi.advanceTimersByTime(50) })
+    // Only the trailing block is re-parsed; completed prose and code blocks are untouched.
+    expect(parseMarkdown).toHaveBeenCalledTimes(1)
+    expect(parseMarkdown).toHaveBeenCalledWith('Tail growing')
+
+    parseMarkdown.mockClear()
+    view.rerender(<Markdown content={`${block0}\n\n${block1}\n\nTail growing more`} streaming caret />)
+    act(() => { vi.advanceTimersByTime(50) })
+    expect(parseMarkdown).toHaveBeenCalledTimes(1)
+    expect(parseMarkdown).toHaveBeenCalledWith('Tail growing more')
+  })
+
+  it('fast-paths plain-text user messages without invoking ReactMarkdown', () => {
+    const view = render(<Markdown content={'Hello there\nSecond line\n\nSecond paragraph'} breaks />)
+    expect(parseMarkdown).not.toHaveBeenCalled()
+    expect(view.container.querySelectorAll('p')).toHaveLength(2)
+    expect(view.container.querySelectorAll('br')).toHaveLength(1)
+    expect(view.getByText(/Hello there/)).toBeTruthy()
+    expect(view.getByText('Second paragraph')).toBeTruthy()
   })
 
   it('preserves existing links and keyboard focus through chunks and stream completion', () => {

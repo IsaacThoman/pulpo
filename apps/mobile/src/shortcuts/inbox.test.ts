@@ -41,3 +41,12 @@ it('does not navigate back to an older cold link after a newer warm link', async
   expect(useShortcutInbox.getState().pending.map((item) => item.requestId)).toEqual(['00000000-0000-4000-8000-000000000040'])
   stop()
 })
+it('takes a launcher shortcut once, even if it is delivered again after being handled', () => {
+  const destination = { action: 'new-chat' as const, scope: null, requestId: '00000000-0000-4000-8000-000000000200' }
+  useShortcutInbox.getState().deliver(destination)
+  useShortcutInbox.getState().deliver(destination)
+  expect(useShortcutInbox.getState().pending).toEqual([destination])
+  useShortcutInbox.getState().acknowledge(destination.requestId)
+  useShortcutInbox.getState().deliver(destination)
+  expect(useShortcutInbox.getState().pending).toEqual([])
+})

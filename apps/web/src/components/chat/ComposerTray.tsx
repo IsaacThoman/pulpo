@@ -1,9 +1,9 @@
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { cn } from '@/lib/utils'
 
-export function ComposerTray({ label, title, icon, collapsed, onCollapse, className, children }: {
+export const ComposerTray = memo(function ComposerTray({ label, title, icon, collapsed, onCollapse, className, children }: {
   label: string
   title: string
   icon?: ReactNode
@@ -26,4 +26,4 @@ export function ComposerTray({ label, title, icon, collapsed, onCollapse, classN
       </section>
     </Collapsible>
   )
-}
+})

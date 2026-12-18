@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   },
 }))
 vi.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
   StyleSheet: { create: (styles: unknown) => styles },
   View: ({ children }: { children: ReactNode }) => createElement('div', null, children),
   Pressable: ({ children, onPress, accessibilityLabel }: { children: ReactNode; onPress: () => void; accessibilityLabel: string }) =>

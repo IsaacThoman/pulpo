@@ -12,6 +12,8 @@ const fake = await vi.hoisted(async () => (await import('../computer/test-redis.
 const state = vi.hoisted(() => ({
   response: {} as Record<string, unknown>,
   agentSettings: {} as Record<string, unknown>,
+  temporary: false,
+  historyEnabled: true,
   modelAgentEnabled: true,
   actor: 'owner',
   adminChatAccess: false,
@@ -50,7 +52,7 @@ vi.mock('../database/client.js', () => {
           if (name === 'responses') return [response]
           if (name === 'application_settings') return params.includes('agent') ? [{ value: state.agentSettings }] : []
           if (name === 'request_logs') return [{ id: 'log', createdAt: new Date() }]
-          if (name === 'chats') return [{ temporary: false, fileScopeIds: [], scopeIds: [] }]
+          if (name === 'chats') return [{ temporary: state.temporary, fileScopeIds: [], scopeIds: [] }]
           if (name === 'agent_runs' && state.existingRun) return [state.existingRun]
           return []
         }
@@ -114,10 +116,10 @@ vi.mock('../accounting/service.js', () => ({
   extendBudgetReservationFixedCost: state.reserveWorkspace, settleBudget: state.settleBudget,
 }))
 vi.mock('../admin/usage-events.js', () => ({ publishAdminUsage: vi.fn() }))
-vi.mock('../episodic-memory/settings.js', () => ({ readEpisodicMemorySettings: async () => ({ enabled: true }) }))
-vi.mock('../responses/memory-context.js', () => ({
-  loadGenerationMemory: async () => ({ enabled: true, memoryContext: '', recallContext: '' }),
-  generationSystemPrompt: (_enabled: boolean, prompt: string) => prompt,
+vi.mock('../episodic-memory/settings.js', () => ({ readEpisodicMemorySettings: async () => ({ enabled: state.historyEnabled }) }))
+vi.mock('../responses/memory-context.js', async (original) => ({
+  ...await original<typeof import('../responses/memory-context.js')>(),
+  loadGenerationMemory: async () => ({ enabled: !state.temporary, memoryContext: '', recallContext: '' }),
 }))
 vi.mock('../image-generation/tool.js', () => ({ createImageGenerationTools: state.imageTools }))
 vi.mock('../image-generation/service.js', () => ({ selectedImageModel: vi.fn(), recoverSavedImageGenerations: vi.fn() }))
@@ -151,6 +153,8 @@ beforeEach(() => {
   state.prompt.mockReset()
   state.event.mockReset()
   state.agentSettings = { enabled: false, phoneToolsAccess: true, billWorkspaces: true, workspacePricePerMinuteMicros: 1000 }
+  state.temporary = false
+  state.historyEnabled = true
   state.modelAgentEnabled = true
   state.actor = 'owner'
   state.adminChatAccess = false
@@ -230,6 +234,19 @@ describe('phone tool runs', () => {
     expect(state.tools.map(({ name }) => name)).toEqual(expect.arrayContaining(['bash', 'generate_image', 'calendar_delete_event']))
     expect(state.systemPrompt).toContain('/workspace')
     expect(state.systemPrompt).toContain('results come directly from that phone')
+    expect(state.systemPrompt).toContain('first interpret any attachment')
+    expect(state.systemPrompt).toContain('search_chats')
+    expect(state.systemPrompt).toContain('read_chat')
+  })
+
+  it.each(['temporary', 'disabled'])('omits lookup tools and persisted history guidance for %s chats', async (policy) => {
+    state.temporary = policy === 'temporary'
+    state.historyEnabled = policy !== 'disabled'
+    state.existingRun = { id: 'run', context: { messages: [], systemPrompt: 'Old secret from read_chat' } }
+    await processAgentGeneration('response', false)
+    expect(state.systemPrompt).not.toMatch(/search_chats|read_chat|Old secret/)
+    expect(state.tools.map(tool => tool.name)).not.toContain('search_chats')
+    expect(state.tools.map(tool => tool.name)).not.toContain('read_chat')
   })
 
   it('expires a pending confirmation from an interrupted run', async () => {

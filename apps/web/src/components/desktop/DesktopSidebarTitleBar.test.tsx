@@ -80,6 +80,17 @@ describe('desktop sidebar title bar', () => {
     expect(markup).not.toContain('data-position-animation-active')
   })
 
+  it('hides portal slots without unmounting them when the main view is hidden', () => {
+    installDesktopWindow('win32')
+    const markup = renderToStaticMarkup(
+      <DesktopSidebarTitleBar collapsed compact hideSlots transitions visible />,
+    )
+
+    expect(markup).toContain('id="desktop-model-titlebar-slot"')
+    expect(markup).toContain('id="desktop-actions-titlebar-slot"')
+    expect(markup.match(/hidden=""/g)).toHaveLength(2)
+  })
+
   it('stays out of mobile layouts', () => {
     installDesktopWindow()
     expect(renderToStaticMarkup(

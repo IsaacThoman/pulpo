@@ -1,18 +1,27 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { onlineManager } from '@tanstack/react-query'
 import { create } from 'zustand'
 
 const mocks = vi.hoisted(() => ({
   platform: 'android',
+  appState: 'background',
+  replayOutbox: vi.fn(async (..._args: unknown[]) => ({ replayed: 0, rejected: 0 })),
   io: vi.fn(),
   bindPhoneTools: vi.fn(),
   unbindPhoneTools: vi.fn(),
   hydratePhoneTools: vi.fn(async () => undefined),
+  networkListener: undefined as ((state: { type?: string; isConnected?: boolean; isInternetReachable?: boolean }) => void) | undefined,
+  removeNetworkListener: vi.fn(),
 }))
 vi.mock('react-native', () => ({
   Platform: { get OS() { return mocks.platform } },
-  AppState: { currentState: 'background', addEventListener: () => ({ remove() {} }) },
+  AppState: { get currentState() { return mocks.appState }, addEventListener: () => ({ remove() {} }) },
 }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'client-id' }))
+vi.mock('expo-network', () => ({
+  addNetworkStateListener: (listener: typeof mocks.networkListener) => { mocks.networkListener = listener; return { remove: mocks.removeNetworkListener } },
+  getNetworkStateAsync: async () => ({}),
+}))
 vi.mock('socket.io-client', () => ({ io: mocks.io }))
 vi.mock('../store/session', () => ({ useSessionStore: session }))
 vi.mock('../api/client', () => ({ apiOrigin: () => 'https://pulpo.test', mobileApi: { me: vi.fn() } }))
@@ -22,7 +31,7 @@ vi.mock('../features/files/realtime', () => ({ bindMobileFilesSocket: () => () =
 vi.mock('../features/chat/chatStarted', () => ({ mobileChatStarted: { receive: vi.fn() } }))
 vi.mock('../features/phone-tools/service', () => ({ bindMobilePhoneToolsSocket: mocks.bindPhoneTools }))
 vi.mock('../features/phone-tools/store', () => ({ usePhoneToolsStore: { getState: () => ({ hydrate: mocks.hydratePhoneTools }) } }))
-vi.mock('../data/outbox', () => ({ replayOutbox: async () => ({ replayed: 0, rejected: 0 }) }))
+vi.mock('../data/outbox', () => ({ replayOutbox: mocks.replayOutbox }))
 vi.mock('../data/database', () => ({
   getValue: async () => 'tab-id', setValue: async () => {},
   responseCursors: async () => ({}), saveResponseCursors: async () => {},
@@ -31,18 +40,29 @@ vi.mock('../data/database', () => ({
 
 const session = create(() => ({ user: { id: 'user-1', stateRevision: 3 } as { id: string; stateRevision: number } | null }))
 const { acquireRealtimeConnection, openRealtimeConnectionCount } = await import('./realtimeConnectionManager')
-const { useRealtimeStore } = await import('./realtimeStore')
+const { subscribeToResponse, useRealtimeStore } = await import('./realtimeStore')
 
 type FakeSocket = ReturnType<typeof fakeSocket>
 let sockets: FakeSocket[]
+const RESERVED_EVENTS = new Set(['connect', 'disconnect', 'connect_error'])
 function fakeSocket() {
   const handlers = new Map<string, (...args: any[]) => void>()
-  return {
+  const anyListeners: ((...args: any[]) => void)[] = []
+  const managerHandlers = new Map<string, () => void>()
+  const socket = {
     connected: false,
     on: vi.fn((event: string, listener: (...args: any[]) => void) => { handlers.set(event, listener) }),
+    onAny: vi.fn((listener: (...args: any[]) => void) => { anyListeners.push(listener) }),
+    io: { on: vi.fn((event: string, listener: () => void) => { managerHandlers.set(event, listener) }), off: vi.fn() },
     emit: vi.fn(), connect: vi.fn(), disconnect: vi.fn(),
-    fire(event: string, ...args: any[]) { handlers.get(event)?.(...args) },
+    timeout: vi.fn((_ms: number): unknown => socket),
+    fire(event: string, ...args: any[]) {
+      if (!RESERVED_EVENTS.has(event)) anyListeners.forEach((listener) => listener(event, ...args))
+      handlers.get(event)?.(...args)
+    },
+    ping() { managerHandlers.get('ping')?.() },
   }
+  return socket
 }
 const queryClient = { invalidateQueries: vi.fn(), getQueryData: vi.fn() }
 const options = (token = 'token-1') => ({
@@ -55,6 +75,8 @@ const options = (token = 'token-1') => ({
 
 beforeEach(() => {
   mocks.platform = 'android'
+  mocks.appState = 'background'
+  mocks.replayOutbox.mockClear()
   sockets = []
   mocks.io.mockReset().mockImplementation(() => { const socket = fakeSocket(); sockets.push(socket); return socket })
   mocks.bindPhoneTools.mockReset().mockImplementation(() => mocks.unbindPhoneTools)
@@ -141,5 +163,156 @@ describe('acquireRealtimeConnection', () => {
     socket.fire('connect')
     await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledWith('client.sync', expect.objectContaining({ accountRevision: 9 }), expect.any(Function)))
     release()
+  })
+
+  it('retries queued changes without waiting out their backoff once the server is reachable again', async () => {
+    mocks.appState = 'active'
+    const release = acquireRealtimeConnection(options())
+    expect(mocks.replayOutbox).not.toHaveBeenCalled()
+
+    const socket = sockets[0]!
+    socket.connected = true
+    socket.fire('connect')
+    expect(mocks.replayOutbox).toHaveBeenCalledExactlyOnceWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: true })
+    // The sync that follows a connection runs its own ordinary pass.
+    await vi.waitFor(() => expect(mocks.replayOutbox).toHaveBeenCalledTimes(2))
+    expect(mocks.replayOutbox).toHaveBeenLastCalledWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: false })
+
+    onlineManager.setOnline(false)
+    expect(mocks.replayOutbox).toHaveBeenCalledTimes(2)
+    onlineManager.setOnline(true)
+    expect(mocks.replayOutbox).toHaveBeenCalledTimes(3)
+    expect(mocks.replayOutbox).toHaveBeenLastCalledWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: true })
+    release()
+  })
+
+  it('leaves queued changes alone while the app is in the background', () => {
+    const release = acquireRealtimeConnection(options())
+    const socket = sockets[0]!
+    socket.connected = true
+    socket.fire('connect')
+    expect(mocks.replayOutbox).not.toHaveBeenCalled()
+    release()
+  })
+})
+
+describe('realtime liveness', () => {
+  const syncs = (socket: FakeSocket) => socket.emit.mock.calls.filter((call) => call[0] === 'client.sync')
+  const answerSync = (socket: FakeSocket, index: number, error: Error | null) =>
+    syncs(socket)[index]![2](error, { accountRevision: 3, invalidate: [], snapshots: [], events: [] })
+  const connect = async (socket: FakeSocket, expectedSyncs: number) => {
+    socket.connected = true
+    socket.fire('connect')
+    await vi.waitFor(() => expect(syncs(socket)).toHaveLength(expectedSyncs))
+  }
+
+  it('reconnects at once when a sync goes unanswered, then waits longer for the next one', async () => {
+    const release = acquireRealtimeConnection(options())
+    const socket = sockets[0]!
+    await connect(socket, 1)
+    expect(socket.timeout).toHaveBeenLastCalledWith(8_000)
+    socket.connect.mockClear()
+
+    answerSync(socket, 0, new Error('operation has timed out'))
+    expect(socket.disconnect).toHaveBeenCalledOnce()
+    expect(socket.connect).toHaveBeenCalledOnce()
+
+    await connect(socket, 2)
+    expect(socket.timeout).toHaveBeenLastCalledWith(16_000)
+    answerSync(socket, 1, null)
+    await connect(socket, 3)
+    expect(socket.timeout).toHaveBeenLastCalledWith(8_000)
+    release()
+  })
+
+  it('asks again on a live connection whose sync is slow instead of reconnecting', async () => {
+    vi.useFakeTimers()
+    const release = acquireRealtimeConnection(options())
+    const socket = sockets[0]!
+    socket.connected = true
+    socket.fire('connect')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(syncs(socket)).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    socket.ping()
+    await vi.advanceTimersByTimeAsync(5_000)
+    answerSync(socket, 0, new Error('operation has timed out'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(socket.disconnect).not.toHaveBeenCalled()
+    expect(syncs(socket)).toHaveLength(2)
+    expect(socket.timeout).toHaveBeenLastCalledWith(16_000)
+
+    await vi.advanceTimersByTimeAsync(4_000)
+    socket.fire('chat.changed', { chatId: 'chat-1', revision: 4 })
+    answerSync(socket, 1, new Error('operation has timed out'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(socket.disconnect).not.toHaveBeenCalled()
+    expect(syncs(socket)).toHaveLength(3)
+
+    await vi.advanceTimersByTimeAsync(32_000)
+    answerSync(socket, 2, new Error('operation has timed out'))
+    expect(socket.disconnect).toHaveBeenCalledOnce()
+    release()
+    vi.useRealTimers()
+  })
+
+  it('ignores a sync that went unanswered on a connection that has since been replaced', async () => {
+    const release = acquireRealtimeConnection(options())
+    const socket = sockets[0]!
+    await connect(socket, 1)
+    await connect(socket, 2)
+    answerSync(socket, 0, new Error('socket has been disconnected'))
+    expect(socket.disconnect).not.toHaveBeenCalled()
+    release()
+  })
+
+  it('checks the connection when the phone moves to another network', async () => {
+    const release = acquireRealtimeConnection(options())
+    const socket = sockets[0]!
+    await connect(socket, 1)
+    answerSync(socket, 0, null)
+
+    mocks.networkListener!({ type: 'WIFI', isConnected: true, isInternetReachable: true })
+    mocks.networkListener!({ type: 'WIFI', isConnected: true, isInternetReachable: true })
+    await Promise.resolve()
+    expect(syncs(socket)).toHaveLength(1)
+
+    mocks.networkListener!({ type: 'CELLULAR', isConnected: true, isInternetReachable: true })
+    await vi.waitFor(() => expect(syncs(socket)).toHaveLength(2))
+    release()
+    expect(mocks.removeNetworkListener).toHaveBeenCalled()
+  })
+
+  it('checks the connection when a running response goes quiet', async () => {
+    mocks.appState = 'active'
+    vi.useFakeTimers()
+    const release = acquireRealtimeConnection(options())
+    const unsubscribe = subscribeToResponse('response-1', 0)
+    useRealtimeStore.getState().receiveSnapshot({ responseId: 'response-1', sequence: 1, status: 'in_progress', output: [], usage: null, error: null, updatedAt: '2026-12-14' } as never)
+    const socket = sockets[0]!
+    socket.connected = true
+    socket.fire('connect')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(syncs(socket)).toHaveLength(1)
+    answerSync(socket, 0, null)
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    socket.fire('response.event', { responseId: 'response-1', sequence: 2, type: 'response.output_text.delta', payload: { delta: 'Hi' } })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(syncs(socket)).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(5_500)
+    expect(syncs(socket)).toHaveLength(2)
+
+    // Nothing is checked once the response has finished.
+    answerSync(socket, 1, null)
+    useRealtimeStore.getState().receiveSnapshot({ responseId: 'response-1', sequence: 3, status: 'completed', output: [], usage: null, error: null, updatedAt: '2026-12-14' } as never)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(syncs(socket)).toHaveLength(2)
+
+    unsubscribe()
+    release()
+    useRealtimeStore.getState().resetSnapshots()
+    vi.useRealTimers()
   })
 })

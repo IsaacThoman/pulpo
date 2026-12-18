@@ -95,3 +95,39 @@ describe('incoming file ownership', () => {
     expect(f.queue.getSnapshot()[0]?.file).toBeUndefined()
   })
 })
+
+describe('shared text', () => {
+  it('waits through sign-in like a file and survives a restart', async () => {
+    const f = fixture()
+    await f.queue.enqueueText('https://example.com/article')
+    expect(f.disk()).toEqual([{ id: 'id-1', source: 'text:id-1', namespace: null, text: 'https://example.com/article' }])
+    await f.queue.setIdentity('alice')
+    const restored = fixture(f.disk())
+    await restored.queue.setIdentity('alice')
+    expect(restored.queue.getSnapshot()).toEqual([{ id: 'id-1', source: 'text:id-1', namespace: 'alice', text: 'https://example.com/article' }])
+    expect(f.deps.copy).not.toHaveBeenCalled()
+  })
+
+  it('keeps the same text shared twice as two entries', async () => {
+    const f = fixture()
+    await f.queue.enqueueText('same')
+    await f.queue.enqueueText('same')
+    expect(f.queue.getSnapshot().map((item) => item.text)).toEqual(['same', 'same'])
+  })
+
+  it('drops text that could not be persisted', async () => {
+    const f = fixture()
+    f.deps.save.mockRejectedValueOnce(new Error('Disk full'))
+    await expect(f.queue.enqueueText('lost')).rejects.toThrow('Disk full')
+    expect(f.queue.getSnapshot()).toEqual([])
+  })
+
+  it('does not move queued text into another account', async () => {
+    const f = fixture()
+    await f.queue.setIdentity('alice')
+    await f.queue.enqueueText('private')
+    await f.queue.setIdentity('bob')
+    expect(f.queue.getSnapshot()).toEqual([])
+    expect(f.disk()).toEqual([])
+  })
+})

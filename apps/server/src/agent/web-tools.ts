@@ -44,9 +44,24 @@ function configuredProviders(settings: StoredWebToolsSettings): Set<WebToolProvi
   ])
 }
 
+const CLIENT_CACHE_MAX_ENTRIES = 8
+const clientCache = new Map<string, WebProviderClients>()
+
 export function createWebProviderClients(settings: StoredWebToolsSettings, encryptionKey: string): WebProviderClients {
+  const cacheKey = JSON.stringify([
+    settings.encryptedKagiApiKey ?? null,
+    settings.encryptedFirecrawlApiKey ?? null,
+    settings.firecrawl.baseUrl,
+    encryptionKey,
+  ])
+  const cachedClients = clientCache.get(cacheKey)
+  if (cachedClients) {
+    clientCache.delete(cacheKey)
+    clientCache.set(cacheKey, cachedClients)
+    return cachedClients
+  }
   const configured = configuredProviders(settings)
-  return {
+  const clients: WebProviderClients = {
     ...(configured.has('kagi') ? { kagi: new KagiClient(decryptSecret(settings.encryptedKagiApiKey!, encryptionKey)) } : {}),
     ...(configured.has('firecrawl') ? {
       firecrawl: new FirecrawlClient(
@@ -55,6 +70,12 @@ export function createWebProviderClients(settings: StoredWebToolsSettings, encry
       ),
     } : {}),
   }
+  if (clientCache.size >= CLIENT_CACHE_MAX_ENTRIES) {
+    const oldest = clientCache.keys().next().value
+    if (oldest !== undefined) clientCache.delete(oldest)
+  }
+  clientCache.set(cacheKey, clients)
+  return clients
 }
 
 /** Whether page extraction, the agent's web_fetch, has a provider to run on. */
@@ -122,6 +143,7 @@ export async function runWebProviders<T extends ProviderResult>(input: {
         await input.reserveBillableCost?.(providerBilledCostMicros - reservedBillingMicros)
         reservedBillingMicros = providerBilledCostMicros
       }
+      signal?.throwIfAborted()
       const startedAt = Date.now()
       try {
         const result = await input.attempt(provider)
@@ -218,6 +240,7 @@ export function createWebTools(input: {
       content: [{ type: 'text' as const, text: outcome.result.output }],
       details: {
         provider: outcome.provider,
+        sources: outcome.result.sources,
         providerAttempts: outcome.attempts,
         providerCostMicros: outcome.providerCostMicros,
         billedCostMicros: outcome.billedCostMicros,

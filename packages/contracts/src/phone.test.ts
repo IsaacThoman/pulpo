@@ -165,6 +165,27 @@ describe('phone contracts', () => {
       payload: confirmation,
       emittedAt: '2026-12-07T01:00:00.000Z',
     })
-    expect(findPhoneConfirmationItems(snapshot.output)).toEqual([confirmation])
+    const found = findPhoneConfirmationItems(snapshot.output)
+    expect(found).toEqual([confirmation])
+    expect(found[0]).toBe(confirmation)
+
+    const emptyA = findPhoneConfirmationItems([])
+    const emptyB = findPhoneConfirmationItems([{ type: 'message' }])
+    expect(emptyA).toBe(emptyB)
+    expect(Object.isFrozen(emptyA)).toBe(true)
+
+    const invalidCases = [
+      { ...confirmation, id: '' },
+      { ...confirmation, status: 'unknown' },
+      { ...confirmation, tool: 'not_a_tool' },
+      { ...confirmation, capability: 'not_a_cap' },
+      { ...confirmation, details: Array.from({ length: 13 }, () => ({ label: 'k', value: 'v' })) },
+      { ...confirmation, details: [{ label: '', value: 'v' }] },
+      { ...confirmation, agent_turn: 0 },
+    ]
+    expect(findPhoneConfirmationItems(invalidCases)).toBe(emptyA)
+    for (const candidate of invalidCases) {
+      expect(phoneConfirmationItemSchema.safeParse(candidate).success).toBe(false)
+    }
   })
 })

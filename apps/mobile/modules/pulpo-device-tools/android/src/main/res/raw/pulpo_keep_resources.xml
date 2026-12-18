@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  React Native reads the app's pulpo_* colors by name (PlatformColor('@color/pulpo_surface') in
+  JavaScript), which the release build's resource shrinker cannot see and would strip as unused.
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+  tools:keep="@color/pulpo_*" />

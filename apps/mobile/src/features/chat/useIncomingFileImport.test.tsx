@@ -24,6 +24,7 @@ async function fixture() {
     const prepared = incomingFileAttachment(item, draft.attachments)
     if (prepared.error) { report(prepared.error); return { accepted: false, saved: Promise.resolve() } }
     if (prepared.attachment) draft.attachments.push(prepared.attachment)
+    if (prepared.text !== undefined) draft.body = `${draft.body}\n\n${prepared.text}`
     return { accepted: true, saved: save() }
   })
   function Consumer({ ready, namespace }: { ready: boolean; namespace: string | null }) {
@@ -96,6 +97,17 @@ describe('importing into a hydrated new-chat composer', () => {
     expect(f.draft.attachments).toHaveLength(2)
     expect(f.queue.getSnapshot()).toEqual([])
     expect(f.release).not.toHaveBeenCalled()
+  })
+  it('adds shared text to the draft once the composer is ready, without attaching anything', async () => {
+    const f = await fixture()
+    await f.render(false)
+    await act(async () => { await f.queue.enqueueText('https://example.com/article') })
+    expect(f.accept).not.toHaveBeenCalled()
+    await f.render(true)
+    expect(f.draft.body).toBe('existing new-chat text\n\nhttps://example.com/article')
+    expect(f.draft.attachments).toHaveLength(1)
+    expect(f.queue.getSnapshot()).toEqual([])
+    expect(f.report).not.toHaveBeenCalled()
   })
 })
 

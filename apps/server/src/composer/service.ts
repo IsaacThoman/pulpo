@@ -1,4 +1,4 @@
-import { redis } from '../redis.js'
+import { publishRealtimeFanout } from '../responses/events.js'
 import { randomUUID } from 'node:crypto'
 import { and, eq, inArray, isNull, or, sql, lte } from 'drizzle-orm'
 import { emptyComposerState, type ComposerAck, type ComposerSnapshot, type ComposerWrite } from '@pulpo/contracts'
@@ -84,6 +84,6 @@ export async function expireComposerDrafts(): Promise<void> {
   const expired = await db.update(composerDrafts).set({ content: '', state: emptyComposerState(), revision: sql`${composerDrafts.revision} + 1`, clearedRevision: sql`${composerDrafts.revision} + 1`, mutationId: null, expiresAt: null }).where(lte(composerDrafts.expiresAt, new Date())).returning()
   for (const row of expired) {
     await db.delete(composerDraftAttachments).where(eq(composerDraftAttachments.draftId, row.id))
-    await redis.publish('pulpo:composer-changes', JSON.stringify({ userId: row.userId, snapshot: snapshot(row) }))
+    await publishRealtimeFanout('pulpo:composer-changes', JSON.stringify({ userId: row.userId, snapshot: snapshot(row) }))
   }
 }

@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 import { AppState } from 'react-native'
 import { ApiError, mobileApi } from '../../api/client'
 import { useSessionStore } from '../../store/session'
-import { EDITOR_BUNDLE } from './editor/editorBundle.generated'
+import { EDITOR_SCHEMA_VERSION } from './editor/editorSchemaVersion.generated'
 
 /** Files as the instance advertises it; older servers omit it, and then Files stays hidden. */
 export function filesCapability(config: MobileConfig | null | undefined): { enabled: boolean; docSchemaVersion: number | null } {
@@ -22,7 +22,7 @@ export function useFilesEnabled(): boolean {
 export function useDocSchemaSupported(): boolean {
   return useSessionStore((state) => {
     const { docSchemaVersion } = filesCapability(state.config)
-    return docSchemaVersion === null || docSchemaVersion === EDITOR_BUNDLE.schemaVersion
+    return docSchemaVersion === null || docSchemaVersion === EDITOR_SCHEMA_VERSION
   })
 }
 

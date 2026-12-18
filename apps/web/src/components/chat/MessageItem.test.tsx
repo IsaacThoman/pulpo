@@ -425,6 +425,40 @@ describe('recalled chat activity', () => {
     expect(markup).not.toContain('pulpo recall')
   })
 
+  it('shows dated private excerpts and drafts follow-ups without copying source data', async () => {
+    const { MessageItem } = await import('./MessageItem')
+    const { registerComposerInsert } = await import('./composer-focus')
+    const insert = vi.fn()
+    onTestFinished(registerComposerInsert(insert))
+    const view = render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><TooltipProvider><MessageItem
+      chat={chat}
+      message={assistant({
+        outputItems: [{
+          id: 'response-1:recall', type: 'pulpo_recall', status: 'completed',
+          sources: [{
+            chat_id: '00000000-0000-4000-8000-000000000001',
+            response_id: '00000000-0000-4000-8000-000000000002',
+            title: 'Private route', updated_at: '2026-08-27T12:00:00.000Z',
+            excerpt: 'Private excerpt',
+          }],
+        }, { type: 'message', content: [{ type: 'output_text', text: 'Answer' }] }],
+      })}
+      streaming={false}
+      onRegenerate={() => undefined}
+    /></TooltipProvider></MemoryRouter></QueryClientProvider>)
+    fireEvent.click(view.getByText('Recalled from 1 chat'))
+    expect(view.getByText('Private excerpt')).toBeTruthy()
+    expect(view.getByText(/Updated .*2026/)).toBeTruthy()
+    expect(insert).not.toHaveBeenCalled()
+    fireEvent.click(view.getByText('Draft a correction'))
+    fireEvent.click(view.getByText('Ask to ignore recalled chats'))
+    expect(insert.mock.calls).toEqual([
+      [expect.stringContaining('correction')],
+      [expect.stringContaining('ignoring recalled chats')],
+    ])
+    expect(JSON.stringify(insert.mock.calls)).not.toMatch(/Private|00000000/)
+  })
+
   it('uses the plural label for multiple recalled sources', async () => {
     const { MessageItem } = await import('./MessageItem')
     const source = {
@@ -623,7 +657,7 @@ describe('a full-access run on the user\'s computer', () => {
 
   it('shows its changes item as a line under the reply, not as raw output', async () => {
     const { MessageItem } = await import('./MessageItem')
-    const markup = renderToStaticMarkup(<MessageItem
+    const view = render(<MessageItem
       chat={chat}
       message={assistant({
         content: 'Done',
@@ -633,8 +667,8 @@ describe('a full-access run on the user\'s computer', () => {
       onRegenerate={() => undefined}
     />)
 
-    expect(markup).toContain('Suggested 2 changes on your computer')
-    expect(markup).not.toContain('pulpo computer changes')
+    expect(await view.findByText('Suggested 2 changes on your computer')).toBeTruthy()
+    expect(view.container.textContent).not.toContain('pulpo computer changes')
   })
 })
 

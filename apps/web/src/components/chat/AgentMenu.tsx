@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode, type Ref } from 'react'
+import { memo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { COMPUTER_ACCESS_MODES, FILE_ACCESS_MODES, type ComputerAccess, type ComputerFolder, type FileAccessMode } from '@pulpo/contracts'
 import { Bot, BotOff, Check, ChevronDown, CircleOff, Folder, FolderLock, FolderOpen, FolderX, Laptop, Monitor, SquareTerminal, type LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -72,7 +72,7 @@ const mutedLabel = 'text-xs font-normal text-muted-foreground'
 const SUBMENU_WIDTH = 288
 const submenuClass = 'w-72 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto'
 
-export function AgentMenu({ ref, enabled, disabled, compact = false, files, computer, onOpenScreen, onSelect, onSelectClose }: {
+export const AgentMenu = memo(function AgentMenu({ ref, enabled, disabled, compact = false, files, computer, onOpenScreen, onSelect, onSelectClose }: {
   ref?: Ref<HTMLButtonElement>
   enabled: boolean
   disabled: boolean
@@ -254,4 +254,4 @@ export function AgentMenu({ ref, enabled, disabled, compact = false, files, comp
       </DropdownMenuContent>
     </DropdownMenu>
   )
-}
+})

@@ -1,5 +1,7 @@
 import type { DataRetentionTag } from '@pulpo/contracts'
-import { Alert, Pressable, StyleSheet } from 'react-native'
+import { StyleSheet } from 'react-native'
+import { AppPressable } from '../platform/AppPressable'
+import { showAlert } from '../platform/materialActions'
 import { Circle, type LucideIcon } from 'lucide-react-native'
 import * as LucideIcons from 'lucide-react-native/icons'
 import { lucideComponentName } from './data-retention-badge'
@@ -12,15 +14,16 @@ const icons = LucideIcons as unknown as Record<string, LucideIcon | undefined>
 export function DataRetentionBadge({ tag }: { tag: BadgeTag }) {
   const Icon = icons[lucideComponentName(tag.icon)] ?? Circle
   return (
-    <Pressable
+    <AppPressable
       accessibilityRole="button"
+      android_ripple={{ borderless: true }}
       accessibilityLabel={tag.description ? `${tag.name}. ${tag.description}` : tag.name}
       hitSlop={10}
-      onPress={() => Alert.alert(tag.name, tag.description || undefined)}
+      onPress={() => showAlert(tag.name, tag.description || undefined)}
       style={({ pressed }) => pressed && styles.pressed}
     >
       <Icon color={tag.color} size={16} strokeWidth={2} />
-    </Pressable>
+    </AppPressable>
   )
 }
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native'
+import { AppPressable } from '../../platform/AppPressable'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { SymbolView } from '../../platform/SymbolView'
 import { useAppTheme } from '../../mockup5/src/theme'
@@ -71,7 +72,7 @@ function SignupPromoBannerContent() {
     <View style={styles.body}>
       <Text style={[styles.message, { color: theme.text }]}>{text}</Text>
       {error ? <Text accessibilityRole="alert" style={[styles.error, { color: theme.red }]}>{error}</Text> : null}
-      {data.available ? <Pressable
+      {data.available ? <AppPressable
         accessibilityRole="button"
         accessibilityState={{ disabled: claiming, busy: claiming }}
         disabled={claiming}
@@ -82,11 +83,11 @@ function SignupPromoBannerContent() {
         {claiming
           ? <ActivityIndicator size="small" color={theme.isDark ? '#000000' : '#FFFFFF'} />
           : <Text style={[styles.claimText, { color: theme.isDark ? '#000000' : '#FFFFFF' }]}>{`Claim ${amount}`}</Text>}
-      </Pressable> : null}
+      </AppPressable> : null}
     </View>
-    <Pressable accessibilityLabel="Dismiss free credits" accessibilityRole="button" hitSlop={8} onPress={dismiss} style={styles.dismiss}>
+    <AppPressable accessibilityLabel="Dismiss free credits" accessibilityRole="button" android_ripple={{ borderless: true }} hitSlop={8} onPress={dismiss} style={styles.dismiss}>
       <SymbolView name="xmark" size={14} tintColor={theme.secondary} weight="semibold" />
-    </Pressable>
+    </AppPressable>
   </View>
 }
 
@@ -97,5 +98,8 @@ const styles = StyleSheet.create({
   error: { fontSize: 13, lineHeight: 18 },
   claim: { alignSelf: 'flex-start', borderRadius: 999, paddingHorizontal: 14, minHeight: 32, minWidth: 96, alignItems: 'center', justifyContent: 'center' },
   claimText: { fontSize: 15, fontWeight: '700' },
-  dismiss: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
+  // A 28-point glyph box; Android gives it real 48 dp bounds without taking more room.
+  dismiss: Platform.OS === 'android'
+    ? { width: 48, height: 48, margin: -10, alignItems: 'center', justifyContent: 'center' }
+    : { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
 })

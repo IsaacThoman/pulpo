@@ -47,8 +47,12 @@ vi.mock('../../platform/MaterialUI', () => ({
   MaterialButton: ({ label, onPress, disabled, loading }: { label: string; onPress: () => void; disabled?: boolean; loading?: boolean }) => createElement('button', { onClick: onPress, disabled: disabled || loading }, label),
   MaterialIconButton: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) => createElement('button', { onClick: onPress, disabled, 'aria-label': label }),
   MaterialNavigationRow: ({ title, onPress }: { title: string; onPress: () => void }) => createElement('button', { onClick: onPress }, title),
+  // The menu's groups, split by a rule like the dividers between Material menu sections.
+  MaterialMenu: ({ label, sections }: { label: string; sections: { id: string; actions: { label: string; onPress: () => void; disabled?: boolean }[] }[] }) => createElement('div', { role: 'menu', 'aria-label': label },
+    ...sections.flatMap((section, index) => [...(index ? [createElement('hr', { key: `rule-${section.id}` })] : []), ...section.actions.map((action) => createElement('button', { key: action.label, onClick: action.onPress, disabled: action.disabled }, action.label))])),
+  MaterialSearchField: ({ placeholder, onChange, loading }: { placeholder: string; onChange: (value: string) => void; loading?: boolean }) => createElement('input', { 'aria-label': placeholder, 'aria-busy': loading, onChange: (event: { target: { value: string } }) => onChange(event.target.value) }),
 }))
-vi.mock('../../platform/materialActions', () => ({ showActions: mocks.showActions }))
+vi.mock('../../platform/materialActions', () => ({ showActions: mocks.showActions, showAlert: mocks.alert, showSnackbar: vi.fn() }))
 vi.mock('../../platform/SymbolView', () => ({ SymbolView: () => null }))
 vi.mock('../../mockup5/src/components/ProfileAvatar', () => ({ ProfileAvatar: () => null }))
 vi.mock('../../mockup5/src/theme', () => ({ useAppTheme: () => ({ secondary: 'gray', text: 'black', green: 'green', orange: 'orange', blue: 'blue', red: 'red' }) }))
@@ -57,9 +61,11 @@ vi.mock('../../mockup5/src/components/PrototypeUI', () => ({
   PageHeader: ({ title }: { title: string }) => createElement('h1', null, title),
   SectionTitle: ({ children, trailing }: { children: ReactNode; trailing?: ReactNode }) => createElement('h2', null, children, trailing),
   EmptyState: ({ title, detail }: { title: string; detail: string }) => createElement('div', null, title, detail),
+  LoadingState: ({ label }: { label: string }) => createElement('div', { role: 'progressbar', 'aria-label': label }),
+  LoadError: ({ title, onRetry }: { title: string; onRetry: () => void }) => createElement('div', { role: 'alert' }, title, createElement('button', { onClick: onRetry }, 'Retry')),
   Field: ({ label, onChangeText }: { label: string; onChangeText: (value: string) => void }) => createElement('input', { 'aria-label': label, onChange: (event: { target: { value: string } }) => onChangeText(event.target.value) }),
   // A pressable row's title is its own button, so presses on its trailing actions don't open it, as in React Native.
-  ListRow: ({ title, detail, value, onPress, children }: { title: string; detail?: string; value?: string; onPress?: () => void; children?: ReactNode }) => createElement('div', null, onPress ? createElement('button', { onClick: onPress }, title) : createElement('span', null, title), ...[detail, value].filter(Boolean).map((text) => createElement('span', { key: text }, text)), children),
+  ListRow: ({ title, detail, value, onPress, disabled, children }: { title: string; detail?: string; value?: string; onPress?: () => void; disabled?: boolean; children?: ReactNode }) => createElement('div', null, onPress ? createElement('button', { onClick: onPress, disabled }, title) : createElement('span', null, title), ...[detail, value].filter(Boolean).map((text) => createElement('span', { key: text }, text)), children),
 }))
 vi.mock('../usage-limits/UsageLimitsSettings', () => ({
   NativeUsageLimit: ({ row }: { row: { label: string; remainingPercentage: number } }) => createElement('div', null, `${row.label}: ${row.remainingPercentage}% left`),
@@ -119,16 +125,13 @@ function mount() {
   render(<QueryClientProvider client={client}><FriendsScreen {...({ navigation: { goBack: vi.fn(), push: mocks.push }, route: {} } as unknown as ComponentProps<typeof FriendsScreen>)} /></QueryClientProvider>)
 }
 
-/** The actions in a person's menu: inline on iOS, a Material menu on Android. */
+/** Picks an action from a person's menu: a SwiftUI menu on iOS, a Material dropdown on Android. */
 function menuAction(name: string, label: string) {
-  if (mocks.platform === 'ios') {
-    fireEvent.click(within(screen.getByRole('menu', { name: `More options for ${name}` })).getByText(label))
-    return
-  }
-  fireEvent.click(screen.getByRole('button', { name: `More options for ${name}` }))
-  const [, actions] = mocks.showActions.mock.calls.at(-1) as [string, { label: string; onPress: () => void }[]]
-  actions.find((action) => action.label === label)!.onPress()
+  fireEvent.click(within(screen.getByRole('menu', { name: `More options for ${name}` })).getByText(label))
 }
+/** Android menus use sentence case, like Material's own. */
+const actionLabel = (titleCase: string, sentenceCase: string) => mocks.platform === 'ios' ? titleCase : sentenceCase
+const searchField = () => screen.getByLabelText(mocks.platform === 'ios' ? 'Search friends' : 'Name or username')
 
 describe.each(['ios', 'android'])('Friends on %s', (platform) => {
   beforeEach(() => { mocks.platform = platform })
@@ -157,7 +160,7 @@ describe.each(['ios', 'android'])('Friends on %s', (platform) => {
     searchResults = [{ profile: profile('Gus'), relationship: 'none', requestId: null, matchedOn: 'username' }]
     mount()
     await screen.findByText('Dan')
-    fireEvent.change(screen.getByLabelText('Search friends'), { target: { value: '@Gus' } })
+    fireEvent.change(searchField(), { target: { value: '@Gus' } })
     fireEvent.click(await screen.findByText('Add'))
     await waitFor(() => expect(writes()).toEqual([['/api/friends/requests', { method: 'POST', body: { userId: 'Gus' } }]]))
     expect(mocks.apiRequest).toHaveBeenCalledWith('/api/friends/search?q=gus', expect.anything())
@@ -206,14 +209,9 @@ describe.each(['ios', 'android'])('Friends on %s', (platform) => {
   it('separates the owner’s Pool actions from friend actions on a member', async () => {
     mount()
     await screen.findByText(/2 of 6 members/)
-    if (mocks.platform === 'ios') {
-      const menu = screen.getByRole('menu', { name: 'More options for Alice' })
-      expect([...menu.children].map((child) => child.tagName === 'HR' ? '—' : child.textContent)).toEqual(['Make Owner', 'Remove from Pool', '—', 'Remove Friend', 'Block'])
-      return
-    }
-    fireEvent.click(screen.getByRole('button', { name: 'More options for Alice' }))
-    const [, actions] = mocks.showActions.mock.calls.at(-1) as [string, { label: string }[]]
-    expect(actions.map((action) => action.label)).toEqual(['Make Owner', 'Remove from Pool', 'Remove Friend', 'Block'])
+    const menu = screen.getByRole('menu', { name: 'More options for Alice' })
+    expect([...menu.children].map((child) => child.tagName === 'HR' ? '—' : child.textContent))
+      .toEqual([actionLabel('Make Owner', 'Make owner'), 'Remove from Pool', '—', actionLabel('Remove Friend', 'Remove friend'), 'Block'])
   })
 
   it('shows the Pool’s shared usage as percentages', async () => {
@@ -237,9 +235,9 @@ describe.each(['ios', 'android'])('Friends on %s', (platform) => {
     searchResults = [{ profile: profile('Dan'), relationship: 'incoming', requestId: 'request-Dan', matchedOn: 'username' }]
     mount()
     await screen.findByText('Dan')
-    fireEvent.change(screen.getByLabelText('Search friends'), { target: { value: '@Dan' } })
+    fireEvent.change(searchField(), { target: { value: '@Dan' } })
     await waitFor(() => expect(screen.getAllByText('Accept')).toHaveLength(2))
-    menuAction('Dan', 'Decline Request')
+    menuAction('Dan', actionLabel('Decline Request', 'Decline request'))
     await waitFor(() => expect(writes()).toEqual([['/api/friends/requests/request-Dan', { method: 'DELETE' }]]))
     await screen.findByText('Add')
     expect(screen.queryByText('Accept')).toBeNull()
@@ -299,5 +297,26 @@ describe.each(['ios', 'android'])('Friends on %s', (platform) => {
     await screen.findByText('Eve')
     fireEvent.click(screen.getByText('Cancel'))
     await waitFor(() => expect(writes()).toEqual([['/api/friends/requests/request-Eve', { method: 'DELETE' }]]))
+  })
+})
+
+describe('Friends on android', () => {
+  beforeEach(() => { mocks.platform = 'android' })
+
+  it('shows progress while loading, then an error with a retry when the list fails', async () => {
+    let offline = true
+    const online = mocks.apiRequest.getMockImplementation()!
+    mocks.apiRequest.mockImplementation(async (path: string, options?: unknown) => {
+      if (offline && path === '/api/friends') throw new Error('offline')
+      return online(path, options)
+    })
+    mount()
+    expect(screen.getByRole('progressbar', { name: 'Loading friends' })).toBeTruthy()
+    const error = await screen.findByRole('alert')
+    expect(error.textContent).toContain('Friends couldn’t load')
+    offline = false
+    fireEvent.click(within(error).getByText('Retry'))
+    await screen.findByText('Bob')
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })

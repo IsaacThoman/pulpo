@@ -1,6 +1,6 @@
 import { AttachmentWindow } from './AttachmentWindow'
 import { useAttachmentVisibility } from './use-attachment-visibility'
-import { useState, type MouseEvent } from 'react'
+import { lazy, Suspense, useState, type MouseEvent } from 'react'
 import {
   AlertCircle,
   Download,
@@ -36,8 +36,9 @@ import {
 import { attachmentPreviewKind } from '@/lib/attachment-previews'
 import { useAttachmentPreviewUrl } from './use-attachment-preview-url'
 import { useAttachmentImageDimensions } from './use-attachment-image-dimensions'
-import { AttachmentPreviewDialog } from './AttachmentPreview'
 import { downloadChatAttachment, openAttachment } from './attachment-actions'
+
+const AttachmentPreviewDialog = lazy(() => import('./AttachmentPreview').then((module) => ({ default: module.AttachmentPreviewDialog })))
 import { AttachmentSaveMenu } from './SaveToFiles'
 import { useUploadOutbox, type UploadRecord } from '@/stores/upload-outbox'
 import { ui, uit } from '@/i18n/ui'
@@ -218,13 +219,15 @@ function MessageFilePreview({ attachment }: { attachment: Attachment }) {
         )}
         <AttachmentSaveMenu attachment={attachment} onDownload={() => downloadChatAttachment(attachment)} className="mr-2.5 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
       </div>
-      {previewable && (
-        <AttachmentPreviewDialog
-          attachment={attachment}
-          open={previewOpen}
-          onOpenChange={setPreviewOpen}
-          onDownload={() => downloadChatAttachment(attachment)}
-        />
+      {previewable && previewOpen && (
+        <Suspense fallback={null}>
+          <AttachmentPreviewDialog
+            attachment={attachment}
+            open={previewOpen}
+            onOpenChange={setPreviewOpen}
+            onDownload={() => downloadChatAttachment(attachment)}
+          />
+        </Suspense>
       )}
     </>
   )
@@ -285,12 +288,16 @@ function MessageImagePreview({ attachment }: { attachment: Attachment }) {
           <AttachmentSaveMenu attachment={attachment} onDownload={handleDownload} className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
         </figcaption>
       </figure>
-      <AttachmentPreviewDialog
-        attachment={attachment}
-        open={previewOpen}
-        onOpenChange={setPreviewOpen}
-        onDownload={handleDownload}
-      />
+      {previewOpen && (
+        <Suspense fallback={null}>
+          <AttachmentPreviewDialog
+            attachment={attachment}
+            open={previewOpen}
+            onOpenChange={setPreviewOpen}
+            onDownload={handleDownload}
+          />
+        </Suspense>
+      )}
     </>
   )
 }
@@ -337,14 +344,16 @@ export function PendingAttachmentChip({
     size,
   }
   const previewable = Boolean(sourceFile || attachmentId) && attachmentPreviewKind(name, mimeType) !== null
-  const previewDialog = previewable ? (
-    <AttachmentPreviewDialog
-      attachment={attachment}
-      sourceFile={sourceFile}
-      open={previewOpen}
-      onOpenChange={setPreviewOpen}
-      onDownload={onDownload}
-    />
+  const previewDialog = previewable && previewOpen ? (
+    <Suspense fallback={null}>
+      <AttachmentPreviewDialog
+        attachment={attachment}
+        sourceFile={sourceFile}
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+        onDownload={onDownload}
+      />
+    </Suspense>
   ) : null
 
   if (kind !== 'image') {

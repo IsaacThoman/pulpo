@@ -114,8 +114,18 @@ const config: ExpoConfig = {
     versionCode: Number(process.env.PULPO_ANDROID_VERSION_CODE ?? '1'),
     predictiveBackGestureEnabled: true,
     softwareKeyboardLayoutMode: 'resize',
-    adaptiveIcon: { foregroundImage: './assets/pulpo-smiley.png', backgroundColor: '#F1F6EF' },
-    intentFilters: [{ action: 'VIEW', autoVerify: true, category: ['BROWSABLE', 'DEFAULT'], data: [{ scheme: 'https', host: 'pulpo.baby', pathPrefix: '/share/' }] }],
+    adaptiveIcon: { foregroundImage: './assets/pulpo-smiley.png', monochromeImage: './assets/pulpo-smiley-monochrome.png', backgroundColor: '#F1F6EF' },
+    // Verified links the app can route: public shares, and Files (see src/features/files/links.ts).
+    intentFilters: [{
+      action: 'VIEW',
+      autoVerify: true,
+      category: ['BROWSABLE', 'DEFAULT'],
+      data: [
+        { scheme: 'https', host: 'pulpo.baby', pathPrefix: '/share/' },
+        { scheme: 'https', host: 'pulpo.baby', path: '/files' },
+        { scheme: 'https', host: 'pulpo.baby', pathPrefix: '/files/' },
+      ],
+    }],
   },
   plugins: [
     './plugins/with-pulpo-icons',
@@ -136,7 +146,7 @@ const config: ExpoConfig = {
     'expo-sqlite',
     [
       'expo-build-properties',
-      { ios: { deploymentTarget: '18.0', useFrameworks: 'dynamic', buildReactNativeFromSource: true }, android: { compileSdkVersion: 37, targetSdkVersion: 37, buildToolsVersion: '37.0.0' } },
+      { ios: { deploymentTarget: '18.0', useFrameworks: 'dynamic', buildReactNativeFromSource: true }, android: { compileSdkVersion: 37, targetSdkVersion: 37, buildToolsVersion: '37.0.0', enableMinifyInReleaseBuilds: true, enableShrinkResourcesInReleaseBuilds: true } },
     ],
     ['react-native-enriched-markdown', { enableMath: true }],
     [

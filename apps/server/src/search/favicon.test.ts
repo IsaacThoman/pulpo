@@ -91,14 +91,99 @@ describe('Search favicon proxy', () => {
     const fetcher = vi.fn<typeof fetch>(async () => png())
     const lookup = createSearchFaviconFetcher(fetcher)
     await lookup('host0.com')
-    for (let index = 1; index < 2000; index++) await lookup('host' + index + '.com')
+    for (let index = 1; index < 4000; index++) await lookup('host' + index + '.com')
     await lookup('host0.com')
     await lookup('overflow.com')
-    expect(fetcher).toHaveBeenCalledTimes(2001)
+    expect(fetcher).toHaveBeenCalledTimes(4001)
     await lookup('host0.com')
-    expect(fetcher).toHaveBeenCalledTimes(2001)
+    expect(fetcher).toHaveBeenCalledTimes(4001)
     await lookup('host1.com')
-    expect(fetcher).toHaveBeenCalledTimes(2002)
+    expect(fetcher).toHaveBeenCalledTimes(4002)
+  })
+
+  it('hedges to DuckDuckGo when gstatic is slow and aborts the slower source', async () => {
+    vi.useFakeTimers()
+    try {
+      let gstaticSignal: AbortSignal | undefined
+      const fetcher = vi.fn<typeof fetch>((url, init) => {
+        if (String(url).startsWith('https://t1.gstatic.com/')) {
+          gstaticSignal = init?.signal ?? undefined
+          return new Promise(() => {})
+        }
+        return Promise.resolve(ico())
+      })
+      const lookup = createSearchFaviconFetcher(fetcher)
+      const promise = lookup('slow-primary.com')
+
+      // Before 350ms, only gstatic has been requested.
+      await vi.advanceTimersByTimeAsync(349)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+
+      // At 350ms, DuckDuckGo launches in parallel, wins, and aborts gstatic.
+      await vi.advanceTimersByTimeAsync(1)
+      const icon = await promise
+      expect(icon?.type).toBe('image/x-icon')
+      expect(fetcher.mock.calls.map(call => call[0])).toEqual([gstatic('slow-primary.com'), ddg('slow-primary.com')])
+      expect(gstaticSignal?.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('aborts the hedged DuckDuckGo fetch if slow gstatic finishes first', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveGstatic!: (response: Response) => void
+      let ddgSignal: AbortSignal | undefined
+      const fetcher = vi.fn<typeof fetch>((url, init) => {
+        if (String(url).startsWith('https://t1.gstatic.com/')) {
+          return new Promise(resolve => { resolveGstatic = resolve })
+        }
+        ddgSignal = init?.signal ?? undefined
+        return new Promise(() => {})
+      })
+      const lookup = createSearchFaviconFetcher(fetcher)
+      const promise = lookup('slow-both.com')
+
+      await vi.advanceTimersByTimeAsync(350)
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      expect(ddgSignal?.aborted).toBe(false)
+
+      resolveGstatic(png())
+      const icon = await promise
+      expect(icon?.type).toBe('image/png')
+      expect(ddgSignal?.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps waiting for slow gstatic when the hedged DuckDuckGo request misses', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveGstatic!: (response: Response) => void
+      let gstaticSignal: AbortSignal | undefined
+      const fetcher = vi.fn<typeof fetch>((url, init) => {
+        if (String(url).startsWith('https://t1.gstatic.com/')) {
+          gstaticSignal = init?.signal ?? undefined
+          return new Promise(resolve => { resolveGstatic = resolve })
+        }
+        return Promise.resolve(notFound())
+      })
+      const lookup = createSearchFaviconFetcher(fetcher)
+      const promise = lookup('ddg-miss.com')
+
+      await vi.advanceTimersByTimeAsync(350)
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      expect(gstaticSignal?.aborted).toBe(false)
+
+      resolveGstatic(png())
+      const icon = await promise
+      expect(icon?.type).toBe('image/png')
+      expect(gstaticSignal?.aborted).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('rejects private and malformed hosts without fetching', async () => {

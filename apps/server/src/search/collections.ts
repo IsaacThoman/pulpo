@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { AppError, notFound } from '../lib/errors.js'
 import { patchAccountPreferences } from '../settings/account-preferences.js'
-import { readSearchPreferenceValues } from './bootstrap.js'
+import * as bootstrap from './bootstrap.js'
 import { publicHttpUrl, publicHttpUrlSchema } from './quick-answer-policy.js'
 
 const key = 'searchCollections'
@@ -39,8 +39,12 @@ function readCollections(values: Record<string, unknown> | undefined): SearchCol
   })
 }
 
-function updateCollections(userId: string, update: (collections: SearchCollection[]) => SearchCollection[]) {
-  return patchAccountPreferences(userId, values => ({ [key]: update(readCollections(values)) }))
+async function updateCollections(userId: string, update: (collections: SearchCollection[]) => SearchCollection[]) {
+  const values = await patchAccountPreferences(userId, values => ({ [key]: update(readCollections(values)) }))
+  if ('invalidateSearchPreferences' in bootstrap && typeof bootstrap.invalidateSearchPreferences === 'function') {
+    bootstrap.invalidateSearchPreferences(userId)
+  }
+  return values
 }
 
 export function registerSearchCollectionsRoutes(
@@ -58,7 +62,7 @@ export function registerSearchCollectionsRoutes(
 
   app.get(path, options, async (request, reply) => {
     const user = authorize(request, reply)
-    return { collections: readCollections(await readSearchPreferenceValues(user.id)) }
+    return { collections: readCollections(await bootstrap.readSearchPreferenceValues(user.id)) }
   })
 
   app.post(path, options, async (request, reply) => {

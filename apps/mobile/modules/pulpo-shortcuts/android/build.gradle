@@ -1,0 +1,20 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.pulposhortcuts'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.pulposhortcuts"
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
+}
+
+dependencies {
+  // ContextMenuTargetView cancels React Native's touch when a right-click opens a menu.
+  implementation 'com.facebook.react:react-android'
+}

@@ -4,14 +4,16 @@ import { eq, sql } from 'drizzle-orm'
 import { ZodError } from 'zod'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ publish: vi.fn() }))
-vi.mock('../responses/events.js', () => ({ publishStateChange: mocks.publish, publishSessionRevocation: vi.fn(), requestCancellation: vi.fn() }))
+const mocks = vi.hoisted(() => ({ publish: vi.fn(), revoke: vi.fn() }))
+vi.mock('../responses/events.js', () => ({ publishStateChange: mocks.publish, publishSessionRevocation: mocks.revoke, requestCancellation: vi.fn() }))
 vi.mock('../jobs.js', () => ({ maintenanceQueue: { add: vi.fn() }, embeddingQueue: {}, generationQueue: {} }))
 vi.mock('../redis.js', () => ({ redis: { del: vi.fn(), publish: vi.fn(), get: vi.fn(async () => null) } }))
 
+import { authenticateSessionToken } from '../auth/service.js'
+import { hashToken } from '../lib/crypto.js'
 import { AppError } from '../lib/errors.js'
 import { db, queryClient } from '../database/client.js'
-import { applicationSettings, auditEvents, modelPresetChoices, modelPresets, models, modelUserGrants, providerConnections, userPreferences, userProviderCredentials, users } from '../database/schema.js'
+import { applicationSettings, auditEvents, modelPresetChoices, modelPresets, models, modelUserGrants, providerConnections, sessions, userPreferences, userProviderCredentials, users } from '../database/schema.js'
 import { assertModelsAccessibleToUser } from '../catalog/model-access.js'
 import { CODEX_PI_PROVIDER_ID, CODEX_PROVIDER_ID } from '../codex/constants.js'
 import { registerCatalogRoutes } from '../catalog/routes.js'
@@ -74,6 +76,23 @@ describe.skipIf(!enabled)('administrator default models with PostgreSQL', () => 
     await db.insert(applicationSettings).values({ key: 'codex', value: { enabled: true } })
   })
   afterAll(async () => { await app?.close(); await queryClient.end() })
+
+  it.each([{ blocked: true }, { password: 'new-password' }])('refreshes roles and requests socket reauthentication on revocation %j', async (change) => {
+    const token = randomUUID()
+    await db.update(users).set({ role: 'admin' }).where(eq(users.id, targetId))
+    await db.insert(sessions).values({
+      id: randomUUID(), userId: targetId, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + 60_000),
+    })
+    expect((await authenticateSessionToken(token))?.role).toBe('admin')
+    expect((await patch({ name: 'Renamed' })).statusCode).toBe(200)
+    expect(mocks.revoke).not.toHaveBeenCalled()
+    expect((await patch({ role: 'user' })).statusCode).toBe(200)
+    expect(mocks.revoke).toHaveBeenCalledWith(targetId)
+    expect((await authenticateSessionToken(token))?.role).toBe('user')
+    expect((await patch(change)).statusCode).toBe(200)
+    expect(mocks.revoke).toHaveBeenCalledTimes(2)
+    expect(await authenticateSessionToken(token)).toBeNull()
+  })
 
   it.each([null, targetId])('rejects a non-admin actor %s', async (id) => {
     actorId = id

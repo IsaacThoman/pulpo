@@ -11,6 +11,7 @@ import {
   onPanelIntent,
   openAppUrl,
   dismissAssistantOverlay,
+  endPanelSession,
   setPanelState,
 } from '../../../modules/pulpo-assistant/src/PulpoAssistantModule'
 import { apiRequest, mobileApi } from '../../api/client'
@@ -93,6 +94,7 @@ export function createAssistantEnvironment(): AssistantEnvironment {
       detach: detachPanelController,
       openAppUrl,
       dismiss: dismissAssistantOverlay,
+      endSession: endPanelSession,
       onIntent: onPanelIntent,
       getPendingAssistContext,
       clearPendingAssistContext,

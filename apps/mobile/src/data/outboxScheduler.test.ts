@@ -50,4 +50,46 @@ describe('HTTP outbox recovery', () => {
     await pending
     scheduler.dispose()
   })
+  it('honors backoff on ordinary passes and ignores it for one pass when asked to retry now', async () => {
+    const flush = vi.fn().mockResolvedValue(null)
+    const scheduler = createOutboxScheduler({ isActive: () => true, flush, onError: vi.fn() })
+    await scheduler.flush()
+    expect(flush).toHaveBeenLastCalledWith({ ignoreBackoff: false })
+    scheduler.retryNow()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(flush).toHaveBeenLastCalledWith({ ignoreBackoff: true })
+    await scheduler.flush()
+    expect(flush).toHaveBeenLastCalledWith({ ignoreBackoff: false })
+    expect(flush).toHaveBeenCalledTimes(3)
+    scheduler.dispose()
+  })
+  it('runs another pass straight away when asked to retry during a replay', async () => {
+    let finish!: (delay: number) => void
+    const flush = vi.fn<(pass: { ignoreBackoff: boolean }) => Promise<number | null>>()
+      .mockImplementationOnce(() => new Promise<number>(resolve => { finish = resolve }))
+      .mockResolvedValue(null)
+    const scheduler = createOutboxScheduler({ isActive: () => true, flush, onError: vi.fn() })
+    const pending = scheduler.flush()
+    scheduler.retryNow()
+    expect(flush).toHaveBeenCalledOnce()
+    finish(60_000)
+    await pending
+    await vi.advanceTimersByTimeAsync(0)
+    expect(flush).toHaveBeenCalledTimes(2)
+    expect(flush).toHaveBeenLastCalledWith({ ignoreBackoff: true })
+    scheduler.dispose()
+  })
+  it('keeps a retry request made in the background for the next foreground pass', async () => {
+    let active = false
+    const flush = vi.fn().mockResolvedValue(null)
+    const scheduler = createOutboxScheduler({ isActive: () => active, flush, onError: vi.fn() })
+    scheduler.retryNow()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(flush).not.toHaveBeenCalled()
+    active = true
+    scheduler.schedule()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(flush).toHaveBeenCalledExactlyOnceWith({ ignoreBackoff: true })
+    scheduler.dispose()
+  })
 })

@@ -51,4 +51,9 @@ describe('attachment preview policy', () => {
     expect(previewFallbackMessage('ERR_ATTACHMENT_PREVIEW_UNSUPPORTED')).toContain('cannot preview')
     expect(previewFallbackMessage('ERR_ATTACHMENT_PREVIEW_UNAVAILABLE')).toContain('open it in another app')
   })
+  it('explains Android open failures without naming iOS, and offers sharing', () => {
+    expect(previewFallbackMessage('ERR_ATTACHMENT_PREVIEW_UNSUPPORTED', 'android')).toBe('No other app on this device can open this file. You can share it instead.')
+    expect(previewFallbackMessage('ERR_ATTACHMENT_PREVIEW_UNAVAILABLE', 'android')).toBe('The file couldn’t be opened. You can share it instead.')
+    expect(previewFallbackMessage(undefined, 'android')).not.toContain('iOS')
+  })
 })

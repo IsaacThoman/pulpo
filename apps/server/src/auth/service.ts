@@ -23,6 +23,10 @@ export interface AdminChatAccessContext {
   expiresAt: string
 }
 
+export interface AuthenticateSessionOptions {
+  skipLastSeen?: boolean
+}
+
 const internalAuthenticatedUser = new AsyncLocalStorage<AuthenticatedUser>()
 
 declare module 'fastify' {
@@ -137,13 +141,19 @@ export function pulpoSessionFilter() {
 export async function destroySession(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   const config = getConfig()
   const token = request.cookies[config.SESSION_COOKIE_NAME]
-  if (token) await db.delete(sessions).where(and(eq(sessions.tokenHash, hashToken(token)), pulpoSessionFilter()))
+  if (token) {
+    const tokenHash = hashToken(token)
+    await db.delete(sessions).where(and(eq(sessions.tokenHash, tokenHash), pulpoSessionFilter()))
+  }
   reply.clearCookie(config.SESSION_COOKIE_NAME, { path: '/' })
 }
 
 export async function destroyNativeSession(request: FastifyRequest): Promise<void> {
   const token = bearerSessionToken(request.headers.authorization)
-  if (token) await db.delete(sessions).where(and(eq(sessions.tokenHash, hashToken(token)), pulpoSessionFilter()))
+  if (token) {
+    const tokenHash = hashToken(token)
+    await db.delete(sessions).where(and(eq(sessions.tokenHash, tokenHash), pulpoSessionFilter()))
+  }
 }
 
 export async function revokeOtherSessions(request: FastifyRequest, userId: string): Promise<void> {
@@ -181,24 +191,63 @@ export function runWithAuthenticatedUser<T>(user: AuthenticatedUser, operation: 
   return internalAuthenticatedUser.run(user, operation)
 }
 
+const SESSION_LAST_SEEN_THROTTLE_MS = 5 * 60_000
+const SESSION_TOUCH_CACHE_MAX = 10_000
+const recentSessionTouches = new Map<string, number>()
+
+function recordSessionTouch(sessionId: string, nowMs: number): void {
+  if (recentSessionTouches.size >= SESSION_TOUCH_CACHE_MAX) {
+    const oldestKey = recentSessionTouches.keys().next().value
+    if (oldestKey !== undefined) recentSessionTouches.delete(oldestKey)
+  }
+  recentSessionTouches.set(sessionId, nowMs)
+}
+
 export async function authenticateSessionToken(
   token: string | undefined,
   ip?: string | null,
   scope: 'pulpo' | 'search' = 'pulpo',
+  options?: AuthenticateSessionOptions,
 ): Promise<AuthenticatedUser | null> {
   if (!token) return null
+  const tokenHash = hashToken(token)
+  const now = Date.now()
+
+  // Every API instance must see committed revocations and role changes on the
+  // next request, even if it missed a socket revocation notification.
   const [row] = await db
     .select({ session: sessions, user: users })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
     .where(and(
-      eq(sessions.tokenHash, hashToken(token)),
-      gt(sessions.expiresAt, new Date()),
+      eq(sessions.tokenHash, tokenHash),
+      gt(sessions.expiresAt, new Date(now)),
       scope === 'search' ? eq(sessions.appType, 'search') : pulpoSessionFilter(),
     ))
     .limit(1)
   if (!row || row.user.blocked) return null
-  await db.update(sessions).set({ lastSeenAt: new Date(), ...(ip ? { latestIpAddress: ip } : {}) }).where(eq(sessions.id, row.session.id))
+  if (!options?.skipLastSeen) {
+    const nowMs = Date.now()
+    const ipChanged = Boolean(ip && ip !== row.session.latestIpAddress)
+    if (ipChanged) {
+      recordSessionTouch(row.session.id, nowMs)
+      await db.update(sessions).set({
+        lastSeenAt: new Date(nowMs),
+        latestIpAddress: ip,
+      }).where(eq(sessions.id, row.session.id))
+    } else {
+      const lastTouchedMs = Math.max(
+        row.session.lastSeenAt.getTime(),
+        recentSessionTouches.get(row.session.id) ?? 0,
+      )
+      if (nowMs - lastTouchedMs > SESSION_LAST_SEEN_THROTTLE_MS) {
+        recordSessionTouch(row.session.id, nowMs)
+        void db.update(sessions).set({ lastSeenAt: new Date(nowMs) }).where(eq(sessions.id, row.session.id)).catch((error) => {
+          console.warn('[auth] failed to update session lastSeenAt', error)
+        })
+      }
+    }
+  }
   return serializeUser(row.user)
 }
 

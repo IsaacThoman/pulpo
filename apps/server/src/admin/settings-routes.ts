@@ -36,6 +36,7 @@ import { createOffsiteBackup } from './backup-scheduler.js'
 import { isAgeEncryptedBackup } from './backup-encryption.js'
 import { reconcileDetailedPayloadRetention, type DetailedPayloadLoggingSettings } from '../logging/detailed-payload-retention.js'
 import { invalidateSearchSettings } from '../search/settings.js'
+import { invalidateApplicationSetting } from '../settings/cache.js'
 
 function validatedB2Endpoint(value: string): { endpoint: string; region: string } {
   try {
@@ -208,6 +209,7 @@ export async function registerAdminSettingsRoutes(app: FastifyInstance): Promise
       await tx.insert(auditEvents).values({ id: newId(), actorUserId: admin.id, action: 'settings.update', targetType: 'application', metadata: { keys: Object.keys(values) } })
       return storageRevisions
     })
+    invalidateApplicationSetting(values.auth !== undefined ? [...Object.keys(values), 'billing'] : Object.keys(values))
     await Promise.all(changes.map((change) => publishStateChange({ ...change, scopes: ['billing', 'usage'] })))
     return { values }
   })
@@ -304,6 +306,7 @@ export async function registerAdminSettingsRoutes(app: FastifyInstance): Promise
       })
       return next
     })
+    invalidateApplicationSetting('dictation')
     return publicDictationSettings(value, whisperConfigured)
   })
 
@@ -411,6 +414,7 @@ export async function registerAdminSettingsRoutes(app: FastifyInstance): Promise
       return next
     })
     invalidateSearchSettings()
+    invalidateApplicationSetting('webTools')
     return publicWebToolsSettings(value)
   })
 
@@ -448,6 +452,7 @@ export async function registerAdminSettingsRoutes(app: FastifyInstance): Promise
       await tx.insert(applicationSettings).values({ key: 'ocr', value, updatedBy: admin.id }).onConflictDoUpdate({ target: applicationSettings.key, set: { value, updatedBy: admin.id, updatedAt: new Date() } })
       await tx.insert(auditEvents).values({ id: newId(), actorUserId: admin.id, action: 'settings.ocr.update', targetType: 'application', metadata: { enabled: value.enabled, modelId: value.modelId } })
     })
+    invalidateApplicationSetting('ocr')
     return input
   })
 
@@ -490,11 +495,13 @@ export async function registerAdminSettingsRoutes(app: FastifyInstance): Promise
     const deleted = await db.delete(banners).where(eq(banners.id, id)).returning({ id: banners.id })
     if (!deleted.length) throw notFound('Banner')
     await db.insert(auditEvents).values({ id: newId(), actorUserId: admin.id, action: 'banner.delete', targetType: 'banner', targetId: id })
+    invalidateApplicationSetting('backups')
     reply.code(204).send()
   })
 
   app.get('/api/admin/settings/backups', async (request) => {
     requireAdmin(request)
+    invalidateApplicationSetting('backups')
     return publicBackupSettings()
   })
 
@@ -583,6 +590,7 @@ export async function registerAdminSettingsRoutes(app: FastifyInstance): Promise
         })
       }
     })
+    invalidateApplicationSetting('backups')
     return publicBackupSettings()
   })
 
@@ -600,6 +608,7 @@ export async function registerAdminSettingsRoutes(app: FastifyInstance): Promise
         id: newId(), actorUserId: admin.id, action: 'backup.settings_remove', targetType: 'backup', metadata: {},
       })
     })
+    invalidateApplicationSetting('backups')
     reply.code(204).send()
   })
 

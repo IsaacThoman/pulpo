@@ -36,7 +36,8 @@ function cacheFile(icon: MobileCatalogIcon, variant: 'light' | 'dark'): { file: 
 export function cachedCatalogIconUri(icon: MobileCatalogIcon, variant: 'light' | 'dark'): string | null {
   try {
     const { file } = cacheFile(icon, variant)
-    return file.exists && validatedFiles.has(file.uri) ? file.uri : null
+    // Rely on in-memory `validatedFiles` instead of synchronous native `file.exists` syscalls per row render.
+    return validatedFiles.has(file.uri) ? file.uri : null
   } catch {
     return null
   }
@@ -79,8 +80,7 @@ async function warmVariant(icon: MobileCatalogIcon, variant: 'light' | 'dark'): 
     try {
       if (await isPng(file)) {
         validatedFiles.add(file.uri)
-        announceCachedIcon()
-        return false
+        return true
       }
       if (file.exists) file.delete()
       const directory = cacheDirectory()
@@ -88,7 +88,6 @@ async function warmVariant(icon: MobileCatalogIcon, variant: 'light' | 'dark'): 
       const downloaded = await File.downloadFileAsync(url, file, { idempotent: true })
       if (!(await isPng(downloaded))) throw new Error('Downloaded catalog icon is invalid')
       validatedFiles.add(downloaded.uri)
-      announceCachedIcon()
       return true
     } catch {
       validatedFiles.delete(file.uri)
@@ -114,8 +113,9 @@ export async function warmModelCatalogIcons(models: readonly MobileModel[]): Pro
       if (icon) icons.set(icon.id, icon)
     }
   }
-  await Promise.all([...icons.values()].flatMap((icon) => [
+  const results = await Promise.all([...icons.values()].flatMap((icon) => [
     warmVariant(icon, 'light'),
     warmVariant(icon, 'dark'),
   ]))
+  if (results.some(Boolean)) announceCachedIcon()
 }

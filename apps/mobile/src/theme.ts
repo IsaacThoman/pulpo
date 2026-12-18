@@ -1,4 +1,4 @@
-import { platformTheme } from './platform/materialTheme';
+import { platformTheme, usePlatformThemeVersion } from './platform/materialTheme';
 import { useIncreaseContrast } from './platform/increaseContrast'
 import { useColorScheme } from 'react-native'
 import { usePreferencesStore } from './store/preferences'
@@ -11,6 +11,7 @@ export function useAppTheme(): AppTheme {
   const preference = usePreferencesStore((state) => state.theme)
   const scheme = preference === 'system' ? system : preference
   const highContrast = useIncreaseContrast()
+  usePlatformThemeVersion()
   return platformTheme(scheme !== 'light', highContrast)
 }
 

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../api/client', () => ({ ApiError: class extends Error {}, isNetworkError: () => false }))
 
-const { fileItemActions, fileOpenTarget, trashItemActions } = await import('./itemActions')
+const { fileItemActions, fileOpenTarget, isGalleryMedia, trashItemActions } = await import('./itemActions')
 const { trashFolderNode } = await import('../trash/folder')
 
 const folder = (systemRole: FileNode['systemRole']) => ({ id: 'folder', kind: 'folder', name: 'Folder', status: 'ready', pinned: false, systemRole }) as unknown as FileNode
@@ -30,6 +30,25 @@ describe('Files item menus', () => {
     expect(appearance(folder('archive'))).toBe('Color…')
     expect(appearance({ ...folder(null), kind: 'chat' } as FileNode)).toBeUndefined()
     expect(appearance({ ...folder(null), kind: 'shortcut' } as FileNode)).toBeUndefined()
+  })
+
+  it('offer saving a ready file to the device on Android, and photos and videos to the gallery', () => {
+    const file = (name: string, mimeType: string, status = 'ready') => ({ id: 'file', kind: 'blob', name, status, mimeType, pinned: false }) as unknown as FileNode
+    const saving = (node: FileNode) => fileItemActions(node, { agent: 'none', selectable: true, deviceSaving: { gallery: true, deviceLabel: 'Save to Downloads' } })
+      .filter((action) => action.id === 'save-to-gallery' || action.id === 'save-to-device').map((action) => action.title)
+    expect(saving(file('beach.jpg', 'image/jpeg'))).toEqual(['Save to gallery', 'Save to Downloads'])
+    expect(saving(file('clip.mov', 'application/octet-stream'))).toEqual(['Save to gallery', 'Save to Downloads'])
+    expect(saving(file('report.pdf', 'application/pdf'))).toEqual(['Save to Downloads'])
+    expect(saving(file('beach.jpg', 'image/jpeg', 'pending'))).toEqual([])
+    expect(saving({ ...folder(null), kind: 'doc' } as FileNode)).toEqual([])
+    expect(fileItemActions(file('beach.jpg', 'image/jpeg'), { agent: 'none', selectable: true }).map((action) => action.id)).not.toContain('save-to-device')
+  })
+
+  it('tell photos and videos from other files', () => {
+    expect(isGalleryMedia({ name: 'beach.png', mimeType: 'image/png' })).toBe(true)
+    expect(isGalleryMedia({ name: 'clip.mp4', mimeType: null })).toBe(true)
+    expect(isGalleryMedia({ name: 'song.mp3', mimeType: 'audio/mpeg' })).toBe(false)
+    expect(isGalleryMedia({ name: 'notes.txt', mimeType: 'text/plain' })).toBe(false)
   })
 
   it('restore or delete trashed items, and open trashed folders', () => {

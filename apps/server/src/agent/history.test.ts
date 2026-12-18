@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentMessage } from '@earendil-works/pi-agent-core'
-import { agentRunDisplayState, INTERRUPTED_TOOL_RESULT_TEXT, resolveAgentParentMessages, resumableAgentMessages, resumedRunContinues, systemPromptFromAgentContext, withoutMemoryToolMessages, type AgentHistoryResponse } from './history.js'
+import { agentRunDisplayState, INTERRUPTED_TOOL_RESULT_TEXT, resolveAgentParentMessages, resumableAgentMessages, resumedRunContinues, withoutMemoryToolMessages, type AgentHistoryResponse } from './history.js'
 
 const now = new Date('2026-08-08T12:00:00.000Z')
 
@@ -21,12 +21,6 @@ function text(messages: AgentMessage[]): string {
 }
 
 describe('Agent parent history', () => {
-  it('reads a snapshotted system prompt for resumed runs', () => {
-    expect(systemPromptFromAgentContext({ systemPrompt: 'original instructions' })).toBe('original instructions')
-    expect(systemPromptFromAgentContext({ systemPrompt: 42 })).toBeUndefined()
-    expect(systemPromptFromAgentContext({})).toBeUndefined()
-  })
-
   it('restores display bookkeeping saved with a run', () => {
     const archived = [{ role: 'assistant', content: [{ type: 'text', text: 'before compaction' }] }]
     expect(agentRunDisplayState({ messages: [], displayStart: 2, archivedMessages: archived, promptRecorded: true }))
@@ -154,6 +148,10 @@ it('removes memory calls and results from resumed checkpoints while preserving o
   expect(JSON.stringify(filtered)).not.toMatch(/Captain Violet|secret|search_chats|read_chat|update_memory/)
   expect(JSON.stringify(filtered)).toContain('/workspace')
   expect(JSON.stringify(messages)).toContain('Captain Violet')
+
+  const profileOnly = withoutMemoryToolMessages(messages, { preserveProfile: true })
+  expect(profileOnly).toEqual([...filtered, ...messages.slice(-2)])
+  expect(JSON.stringify(profileOnly)).not.toMatch(/Captain Violet|search_chats|read_chat/)
 })
 
 describe('resumableAgentMessages', () => {
@@ -181,6 +179,20 @@ describe('resumableAgentMessages', () => {
       role: 'toolResult', toolCallId: id, toolName: index ? 'read' : 'bash',
       content: [{ type: 'text', text: INTERRUPTED_TOOL_RESULT_TEXT }], isError: true, timestamp: 9,
     })))
+  })
+
+  it('recovers billed web calls after a restart with zero or partial receipts', () => {
+    const calls = assistant([
+      { type: 'toolCall', id: 'slow', name: 'web_search', arguments: {} },
+      { type: 'toolCall', id: 'fast', name: 'web_fetch', arguments: {} },
+    ])
+    const items = new Map([['fast', { tool: 'web_fetch', status: 'completed', output: 'terms' }]])
+    const first = resumableAgentMessages([user, calls], 9, items)
+    expect(first.interruptedToolCalls).toEqual([{ id: 'slow', name: 'web_search' }])
+    expect(first.messages[3]).toMatchObject({ toolCallId: 'fast', isError: false, content: [{ text: 'terms' }] })
+    const resumed = resumableAgentMessages(first.messages.slice(0, 3), 9, items)
+    expect(resumed.interruptedToolCalls).toEqual([])
+    expect(resumed.messages).toEqual(first.messages)
   })
 
   it('leaves finished and failed model turns to completion and retry handling', () => {

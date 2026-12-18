@@ -238,4 +238,18 @@ describe('splitQuizBlocks', () => {
     const markdown = '````md\n```quiz\n{}\n```\n````\n\n```js\nlet a\n```'
     expect(splitQuizBlocks(markdown)).toEqual([{ kind: 'markdown', text: markdown }])
   })
+
+  it('fast-paths markdown without quiz blocks and handles huge non-quiz code blocks without stack overflow', () => {
+    expect(splitQuizBlocks('   \n  ')).toEqual([])
+    expect(splitQuizBlocks('Plain markdown without any fenced blocks.')).toEqual([
+      { kind: 'markdown', text: 'Plain markdown without any fenced blocks.' },
+    ])
+    expect(splitQuizBlocks('```QUIZ\n{"a":1}\n```')).toEqual([
+      { kind: 'quiz', source: '{"a":1}', closed: true },
+    ])
+    const hugeBlock = `\`\`\`txt\n${'line\n'.repeat(150_000)}\`\`\`\n\n\`\`\`quiz\n{"a":1}\n\`\`\``
+    const segments = splitQuizBlocks(hugeBlock)
+    expect(segments).toHaveLength(2)
+    expect(segments[1]).toEqual({ kind: 'quiz', source: '{"a":1}', closed: true })
+  })
 })

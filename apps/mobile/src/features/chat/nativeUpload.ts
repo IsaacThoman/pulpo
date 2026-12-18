@@ -7,6 +7,13 @@ import { ApiError } from '../../api/client'
  */
 export const UPLOAD_STALL_TIMEOUT_MS = 45_000
 
+const interruptedTransfers = new WeakSet<object>()
+
+/** Whether the transfer itself stopped (it stalled, or the connection dropped) before the server answered. */
+export function isInterruptedTransfer(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && interruptedTransfers.has(error)
+}
+
 /**
  * PUTs a file on a foreground session, failing once it makes no progress for `stallMs`.
  *
@@ -38,6 +45,9 @@ export async function uploadFileWithStallTimeout(
       file.upload(url, { ...options, sessionType: 'foreground', signal: controller.signal, onProgress: arm }),
       stall,
     ])
+  } catch (error) {
+    if (typeof error === 'object' && error !== null) interruptedTransfers.add(error)
+    throw error
   } finally {
     clearTimeout(timer)
   }

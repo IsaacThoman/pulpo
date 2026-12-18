@@ -78,8 +78,8 @@ async function acceptedFileScope(ids: readonly string[]): Promise<string[]> {
   return kept.filter((id): id is string => id !== null)
 }
 
-async function performReplay(namespace: string, client?: QueryClient): Promise<{ replayed: number; rejected: number }> {
-  const rows = readyOutboxPrefix(await pendingOutbox(namespace), Date.now())
+async function performReplay(namespace: string, client: QueryClient | undefined, ignoreBackoff: boolean): Promise<{ replayed: number; rejected: number }> {
+  const rows = readyOutboxPrefix(await pendingOutbox(namespace), ignoreBackoff ? Number.POSITIVE_INFINITY : Date.now())
   let replayed = 0
   let rejected = 0
   for (const row of rows) {
@@ -96,6 +96,12 @@ async function performReplay(namespace: string, client?: QueryClient): Promise<{
       await completeOutbox(row.id)
       replayed += 1
     } catch (error) {
+      // A stop queued for a turn that Pulpo never created has nothing left to cancel.
+      if (error instanceof ApiError && error.status === 404 && row.entityKey.startsWith('response-cancel:')) {
+        await completeOutbox(row.id)
+        replayed += 1
+        continue
+      }
       if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
         if (row.entityKey.startsWith('queued-message:')) await settleQueuedSubmission(namespace, row.id, row.path, null, error.message, client)
         await completeOutbox(row.id)
@@ -109,10 +115,11 @@ async function performReplay(namespace: string, client?: QueryClient): Promise<{
   return { replayed, rejected }
 }
 
-export function replayOutbox(namespace: string, client?: QueryClient): Promise<{ replayed: number; rejected: number }> {
+/** `ignoreBackoff` also sends rows whose retry delay has not run out, for when the server has just become reachable. */
+export function replayOutbox(namespace: string, client?: QueryClient, options?: { ignoreBackoff?: boolean }): Promise<{ replayed: number; rejected: number }> {
   const active = activeReplays.get(namespace)
   if (active) return active
-  const replay = performReplay(namespace, client)
+  const replay = performReplay(namespace, client, options?.ignoreBackoff ?? false)
   activeReplays.set(namespace, replay)
   void replay.finally(() => {
     if (activeReplays.get(namespace) === replay) activeReplays.delete(namespace)

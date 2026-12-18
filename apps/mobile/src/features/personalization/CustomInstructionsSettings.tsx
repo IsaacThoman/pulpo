@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Platform, Text } from 'react-native'
+import { Platform } from 'react-native'
 import { Button, Section, Text as NativeText, TextField, Toggle, useNativeState } from '@expo/ui/swift-ui'
 import { accessibilityLabel, foregroundStyle, lineLimit, textFieldStyle, tint } from '@expo/ui/swift-ui/modifiers'
 import { useQuery } from '@tanstack/react-query'
@@ -9,9 +9,8 @@ import { apiRequest } from '../../api/client'
 import { usePreferencesStore } from '../../store/preferences'
 import { useSessionStore } from '../../store/session'
 import { usePrototypeStore } from '../../mockup5/src/store/prototypeStore'
-import { useAppTheme } from '../../mockup5/src/theme'
-import { Card, Field, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
-import { MaterialButton, MaterialToggleRow } from '../../platform/MaterialUI'
+import { Card, Field, LoadError, SectionFooter, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
+import { MaterialToggleRow } from '../../platform/MaterialUI'
 
 const placeholder = 'e.g. Be terse. Prefer code over prose. Never apologize.'
 const instructionsHelp = 'Appended to every conversation as a system prompt.'
@@ -30,7 +29,6 @@ function NativeInstructionsField({ value, onChange }: { value: string; onChange:
 
 /** Custom instructions and admin instruction presets, synced with the account like the web. */
 export function CustomInstructionsSettings() {
-  const theme = useAppTheme()
   const customInstructions = usePreferencesStore(s => s.customInstructions)
   const selections = usePreferencesStore(s => s.instructionPresetSelections)
   const setPreference = usePrototypeStore(s => s.setPreference)
@@ -58,13 +56,12 @@ export function CustomInstructionsSettings() {
 
   return <>
     <SectionTitle>Custom instructions</SectionTitle>
-    <Field accessibilityLabel="Custom instructions" multiline maxLength={CUSTOM_INSTRUCTIONS_MAX_LENGTH} value={customInstructions} onChangeText={setInstructions} placeholder={placeholder} />
-    <Text style={{ color: theme.secondary, paddingHorizontal: 16 }}>{instructionsHelp}</Text>
-    {presets.isError ? <><SectionTitle>Instruction presets</SectionTitle><Card><MaterialButton label={presetsError} variant="secondary" onPress={() => void presets.refetch()} /></Card></>
+    <Field accessibilityLabel="Custom instructions" multiline maxLength={CUSTOM_INSTRUCTIONS_MAX_LENGTH} value={customInstructions} onChangeText={setInstructions} placeholder={placeholder} supportingText={instructionsHelp} />
+    {presets.isError ? <><SectionTitle>Instruction presets</SectionTitle><LoadError title="Instruction presets couldn’t load" message="Check your connection and try again." onRetry={() => void presets.refetch()} /></>
       : presetList.length > 0 && <>
         <SectionTitle>Instruction presets</SectionTitle>
         <Card>{presetList.map(preset => <MaterialToggleRow key={preset.id} title={preset.title} value={instructionPresetEnabled(preset, selections)} onChange={enabled => togglePreset(preset.id, enabled)} />)}</Card>
-        <Text style={{ color: theme.secondary, paddingHorizontal: 16 }}>{presetsHelp}</Text>
+        <SectionFooter>{presetsHelp}</SectionFooter>
       </>}
   </>
 }

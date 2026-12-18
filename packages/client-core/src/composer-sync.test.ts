@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { emptyComposerState, type ComposerAck, type ComposerSnapshot, type ComposerState, type ComposerWrite } from '@pulpo/contracts'
-import { ComposerSync, composerPatch, localComposerDraftId, type ComposerCheckpoint } from './composer-sync.js'
+import { ComposerSync, composerPatch, localComposerDraftId, type ComposerCheckpoint, type ComposerTransport } from './composer-sync.js'
 
 const state = (content = ''): ComposerState => ({ ...emptyComposerState(), content })
 function fixture() {
@@ -715,4 +715,152 @@ it('coalesces 500 upload completions into one attachment write and flushes befor
   expect(f.writes).toHaveLength(1)
   expect(f.snapshot().state.attachments).toHaveLength(500)
   a.sync.dispose()
+})
+
+describe('eviction and debounced persistence', () => {
+  it('evicts clean entries once all listeners unsubscribe so reconnect does not storm composer.read', async () => {
+    const reads: string[] = []
+    const transport: ComposerTransport = {
+      read: async (draftId) => {
+        reads.push(draftId)
+        return { ok: true, snapshot: { draftId, revision: 1, clearedRevision: 0, state: state(), mutationId: null } }
+      },
+      write: async (input) => ({
+        ok: true,
+        snapshot: { draftId: input.draftId, revision: input.baseRevision + 1, clearedRevision: 0, state: { ...state(), ...input.patch }, mutationId: input.mutationId },
+      }),
+    }
+    const sync = new ComposerSync({ load: async () => null, save: async () => {} }, 'evict-client')
+    sync.connect(transport)
+    const closeA = await sync.open('chat-a', state(), () => {})
+    const closeB = await sync.open('chat-b', state(), () => {})
+    expect(reads).toEqual(['chat-a', 'chat-b'])
+
+    // Close chat-a while clean; chat-b stays open.
+    closeA()
+    reads.length = 0
+    sync.disconnect()
+    sync.connect(transport)
+    await vi.waitFor(() => expect(reads).toEqual(['chat-b']))
+
+    closeB()
+    sync.dispose()
+  })
+
+  it('retains dirty offline entries after unsubscribe until synced, then evicts them', async () => {
+    const f = fixture()
+    const reads: string[] = []
+    const transport: ComposerTransport = {
+      read: async (draftId) => { reads.push(draftId); return f.transport.read() },
+      write: (input) => f.transport.write(input),
+    }
+    const save = vi.fn(async () => {})
+    const sync = new ComposerSync({ load: async () => null, save }, 'dirty-client')
+    sync.connect(transport)
+    const close = await sync.open('new', state(), () => {})
+    sync.disconnect()
+    sync.edit('new', { content: 'unsynced edit' })
+    close()
+
+    // Entry still has pending edits so reconnect must reconcile and flush it.
+    reads.length = 0
+    sync.connect(transport)
+    await vi.waitFor(() => expect(f.snapshot().state.content).toBe('unsynced edit'))
+    expect(reads).toEqual(['new'])
+
+    // Now that pending edits flushed and listeners.size === 0, entry is evicted.
+    reads.length = 0
+    sync.disconnect()
+    sync.connect(transport)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(reads).toEqual([])
+    sync.dispose()
+  })
+
+  it('debounces persistence.save during rapid typing bursts and flushes on unsubscribe', async () => {
+    vi.useFakeTimers()
+    try {
+      const savedDrafts: ComposerCheckpoint[] = []
+      const save = vi.fn(async (_id: string, checkpoint: ComposerCheckpoint) => {
+        savedDrafts.push(structuredClone(checkpoint))
+      })
+      const sync = new ComposerSync({ load: async () => null, save }, 'debounce-client')
+      const close = await sync.open('new', state(), () => {})
+      save.mockClear()
+
+      for (let i = 1; i <= 20; i += 1) {
+        sync.edit('new', { content: `keystroke ${i}` })
+      }
+      expect(save).toHaveBeenCalledTimes(0)
+
+      await vi.advanceTimersByTimeAsync(250)
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(savedDrafts.at(-1)?.pending.content).toBe('keystroke 20')
+
+      sync.edit('new', { content: 'before close' })
+      expect(save).toHaveBeenCalledTimes(1)
+      close()
+      expect(save).toHaveBeenCalledTimes(2)
+      expect(savedDrafts.at(-1)?.pending.content).toBe('before close')
+      sync.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reopens an evicted inactive draft for attachToInactiveDraft and completeSubmission', async () => {
+    const f = fixture()
+    const persisted = new Map<string, ComposerCheckpoint>()
+    const sync = new ComposerSync({
+      load: async (draftId) => {
+        const saved = persisted.get(draftId)
+        return saved ? structuredClone(saved) : null
+      },
+      save: async (draftId, checkpoint) => {
+        persisted.set(draftId, structuredClone(checkpoint))
+      },
+    }, 'reopen-client')
+    sync.connect(f.transport)
+
+    const close = await sync.open('new', state('hello'), () => {})
+    await sync.flush('new')
+    const submitted = f.snapshot().state
+    close() // clean entry evicted
+
+    sync.attachToInactiveDraft('new', { id: 'att-1', name: 'a.txt', mimeType: 'text/plain', size: 3 })
+    await vi.waitFor(() => expect(f.snapshot().state.attachments.map((a) => a.id)).toEqual(['att-1']))
+
+    const withAtt = f.snapshot().state
+    await sync.completeSubmission('new', withAtt)
+    expect(f.snapshot().state.content).toBe('')
+    expect(f.snapshot().state.attachments).toEqual([])
+    expect(submitted.content).toBe('hello')
+    sync.dispose()
+  })
+
+  it('serializes the final disposal save behind an active persistence write', async () => {
+    let releaseFirstSave!: () => void
+    const writes: string[] = []
+    let stored = ''
+    let call = 0
+    const sync = new ComposerSync({
+      load: async () => null,
+      save: async (_draftId, checkpoint) => {
+        const index = ++call
+        const content = checkpoint.pending.content ?? checkpoint.snapshot.state.content
+        if (index === 1) {
+          await new Promise<void>((resolve) => { releaseFirstSave = resolve })
+        }
+        writes.push(content)
+        stored = content
+      },
+    }, 'dispose-order-client')
+
+    await sync.open('new', state('initial'), () => {})
+    sync.edit('new', { content: 'newer before dispose' })
+    sync.dispose()
+    releaseFirstSave()
+    await vi.waitFor(() => expect(writes).toEqual(['initial', 'newer before dispose']))
+    expect(stored).toBe('newer before dispose')
+  })
 })

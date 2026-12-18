@@ -19,7 +19,8 @@ vi.mock('../../store/session', () => ({ useSessionStore: (selector: (state: unkn
 vi.mock('../../mockup5/src/store/prototypeStore', () => ({ usePrototypeStore: (selector: (state: unknown) => unknown) => selector({ setPreference: mocks.set }) }))
 vi.mock('../../mockup5/src/theme', () => ({ useAppTheme: () => ({ secondary: 'gray' }) }))
 vi.mock('../../mockup5/src/components/PrototypeUI', () => ({
-  ...Object.fromEntries(['Card', 'SectionTitle', 'ListRow'].map(name => [name, ({ children }: { children: ReactNode }) => createElement('div', null, children)])),
+  ...Object.fromEntries(['Card', 'SectionTitle', 'SectionFooter', 'ListRow'].map(name => [name, ({ children }: { children: ReactNode }) => createElement('div', null, children)])),
+  LoadError: ({ title, onRetry }: { title: string; onRetry: () => void }) => createElement('div', { role: 'alert' }, title, createElement('button', { onClick: onRetry }, 'Retry')),
 }))
 vi.mock('../../platform/MaterialUI', () => ({
   MaterialToggleRow: ({ title, value, onChange }: { title: string; value: boolean; onChange: (value: boolean) => void }) => createElement('button', { onClick: () => onChange(!value) }, title),

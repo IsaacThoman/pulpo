@@ -40,18 +40,35 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'bas
  */
 export function sortFileNodes<T extends FileNode>(nodes: readonly T[], sort: FileSort, dateOf: (node: T) => string = (node) => node.updatedAt): T[] {
   const direction = sort.direction === 'asc' ? 1 : -1
-  const compare = (left: T, right: T): number => {
-    switch (sort.key) {
-      case 'modified': return Date.parse(dateOf(left)) - Date.parse(dateOf(right))
-      case 'size': return left.sizeBytes - right.sizeBytes
-      case 'kind': return collator.compare(fileKindKey(left), fileKindKey(right))
-      default: return 0
-    }
+  if (sort.key === 'modified') {
+    const keyed = nodes.map((node) => ({ node, isFolder: node.kind === 'folder' ? 1 : 0, time: Date.parse(dateOf(node)) }))
+    keyed.sort((left, right) => {
+      const folders = right.isFolder - left.isFolder
+      if (folders) return folders
+      return ((left.time - right.time) || collator.compare(left.node.name, right.node.name)) * direction
+    })
+    return keyed.map((entry) => entry.node)
+  }
+  if (sort.key === 'kind') {
+    const keyed = nodes.map((node) => ({ node, isFolder: node.kind === 'folder' ? 1 : 0, kindKey: fileKindKey(node) }))
+    keyed.sort((left, right) => {
+      const folders = right.isFolder - left.isFolder
+      if (folders) return folders
+      return (collator.compare(left.kindKey, right.kindKey) || collator.compare(left.node.name, right.node.name)) * direction
+    })
+    return keyed.map((entry) => entry.node)
+  }
+  if (sort.key === 'size') {
+    return [...nodes].sort((left, right) => {
+      const folders = Number(right.kind === 'folder') - Number(left.kind === 'folder')
+      if (folders) return folders
+      return ((left.sizeBytes - right.sizeBytes) || collator.compare(left.name, right.name)) * direction
+    })
   }
   return [...nodes].sort((left, right) => {
     const folders = Number(right.kind === 'folder') - Number(left.kind === 'folder')
     if (folders) return folders
-    return (compare(left, right) || collator.compare(left.name, right.name)) * direction
+    return collator.compare(left.name, right.name) * direction
   })
 }
 

@@ -1,4 +1,5 @@
 import {
+  findCostLimitItem,
   findPhoneConfirmationItems,
   truncateChatTitle,
   type PhoneConfirmationDecision,
@@ -22,7 +23,7 @@ import {
   type PhoneToolsSettings,
 } from '../phone-tools/settings'
 import { ASSISTANT_SETTINGS_URL, PULPO_APP_URL, assistantChatUrl } from './links'
-import { assistantReplyText, awaitsReply, confirmationVoicePrompt, isInFlightStatus, presentTurn } from './panelPresentation'
+import { assistantReplyText, awaitsReply, confirmationVoicePrompt, costLimitVoicePrompt, isInFlightStatus, presentTurn } from './panelPresentation'
 import { classifyVoiceDecision } from './voiceAnswer'
 
 /**
@@ -79,6 +80,8 @@ export interface AssistantEnvironment {
     openAppUrl(url: string): Promise<void>
     /** Hides the panel, e.g. after a phone action opened another app for the user. */
     dismiss(): Promise<void>
+    /** Closes the panel if one is showing, ending its session; resolves whether one was. */
+    endSession(): Promise<boolean>
     onIntent(listener: (event: AssistantPanelIntentEvent) => void): { remove(): void }
     getPendingAssistContext(): Promise<AssistContext | null>
     clearPendingAssistContext(): Promise<void>
@@ -206,8 +209,9 @@ interface PendingListen {
   stillWanted: () => boolean
 }
 
-/** A phone confirmation on a voice turn that the user may answer by saying yes or no. */
+/** A phone confirmation or spending pause on a voice turn that the user may answer by saying yes or no. */
 interface VoiceConfirmation {
+  kind: 'confirmation' | 'cost_limit'
   id: string
   turnId: string
   retries: number
@@ -253,6 +257,16 @@ export function formatScreenContextPrompt(query: string, context: AssistContext,
   if (screenshotAttached) lines.push('A screenshot of the screen is attached to this message.')
   lines.push('[/Screen context]', '', query)
   return lines.join('\n')
+}
+
+/** What the assistant says to ask for a decision on a voice turn, or null without the card's details. */
+function decisionVoicePrompt(kind: VoiceConfirmation['kind'], id: string, output: ResponseSnapshot['output']): string | null {
+  if (kind === 'cost_limit') {
+    const item = findCostLimitItem(output)
+    return item ? costLimitVoicePrompt(item.limit_micros) : null
+  }
+  const item = findPhoneConfirmationItems(output).find((candidate) => candidate.id === id)
+  return item ? confirmationVoicePrompt(item) : null
 }
 
 function usableContext(context: AssistContext | null): AssistContext | null {
@@ -426,7 +440,17 @@ export function createAssistantController(
   const resetIdleTimer = () => {
     if (idleTimer) clearTimeout(idleTimer)
     if (ending) return
-    idleTimer = setTimeout(() => { void finish() }, idleTimeoutMs)
+    idleTimer = setTimeout(() => { void endIdleSession() }, idleTimeoutMs)
+  }
+
+  // Ending only this controller would leave a showing panel without one, and native would start a
+  // fresh controller into it. A panel that is showing is closed instead; its session_end finishes.
+  // Should that never arrive, the next idle period finds no panel and finishes.
+  const endIdleSession = async () => {
+    if (ending) return
+    const closedPanel = await env.panel.endSession().catch(() => false)
+    if (closedPanel) resetIdleTimer()
+    else void finish()
   }
 
   const maybeSpeakLatest = () => {
@@ -504,32 +528,35 @@ export function createAssistantController(
     queueListen(latest.id, latest.voice ? 'voice' : 'keyboard', speech)
   }
 
-  /** The confirmation card the turn shows right now (live and waiting for a decision). */
-  const liveConfirmation = (turn: Turn) => turn.sending
+  const presentLive = (turn: Turn) => turn.sending
     ? undefined
-    : presentTurn({ snapshot: snapshotFor(turn), now: env.now(), toolLabel: env.toolLabel, busyConfirmationIds, busyCostLimitIds }).confirmation
+    : presentTurn({ snapshot: snapshotFor(turn), now: env.now(), toolLabel: env.toolLabel, busyConfirmationIds, busyCostLimitIds })
 
   const voiceConfirmationLive = (pending: VoiceConfirmation) => {
     const latest = latestTurn()
     if (!latest || latest.id !== pending.turnId) return false
-    const card = liveConfirmation(latest)
+    const presented = presentLive(latest)
+    const card = pending.kind === 'confirmation' ? presented?.confirmation : presented?.costLimit
     return card?.id === pending.id && !card.busy
   }
 
   // A phone confirmation on a voice turn is asked out loud ("Allow Pulpo to call Mom from your
-  // phone? Say yes or no."), then the microphone opens for the answer. The buttons keep working.
+  // phone? Say yes or no."), then the microphone opens for the answer. A reply that paused at the
+  // spending limit is asked about the same way. The buttons keep working.
   const maybePromptConfirmation = () => {
     if (voiceConfirmation && !voiceConfirmationLive(voiceConfirmation)) voiceConfirmation = null
     const latest = latestTurn()
     if (!latest?.voice || latest.sending) return
-    const card = liveConfirmation(latest)
+    const presented = presentLive(latest)
+    const card = presented?.confirmation ?? presented?.costLimit
     if (!card || card.busy || promptedConfirmationIds.has(card.id)) return
     promptedConfirmationIds.add(card.id)
-    const pending: VoiceConfirmation = { id: card.id, turnId: latest.id, retries: 0 }
+    const kind: VoiceConfirmation['kind'] = presented?.confirmation ? 'confirmation' : 'cost_limit'
+    const pending: VoiceConfirmation = { kind, id: card.id, turnId: latest.id, retries: 0 }
     voiceConfirmation = pending
-    const item = findPhoneConfirmationItems(snapshotFor(latest)?.output ?? []).find((candidate) => candidate.id === card.id)
-    const speech = item && env.settings().assistantAutoSpeak
-      ? { key: `assistant-confirm:${card.id}`, done: speak(`assistant-confirm:${card.id}`, confirmationVoicePrompt(item)) }
+    const prompt = decisionVoicePrompt(kind, card.id, snapshotFor(latest)?.output ?? [])
+    const speech = prompt && env.settings().assistantAutoSpeak
+      ? { key: `assistant-confirm:${card.id}`, done: speak(`assistant-confirm:${card.id}`, prompt) }
       : undefined
     queueListen(latest.id, 'voice', speech, () => voiceConfirmation === pending && voiceConfirmationLive(pending))
   }
@@ -546,7 +573,8 @@ export function createAssistantController(
     if (decision !== 'unclear') {
       voiceConfirmation = null
       notice = undefined
-      void confirm(pending.id, decision)
+      if (pending.kind === 'cost_limit') void answerCostLimit(pending.id, decision === 'allow' ? 'continue' : 'cancel')
+      else void confirm(pending.id, decision)
       return true
     }
     notice = { message: VOICE_CONFIRM_RETRY_NOTICE, tone: 'info' }
@@ -997,6 +1025,9 @@ export function createAssistantController(
       case 'stop_speaking':
         env.speech.stop()
         break
+      case 'keep_alive':
+        // Reading or typing in the panel: handling any intent already restarted the idle timer.
+        return
       case 'save_chat':
         void saveChat()
         return

@@ -1,7 +1,11 @@
 import type { FileNode } from '@pulpo/contracts'
-import { memo } from 'react'
-import { Platform, Pressable, type StyleProp, StyleSheet, Text, type TextStyle, useWindowDimensions, View, type ViewStyle } from 'react-native'
+import { memo, useMemo } from 'react'
+import { Platform, type StyleProp, StyleSheet, Text, type TextStyle, useWindowDimensions, View, type ViewStyle } from 'react-native'
+import { AppPressable, SCROLL_PRESS_DELAY } from '../../../platform/AppPressable'
+import { ContextMenuTarget } from '../../../native/ContextMenuTarget'
+import { longPressDuration } from '../../../platform/longPress'
 import { ItemContextMenuView, itemContextMenuAvailable, type ContextMenuAction } from '../../../native/ItemContextMenuView'
+import { menuAccessibilityActions } from '../../../platform/menuAccessibility'
 import { SymbolView } from '../../../platform/SymbolView'
 import { useAppTheme } from '../../../theme'
 import { fileIcon, fileKindLabel, fileSubtitle } from '../../files/display'
@@ -33,8 +37,11 @@ interface Props {
   subtitle?: string
   onPress: (node: FileNode) => void
   onAction: (node: FileNode, action: string) => void
-  /** Android has no native menu view: long pressing shows the actions instead. */
-  onLongPress: (node: FileNode, anchor: { x: number; y: number }) => void
+  /**
+   * Android has no native menu view: a long press, a right-click or the Menu key shows the actions
+   * instead, at `anchor` (none when an accessibility service asks for them).
+   */
+  onLongPress: (node: FileNode, anchor?: { x: number; y: number }) => void
 }
 
 /** A folder, file, or shortcut in the drawer, among the chats; a folder opens and closes in place. */
@@ -53,6 +60,9 @@ export const SidebarNodeRow = memo(function SidebarNodeRow({ node, depth, styles
   ].filter(Boolean).join(', ')
   // Hints say what happens, not which gesture: screen readers announce their own gestures and actions.
   const hint = folder ? `${folder.expanded ? 'Closes' : 'Opens'} the folder` : 'Opens it'
+  const menuAccessibility = useMemo(() => Platform.OS === 'android' && actions.length
+    ? menuAccessibilityActions(actions.map((action) => ({ name: action.id, label: action.title, disabled: action.disabled, run: () => onAction(node, action.id) })), () => onLongPress(node))
+    : null, [actions, node, onAction, onLongPress])
   const content = (
     <>
       {folder ? (
@@ -100,19 +110,23 @@ export const SidebarNodeRow = memo(function SidebarNodeRow({ node, depth, styles
     )
   }
   return (
-    <Pressable
-      accessibilityLabel={label}
-      accessibilityRole="button"
-      accessibilityHint={hint}
-      accessibilityState={{ expanded: folder?.expanded, selected: active }}
-      delayLongPress={350}
-      onLongPress={(event) => onLongPress(node, { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })}
-      onPress={() => onPress(node)}
-      style={({ pressed }) => [rowStyles.row, indent, active && rowStyles.active, pressed && rowStyles.pressed, dimmed]}
-      testID={`sidebar-item-${node.name}`}
-    >
-      {content}
-    </Pressable>
+    <ContextMenuTarget onContextMenu={(anchor) => onLongPress(node, anchor)}>
+      <AppPressable
+        accessibilityLabel={label}
+        accessibilityRole="button"
+        accessibilityHint={hint}
+        accessibilityState={{ expanded: folder?.expanded, selected: active }}
+        {...menuAccessibility}
+        delayLongPress={longPressDuration(350) - (SCROLL_PRESS_DELAY ?? 0)}
+        unstable_pressDelay={SCROLL_PRESS_DELAY}
+        onLongPress={(event) => onLongPress(node, { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })}
+        onPress={() => onPress(node)}
+        style={({ pressed }) => [rowStyles.row, indent, active && rowStyles.active, pressed && rowStyles.pressed, dimmed]}
+        testID={`sidebar-item-${node.name}`}
+      >
+        {content}
+      </AppPressable>
+    </ContextMenuTarget>
   )
 })
 

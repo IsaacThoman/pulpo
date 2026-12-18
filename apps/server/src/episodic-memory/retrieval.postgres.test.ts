@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto'
+import { agentCostLimitMicros, DEFAULT_AGENT_COST_LIMIT_MICROS } from '@pulpo/contracts'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { db, queryClient } from '../database/client.js'
 import { applicationSettings, chats, chatTurnEmbeddings, episodicMemoryGenerations, models, providerConnections, responses, userPreferences, users } from '../database/schema.js'
 import { searchEpisodicChats, type EpisodicSearchDiagnostics } from './retrieval.js'
+import { readEpisodicChatPage } from './agent-tools.js'
 import { CHAT_INDEX_VERSION, contentHash } from './chunks.js'
 import { reconcileChatGeneration } from './indexer.js'
 import { OllamaClient } from './ollama.js'
 import { processEmbeddingJob } from './processor.js'
+import { loadGenerationContext } from '../responses/generation-context.js'
+import { searchQuickAnswerScope } from '../search/quick-answer-policy.js'
 
 vi.mock('../jobs.js', () => ({ embeddingQueue: { add: vi.fn() } }))
 vi.mock('./metrics.js', () => ({
@@ -92,6 +96,20 @@ describe.skipIf(!enabled)('PostgreSQL chat retrieval', () => {
   })
 
   it.each([
+    [{}, DEFAULT_AGENT_COST_LIMIT_MICROS],
+    [{ agentCostLimitMicros: 500_000 }, 500_000],
+    [{ agentCostLimitEnabled: false }, undefined],
+  ] as const)('keeps only cost preferences for an isolated search with %j', async (costPreferences, expected) => {
+    await db.update(userPreferences).set({ values: { memoryEnabled: true, ...costPreferences } }).where(eq(userPreferences.userId, owner))
+    const { values } = await loadGenerationContext({
+      id: randomUUID(), userId: owner, chatId: currentId, origin: 'web', timeZone: null,
+      idempotencyScope: searchQuickAnswerScope, input: [], output: [],
+    }, false)
+    expect(agentCostLimitMicros(values)).toBe(expected)
+    expect(values).toEqual(costPreferences)
+  })
+
+  it.each([
     'performance testing my web app load testing benchmark latency throughput stress test',
     'web app performance testing',
     'Can you find a previous chat about performance testing my web app?',
@@ -100,6 +118,23 @@ describe.skipIf(!enabled)('PostgreSQL chat retrieval', () => {
     const result = await search(query)
     expect(result.results[0]?.chatId).toBe(sourceId)
     expect(result.diagnostics).toEqual({ availability: 'available', index: 'ready', semantic: 'unavailable' })
+  })
+
+  it('verifies a search match beyond the first page and refuses off-branch or unrelated IDs', async () => {
+    const source = await seedChat('Route', 'User-confirmed equipment')
+    const [newer, sibling] = [randomUUID(), randomUUID()] as const
+    await db.insert(responses).values([newer, sibling].map(id => ({
+      id, chatId: source.id, userId: owner, modelId: model, userMessageId: randomUUID(),
+      status: 'completed' as const, parentResponseId: source.responseId, input: [{ role: 'user', content: 'Other details' }], output: [],
+    })))
+    await db.update(chats).set({ activeBranchLeafId: newer }).where(eq(chats.id, source.id))
+    const request = { userId: owner, currentChatId: currentId, chatId: source.id, maxTurns: 1, maxOutputBytes: 4_096 }
+    expect((await readEpisodicChatPage(request))?.turns[0]?.responseId).toBe(newer)
+    const hit = await readEpisodicChatPage({ ...request, responseId: source.responseId })
+    expect(hit?.turns).toMatchObject([{ responseId: source.responseId, text: 'User: User-confirmed equipment' }])
+    expect(await readEpisodicChatPage({ ...request, responseId: sibling })).toBeNull()
+    expect(await readEpisodicChatPage({ ...request, responseId: source.responseId, chatId: sourceId })).toBeNull()
+    expect(await readEpisodicChatPage({ ...request, responseId: source.responseId, userId: otherOwner })).toBeNull()
   })
 
   it('keeps unrelated searches empty', async () => {

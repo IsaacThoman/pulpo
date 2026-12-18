@@ -6,22 +6,51 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.health.connect.client.HealthConnectClient
 import expo.modules.interfaces.permissions.PermissionsStatus
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.activityresult.AppContextActivityResultLauncher
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 class PulpoDeviceToolsModule : Module() {
   private var devicePlugin: DevicePlugin? = null
   private var toolRegistry: PhoneToolRegistry? = null
   private var healthPermissionsLauncher: AppContextActivityResultLauncher<HashSet<String>, Set<String>>? = null
+  private var darkNavigationBar: Boolean? = null
+
+  // Phone tools wait on location fixes, Health Connect, SMS delivery and screen settling for seconds
+  // at a time. They run one at a time on their own thread, so Expo's shared async queue stays free
+  // for every other module (dictation, pickers, secure storage).
+  private val toolThread = HandlerThread("pulpo.devicetools.ToolQueue").apply { start() }
+  private val toolQueue = CoroutineScope(
+    Handler(toolThread.looper).asCoroutineDispatcher() +
+      SupervisorJob() +
+      CoroutineName("pulpo.devicetools.ToolQueue")
+  )
+
+  // Permission status reads include a Health Connect round trip; they must not wait behind a tool.
+  private val permissionQueue = CoroutineScope(
+    Dispatchers.IO +
+      SupervisorJob() +
+      CoroutineName("pulpo.devicetools.PermissionQueue")
+  )
 
   private val reactContext: Context
     get() = appContext.reactContext
@@ -60,9 +89,17 @@ class PulpoDeviceToolsModule : Module() {
     }
 
     OnDestroy {
+      toolQueue.cancel()
+      permissionQueue.cancel()
+      toolThread.quitSafely()
       devicePlugin?.destroy()
       devicePlugin = null
       toolRegistry = null
+    }
+
+    // React Native styles the navigation bar whenever the activity is created, from the system theme.
+    OnActivityEntersForeground {
+      applyNavigationBarTheme()
     }
 
     AsyncFunction("executeTool") { tool: String, args: Map<String, Any?> ->
@@ -71,14 +108,23 @@ class PulpoDeviceToolsModule : Module() {
         activityProvider = { appContext.currentActivity },
       )
       ensureRegistry().execute(tool, args, toolContext).toMap()
-    }
+    }.runOnQueue(toolQueue)
 
     AsyncFunction("getCapabilityStatuses") { promise: Promise ->
       resolveCapabilityStatuses(promise)
-    }
+    }.runOnQueue(permissionQueue)
 
     AsyncFunction("requestCapabilityPermission") { capability: String, promise: Promise ->
       requestPermissionForCapability(capability, promise)
+    }.runOnQueue(permissionQueue)
+
+    AsyncFunction("setNavigationBarTheme") { dark: Boolean ->
+      darkNavigationBar = dark
+      applyNavigationBarTheme()
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("getInstallerPackageName") {
+      installerPackageName()
     }
 
     AsyncFunction("isDeviceLocked") {
@@ -89,6 +135,36 @@ class PulpoDeviceToolsModule : Module() {
     AsyncFunction("openSystemPermissionSettings") { capability: String? ->
       openSettings(capability)
     }
+  }
+
+  /**
+   * Makes the navigation bar buttons follow the app theme. The app paints its own surface under
+   * the bar, so Android 10+ drops the system contrast scrim; older versions have no transparent
+   * bar and take the matching translucent color instead.
+   */
+  @Suppress("DEPRECATION")
+  private fun applyNavigationBarTheme() {
+    val dark = darkNavigationBar ?: return
+    val window = appContext.currentActivity?.window ?: return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      window.isNavigationBarContrastEnforced = false
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      window.navigationBarColor = if (dark) DARK_NAVIGATION_BAR_COLOR else LIGHT_NAVIGATION_BAR_COLOR
+    }
+    WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightNavigationBars = !dark
+  }
+
+  /** The store or app that installed Pulpo (`com.android.vending` for Google Play); null when unknown. */
+  @Suppress("DEPRECATION")
+  private fun installerPackageName(): String? {
+    val ctx = reactContext
+    return runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        ctx.packageManager.getInstallSourceInfo(ctx.packageName).installingPackageName
+      } else {
+        ctx.packageManager.getInstallerPackageName(ctx.packageName)
+      }
+    }.getOrNull()
   }
 
   private fun permissionsForCapability(capability: String): Array<String> = when (capability) {
@@ -394,5 +470,8 @@ class PulpoDeviceToolsModule : Module() {
   private companion object {
     const val PREFERENCES_NAME = "pulpo_device_tools"
     const val HEALTH_REQUESTED_KEY = "health_permissions_requested"
+    // React Native's edge-to-edge navigation bar colors for Android 8 and 9.
+    val LIGHT_NAVIGATION_BAR_COLOR = Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
+    val DARK_NAVIGATION_BAR_COLOR = Color.argb(0x80, 0x1b, 0x1b, 0x1b)
   }
 }

@@ -1,5 +1,6 @@
 import type { ImageSourcePropType } from 'react-native';
 import { materialSymbolNames } from './symbolNames';
+import { MATERIAL_ICON_PATHS } from './materialIconPaths.generated';
 const icons: Record<string, ImageSourcePropType> = {
   'bot': require('../../assets/material/bot.xml'),
   'bot-off': require('../../assets/material/bot-off.xml'),
@@ -26,10 +27,12 @@ const icons: Record<string, ImageSourcePropType> = {
   'chat_bubble_outline': require('../../assets/material/chat_bubble_outline.xml'),
   'check': require('../../assets/material/check.xml'),
   'check_circle': require('../../assets/material/check_circle.xml'),
+  'chevron_left': require('../../assets/material/chevron_left.xml'),
   'chevron_right': require('../../assets/material/chevron_right.xml'),
   'close': require('../../assets/material/close.xml'),
   'code': require('../../assets/material/code.xml'),
   'content_copy': require('../../assets/material/content_copy.xml'),
+  'library_add': require('../../assets/material/library_add.xml'),
   'contrast': require('../../assets/material/contrast.xml'),
   'create_new_folder': require('../../assets/material/create_new_folder.xml'),
   'dashboard': require('../../assets/material/dashboard.xml'),
@@ -67,7 +70,9 @@ const icons: Record<string, ImageSourcePropType> = {
   'mic': require('../../assets/material/mic.xml'),
   'menu': require('../../assets/material/menu.xml'),
   'more_horiz': require('../../assets/material/more_horiz.xml'),
+  'more_vert': require('../../assets/material/more_vert.xml'),
   'movie': require('../../assets/material/movie.xml'),
+  'open_in_full': require('../../assets/material/open_in_full.xml'),
   'open_in_new': require('../../assets/material/open_in_new.xml'),
   'passkey': require('../../assets/material/passkey.xml'),
   'password': require('../../assets/material/password.xml'),
@@ -102,6 +107,8 @@ const icons: Record<string, ImageSourcePropType> = {
   'timer_off': require('../../assets/material/timer_off.xml'),
   'undo': require('../../assets/material/undo.xml'),
   'redo': require('../../assets/material/redo.xml'),
+  'replay_10': require('../../assets/material/replay_10.xml'),
+  'forward_10': require('../../assets/material/forward_10.xml'),
   'unfold_more': require('../../assets/material/unfold_more.xml'),
   'upload_file': require('../../assets/material/upload_file.xml'),
   'verified': require('../../assets/material/verified.xml'),
@@ -174,3 +181,8 @@ const icons: Record<string, ImageSourcePropType> = {
   'swap_vert': require('../../assets/material/swap_vert.xml'),
 };
 export function materialIcon(name: string): ImageSourcePropType { return icons[materialSymbolNames[name] ?? name] ?? icons.info; }
+/** The same drawable as `materialIcon`, as SVG geometry for static icons. */
+export function materialIconPaths(name: string): (typeof MATERIAL_ICON_PATHS)[string] {
+  const resolved = materialSymbolNames[name] ?? name;
+  return (icons[resolved] ? MATERIAL_ICON_PATHS[resolved] : undefined) ?? MATERIAL_ICON_PATHS.info!;
+}

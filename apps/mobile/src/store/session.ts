@@ -1,7 +1,8 @@
 import { clearShortcutsSession, syncShortcutsSession } from '../shortcuts/native'
 import { clearMobileShelf } from '../features/chat/shelf-registry'
 import { clearMobileComposerSync } from '../features/chat/composerSync'
-import { Alert, Appearance, Platform } from 'react-native'
+import { Appearance, Platform } from 'react-native'
+import { showAlert } from '../platform/materialActions'
 import * as Device from 'expo-device'
 import { File } from 'expo-file-system'
 import { clearComposerDraftCacheNamespace } from '../features/chat/composerDraftCache'
@@ -17,8 +18,9 @@ import {
   PasskeyCancelledError,
   runSafariPasskeyAuthentication,
 } from '../auth/passkeys'
-import { cacheNamespace, clearNamespace, getValue, setValue } from '../data/database'
+import { cacheNamespace, clearNamespace, getValue, getValues, kvLookupKey, setValue } from '../data/database'
 import { runAccountCleanups } from './accountCleanup'
+import { SESSION_EXPIRED_ERROR, SESSION_STORAGE_ERROR } from './sessionErrors'
 
 const SESSION_TOKEN_KEY = 'pulpo.native.session'
 const GLOBAL_NAMESPACE = 'global'
@@ -29,6 +31,7 @@ function configKey(instanceUrl: string): string {
 }
 const ACTIVE_SESSION_NAMESPACE_KEY = 'activeSessionNamespace'
 const SIGNED_IN_ACCOUNTS_KEY = 'signedInAccounts'
+const ADD_ACCOUNT_RETURN_KEY = 'addAccountReturn'
 const TOKEN_OPTIONS = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }
 const DEFAULT_INSTANCE = process.env.EXPO_PUBLIC_DEFAULT_INSTANCE_URL ?? 'https://pulpo.baby'
 
@@ -41,8 +44,12 @@ interface SessionState {
   user: User | null
   /** Every signed-in account on this instance (active and inactive), from each namespace's cached profile. */
   accounts: User[]
+  /** The account that was active when sign-in opened for another one; cancelling that sign-in returns to it. */
+  addAccountReturnId: string | null
   config: MobileConfig | null
   error: string | null
+  /** Nobody has signed in or chosen a server on this install yet. */
+  firstRun: boolean
   hydrate: () => Promise<void>
   discover: (url?: string) => Promise<MobileConfig>
   login: (email: string, password: string, twoFactorCode?: string) => Promise<'authenticated' | 'two-factor-required'>
@@ -91,10 +98,28 @@ async function forgetSignedInAccount(instanceUrl: string, userId: string): Promi
   await writeSignedInUserIds(instanceUrl, (await signedInUserIds(instanceUrl)).filter((id) => id !== userId))
 }
 
+async function readKvBatch(pairs: ReadonlyArray<readonly [string, string]>): Promise<Map<string, unknown>> {
+  if (typeof getValues === 'function') return getValues(pairs)
+  const map = new Map<string, unknown>()
+  await Promise.all(pairs.map(async ([namespace, key]) => {
+    const value = await getValue(namespace, key)
+    if (value !== null) map.set(`${namespace}\u0000${key}`, value)
+  }))
+  return map
+}
+
+function kvFromBatch<T>(batch: Map<string, unknown>, namespace: string, key: string): T | null {
+  const lookup = typeof kvLookupKey === 'function' ? kvLookupKey(namespace, key) : `${namespace}\u0000${key}`
+  return batch.has(lookup) ? batch.get(lookup) as T : null
+}
+
 async function loadAccounts(instanceUrl: string): Promise<User[]> {
-  const users = await Promise.all((await signedInUserIds(instanceUrl))
-    .map((userId) => getValue<User>(cacheNamespace(instanceUrl, userId), 'user')))
-  return users.filter((user): user is User => user !== null)
+  const userIds = await signedInUserIds(instanceUrl)
+  if (!userIds.length) return []
+  const batch = await readKvBatch(userIds.map((userId) => [cacheNamespace(instanceUrl, userId), 'user'] as const))
+  return userIds
+    .map((userId) => kvFromBatch<User>(batch, cacheNamespace(instanceUrl, userId), 'user'))
+    .filter((user): user is User => user !== null)
 }
 
 async function clearAccountData(instanceUrl: string, userId: string): Promise<void> {
@@ -135,20 +160,22 @@ async function persistSession(instanceUrl: string, user: User, token: string): P
   await persistAccount(instanceUrl, user)
 }
 
-async function cachedAccount(instanceUrl: string): Promise<{ namespace: string; user: User } | null> {
+function resolveCachedAccountFromBatch(
+  instanceUrl: string,
+  preferredNamespace: string | null,
+  knownNamespaces: readonly string[],
+  batch: Map<string, unknown>,
+): { namespace: string; user: User } | null {
   const expectedOrigin = new URL(instanceUrl).origin
-  const preferredNamespace = await getValue<string>(GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY)
   if (preferredNamespace?.startsWith(`${expectedOrigin}|`)) {
-    const user = await getValue<User>(preferredNamespace, 'user')
+    const user = kvFromBatch<User>(batch, preferredNamespace, 'user')
     if (user && cacheNamespace(instanceUrl, user.id) === preferredNamespace) {
       return { namespace: preferredNamespace, user }
     }
   }
-
-  const namespaces = await getValue<string[]>(GLOBAL_NAMESPACE, 'knownNamespaces') ?? []
-  const candidates = (await Promise.all(namespaces
+  const candidates = knownNamespaces
     .filter((namespace) => namespace.startsWith(`${expectedOrigin}|`))
-    .map(async (namespace) => ({ namespace, user: await getValue<User>(namespace, 'user') }))))
+    .map((namespace) => ({ namespace, user: kvFromBatch<User>(batch, namespace, 'user') }))
     .filter((candidate): candidate is { namespace: string; user: User } => Boolean(
       candidate.user && cacheNamespace(instanceUrl, candidate.user.id) === candidate.namespace,
     ))
@@ -182,7 +209,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     }
     await persistSession(instanceUrl, user, token)
     configureApi({ instanceUrl, token, onUnauthorized })
-    set({ token, user, status: sessionStatus(user), error: null, accounts: await loadAccounts(instanceUrl) })
+    set({ token, user, status: sessionStatus(user), error: null, firstRun: false, accounts: await loadAccounts(instanceUrl) })
     refreshConfig(instanceUrl, token)
   }
 
@@ -270,18 +297,64 @@ export const useSessionStore = create<SessionState>((set, get) => {
     token: null,
     user: null,
     accounts: [],
+    addAccountReturnId: null,
     config: null,
     error: null,
+    firstRun: false,
 
     hydrate: async () => {
       try {
-        const [storedInstance, token] = await Promise.all([
-          getValue<string>(GLOBAL_NAMESPACE, 'instanceUrl'),
+        const [bootBatch, token] = await Promise.all([
+          readKvBatch([
+            [GLOBAL_NAMESPACE, 'instanceUrl'],
+            [GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY],
+            [GLOBAL_NAMESPACE, SIGNED_IN_ACCOUNTS_KEY],
+            [GLOBAL_NAMESPACE, 'knownNamespaces'],
+            [GLOBAL_NAMESPACE, ADD_ACCOUNT_RETURN_KEY],
+          ]),
           SecureStore.getItemAsync(SESSION_TOKEN_KEY),
         ])
+        const storedInstance = kvFromBatch<string>(bootBatch, GLOBAL_NAMESPACE, 'instanceUrl')
+        const preferredNamespace = kvFromBatch<string>(bootBatch, GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY)
+        const signedInIndex = kvFromBatch<{ instanceUrl: string; userIds: string[] }>(bootBatch, GLOBAL_NAMESPACE, SIGNED_IN_ACCOUNTS_KEY)
+        const knownNamespaces = kvFromBatch<string[]>(bootBatch, GLOBAL_NAMESPACE, 'knownNamespaces') ?? []
+        const addAccountReturn = kvFromBatch<{ instanceUrl: string; userId: string }>(bootBatch, GLOBAL_NAMESPACE, ADD_ACCOUNT_RETURN_KEY)
         const instanceUrl = normalizeInstanceUrl(storedInstance ?? DEFAULT_INSTANCE, allowLocalhost())
+        const expectedOrigin = new URL(instanceUrl).origin
+        const signedInIds = signedInIndex?.instanceUrl === instanceUrl ? signedInIndex.userIds : []
+
+        // Deduplicate all user profile & config reads into one batched SQLite SELECT so the
+        // active user record is never queried twice during cold start.
+        const secondPairs: Array<readonly [string, string]> = []
+        const seenPairs = new Set<string>()
+        const addPair = (namespace: string, key: string) => {
+          const id = `${namespace}\u0000${key}`
+          if (seenPairs.has(id)) return
+          seenPairs.add(id)
+          secondPairs.push([namespace, key])
+        }
+        for (const userId of signedInIds) addPair(cacheNamespace(instanceUrl, userId), 'user')
+        if (token) {
+          if (preferredNamespace?.startsWith(`${expectedOrigin}|`)) addPair(preferredNamespace, 'user')
+          for (const namespace of knownNamespaces) {
+            if (namespace.startsWith(`${expectedOrigin}|`)) addPair(namespace, 'user')
+          }
+          addPair(GLOBAL_NAMESPACE, configKey(instanceUrl))
+        }
+        const detailBatch = secondPairs.length ? await readKvBatch(secondPairs).catch(() => new Map<string, unknown>()) : new Map<string, unknown>()
+        const accounts = signedInIds
+          .map((userId) => kvFromBatch<User>(detailBatch, cacheNamespace(instanceUrl, userId), 'user'))
+          .filter((user): user is User => user !== null)
+
         configureApi({ instanceUrl, token, onUnauthorized })
-        set({ instanceUrl, token, status: token ? 'hydrating' : 'anonymous', accounts: await loadAccounts(instanceUrl).catch(() => []) })
+        set({
+          instanceUrl,
+          token,
+          status: token ? 'hydrating' : 'anonymous',
+          accounts,
+          addAccountReturnId: !token && addAccountReturn?.instanceUrl === instanceUrl ? addAccountReturn.userId : null,
+          firstRun: !token && storedInstance === null && knownNamespaces.length === 0,
+        })
         if (!token) {
           void mobileApi.config()
             .then((config) => {
@@ -295,19 +368,19 @@ export const useSessionStore = create<SessionState>((set, get) => {
           return
         }
 
-        const cached = await cachedAccount(instanceUrl)
+        const cached = resolveCachedAccountFromBatch(instanceUrl, preferredNamespace, knownNamespaces, detailBatch)
         if (cached) {
+          // Until the server answers (or while offline), the instance offers what it did last time,
+          // e.g. Files, whose folders and documents seen before still open.
+          const remembered = kvFromBatch<MobileConfig>(detailBatch, GLOBAL_NAMESPACE, configKey(instanceUrl))
           set({
             user: cached.user,
             status: sessionStatus(cached.user),
             error: null,
+            ...(remembered && !get().config ? { config: remembered } : {}),
           })
           void rememberActiveNamespace(cached.namespace)
           void rememberSignedInAccount(instanceUrl, cached.user.id)
-          // Until the server answers (or while offline), the instance offers what it did last time,
-          // e.g. Files, whose folders and documents seen before still open.
-          const remembered = await getValue<MobileConfig>(GLOBAL_NAMESPACE, configKey(instanceUrl)).catch(() => null)
-          if (remembered && !get().config && get().token === token && get().instanceUrl === instanceUrl) set({ config: remembered })
         }
 
         const refreshFromServer = async () => {
@@ -335,7 +408,11 @@ export const useSessionStore = create<SessionState>((set, get) => {
       } catch {
         const instanceUrl = normalizeInstanceUrl(DEFAULT_INSTANCE, allowLocalhost())
         configureApi({ instanceUrl, token: null, onUnauthorized })
-        set({ instanceUrl, token: null, user: null, accounts: [], config: null, status: 'anonymous', error: 'Could not securely load session data.' })
+        set({ instanceUrl, token: null, user: null, accounts: [], config: null, status: 'anonymous', error: SESSION_STORAGE_ERROR })
+        // The sign-in screen still needs to know what the instance offers (sign-up, passkeys).
+        void mobileApi.config().then((config) => {
+          if (get().instanceUrl === instanceUrl && !get().token) set({ config })
+        }).catch(() => undefined)
       }
     },
 
@@ -421,10 +498,11 @@ export const useSessionStore = create<SessionState>((set, get) => {
       await rememberSignedInAccount(instanceUrl, user.id)
       clearShortcutsSession()
       configureApi({ instanceUrl, token: null, onUnauthorized })
-      set({ token: null, user: null, status: 'anonymous', error: null, accounts: await loadAccounts(instanceUrl) })
+      set({ token: null, user: null, status: 'anonymous', error: null, accounts: await loadAccounts(instanceUrl), addAccountReturnId: user.id })
       await Promise.all([
         SecureStore.deleteItemAsync(SESSION_TOKEN_KEY),
         setValue(GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY, null),
+        setValue(GLOBAL_NAMESPACE, ADD_ACCOUNT_RETURN_KEY, { instanceUrl, userId: user.id }),
       ])
     },
 
@@ -463,8 +541,10 @@ export const useSessionStore = create<SessionState>((set, get) => {
       const { user } = await mobileApi.me()
       if (get().token !== token || get().instanceUrl !== instanceUrl) return
       await persistAccount(instanceUrl, user)
+      // A session that could not be confirmed at launch joins the account list here.
+      const accounts = await loadAccounts(instanceUrl)
       if (get().token !== token || get().instanceUrl !== instanceUrl) return
-      set({ user, status: sessionStatus(user), error: null })
+      set({ user, status: sessionStatus(user), error: null, accounts })
     },
 
     switchInstance: async (value) => {
@@ -493,7 +573,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
       if (previous.user) await clearAccountData(previous.instanceUrl, previous.user.id)
       await setValue(GLOBAL_NAMESPACE, 'instanceUrl', instanceUrl)
       configureApi({ instanceUrl, token: null, onUnauthorized })
-      set({ instanceUrl, config, token: null, user: null, accounts: [], status: 'anonymous', error: null })
+      set({ instanceUrl, config, token: null, user: null, accounts: [], status: 'anonymous', error: null, firstRun: false })
       return config
     },
 
@@ -510,7 +590,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
       const { instanceUrl, token, user, accounts } = get()
       // Only the active bearer session can expire; anonymous 401s are not session loss.
       if (!token) return
-      const error = 'Your session expired. Sign in again.'
+      const error = SESSION_EXPIRED_ERROR
       clearShortcutsSession()
       // Stop authenticated work immediately, even if platform storage is unavailable.
       configureApi({ instanceUrl, token: null })
@@ -526,7 +606,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
         return
       }
       if (await activateRemaining()) {
-        Alert.alert('Session expired', `${user?.name ?? 'An account'} was signed out. Sign in to it again to keep using it.`)
+        showAlert('Session expired', `${user?.name ?? 'An account'} was signed out. Sign in to it again to keep using it.`)
       } else set({ error })
     },
   }

@@ -7,10 +7,20 @@ type ComposerAutoFocusDependencies = {
   scheduleFrame: FrameScheduler
 }
 
+export type ComposerFocusTarget = 'composer' | 'content'
+
 type ComposerFocusTransitionDependencies = ComposerAutoFocusDependencies & {
   blur: () => void
   dismissKeyboard: () => void
-  target: 'composer' | 'content'
+  target: ComposerFocusTarget
+}
+
+/**
+ * Where focus goes when an existing chat opens. On a touch screen the transcript stays clear of the
+ * keyboard; with a hardware keyboard there is none to cover it, so the composer is ready to type in.
+ */
+export function existingChatFocusTarget(hardwareKeyboard: boolean): ComposerFocusTarget {
+  return hardwareKeyboard ? 'composer' : 'content'
 }
 
 /**

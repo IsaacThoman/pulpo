@@ -2,10 +2,11 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core'
 import { isContextOverflow, type AssistantMessage, type AssistantMessageEventStream, type Context, type Message, type Tool, type ToolChoice, type Usage } from '@earendil-works/pi-ai'
 import type { CompactionItem } from '@pulpo/contracts'
 import { autoCompactLimit, effectiveRetainedUserTokens, hardContextLimit } from '../compaction/policy.js'
-import { buildCompactedPiHistory, dropOldestPiUnit, piUserTextMessage } from '../compaction/pi-history.js'
+import { buildCompactedPiHistory, dropOldestPiUnit, piUserTextMessage, trimPiHistoryToTokenLimit } from '../compaction/pi-history.js'
 import { SUMMARIZATION_PROMPT } from '../compaction/prompt.js'
-import { CompactionError, CompactionOverflowError, summarizeWithOverflowRetry, trimHistoryToTokenLimit } from '../compaction/summarize.js'
-import { piContextTokens, piFullEstimate, type ContextTokenCount } from '../compaction/tokens.js'
+import { CompactionError, CompactionOverflowError, summarizeWithOverflowRetry } from '../compaction/summarize.js'
+import { estimatePiToolsTokens, piContextTokens, piFullEstimate, type ContextTokenCount } from '../compaction/tokens.js'
+import { approxTokenCount } from '../compaction/truncate.js'
 import { withoutStaleAppPictures } from './tool-result-images.js'
 
 export type AgentCompactionPhase = CompactionItem['phase']
@@ -171,12 +172,12 @@ export function createAgentCompactor(deps: {
     await deps.updateItem(base)
     try {
       const promptTokens = piFullEstimate({ messages: [piUserTextMessage(SUMMARIZATION_PROMPT)] })
+      const fixedTokens = approxTokenCount(request.systemPrompt) + estimatePiToolsTokens(request.tools) + promptTokens
       // Best effort: a history that still does not fit goes out most-trimmed, and an overflow drops more.
-      const trimmed = await trimHistoryToTokenLimit({
+      const trimmed = trimPiHistoryToTokenLimit({
         history: llmMessages(request.messages),
-        tokens: (history) => piFullEstimate({ systemPrompt: request.systemPrompt, messages: history, tools: request.tools }) + promptTokens,
+        fixedTokens,
         limit: Math.max(1, hardContextLimit(settings.contextWindow) - settings.summaryMaxTokens),
-        dropOldest: dropOldestPiUnit,
       })
       const { summary } = await summarizeWithOverflowRetry({
         history: trimmed.history,

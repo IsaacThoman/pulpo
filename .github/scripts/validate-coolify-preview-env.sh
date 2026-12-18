@@ -107,7 +107,7 @@ models="$(
     --header "Authorization: Bearer ${provider_key}" \
     https://pulpo.baby/v1/models
 )"
-for model_id in gpt-5.6-luna gpt-6-luna claude-opus-5.5 claude-haiku-4.5; do
+for model_id in glm-5.3-flash gpt-6-luna claude-haiku-5.5; do
   if ! jq -e --arg id "${model_id}" 'any(.data[]?; .id == $id)' <<< "${models}" >/dev/null; then
     echo "Preview provider key does not allow ${model_id}." >&2
     exit 1

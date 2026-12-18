@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { hasSnackbarSurface, showSnackbar } from '../../platform/snackbar'
 
 export interface FilesToast {
   id: number
@@ -15,6 +16,7 @@ const SCREEN_READER_UNDO_TOAST_MS = 60_000
 let nextId = 1
 let timer: ReturnType<typeof setTimeout> | undefined
 let screenReaderEnabled = false
+let dismissSnackbarToast: (() => void) | undefined
 
 /** Kept current by FilesToastHost, so Undo stays reachable while VoiceOver or TalkBack runs. */
 export function setFilesToastScreenReaderEnabled(enabled: boolean) {
@@ -39,12 +41,22 @@ export const useFilesToasts = create<{
 }>((set, get) => ({
   toast: null,
   show: (toast) => {
+    // On Android the app-wide Material snackbar presents Files toasts, the latest replacing the last.
+    if (hasSnackbarSurface()) {
+      dismissSnackbarToast?.()
+      dismissSnackbarToast = showSnackbar({ message: toast.message, ...(toast.undo ? { actionLabel: 'Undo', onAction: () => { void toast.undo!() } } : null) })
+      return
+    }
     if (timer) clearTimeout(timer)
     const id = nextId++
     set({ toast: { tone: 'default', ...toast, id } })
     timer = setTimeout(() => get().dismiss(id), filesToastDuration({ undo: Boolean(toast.undo), screenReader: screenReaderEnabled }))
   },
   dismiss: (id) => {
+    if (id === undefined) {
+      dismissSnackbarToast?.()
+      dismissSnackbarToast = undefined
+    }
     if (id !== undefined && get().toast?.id !== id) return
     if (timer) clearTimeout(timer)
     timer = undefined

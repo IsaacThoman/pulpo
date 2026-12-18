@@ -15,6 +15,7 @@ function harness() {
   const batches: WorkspaceScreenInputEventInput[][] = []
   const pending: Array<ReturnType<typeof deferred>> = []
   const errors: unknown[] = []
+  const busy: boolean[] = []
   let inFlight = 0
   let mostInFlight = 0
   const queue = new InputQueue({
@@ -27,6 +28,7 @@ function harness() {
       return request.promise.finally(() => { inFlight -= 1 })
     },
     onError: (error) => errors.push(error),
+    onBusy: (value) => busy.push(value),
     now: () => now,
   })
   const finish = async () => {
@@ -34,7 +36,7 @@ function harness() {
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
   return {
-    queue, batches, errors, pending, finish,
+    queue, batches, errors, busy, pending, finish,
     advance: (milliseconds: number) => { now += milliseconds },
     mostInFlight: () => mostInFlight,
   }
@@ -43,6 +45,18 @@ function harness() {
 const click = (x: number, y: number, button: 'left' | 'right' = 'left'): WorkspaceScreenInputEventInput => ({ type: 'click', x, y, button, count: 1 })
 
 describe('InputQueue', () => {
+  it('says when requests start going out and when everything has been sent', async () => {
+    const h = harness()
+    h.queue.push(click(10, 10))
+    h.advance(1_000)
+    h.queue.push(click(300, 300))
+    expect(h.busy).toEqual([true])
+    await h.finish()
+    expect(h.busy).toEqual([true])
+    await h.finish()
+    expect(h.busy).toEqual([true, false])
+  })
+
   it('sends in order, one request at a time, batching what happened meanwhile', async () => {
     const h = harness()
     h.queue.push(click(10, 10))
@@ -123,6 +137,56 @@ describe('InputQueue', () => {
     h.queue.clear()
     await h.finish()
     expect(h.batches).toHaveLength(1)
+  })
+  it('says once each event got to the workspace', async () => {
+    const h = harness()
+    const settled: Array<[string, boolean]> = []
+    h.queue.push({ type: 'text', text: 'hello' }, (sent) => settled.push(['text', sent]))
+    h.queue.push({ type: 'key', keys: 'enter' }, (sent) => settled.push(['enter', sent]))
+    expect(settled).toEqual([])
+    await h.finish()
+    expect(settled).toEqual([['text', true]])
+    await h.finish()
+    expect(settled).toEqual([['text', true], ['enter', true]])
+  })
+
+  it('says what was dropped with a failed request or a clear', async () => {
+    const h = harness()
+    const settled: Array<[string, boolean]> = []
+    h.queue.push({ type: 'text', text: 'secret' }, (sent) => settled.push(['text', sent]))
+    h.queue.push({ type: 'key', keys: 'enter' }, (sent) => settled.push(['enter', sent]))
+    h.pending.shift()!.reject(new Error('offline'))
+    await vi.waitFor(() => expect(h.errors).toHaveLength(1))
+    expect(settled).toEqual([['text', false], ['enter', false]])
+    h.queue.push({ type: 'text', text: 'again' }, (sent) => settled.push(['again', sent]))
+    h.queue.push({ type: 'key', keys: 'tab' }, (sent) => settled.push(['tab', sent]))
+    h.queue.clear()
+    expect(settled.slice(2)).toEqual([['tab', false]])
+    await h.finish()
+    expect(settled.slice(2)).toEqual([['tab', false], ['again', true]])
+  })
+
+  it('sends only the latest of the pointer moves that wait', async () => {
+    const h = harness()
+    const settled: boolean[] = []
+    h.queue.push({ type: 'down', x: 10, y: 10, button: 'left' })
+    h.queue.push({ type: 'move', x: 20, y: 20 }, (sent) => settled.push(sent))
+    h.queue.push({ type: 'move', x: 30, y: 25 }, (sent) => settled.push(sent))
+    h.queue.push({ type: 'up', x: 30, y: 25, button: 'left' })
+    await h.finish()
+    await h.finish()
+    expect(h.batches[1]).toEqual([{ type: 'move', x: 30, y: 25 }, { type: 'up', x: 30, y: 25, button: 'left' }])
+    expect(settled).toEqual([true, true])
+  })
+
+  it('counts scroll notches that cancel out as done', async () => {
+    const h = harness()
+    const settled: boolean[] = []
+    h.queue.push({ type: 'key', keys: 'a' })
+    h.queue.push({ type: 'scroll', x: 5, y: 5, dy: 2 }, (sent) => settled.push(sent))
+    h.queue.push({ type: 'scroll', x: 5, y: 5, dy: -2 }, (sent) => settled.push(sent))
+    expect(settled).toEqual([true, true])
+    expect(h.queue.pending).toBe(0)
   })
 })
 

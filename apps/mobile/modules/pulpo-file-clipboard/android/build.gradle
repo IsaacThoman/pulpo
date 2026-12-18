@@ -1,0 +1,20 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.pulpofileclipboard'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.pulpofileclipboard"
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
+}
+
+dependencies {
+  implementation "androidx.core:core-ktx:1.15.0"
+  testImplementation 'junit:junit:4.13.2'
+}

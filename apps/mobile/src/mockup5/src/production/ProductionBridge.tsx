@@ -1,7 +1,7 @@
 import { startTranscriptResidency } from '../../../providers/transcriptResidency'
 import { resetTranscriptResidency } from '../../../data/transcriptResidency'
 import { projectResidentChat, clearChatProjectors } from '../../../features/chat/projectorCache'
-import { useLayoutEffect, useEffect, useMemo, useRef } from 'react'
+import { memo, useLayoutEffect, useEffect, useMemo, useRef } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { idSchema } from '@pulpo/contracts'
 import { hydrateEmbeddedResponseSnapshot, LatestValueQueue } from '@pulpo/client-core'
@@ -20,8 +20,9 @@ import type { ServerChat, ServerFolder } from '../../../types'
 import type { ActivityStep, PrototypeAttachment, PrototypeChat, PrototypeMessage } from '../domain'
 import { mapModel } from '../modelIdentity'
 import { warmModelCatalogIcons } from './AiIconAssets'
-import { usePrototypeStore } from '../store/prototypeStore'
+import { EMPTY_PROTOTYPE_MESSAGES, selectChatDetailLoaded, selectChatMessages, selectChatQueuedMessages, usePrototypeStore, type PrototypeStore } from '../store/prototypeStore'
 import { configureProductionActions } from './productionActions'
+import { chatLoadIssue, nextModelCatalogStatus, serverLoadStatus } from './loadStatus'
 import { reuseProjectedMessages } from './messageReuse'
 import { mergeServerFolders } from './folderMetadata'
 import { archiveSidebarItems } from '../../../features/sidebar/api'
@@ -141,12 +142,99 @@ function mapChat(chat: ServerChat, messages: PrototypeMessage[] = [], detailLoad
   }
 }
 
+function sameStringArray(left?: readonly string[], right?: readonly string[]): boolean {
+  if (left === right) return true
+  if (!left || !right || left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false
+  }
+  return true
+}
+
+function sameRecord(
+  left?: Partial<Record<string, string>>,
+  right?: Partial<Record<string, string>>,
+): boolean {
+  if (left === right) return true
+  if (!left || !right) return false
+  const leftKeys = Object.keys(left)
+  if (leftKeys.length !== Object.keys(right).length) return false
+  for (const key of leftKeys) {
+    if (left[key] !== right[key]) return false
+  }
+  return true
+}
+
+function sameSummaryMetadata(previous: PrototypeChat, incoming: PrototypeChat): boolean {
+  return previous.title === incoming.title
+    && previous.modelId === incoming.modelId
+    && previous.createdAt === incoming.createdAt
+    && previous.updatedAt === incoming.updatedAt
+    && previous.pinned === incoming.pinned
+    && previous.folderId === incoming.folderId
+    && Boolean(previous.inFilesRoot) === Boolean(incoming.inFilesRoot)
+    && previous.sortOrder === incoming.sortOrder
+    && previous.temporary === incoming.temporary
+    && (previous.expiresAt ?? null) === (incoming.expiresAt ?? null)
+    && Boolean(previous.expired) === Boolean(incoming.expired)
+    && previous.deletedAt === incoming.deletedAt
+    && previous.purgeAt === incoming.purgeAt
+    && previous.fileChangeMode === incoming.fileChangeMode
+    && Boolean(previous.filesBrowseAllowed) === Boolean(incoming.filesBrowseAllowed)
+    && sameStringArray(previous.fileScopeIds, incoming.fileScopeIds)
+    && sameRecord(previous.fileScopeAccess, incoming.fileScopeAccess)
+}
+
 // oxlint-disable-next-line react/only-export-components -- shared detail projection for realtime navigation
 export function mergeProductionChatDetail(current: PrototypeChat[], detail: ServerChat, projected: PrototypeMessage[]): PrototypeChat[] {
   const previous = current.find((chat) => chat.id === detail.id)
   const incoming = mapChat(detail, reuseProjectedMessages(previous?.messages ?? [], projected), true, previous)
   // A remotely started chat can load before its account summary refresh arrives.
   return previous ? current.map((chat) => chat.id === detail.id ? incoming : chat) : [incoming, ...current]
+}
+
+/**
+ * Applies a detail/streaming update into the store. When the chat summary already exists and its
+ * summary metadata has not changed, ONLY the per-chat transcript slices update — `state.chats`
+ * keeps its exact array reference so summary subscribers (AppContent, HistoryPanel, RecallStepContent)
+ * do not re-render during 10 Hz streaming.
+ */
+// oxlint-disable-next-line react/only-export-components -- exported for regression testing
+export function applyProductionChatTranscript(
+  state: Pick<PrototypeStore, 'chats' | 'messagesByChatId' | 'detailLoadedByChatId' | 'queuedMessagesByChatId'>,
+  detail: ServerChat,
+  projected: PrototypeMessage[],
+): Partial<PrototypeStore> | null {
+  const chatId = detail.id
+  const previous = state.chats.find((chat) => chat.id === chatId)
+  const previousMessages = state.messagesByChatId[chatId] ?? previous?.messages ?? EMPTY_PROTOTYPE_MESSAGES
+  const nextMessages = reuseProjectedMessages(previousMessages, projected)
+  const messagesChanged = nextMessages !== previousMessages || !(chatId in state.messagesByChatId)
+  const detailAlreadyLoaded = state.detailLoadedByChatId[chatId] === true
+  const previousQueued = chatId in state.queuedMessagesByChatId ? state.queuedMessagesByChatId[chatId] : previous?.queuedMessages
+  const nextQueued = detail.queuedMessages
+  const queuedChanged = previousQueued !== nextQueued || !(chatId in state.queuedMessagesByChatId)
+  const incomingSummary = mapChat(detail, EMPTY_PROTOTYPE_MESSAGES, true, previous)
+  const summaryNeedsUpdate = !previous || !sameSummaryMetadata(previous, incomingSummary)
+
+  if (!summaryNeedsUpdate && !messagesChanged && detailAlreadyLoaded && !queuedChanged) return null
+
+  const patch: Partial<PrototypeStore> = {}
+  if (summaryNeedsUpdate) {
+    patch.chats = previous
+      ? state.chats.map((chat) => chat.id === chatId ? incomingSummary : chat)
+      : [incomingSummary, ...state.chats]
+  }
+  if (messagesChanged) {
+    patch.messagesByChatId = { ...state.messagesByChatId, [chatId]: nextMessages }
+  }
+  if (!detailAlreadyLoaded) {
+    patch.detailLoadedByChatId = { ...state.detailLoadedByChatId, [chatId]: true }
+  }
+  if (queuedChanged) {
+    patch.queuedMessagesByChatId = { ...state.queuedMessagesByChatId, [chatId]: nextQueued }
+  }
+  return patch
 }
 
 let scopeHydrationToken = 0
@@ -160,7 +248,13 @@ function clearProductionScopeState(): void {
     productionScopeReady: false,
     modelPickerScopeReady: false,
     modelCatalogReady: false,
+    modelCatalogStatus: 'loading',
+    chatListStatus: 'loading',
+    chatLoadIssue: null,
     chats: [],
+    messagesByChatId: {},
+    detailLoadedByChatId: {},
+    queuedMessagesByChatId: {},
     folders: [],
     models: [],
     defaultModelId: '',
@@ -200,6 +294,7 @@ export async function hydrateProductionScope(namespace: string): Promise<void> {
       return {
         modelPickerScopeReady: true,
         modelCatalogReady: catalog !== null,
+        modelCatalogStatus: catalog !== null ? 'ready' : state.modelCatalogStatus,
         models: (catalog?.data ?? []).map((model) => mapModel(model, preferences.favoriteModelIds)),
         defaultModelId: preferences.defaultModelId ?? catalog?.data[0]?.id ?? '',
         agentAvailable: catalog?.agentAvailable ?? false,
@@ -264,7 +359,7 @@ export async function hydrateProductionChatPreview(
 ): Promise<void> {
   const current = usePrototypeStore.getState()
   if (current.productionNamespace !== namespace) return
-  if (current.chats.find((chat) => chat.id === chatId)?.detailLoaded) return
+  if (selectChatDetailLoaded(current, chatId)) return
 
   const token = scopeHydrationToken
   const publish = () => {
@@ -274,10 +369,18 @@ export async function hydrateProductionChatPreview(
     useRealtimeStore.getState().receiveSnapshots(detail.responses.filter((response) => response.detailAvailable !== false)
       .map((response) => hydrateEmbeddedResponseSnapshot(response.snapshot, response.output)))
     const projected = projectResidentChat(detail, useRealtimeStore.getState().snapshots).map(mapMessage)
-    usePrototypeStore.setState((state) => ({
-      chats: state.chats.map((chat) => chat.id === chatId
-        ? mapChat(detail, reuseProjectedMessages(chat.messages, projected), true, chat) : chat),
-    }))
+    usePrototypeStore.setState((state) => {
+      const previous = state.chats.find((chat) => chat.id === chatId)
+      const previousMessages = selectChatMessages(state, chatId)
+      const nextMessages = reuseProjectedMessages(previousMessages, projected)
+      const updated = mapChat(detail, EMPTY_PROTOTYPE_MESSAGES, true, previous)
+      return {
+        chats: state.chats.map((chat) => chat.id === chatId ? updated : chat),
+        messagesByChatId: { ...state.messagesByChatId, [chatId]: nextMessages },
+        detailLoadedByChatId: { ...state.detailLoadedByChatId, [chatId]: true },
+        queuedMessagesByChatId: { ...state.queuedMessagesByChatId, [chatId]: detail.queuedMessages },
+      }
+    })
   }
   const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
     if (event.type === 'updated' && event.query.queryKey[0] === 'chat'
@@ -288,6 +391,30 @@ export async function hydrateProductionChatPreview(
     publish()
   } finally { unsubscribe() }
 
+}
+
+function refetchInProductionScope(queryClient: QueryClient, keys: (namespace: string) => readonly (readonly unknown[])[]): Promise<void> {
+  const namespace = usePrototypeStore.getState().productionNamespace
+  if (!namespace) return Promise.resolve()
+  return Promise.all(keys(namespace).map((queryKey) => queryClient.refetchQueries({ queryKey, exact: true }))).then(() => undefined)
+}
+
+/** Asks the server for the model catalog again after it failed to load. */
+// oxlint-disable-next-line react/only-export-components -- retry API for load states
+export function refetchModelCatalog(queryClient: QueryClient): Promise<void> {
+  return refetchInProductionScope(queryClient, (namespace) => [queryKeys.models(namespace)])
+}
+
+/** Asks the server for the chat list and the trash again. */
+// oxlint-disable-next-line react/only-export-components -- retry API for load states
+export function refetchChatList(queryClient: QueryClient): Promise<void> {
+  return refetchInProductionScope(queryClient, (namespace) => [queryKeys.chats(namespace), queryKeys.deletedChats(namespace)])
+}
+
+/** Asks the server for a chat's transcript again after it failed to load. */
+// oxlint-disable-next-line react/only-export-components -- retry API for load states
+export function refetchChatDetail(queryClient: QueryClient, chatId: string): Promise<void> {
+  return refetchInProductionScope(queryClient, (namespace) => [queryKeys.chat(namespace, chatId)])
 }
 
 async function offlineCapableMutation<T>(input: {
@@ -330,7 +457,7 @@ function persistLatestSetting(
   }))
 }
 
-export function ProductionBridge({ activeChatId }: { activeChatId: string | null }) {
+export const ProductionBridge = memo(function ProductionBridge({ activeChatId }: { activeChatId: string | null }) {
   const status = useSessionStore((state) => state.status)
   const instanceUrl = useSessionStore((state) => state.instanceUrl)
   const userId = useSessionStore((state) => state.user?.id)
@@ -556,6 +683,22 @@ export function ProductionBridge({ activeChatId }: { activeChatId: string | null
     })
   }, [models.data, models.isError, namespace, preferences])
 
+  const modelsLoadStatus = serverLoadStatus({ hasData: Boolean(models.data), isError: models.isError, fetchStatus: models.fetchStatus })
+  useEffect(() => {
+    usePrototypeStore.setState((state) => {
+      if (state.productionNamespace !== namespace) return state
+      const modelCatalogStatus = nextModelCatalogStatus(state.modelCatalogStatus, modelsLoadStatus)
+      return modelCatalogStatus === state.modelCatalogStatus ? state : { modelCatalogStatus }
+    })
+  }, [modelsLoadStatus, namespace])
+
+  const chatListStatus = serverLoadStatus({ hasData: Boolean(chats.data), isError: chats.isError, fetchStatus: chats.fetchStatus })
+  useEffect(() => {
+    usePrototypeStore.setState((state) => state.productionNamespace !== namespace || state.chatListStatus === chatListStatus
+      ? state
+      : { chatListStatus })
+  }, [chatListStatus, namespace])
+
   useEffect(() => {
     if (!chats.data && !deleted.data && !folders.data) return
     serverHydrated.current = true
@@ -571,9 +714,9 @@ export function ProductionBridge({ activeChatId }: { activeChatId: string | null
         chats: [
           ...pendingLocalChats,
           ...serverChats.map((chat) => mapChat(
-            { ...chat, queuedMessages: chat.queuedMessages ?? oldChats.get(chat.id)?.queuedMessages },
-            oldChats.get(chat.id)?.messages,
-            oldChats.get(chat.id)?.detailLoaded,
+            { ...chat, queuedMessages: chat.queuedMessages ?? selectChatQueuedMessages(state, chat.id) },
+            EMPTY_PROTOTYPE_MESSAGES,
+            selectChatDetailLoaded(state, chat.id),
             oldChats.get(chat.id),
           )),
         ],
@@ -607,13 +750,31 @@ export function ProductionBridge({ activeChatId }: { activeChatId: string | null
     }))
   }, [activeChatId, detail.error, namespace])
 
+  // A chat whose first send was refused exists only on this device, so the server not having it is expected.
+  const detailIssue = activeChatId && enabled && activeChatIsServerAddressable
+    ? chatLoadIssue(activeChatId, serverLoadStatus({ hasData: Boolean(detail.data), isError: detail.isError, fetchStatus: detail.fetchStatus }))
+    : null
+  const detailIssueKind = detailIssue && !pendingOptimisticChatIds(namespace).has(detailIssue.chatId) ? detailIssue.kind : null
+  useEffect(() => {
+    if (!activeChatId) return undefined
+    usePrototypeStore.setState((state) => {
+      if (state.productionNamespace !== namespace) return state
+      const current = state.chatLoadIssue?.chatId === activeChatId ? state.chatLoadIssue.kind : null
+      if (current === detailIssueKind) return state
+      return { chatLoadIssue: detailIssueKind ? { chatId: activeChatId, kind: detailIssueKind } : null }
+    })
+    return () => usePrototypeStore.setState((state) => state.chatLoadIssue?.chatId === activeChatId ? { chatLoadIssue: null } : state)
+  }, [activeChatId, detailIssueKind, namespace])
+
   useEffect(() => {
     if (!reconciledDetail || usePrototypeStore.getState().productionNamespace !== namespace) return
     const projected = projectResidentChat(reconciledDetail, snapshots).map(mapMessage)
-    usePrototypeStore.setState((state) => ({
-      chats: state.productionNamespace === namespace ? mergeProductionChatDetail(state.chats, reconciledDetail, projected) : state.chats,
-    }))
+    usePrototypeStore.setState((state) => {
+      if (state.productionNamespace !== namespace) return state
+      const patch = applyProductionChatTranscript(state, reconciledDetail, projected)
+      return patch ?? state
+    })
   }, [namespace, reconciledDetail, snapshots])
 
   return null
-}
+})

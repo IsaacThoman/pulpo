@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   capabilityRefreshes: 0,
 }))
 
-vi.mock('expo-haptics', () => ({ notificationAsync: async () => undefined, NotificationFeedbackType: { Success: 'success' } }))
+vi.mock('../../platform/haptics', () => ({ Haptics: { notificationAsync: async () => undefined, NotificationFeedbackType: { Success: 'success' } } }))
 vi.mock('../../api/client', () => ({
   ApiError: class extends Error {
     constructor(readonly status: number, readonly code: string, message: string) { super(message) }

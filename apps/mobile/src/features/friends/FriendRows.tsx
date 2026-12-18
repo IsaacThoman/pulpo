@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react'
-import { StyleSheet, View } from 'react-native'
 import type { FriendProfile } from '@pulpo/contracts'
 import {
   Button as SwiftUIButton,
@@ -63,26 +62,25 @@ export function NativePersonRow({ profile, detail, owner = false, trailing, onOp
   </SwiftUIHStack>
 }
 
-/** A person in a Material card; with `onOpen`, pressing the row opens their profile. */
-export function MaterialPersonRow({ profile, detail, owner = false, last, onOpen, children }: {
+/**
+ * A person in a Material card. With `onOpen`, their avatar and name open their profile; the
+ * trailing actions stay separate controls, as on iOS.
+ */
+export function MaterialPersonRow({ profile, detail, owner = false, onOpen, children }: {
   profile: FriendProfile
   detail?: string
   owner?: boolean
-  last: boolean
   onOpen?: () => void
   children?: ReactNode
 }) {
   const theme = useAppTheme()
+  const trailing = owner || children
+    ? <>{owner ? <SymbolView name="crown.fill" size={24} tintColor={theme.orange} accessibilityLabel="Pool owner" /> : null}{children}</>
+    : undefined
   return <ListRow
     leading={<FriendAvatar profile={profile} size={40} />}
     title={profile.displayName}
     detail={profileDetail(profile, detail)}
-    last={last}
     onPress={onOpen}
-    chevron={!children}
-  >{owner ? <SymbolView name="crown.fill" size={14} tintColor={theme.orange} accessibilityLabel="Pool owner" /> : null}{children ? <View style={styles.rowActions}>{children}</View> : null}</ListRow>
+  >{trailing}</ListRow>
 }
-
-const styles = StyleSheet.create({
-  rowActions: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-})

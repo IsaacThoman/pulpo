@@ -6,6 +6,7 @@ import { suggestBangs, type CustomBang } from './bangs'
 import { MAX_QUERY_LENGTH } from './navigation'
 import { queryTokens } from './query-tokens'
 import { matchRecentQueries } from './recent-queries'
+import { normalizeSuggestion, peekSuggestCache, readSuggestCache, suggestCacheKey, writeSuggestCache } from './suggest-cache'
 
 interface SearchBoxProps {
   value: string
@@ -22,9 +23,8 @@ interface SearchBoxProps {
 type Suggestion = { kind: 'bang'; trigger: string; label: string }
   | { kind: 'recent' | 'web' | 'preview'; label: string; query: string; description?: string }
 
-const normalizeSuggestion = (text: string) => text.trim().normalize('NFKC').replace(/\s+/g, ' ').toLowerCase()
-
 const noRecentQueries: readonly string[] = []
+const suggestDebounceMs = 75
 
 export function SearchBox({ value, setValue, onSearch, customBangs, recentQueries = noRecentQueries, suggestEnabled, region, fetchSuggestions, input }: SearchBoxProps) {
   const inputId = useId()
@@ -40,8 +40,18 @@ export function SearchBox({ value, setValue, onSearch, customBangs, recentQuerie
   const remoteEnabled = Boolean(suggestEnabled ?? fetchSuggestions)
   const hasBang = tokens.some(token => /^![\w-]*$/.test(token.text))
   const canSuggest = remoteEnabled && !hasBang && query.length >= 2 && query.length <= 180
+  const cacheKey = !fetchSuggestions && canSuggest ? suggestCacheKey(region, query) : ''
+  const cachedRemoteRows = cacheKey ? peekSuggestCache(cacheKey) : undefined
   useEffect(() => {
     if (!open || !canSuggest) return
+    if (cacheKey) {
+      const cached = readSuggestCache(cacheKey)
+      if (cached) {
+        setRemote(previous => (previous?.query === query && previous.region === region && previous.rows === cached
+          ? previous : { query, region, rows: cached }))
+        return
+      }
+    }
     const controller = new AbortController()
     const { signal } = controller
     const timer = window.setTimeout(async () => {
@@ -49,16 +59,19 @@ export function SearchBox({ value, setValue, onSearch, customBangs, recentQuerie
         const rows = fetchSuggestions
           ? await fetchSuggestions(query, signal)
           : (await api.suggest(query, region, signal)).suggestions
-        if (!signal.aborted) setRemote({ query, region, rows })
+        if (!signal.aborted) {
+          if (cacheKey) writeSuggestCache(cacheKey, rows)
+          setRemote({ query, region, rows })
+        }
       } catch {
         // Local options remain usable when live suggestions are unavailable.
       }
-    }, 150)
+    }, suggestDebounceMs)
     return () => {
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [canSuggest, fetchSuggestions, open, query, region])
+  }, [cacheKey, canSuggest, fetchSuggestions, open, query, region])
 
   const candidates: Suggestion[] = []
   if (bangPrefix) {
@@ -76,8 +89,9 @@ export function SearchBox({ value, setValue, onSearch, customBangs, recentQuerie
       seen.add(key)
       candidates.push({ kind: 'recent', label: recent, query: recent })
     }
-    if (canSuggest && remote?.query === query && remote.region === region) {
-      for (const row of remote.rows) {
+    const remoteRows = cachedRemoteRows ?? (remote?.query === query && remote.region === region ? remote.rows : undefined)
+    if (canSuggest && remoteRows) {
+      for (const row of remoteRows) {
         const key = normalizeSuggestion(row.text)
         if (!key || seen.has(key)) continue
         seen.add(key)

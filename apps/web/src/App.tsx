@@ -6,8 +6,6 @@ import { RequireAdmin } from '@/components/auth/RequireAdmin'
 import { AuthLayout } from '@/pages/auth/AuthLayout'
 import { useAuth } from '@/stores/auth'
 import { isDesktopRuntime } from '@/lib/runtime'
-import { DesktopInstancePage } from '@/components/desktop/DesktopInstancePage'
-import { DesktopTitleBar } from '@/components/desktop/DesktopTitleBar'
 import { desktopStartupSurface } from '@/lib/desktop-startup'
 import { ui } from '@/i18n/ui'
 import { LocaleBoundary } from '@/i18n/LocaleBoundary'
@@ -16,9 +14,24 @@ import { DOCS_URL } from '@/lib/links'
 import { ownProfilePath } from '@/lib/profile'
 import { SEARCH_HANDOFF_PATH } from '@pulpo/contracts/search'
 
-const AppLayout = lazy(() => import('@/components/layout/AppLayout').then((module) => ({ default: module.AppLayout })))
+const loadAppLayout = () => import('@/components/layout/AppLayout').then((module) => ({ default: module.AppLayout }))
+const loadChatPage = () => import('@/pages/ChatPage').then((module) => ({ default: module.ChatPage }))
 
-const ChatPage = lazy(() => import('@/pages/ChatPage').then((module) => ({ default: module.ChatPage })))
+const AppLayout = lazy(loadAppLayout)
+const ChatPage = lazy(loadChatPage)
+const DesktopInstancePage = lazy(() => import('@/components/desktop/DesktopInstancePage').then((module) => ({ default: module.DesktopInstancePage })))
+const DesktopTitleBar = lazy(() => import('@/components/desktop/DesktopTitleBar').then((module) => ({ default: module.DesktopTitleBar })))
+
+// Start session bootstrap and parallel shell+chat chunk downloads immediately on client boot
+// instead of waiting for post-mount effects or an AppLayout -> ChatPage waterfall.
+if (typeof window !== 'undefined' && import.meta.env.MODE !== 'test') {
+  void useAuth.getState().bootstrap()
+  if (useAuth.getState().user) {
+    void loadAppLayout()
+    const path = window.location.pathname
+    if (path === '/' || path.startsWith('/c/')) void loadChatPage()
+  }
+}
 const SearchHandoffPage = lazy(() => import('@/pages/SearchHandoffPage').then((module) => ({ default: module.SearchHandoffPage })))
 const LeaderboardPage = lazy(() => import('@/pages/usage/LeaderboardPage').then((module) => ({ default: module.LeaderboardPage })))
 const FriendsLeaderboardPage = lazy(() => import('@/pages/usage/LeaderboardPage').then((module) => ({ default: module.FriendsLeaderboardPage })))
@@ -107,8 +120,9 @@ export default function App() {
     }
   }, [checkingSession, instanceReady, userId])
 
+  const desktop = isDesktopRuntime()
   const startupSurface = desktopStartupSurface({
-    desktop: isDesktopRuntime(),
+    desktop,
     hasCachedUser: Boolean(user),
     checkingSession,
     instanceReady,
@@ -117,11 +131,11 @@ export default function App() {
   return (
     <BrowserRouter>
       <div className="desktop-shell h-full">
-      <DesktopTitleBar />
+      {desktop && <Suspense fallback={null}><DesktopTitleBar /></Suspense>}
       {startupSurface !== 'app' ? (
         startupSurface === 'connecting'
           ? <div className="grid h-full place-items-center text-sm text-muted-foreground">{ui("Connecting to Pulpo…")}</div>
-          : <DesktopInstancePage />
+          : <Suspense fallback={<div className="grid h-full place-items-center text-sm text-muted-foreground">{ui("Loading Pulpo…")}</div>}><DesktopInstancePage /></Suspense>
       ) : <Suspense fallback={<div className="grid min-h-dvh place-items-center text-sm text-muted-foreground">{ui("Loading Pulpo…")}</div>}>
         <Routes>
         <Route element={<LocalizedRoute><AuthLayout /></LocalizedRoute>}>

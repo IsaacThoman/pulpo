@@ -1,7 +1,7 @@
 import { addComposerReferences, composerMessageText, composerReferences, removeComposerReference } from '@pulpo/client-core/files'
 import { fileReferenceIds, splitFileReferences } from '@pulpo/contracts'
 import { describe, expect, it } from 'vitest'
-import { appendComposerText, composerTextEnd, draftPreviewText, draftReferenceNames, withComposerText } from './composerDraft'
+import { appendComposerText, composerTextEnd, draftPreviewText, draftReferenceNames, quoteComposerText, withComposerText } from './composerDraft'
 
 const plan = { id: '6f1c1c0e-58f8-4c55-9f0e-0f8c6f1b2a01', name: 'Plan.md', folder: false }
 const projects = { id: '6f1c1c0e-58f8-4c55-9f0e-0f8c6f1b2a02', name: 'Projects', folder: true }
@@ -34,6 +34,12 @@ describe('composer drafts with Files references', () => {
     const draft = appendComposerText(withComposerText(addComposerReferences('', [plan]), 'Notes'), 'Quiz results')
     expect(composerReferences(draft)).toEqual({ text: 'Notes\n\nQuiz results', references: [plan] })
     expect(composerReferences(appendComposerText('', 'Only text'))).toEqual({ text: 'Only text', references: [] })
+  })
+
+  it('quotes above the typed text, before the references', () => {
+    const draft = quoteComposerText(withComposerText(addComposerReferences('', [plan]), '\nWhy?'), '> The plan is due Friday.')
+    expect(composerReferences(draft)).toEqual({ text: '> The plan is due Friday.\n\nWhy?', references: [plan] })
+    expect(composerReferences(quoteComposerText('', '> Only a quote'))).toEqual({ text: '> Only a quote\n\n', references: [] })
   })
 
   it('previews queued and shelved messages without the links', () => {

@@ -1,18 +1,29 @@
 import type { ComposerState } from '@pulpo/contracts'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Ghost, Hourglass, Loader2, Save, SquarePen } from 'lucide-react'
 import { useChat, type ResponseGenerationSelection } from '@/stores/chat'
+import { chatById } from '@/lib/chat-index'
 import { filterCodexModels, getCatalogModel, useCatalog } from '@/stores/catalog'
 import { ModelSelector } from '@/components/chat/ModelSelector'
 import { Composer, type ComposerMessageEdit } from '@/components/chat/Composer'
 import { ExpiryCountdown } from '@/components/chat/ExpiryCountdown'
+import { CalculatorSendContext } from '@/components/chat/calculator-send'
 import { MessageList } from '@/components/chat/MessageList'
 import { GenerationStatus } from '@/components/chat/GenerationStatus'
-import { CodePreviewPanel } from '@/components/chat/CodePreviewPanel'
 import { useCodePreview } from '@/stores/codePreview'
+
+const CodePreviewPanel = lazy(() => import('@/components/chat/CodePreviewPanel').then((module) => ({ default: module.CodePreviewPanel })))
+
+/** Registers this page as a code preview host without eagerly loading the preview sandbox bundle. */
+function LazyCodePreviewPanel() {
+  const hasPreview = useCodePreview((state) => Boolean(state.preview))
+  useEffect(() => useCodePreview.getState().attachHost(), [])
+  if (!hasPreview) return null
+  return <Suspense fallback={null}><CodePreviewPanel manageHost={false} /></Suspense>
+}
 import { ModelIcon } from '@/components/ModelIcon'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -155,10 +166,11 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
   }, [location.key])
   const chatId = routeChatId ?? activeTemporaryChatId ?? savedTemporaryChatId ?? undefined
   const chat = useChat(useShallow((state) => {
-    const current = chatId ? state.chats.find((item) => item.id === chatId) : undefined
+    const current = chatById(state.chats, chatId)
     return current ? {
       id: current.id, title: current.title, modelId: current.modelId,
       temporary: current.temporary, expired: current.expired, expiresAt: current.expiresAt,
+      responding: current.messages.at(-1)?.role === 'assistant' && !current.messages.at(-1)?.done,
     } : null
   }))
   useDocumentTitle(adminMode ? null : chat?.title)
@@ -306,9 +318,9 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
     [chatId, isEmpty, promptConfig, showPromptSuggestions, t],
   )
 
-  const sendSuggestion = (s: string) => {
+  const sendSuggestion = useCallback((s: string) => {
     suggestionComposerRef.current?.submit(s)
-  }
+  }, [])
 
   const handleTemporaryControl = async () => {
     setTemporaryError(null)
@@ -519,14 +531,16 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
                   chatWidth === 'narrow' ? 'max-w-5xl' : 'max-w-[min(100%,90rem)]'
                 )}
               >
-                {viewport && <MessageList
-                  viewport={viewport}
-                  chat={chat}
-                  onRegenerate={regenerateResponse}
-                  onEditUserMessage={beginMessageEdit}
-                  onOpenChat={openChat}
-                  composerEditActive={composerEditActive || Boolean(messageEdit)}
-                />}
+                <CalculatorSendContext.Provider value={chat.expired || composerEditActive || messageEdit || chat.responding ? null : sendSuggestion}>
+                  {viewport && <MessageList
+                    viewport={viewport}
+                    chat={chat}
+                    onRegenerate={regenerateResponse}
+                    onEditUserMessage={beginMessageEdit}
+                    onOpenChat={openChat}
+                    composerEditActive={composerEditActive || Boolean(messageEdit)}
+                  />}
+                </CalculatorSendContext.Provider>
               </div>
             </ScrollArea>
             <div
@@ -539,6 +553,7 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
                 <div role="status" className="rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"> {ui("This temporary chat has expired and cannot be recovered. Its existing transcript is available only until you leave this page.")} </div>
               ) : (
                 <Composer
+                  suggestionControlRef={suggestionComposerRef}
                   generationControlRef={generationControlRef}
                   focusControlRef={focusComposerRef}
                   syncEnabled={!adminMode}
@@ -559,7 +574,7 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
           </>
         )}
       </div>
-      <CodePreviewPanel />
+      <LazyCodePreviewPanel />
     </div>
   )
 }

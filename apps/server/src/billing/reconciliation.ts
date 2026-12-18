@@ -4,6 +4,7 @@ import { getConfig } from '../config.js'
 import { db } from '../database/client.js'
 import { applicationSettings } from '../database/schema.js'
 import { parseBillingSettings } from '../settings/application-settings.js'
+import { invalidateApplicationSetting } from '../settings/cache.js'
 import { getStripeClient, planForPriceId } from './stripe.js'
 import { processStripeWebhookEvent } from './webhooks.js'
 import { reconcileAppStoreBilling } from './app-store-sync.js'
@@ -50,6 +51,7 @@ async function saveReconciliationResult(error: string | null, stripeSucceeded: b
       updatedAt: new Date(),
     },
   })
+  invalidateApplicationSetting('billing')
 }
 
 async function reconciliationStart(): Promise<number> {

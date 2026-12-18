@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
   focused: [] as unknown[],
   actions: {} as Record<string, (event: { nativeEvent: { actionName: string } }) => void>,
   reactions: [] as Array<{ prepare: () => unknown; react: (current: unknown, previous: unknown) => void }>,
+  os: 'ios',
+  haptics: [] as string[],
+  cancelled: [] as unknown[],
 }))
 const flatten = (style: unknown): Style => (Array.isArray(style) ? style : [style])
   .flat(Infinity as 1)
@@ -48,10 +51,11 @@ vi.mock('react-native', async () => {
     AccessibilityInfo: {
       setAccessibilityFocus: (tag: unknown) => { mocks.focused.push(tag) },
       announceForAccessibilityWithOptions: (message: string) => { mocks.announcements.push(message) },
+      announceForAccessibility: (message: string) => { mocks.announcements.push(message) },
     },
     // Only accessibility elements can take focus; the tag names the element that got it.
     findNodeHandle: (instance: Element | null) => instance?.getAttribute('data-accessible') === 'true' ? instance.getAttribute('aria-label') : null,
-    Platform: { OS: 'ios' },
+    Platform: { get OS() { return mocks.os } },
     View,
     Pressable,
     Text: ({ children, style }: { children?: ReactNode; style?: unknown }) => h('span', { 'data-style': JSON.stringify(flatten(style)) }, children),
@@ -72,6 +76,8 @@ vi.mock('react-native-reanimated', async () => {
     // Timings resolve to their target so rendered styles show the settled value.
     withTiming: (target: unknown, config?: unknown) => { mocks.timings.push(config); return target },
     withSequence: (...steps: unknown[]) => ({ sequence: steps }),
+    withRepeat: (animation: unknown, count: number, reverse: boolean) => ({ repeat: animation, count, reverse }),
+    cancelAnimation: (value: unknown) => { mocks.cancelled.push(value) },
     useAnimatedReaction: (prepare: () => unknown, react: (current: unknown, previous: unknown) => void) => {
       mocks.reactions.push({ prepare, react })
     },
@@ -83,11 +89,17 @@ vi.mock('react-native-reanimated', async () => {
     },
   }
 })
+vi.mock('../../platform/haptics', () => ({
+  Haptics: {
+    AndroidHaptics: { Long_Press: 'long_press' },
+    performAndroidHapticsAsync: async (type: string) => { mocks.haptics.push(type) },
+  },
+}))
 vi.mock('../../platform/SymbolView', async () => {
   const { createElement: h } = await import('react')
   return { SymbolView: ({ name, size, tintColor }: { name: string; size: number; tintColor: string }) => h('i', { 'data-symbol': name, 'data-size': size, 'data-tint': tintColor }) }
 })
-import { DictationCancelButton, DictationStatus, DictationStrip, DictationWaveform } from './DictationStrip'
+import { DictationCancelButton, DictationStatus, DictationStrip, DictationWaveform, LiveDictationStrip } from './DictationStrip'
 import {
   DICTATION_WAVEFORM_HEIGHT,
   dictationStatusLabel,
@@ -95,7 +107,7 @@ import {
   dictationStripExiting,
   useDictationToolbarStyle,
 } from './dictationMotion'
-import type { DictationLevelSource } from './dictation'
+import type { DictationClock, DictationLevelSource } from './dictation'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const colors = { text: '#111', muted: '#777', warning: '#a50' }
@@ -123,6 +135,9 @@ beforeEach(() => {
   mocks.timings.length = 0
   mocks.announcements.length = 0
   mocks.focused.length = 0
+  mocks.os = 'ios'
+  mocks.haptics.length = 0
+  mocks.cancelled.length = 0
   for (const key of Object.keys(mocks.actions)) delete mocks.actions[key]
   container = document.createElement('div')
   document.body.append(container)
@@ -417,5 +432,69 @@ describe('useDictationToolbarStyle', () => {
     await render(createElement(Toolbar, { dictating: false }))
     await render(createElement(Toolbar, { dictating: false }))
     expect(toolbarStyle()).toEqual({ opacity: 1, transform: [{ translateY: 0 }] })
+  })
+})
+
+describe('Android dictation strip', () => {
+  const strip = (source: DictationLevelSource, phase: 'preparing' | 'recording' | 'transcribing', seconds = 0) => render(createElement(DictationStrip, {
+    phase, seconds, source, colors,
+    leading: createElement('button', { 'aria-label': 'Cancel dictation' }),
+    trailing: createElement('button', { 'aria-label': 'Finish dictation' }),
+    finish: { label: 'Finish dictation', disabled: false, onFinish: () => {} },
+  }))
+
+  it('moves focus to Finish before the microphone opens and stays quiet while recording', async () => {
+    mocks.os = 'android'
+    const { source } = levelSource()
+    await strip(source, 'preparing')
+    expect(mocks.focused).toEqual(['Finish dictation'])
+    await strip(source, 'recording', 0)
+    await strip(source, 'recording', 1)
+    await strip(source, 'transcribing', 1)
+    expect(mocks.announcements).toEqual(['Preparing microphone…', 'Transcribing…'])
+    expect(mocks.focused).toEqual(['Finish dictation'])
+  })
+
+  it('dims the waveform until the microphone opens, then pulses while recording', async () => {
+    mocks.os = 'android'
+    const { source } = levelSource()
+    const waveform = () => [...container.querySelectorAll('div')].find((element) => element.getAttribute('aria-hidden') === 'true')!
+    const pulses = () => [...container.querySelectorAll('[data-testid="animated"]')].map(styleOf).filter((style) => style.width === 8 && style.borderRadius === 4)
+    await strip(source, 'preparing')
+    expect(styleOf(waveform()).opacity).toBe(0.4)
+    expect(pulses()).toHaveLength(0)
+    await strip(source, 'recording')
+    expect(styleOf(waveform()).opacity).toBeUndefined()
+    expect(pulses()).toHaveLength(1)
+    await strip(source, 'transcribing')
+    expect(pulses()).toHaveLength(0)
+    expect(mocks.cancelled).toHaveLength(1)
+  })
+
+  it('vibrates once as the recording nears its limit', async () => {
+    mocks.os = 'android'
+    const { source } = levelSource()
+    await render(createElement(DictationStatus, { phase: 'recording', seconds: 79, source, colors }))
+    expect(mocks.haptics).toEqual([])
+    await render(createElement(DictationStatus, { phase: 'recording', seconds: 80, source, colors }))
+    await render(createElement(DictationStatus, { phase: 'recording', seconds: 81, source, colors }))
+    expect(mocks.haptics).toEqual(['long_press'])
+  })
+})
+
+describe('LiveDictationStrip', () => {
+  it('reads the elapsed time from the clock', async () => {
+    const { source } = levelSource()
+    let seconds = 4
+    const listeners = new Set<() => void>()
+    const clock: DictationClock = { getSeconds: () => seconds, subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } } }
+    await render(createElement(LiveDictationStrip, {
+      phase: 'recording', clock, source, colors,
+      leading: null, trailing: null,
+      finish: { label: 'Finish dictation', disabled: false, onFinish: () => {} },
+    }))
+    expect(container.textContent).toContain('0:04')
+    await act(async () => { seconds = 5; listeners.forEach((listener) => listener()) })
+    expect(container.textContent).toContain('0:05')
   })
 })

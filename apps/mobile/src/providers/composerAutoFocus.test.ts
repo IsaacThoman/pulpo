@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { startComposerAutoFocus, startComposerFocusTransition } from './composerAutoFocus'
+import { existingChatFocusTarget, startComposerAutoFocus, startComposerFocusTransition } from './composerAutoFocus'
 
 function createHarness(autoStart = true) {
   const frames = new Map<number, () => void>()
@@ -87,5 +87,12 @@ describe('composer auto focus', () => {
     expect(harness.focus).toHaveBeenCalledOnce()
     expect(blur).not.toHaveBeenCalled()
     expect(dismissKeyboard).not.toHaveBeenCalled()
+  })
+})
+
+describe('existing chat focus', () => {
+  it('keeps the transcript clear on a touch screen and the composer ready with a hardware keyboard', () => {
+    expect(existingChatFocusTarget(false)).toBe('content')
+    expect(existingChatFocusTarget(true)).toBe('composer')
   })
 })

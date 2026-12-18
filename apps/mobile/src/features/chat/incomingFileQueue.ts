@@ -6,14 +6,18 @@ export interface IncomingFile {
   source: string
   namespace: string | null
   file?: ImportedFile
+  /** Text another app shared (Android); it joins the draft instead of becoming an attachment. */
+  text?: string
   error?: string
 }
 
-/** Owns files until a hydrated composer durably accepts them. */
+/** Owns files, and text shared along with them, until a hydrated composer durably accepts them. */
 export class IncomingFileQueue {
   private items: IncomingFile[] = []
   private listeners = new Set<() => void>()
   private identity: string | null | undefined
+  /** Identifies the current account lifetime; leaving a signed-in account replaces it. */
+  private sessionScope: { namespace: string | null } = { namespace: null }
   private loading?: Promise<void>
   private write = createOperationQueue()
 
@@ -33,7 +37,7 @@ export class IncomingFileQueue {
   private publish() { for (const listener of this.listeners) listener() }
   private persist() {
     // Read at execution time: a slower disk write must not resurrect consumed entries.
-    return this.write(() => this.deps.save(this.items.filter((item) => item.file || item.error)))
+    return this.write(() => this.deps.save(this.items.filter((item) => item.file || item.error || item.text !== undefined)))
   }
   hydrate() {
     this.loading ??= this.deps.load().then((items) => {
@@ -57,7 +61,14 @@ export class IncomingFileQueue {
       return [{ ...item, namespace: item.namespace ?? identity }]
     })
   }
+  /** Captures the active account scope so a multi-item share cannot spill into another account. */
+  captureScope(): object { return this.sessionScope }
   async setIdentity(namespace: string | null | undefined) {
+    if (this.identity && namespace !== this.identity) {
+      this.sessionScope = { namespace: namespace ?? null }
+    } else if (namespace && !this.sessionScope.namespace) {
+      this.sessionScope.namespace = namespace
+    }
     this.identity = namespace
     this.reconcileIdentity()
     this.publish()
@@ -66,8 +77,9 @@ export class IncomingFileQueue {
     this.publish()
     await this.persist()
   }
-  async enqueue(source: string) {
+  async enqueue(source: string, scope: object = this.sessionScope) {
     await this.hydrate()
+    if (scope !== this.sessionScope) return
     if (this.items.some((item) => item.source === source)) return
     const id = this.deps.uuid()
     this.items = [...this.items, { id, source, namespace: this.identity ?? null }]
@@ -76,7 +88,7 @@ export class IncomingFileQueue {
     let error: string | undefined
     try { file = await this.deps.copy(source) }
     catch (cause) { error = cause instanceof Error ? cause.message : 'The file could not be imported.' }
-    if (!this.items.some((item) => item.id === id)) {
+    if (scope !== this.sessionScope || !this.items.some((item) => item.id === id)) {
       if (file) this.deps.release(file)
       return
     }
@@ -86,6 +98,19 @@ export class IncomingFileQueue {
       this.items = this.items.filter((item) => item.id !== id)
       if (file) this.deps.release(file)
       this.publish()
+      throw cause
+    }
+    this.publish()
+  }
+  /** Shared text waits for the composer as a file does, through startup and sign-in. */
+  async enqueueText(text: string, scope: object = this.sessionScope) {
+    await this.hydrate()
+    if (scope !== this.sessionScope) return
+    const id = this.deps.uuid()
+    this.items = [...this.items, { id, source: `text:${id}`, namespace: this.identity ?? null, text }]
+    try { await this.persist() }
+    catch (cause) {
+      this.items = this.items.filter((item) => item.id !== id)
       throw cause
     }
     this.publish()

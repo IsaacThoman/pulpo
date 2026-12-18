@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { agentCostLimitMicrosSchema, chatSortModeSchema, colorThemeIdSchema, customThemesSchema, fileAccessModeSchema, fileDoubleClickActionSchema, newChatAutoExpireSchema, trashColorSchema } from '@pulpo/contracts'
 import { requireUser } from '../auth/service.js'
 import { db } from '../database/client.js'
-import { applicationSettings, userPreferences, users } from '../database/schema.js'
+import { userPreferences, users } from '../database/schema.js'
 import { AppError } from '../lib/errors.js'
 import { publishStateChange } from '../responses/events.js'
 import { embeddingQueue, queueTrashPurge } from '../jobs.js'
@@ -12,6 +12,8 @@ import { DEFAULT_TRASH_RETENTION, parseTrashRetention, trashRetentionValues } fr
 import { normalizedPreferencePatch, preferencesWithModelDefaults } from './model-preferences.js'
 import { automaticChatExpirationValues, parseAutomaticChatExpiration } from '../chats/expiration.js'
 import { parseAuthSettings, parsePersonalizationSettings } from './application-settings.js'
+import { getApplicationSetting, getApplicationSettings } from './cache.js'
+import { lockUserSettings } from './account-preferences.js'
 import { withNewAccountModelDefaults } from './new-account-defaults.js'
 import { registerInstanceColorThemeRoutes } from './instance-color-themes.js'
 import { deleteUserEpisodicMemory } from '../episodic-memory/indexer.js'
@@ -31,18 +33,11 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
 
   app.get('/api/settings', async (request) => {
     const user = requireUser(request)
-    const [[row], [authSetting], [personalizationSetting]] = await Promise.all([
+    const [[row], appSettings] = await Promise.all([
       db.select().from(userPreferences).where(eq(userPreferences.userId, user.id)).limit(1),
-      db.select({ value: applicationSettings.value })
-        .from(applicationSettings)
-        .where(eq(applicationSettings.key, 'auth'))
-        .limit(1),
-      db.select({ value: applicationSettings.value })
-        .from(applicationSettings)
-        .where(eq(applicationSettings.key, 'personalization'))
-        .limit(1),
+      getApplicationSettings(['auth', 'personalization']),
     ])
-    const authSettings = parseAuthSettings(authSetting?.value)
+    const authSettings = parseAuthSettings(appSettings.get('auth'))
     const { values, followedModelDefaults } = withNewAccountModelDefaults(
       preferencesWithModelDefaults(row?.values as Record<string, unknown> | undefined),
       authSettings,
@@ -55,7 +50,7 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
       },
       followedModelDefaults,
       newAccountFavoriteModelIds: authSettings.newAccountModelDefaults.favoriteModelIds,
-      instructionPresets: parsePersonalizationSettings(personalizationSetting?.value).instructionPresets,
+      instructionPresets: parsePersonalizationSettings(appSettings.get('personalization')).instructionPresets,
       updatedAt: row?.updatedAt.toISOString() ?? null,
     }
   })
@@ -121,9 +116,9 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
     let saved: typeof userPreferences.$inferSelect | undefined
     let stateRevision: number | undefined
     await db.transaction(async (tx) => {
-      // Share the management-settings lock so a stale full-document apply can
-      // never overwrite a concurrent account PATCH.
-      await tx.execute(sql`select pg_advisory_xact_lock(1886747744)`)
+      // Per-user lock serializes this account's PATCHes against each other and management applies
+      // without blocking unrelated accounts or response admission.
+      await lockUserSettings(tx, user.id)
       const [existing] = await tx.select().from(userPreferences).where(eq(userPreferences.userId, user.id)).limit(1)
       previousTrashRetention = parseTrashRetention((existing?.values as Record<string, unknown> | undefined)?.trashRetention)
       previousMemoryEnabled = (existing?.values as { memoryEnabled?: unknown } | undefined)?.memoryEnabled === true
@@ -158,13 +153,10 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
         await scheduleUserIndex(user.id, 'memory-consent-enabled')
       }
     }
-    const [authSetting] = await db.select({ value: applicationSettings.value })
-      .from(applicationSettings)
-      .where(eq(applicationSettings.key, 'auth'))
-      .limit(1)
+    const authValue = await getApplicationSetting('auth')
     const { values } = withNewAccountModelDefaults(
       preferencesWithModelDefaults(saved!.values as Record<string, unknown>),
-      parseAuthSettings(authSetting?.value),
+      parseAuthSettings(authValue),
     )
     return { values, updatedAt: saved!.updatedAt.toISOString() }
   })
