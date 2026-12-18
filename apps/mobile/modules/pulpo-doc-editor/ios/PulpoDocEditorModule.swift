@@ -1,6 +1,22 @@
 import ExpoModulesCore
 
+struct DocToolbarOption: Record {
+  @Field var command: String = ""
+  @Field var label: String = ""
+  @Field var symbol: String?
+}
+
+struct DocToolbarItem: Record {
+  @Field var command: String = ""
+  @Field var menu: String = ""
+  @Field var separator: Bool = false
+  @Field var options: [DocToolbarOption] = []
+  @Field var label: String = ""
+  @Field var symbol: String = ""
+}
+
 struct DocEditorToolbarState: Record {
+  @Field var items: [DocToolbarItem] = []
   @Field var visible: Bool = false
   @Field var active: [String] = []
   @Field var disabled: [String] = []
@@ -13,6 +29,7 @@ public final class PulpoDocEditorModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("PulpoDocEditor")
+    Constant("protocolVersion") { 2 }
     Events("onFinalState")
 
     OnCreate {
@@ -25,8 +42,8 @@ public final class PulpoDocEditorModule: Module {
       Prop("instanceId") { (view, value: String) in
         view.instanceId = value
       }
-      Prop("html") { (view, value: String) in
-        view.load(html: value)
+      Prop("page") { (view, value: String) in
+        view.load(page: value)
       }
       Prop("pageBackground") { (view, value: String) in
         view.setPageBackground(hex: value)

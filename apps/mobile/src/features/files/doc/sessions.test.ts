@@ -51,7 +51,7 @@ function sqlite() {
     if (databaseDelayMs) await new Promise((resolve) => setTimeout(resolve, databaseDelayMs))
     return operation(failing)
   })
-  return { database, store: new DocStore(run) }
+  return { database, store: new DocStore(run), run }
 }
 
 function row(database: DatabaseSync) {
@@ -593,4 +593,112 @@ describe('the document store', () => {
     expect(ydocToMarkdown(reloaded).trim()).toBe('From the closing session\n\nTyped in the new session')
   })
 
+})
+
+describe('Office copies', () => {
+  it('uploads skipped Office edits when config arrives after the socket connects', async () => {
+    const { run, store } = sqlite()
+    const offline = new DocSessionRegistry(NAMESPACE, store)
+    const book = offline.acquire(DOC, { kind: 'spreadsheet' })
+    await book.persistence.whenLoaded
+    book.controller.doc.getArray('sheetOrder').push(['offline'])
+    const schemaVersion = book.controller.layout.schemaVersion
+    await offline.destroy()
+
+    const { createStore } = await import('zustand/vanilla')
+    const session = createStore<{ config: unknown }>(() => ({ config: null }))
+    vi.doMock('../../../store/session', () => ({ useSessionStore: session }))
+    vi.doMock('../../../data/database', () => ({ withMobileDatabase: run }))
+    vi.doMock('../../../api/client', () => ({}))
+    vi.doMock('react-native', () => ({ AppState: { addEventListener: () => ({ remove() {} }) } }))
+    const { bindMobileDocSocket, closeDocSessions, accountDocSessions } = await import('./accountSessions')
+    const server = new FakeServer()
+    const socket = new FakeSocket(server) as unknown as Parameters<typeof bindMobileDocSocket>[1]
+    const detach = bindMobileDocSocket(NAMESPACE, socket)
+    try {
+      const registry = accountDocSessions(NAMESPACE)
+      await registry.flushDirty()
+      expect(server.joins).toEqual([])
+      expect(await store.dirtyCopies(NAMESPACE)).toHaveLength(1)
+      const config = { capabilities: { files: { docKinds: { spreadsheet: schemaVersion } } } }
+      session.setState({ config })
+      await vi.waitFor(() => expect(server.doc.getArray('sheetOrder').toArray()).toEqual(['offline']))
+      expect(await store.dirtyCopies(NAMESPACE)).toEqual([])
+      detach()
+      const flush = vi.spyOn(registry, 'flushDirtyAfterConfig')
+      session.setState({ config: { ...config } })
+      expect(flush).not.toHaveBeenCalled()
+    } finally {
+      await closeDocSessions(NAMESPACE)
+      vi.doUnmock('../../../store/session')
+      vi.doUnmock('../../../data/database')
+      vi.doUnmock('../../../api/client')
+      vi.doUnmock('react-native')
+    }
+  })
+
+  it('upgrades populated v4 tables only once', async () => {
+    const { migrateFileDocKinds } = await import('../../../data/schema')
+    const db = new DatabaseSync(':memory:')
+    db.exec("CREATE TABLE file_docs(doc_id TEXT); INSERT INTO file_docs VALUES ('note')")
+    const adapter = { getAllAsync: async <T,>(sql: string) => db.prepare(sql).all() as T[], execAsync: async (sql: string) => db.exec(sql) }
+    await migrateFileDocKinds(adapter)
+    await migrateFileDocKinds(adapter)
+    expect(db.prepare('SELECT doc_kind FROM file_docs').get()?.doc_kind).toBe('markdown')
+    db.close()
+  })
+
+  it.each([true, false])('protects dirty roots across kind changes (restart %s)', async (restart) => {
+    const { store } = sqlite()
+    const original = new DocSessionRegistry(NAMESPACE, store)
+    const book = original.acquire(DOC, { kind: 'spreadsheet' })
+    await book.persistence.whenLoaded
+    book.controller.doc.getArray('sheetOrder').push(['offline'])
+    if (restart) await original.destroy()
+
+    const other = restart ? new DocSessionRegistry(NAMESPACE, store) : original
+    const slides = other.acquire(DOC, { kind: 'presentation' })
+    await slides.persistence.whenLoaded
+    expect(slides.persistence.ready).toBe(false)
+    expect(slides.controller.doc.share.has('sheetOrder')).toBe(false)
+    if (!restart) book.release()
+    await other.destroy()
+    const saved = await store.load(NAMESPACE, DOC.toLowerCase())
+    expect(saved).toMatchObject({ dirty: true, kind: 'spreadsheet' })
+    const restored = new Y.Doc()
+    Y.applyUpdate(restored, saved.update!)
+    expect(restored.getArray('sheetOrder').toArray()).toEqual(['offline'])
+  })
+
+  it.each(['document', 'spreadsheet', 'presentation'] as const)('restores %s offline and flushes only to a compatible room', async (kind) => {
+    const { store } = sqlite()
+    const registry = new DocSessionRegistry(NAMESPACE, store)
+    const handle = registry.acquire(DOC, { kind })
+    await handle.persistence.whenLoaded
+    const { doc, layout } = handle.controller
+    if (kind === 'document') doc.getXmlFragment('body').insert(0, [new Y.XmlElement('paragraph')])
+    else if (kind === 'presentation') doc.getMap('deck').set('name', 'Sales')
+    else doc.getArray('sheetOrder').push(['first'])
+    await registry.destroy()
+    const copy = new DocSessionRegistry(NAMESPACE, store)
+    const cached = copy.acquire(DOC, { kind })
+    await cached.persistence.whenLoaded
+    expect(cached.controller.getSnapshot().session?.hasCachedContent).toBe(true)
+    expect(cached.controller.doc.share.has('default')).toBe(false)
+    await copy.destroy()
+    const server = new FakeServer()
+    const socket = new FakeSocket(server) as unknown as DocSocket
+    const blocked = new DocSessionRegistry(NAMESPACE, store, undefined, () => false)
+    blocked.attach(socket)
+    await blocked.flushDirty()
+    expect(server.joins).toEqual([])
+    await blocked.destroy()
+    const next = new DocSessionRegistry(NAMESPACE, store)
+    next.attach(socket)
+    await next.flushDirty()
+    expect(server.joins[0]).toMatchObject({ docKind: kind, schemaVersion: layout.schemaVersion })
+    expect(layout.hasContent(server.doc)).toBe(true)
+    expect(await store.dirtyCopies(NAMESPACE)).toEqual([])
+    await next.destroy()
+  })
 })

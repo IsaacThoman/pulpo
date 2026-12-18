@@ -1,13 +1,13 @@
 import { and, asc, eq, gt, inArray, lt, sql } from 'drizzle-orm'
 import * as Y from 'yjs'
-import { DOC_SCHEMA_VERSION, ydocToMarkdown } from '@pulpo/client-core/doc-schema'
-import { isMarkdownName, type FileNode } from '@pulpo/contracts'
+import { isLiveNameForKind, isMarkdownName, type DocKind, type FileNode } from '@pulpo/contracts'
 import { db } from '../database/client.js'
 import { fileDocs, fileDocUpdates, fileNodes } from '../database/schema.js'
 import { fileDocQueue } from '../jobs.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { resolveFileAccess, type FileNodeRow } from './access.js'
+import { assertUpdateRoots, deriveDocText, docAdapter, docExtensionLocked, docKindOf, MAX_DOC_UPDATE_BYTES_ANY_KIND, storedDocKind, ydocFromState } from './doc-kinds.js'
 import { docTooLarge, initialDocState, MAX_DOC_STATE_BYTES } from './doc-state.js'
 import { assertDestination, assertNameAvailable, availableName, lockFileTree, mutateFileTree, toFileNode } from './tree-service.js'
 import { topSortOrder } from './order.js'
@@ -15,8 +15,9 @@ import { topSortOrder } from './order.js'
 type DatabaseTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
 // A reconnect can upload the entire offline document, and a paste is one transaction.
-// Both must be able to send any document the store already supports.
-export const MAX_DOC_UPDATE_BYTES = MAX_DOC_STATE_BYTES
+// Both must be able to send any document the store already supports: up to the largest kind's
+// limit here, and up to the document's own kind's limit once it is known.
+export const MAX_DOC_UPDATE_BYTES = MAX_DOC_UPDATE_BYTES_ANY_KIND
 // Re-exported for callers that import document limits from the store.
 export { docTooLarge, initialDocState, MAX_DOC_STATE_BYTES }
 
@@ -24,45 +25,63 @@ export { docTooLarge, initialDocState, MAX_DOC_STATE_BYTES }
 const COMPACT_EVERY_UPDATES = 100
 /** First compaction after an edit burst waits this long so it can fold the whole burst. */
 const COMPACT_DELAY_MS = 15_000
-export const DEFAULT_DOC_NAME = 'Untitled.md'
+export const DEFAULT_DOC_NAME = docAdapter('markdown').defaultName
 
 export type DocUpdateOrigin = 'client' | 'agent' | 'import' | 'restore'
 
 export const invalidDocUpdate = () => new AppError(400, 'invalid_update', 'The document update is invalid')
 
+/** A new document's state and derived text: Markdown seeded from `markdown`, other kinds empty. */
+function newDocState(kind: DocKind, markdown: string | undefined): { state: Uint8Array; text: string } {
+  if (kind === 'markdown') {
+    const initial = initialDocState(markdown)
+    return { state: initial.state, text: initial.markdown }
+  }
+  if (markdown !== undefined) throw new AppError(400, 'validation_error', 'Only Markdown documents take Markdown content', 'invalid_request_error', 'markdown')
+  const adapter = docAdapter(kind)
+  const state = adapter.initialState()
+  return { state, text: deriveDocText(kind, ydocFromState(state)) }
+}
+
 /**
  * Creates a document inside a tree transaction. A taken name gets a ` (n)` suffix unless
- * `exactName` is set, in which case it fails.
+ * `exactName` is set, in which case it fails. Without `docKind` it is Markdown, and only
+ * Markdown names are accepted (`file_not_markdown`, as before kinds existed); with one, the name
+ * must carry that kind's extension.
  */
 export async function createDocInTx(tx: DatabaseTransaction, userId: string, input: {
   parentId: string | null
   name?: string
+  docKind?: DocKind
   markdown?: string
   exactName?: boolean
   suggestionChangeId?: string | null
 }): Promise<FileNodeRow> {
-  // Only Markdown names are editable documents; any other name is an ordinary file.
-  if (input.name !== undefined && !isMarkdownName(input.name)) {
+  const kind = input.docKind ?? 'markdown'
+  if (input.name !== undefined && input.docKind === undefined && !isMarkdownName(input.name)) {
+    // Only Markdown names are editable documents; any other name is an ordinary file.
     throw new AppError(400, 'file_not_markdown', 'Only files named .md or .markdown can be edited')
   }
-  const initial = initialDocState(input.markdown)
+  if (input.name !== undefined && !isLiveNameForKind(input.name, kind)) throw docExtensionLocked(kind)
+  const adapter = docAdapter(kind)
+  const initial = newDocState(kind, input.markdown)
   await assertDestination(tx, userId, input.parentId)
-  const desired = input.name ?? DEFAULT_DOC_NAME
+  const desired = input.name ?? adapter.defaultName
   if (input.exactName) await assertNameAvailable(tx, userId, input.parentId, desired)
   const name = input.exactName ? desired : await availableName(tx, userId, input.parentId, desired)
   const [node] = await tx.insert(fileNodes).values({
-    id: newId(), ownerUserId: userId, parentId: input.parentId, kind: 'doc', name,
-    mimeType: 'text/markdown', sizeBytes: initial.state.byteLength,
+    id: newId(), ownerUserId: userId, parentId: input.parentId, kind: 'doc', docKind: storedDocKind(kind), name,
+    mimeType: adapter.mimeType, sizeBytes: initial.state.byteLength,
     sortOrder: await topSortOrder(tx, userId, input.parentId), suggestionChangeId: input.suggestionChangeId ?? null,
   }).returning()
   await tx.insert(fileDocs).values({
     nodeId: node!.id, state: initial.state, stateBytes: initial.state.byteLength,
-    markdown: initial.markdown, schemaVersion: DOC_SCHEMA_VERSION,
+    markdown: initial.text, schemaVersion: adapter.schemaVersion,
   })
   return node!
 }
 
-export async function createDoc(userId: string, input: { parentId: string | null; name?: string; markdown?: string }): Promise<FileNode> {
+export async function createDoc(userId: string, input: { parentId: string | null; name?: string; docKind?: DocKind; markdown?: string }): Promise<FileNode> {
   return mutateFileTree(userId, async (tx) => toFileNode(await createDocInTx(tx, userId, input)))
 }
 
@@ -80,22 +99,27 @@ export interface DocUpdateInput {
   origin: DocUpdateOrigin
   /** Updates the server computes itself may be larger than what clients may send. */
   maxBytes?: number
+  /** Merged full Yjs state size after applying `update`; rejected if above the kind's `maxStateBytes`. */
+  mergedStateBytes?: number
 }
 
 /**
  * Records one Yjs update inside the caller's transaction and returns the document's count of
  * logged updates, which `scheduleCompactionAfterUpdate` needs once the transaction commits.
+ * The update must stay within the document's kind: its size limit and its root names.
  */
 export async function appendDocUpdateInTx(tx: DatabaseTransaction, input: DocUpdateInput): Promise<number> {
   if (!input.update.byteLength || input.update.byteLength > (input.maxBytes ?? MAX_DOC_UPDATE_BYTES)) throw invalidDocUpdate()
-  try {
-    Y.decodeUpdate(input.update)
-  } catch {
-    throw invalidDocUpdate()
-  }
-  const [doc] = await tx.select({ stateBytes: fileDocs.stateBytes }).from(fileDocs).where(eq(fileDocs.nodeId, input.nodeId))
+  const [doc] = await tx.select({ stateBytes: fileDocs.stateBytes, kind: fileNodes.kind, docKind: fileNodes.docKind })
+    .from(fileDocs).innerJoin(fileNodes, eq(fileNodes.id, fileDocs.nodeId)).where(eq(fileDocs.nodeId, input.nodeId))
   if (!doc) throw notFound('Document')
-  if (doc.stateBytes > MAX_DOC_STATE_BYTES) throw docTooLarge()
+  const kind = docKindOf(doc)!
+  const adapter = docAdapter(kind)
+  if (input.maxBytes === undefined && input.update.byteLength > adapter.maxStateBytes) throw invalidDocUpdate()
+  // Also rejects bytes that are not a Yjs update.
+  assertUpdateRoots(kind, input.update)
+  if (doc.stateBytes > adapter.maxStateBytes) throw docTooLarge()
+  if (input.mergedStateBytes !== undefined && input.mergedStateBytes > adapter.maxStateBytes) throw docTooLarge()
   // Insert before touching the doc row: compaction holds that row lock, and an uncommitted
   // log row is invisible to it, so compaction can never delete an update it did not fold in.
   await tx.insert(fileDocUpdates).values({
@@ -150,8 +174,9 @@ export async function loadYDoc(nodeId: string): Promise<Y.Doc> {
 /** Worker: folds logged updates into the snapshot, then deletes exactly the rows it folded. */
 export async function compactDoc(nodeId: string): Promise<void> {
   await db.transaction(async (tx) => {
-    const [node] = await tx.select({ ownerUserId: fileNodes.ownerUserId }).from(fileNodes).where(eq(fileNodes.id, nodeId))
-    if (!node) return
+    const [node] = await tx.select({ ownerUserId: fileNodes.ownerUserId, kind: fileNodes.kind, docKind: fileNodes.docKind })
+      .from(fileNodes).where(eq(fileNodes.id, nodeId))
+    if (!node || node.kind !== 'doc') return
     // Tree mutations can lock the node before deleting/converting its document. Match their
     // tree → document → node order so compaction cannot deadlock a rename or subtree purge.
     await lockFileTree(tx, node.ownerUserId)
@@ -166,9 +191,9 @@ export async function compactDoc(nodeId: string): Promise<void> {
     const state = Y.encodeStateAsUpdate(ydoc)
     let markdown = doc.markdown
     try {
-      markdown = ydocToMarkdown(ydoc)
+      markdown = docAdapter(docKindOf(node)!).deriveText(ydoc)
     } catch (error) {
-      // The snapshot is still authoritative; stale Markdown only affects previews and export.
+      // The snapshot is still authoritative; stale derived text only affects previews and export.
       console.error(JSON.stringify({ level: 'error', event: 'file_doc.markdown_failed', nodeId, error: error instanceof Error ? error.message : String(error) }))
     }
     await tx.update(fileDocs).set({
@@ -193,12 +218,30 @@ export async function scheduleStaleDocCompactions(now = new Date()): Promise<voi
   for (const doc of stale) await scheduleDocCompaction(doc.nodeId, 0)
 }
 
+/** A document's current derived text: up to date even when updates are still waiting for compaction. */
+export async function readDocText(node: Pick<FileNodeRow, 'id' | 'kind' | 'docKind'>): Promise<string> {
+  const [doc] = await db.select({ markdown: fileDocs.markdown, pendingUpdates: fileDocs.pendingUpdates })
+    .from(fileDocs).where(eq(fileDocs.nodeId, node.id))
+  if (!doc) throw notFound('Document')
+  const kind = docKindOf(node)!
+  const deriveAsync = docAdapter(kind).deriveTextAsync
+  if (deriveAsync) {
+    try {
+      return await deriveAsync(await loadYDoc(node.id))
+    } catch (error) {
+      console.error(JSON.stringify({ level: 'error', event: 'file_doc.text_failed', nodeId: node.id, error: error instanceof Error ? error.message : String(error) }))
+    }
+  }
+  if (!doc.pendingUpdates) return doc.markdown
+  return deriveDocText(kind, await loadYDoc(node.id), doc.markdown)
+}
+
+/**
+ * `GET /api/files/:id/markdown`: a document's derived text. For Office documents it is their text
+ * projection, so clients from before document kinds can still download something readable.
+ */
 export async function readDocMarkdown(userId: string, nodeId: string): Promise<{ name: string; markdown: string }> {
   const access = await resolveFileAccess(db, userId, nodeId)
   if (!access || access.node.kind !== 'doc') throw notFound('Document')
-  const [doc] = await db.select({ markdown: fileDocs.markdown, pendingUpdates: fileDocs.pendingUpdates })
-    .from(fileDocs).where(eq(fileDocs.nodeId, nodeId))
-  if (!doc) throw notFound('Document')
-  if (!doc.pendingUpdates) return { name: access.node.name, markdown: doc.markdown }
-  return { name: access.node.name, markdown: ydocToMarkdown(await loadYDoc(nodeId)) }
+  return { name: access.node.name, markdown: await readDocText(access.node) }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useState } from 'react'
 import { TableVirtuoso, type TableComponents } from 'react-virtuoso'
 import { Download, FileWarning, Loader2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -29,6 +29,10 @@ import { previewKindForFile } from '@/lib/code-preview'
 import { parseQuiz } from '@pulpo/client-core/quiz'
 import { QuizCard } from '@/components/chat/QuizCard'
 import { languageForFile } from '@/lib/syntax-highlight'
+import { PdfPreview } from '@/features/office/routes'
+
+// Office renderers are large; they load only when an Office attachment is opened.
+const OfficeAttachmentPreview = lazy(() => import('@/features/office/preview/OfficeAttachmentPreview').then((module) => ({ default: module.OfficeAttachmentPreview })))
 
 const TABLE_ROW_BATCH = 200
 
@@ -38,7 +42,8 @@ const tableComponents: TableComponents<string[]> = {
   TableRow: ({ item: _item, ...props }) => <tr {...props} className="odd:bg-muted/20 hover:bg-muted/35" />,
 }
 
-function TablePreview({ attachment, text }: { attachment: Attachment; text: string }) {
+/** A delimited file (.csv, .tsv) as a table; also used by Files for uploads that have no other preview. */
+export function TablePreview({ attachment, text }: { attachment: Pick<Attachment, 'name' | 'mimeType'>; text: string }) {
   // The reader is created inside the initializer so StrictMode's double call cannot consume a batch twice.
   const [{ reader, firstRows }] = useState(() => {
     const reader = createDelimitedReader(attachment.name, attachment.mimeType, text)!
@@ -163,6 +168,12 @@ function SandboxPreview({ attachment, text, truncated }: { attachment: Attachmen
   )
 }
 
+/** A PDF attachment in Pulpo's PDF viewer (find, zoom, thumbnails), the same as PDFs in Files. */
+function PdfBlobPreview({ blob, name }: { blob: Blob; name: string }) {
+  const load = useCallback(async () => blob, [blob])
+  return <div className="size-full bg-background" data-preview-kind="pdf"><PdfPreview load={load} name={name} /></div>
+}
+
 export function PreviewBody({
   attachment,
   kind,
@@ -210,6 +221,18 @@ export function PreviewBody({
   if ((kind === 'markdown' || kind === 'text') && content.text !== null) {
     return <TextPreview attachment={attachment} text={content.text} truncated={content.textTruncated} markdown={kind === 'markdown'} />
   }
+  if (kind === 'office' && content.blob) {
+    const blob = content.blob
+    return (
+      <Suspense fallback={<div className="grid size-full place-items-center"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>}>
+        <OfficeAttachmentPreview key={attachment.id} file={{ id: attachment.id, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.size }} blob={blob} />
+      </Suspense>
+    )
+  }
+  if (kind === 'pdf' && content.blob) {
+    const blob = content.blob
+    return <PdfBlobPreview key={attachment.id} blob={blob} name={attachment.name} />
+  }
   if (!content.url) return null
   if (kind === 'image') {
     return <img src={content.url} alt={attachment.name} className="size-full object-contain p-4" data-preview-kind="image" draggable={false} />
@@ -250,15 +273,19 @@ export function AttachmentPreviewDialog({
       <DialogContent
         showCloseButton={false}
         data-testid="attachment-preview-dialog"
+        onEscapeKeyDown={(event) => {
+          // Radix handles Escape in capture, before the PDF find field can close itself.
+          if (event.target instanceof Element && event.target.closest('[data-pdf-find] input')) event.preventDefault()
+        }}
         className={cn(
           'flex max-w-none grid-rows-none flex-col gap-0 overflow-hidden rounded-2xl p-0 shadow-2xl sm:max-w-none',
           kind === 'audio' ? 'max-h-[80dvh] w-[min(calc(100vw-2rem),42rem)]' : 'h-[min(88dvh,52rem)] w-[min(calc(100vw-2rem),64rem)]',
         )}
       >
         <header className="flex min-w-0 shrink-0 items-center gap-3 border-b px-4 py-2">
-          <div className="flex min-w-0 flex-1 items-baseline gap-2">
-            <DialogTitle className="min-w-0 truncate text-sm">{attachment.name}</DialogTitle>
-            <DialogDescription className="shrink-0 whitespace-nowrap text-xs">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-2">
+            <DialogTitle className="min-w-0 truncate text-sm" title={attachment.name}>{attachment.name}</DialogTitle>
+            <DialogDescription className="truncate text-xs sm:shrink-0">
               {attachmentDescription(attachment, kind)}
             </DialogDescription>
           </div>

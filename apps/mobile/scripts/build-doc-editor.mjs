@@ -1,87 +1,73 @@
 #!/usr/bin/env node
-// Builds the document editor that runs in the app's web view (editor/) into one self-contained
-// HTML page and writes it into src/features/files/editor/editorBundle.generated.ts, which ships
-// inside the JavaScript bundle, and its schema version into editorSchemaVersion.generated.ts for
-// code that runs at startup without loading the page. Run `npm run build:editor -w @pulpo/mobile` after changing the
-// editor, the shared document schema, or their dependencies; a test checks the bundle is current.
+// Native builds and CI use the same self-contained, hash-pinned pages. Only the manifest
+// is tracked. No engine or HTML is bundled by Metro or serialized through Fabric.
 import { createHash } from 'node:crypto'
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { build } from 'vite'
-import { clientCoreSource, docEditorInputHash, mobileRoot } from './doc-editor-inputs.mjs'
+import { build } from 'esbuild'
+import { clientCoreSource, docEditorInputHash, mobileRoot, repositoryRoot } from './doc-editor-inputs.mjs'
 
 const editorRoot = join(mobileRoot, 'editor')
-const output = join(mobileRoot, 'src/features/files/editor/editorBundle.generated.ts')
-const versionOutput = join(mobileRoot, 'src/features/files/editor/editorSchemaVersion.generated.ts')
+const output = join(mobileRoot, 'src/features/files/editor/editorPages.generated.ts')
+const entries = { markdown: 'main.ts', document: 'document.ts', spreadsheet: 'spreadsheet.tsx', presentation: 'presentation.ts' }
+const read = (path) => readFileSync(path, 'utf8')
+const digest = (data, encoding = 'hex') => createHash('sha256').update(data).digest(encoding)
+const contracts = join(repositoryRoot, 'packages/contracts/src/doc-kinds.ts')
+const office = join(repositoryRoot, 'packages/office/src')
+const versions = read(contracts).split('OFFICE_SCHEMA_VERSIONS:')[1]
+const protocolVersion = Number(/EDITOR_PROTOCOL_VERSION = (\d+)/.exec(read(join(mobileRoot, 'src/features/files/editor/protocol.ts')))?.[1])
 
-/** The editor page as built from the current sources; the test compares it with the committed one. */
-export async function buildDocEditorPage() {
+export async function buildDocEditorPage(kind = 'markdown') {
   const result = await build({
-    configFile: false,
-    root: editorRoot,
-    logLevel: 'warn',
-    // Built from client-core's sources, so the bundle never depends on a stale dist/.
-    resolve: {
-      alias: [
-        { find: /^@pulpo\/client-core\/doc-editor$/, replacement: join(clientCoreSource, 'doc-editor/index.ts') },
-        { find: /^@pulpo\/client-core\/doc-schema$/, replacement: join(clientCoreSource, 'doc-schema/index.ts') },
-      ],
+    absWorkingDir: repositoryRoot,
+    entryPoints: [join(editorRoot, entries[kind])],
+    bundle: true, write: false, outfile: 'editor.js', format: 'iife', platform: 'browser',
+    minify: true, target: ['safari17', 'chrome110'], charset: 'ascii', legalComments: 'none',
+    jsx: 'automatic', conditions: ['module', 'browser', 'production'],
+    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.DEV': 'false' },
+    alias: {
+      '@pulpo/client-core/doc-editor': join(clientCoreSource, 'doc-editor/index.ts'),
+      '@pulpo/client-core/doc-schema': join(clientCoreSource, 'doc-schema/index.ts'),
+      '@pulpo/contracts/doc-kinds': contracts,
+      '@pulpo/office': office,
+      '@/i18n/ui': join(editorRoot, 'ui.ts'),
     },
-    define: { 'process.env.NODE_ENV': JSON.stringify('production') },
-    build: {
-      write: false,
-      target: ['safari17', 'chrome110'],
-      minify: true,
-      cssCodeSplit: false,
-      sourcemap: false,
-      lib: { entry: join(editorRoot, 'main.ts'), formats: ['iife'], name: 'PulpoDocEditor', fileName: () => 'editor.js' },
-    },
+    loader: { '.woff2': 'dataurl', '.woff': 'dataurl', '.svg': 'dataurl', '.png': 'dataurl' },
   })
-
-  const outputs = (Array.isArray(result) ? result : [result]).flatMap((entry) => entry.output)
-  const script = outputs.find((item) => item.type === 'chunk')?.code
-  const style = outputs.find((item) => item.type === 'asset' && item.fileName.endsWith('.css'))?.source
-  if (!script || style === undefined) throw new Error('The editor build produced no script or stylesheet')
-  // `</script` inside the bundle would end the inline script early.
-  const safeScript = script.replace(/<\/(script)/gi, '<\\/$1')
-  const scriptHash = createHash('sha256').update(safeScript).digest('base64')
-  // Nothing loads from anywhere: the editor's only input is the bridge.
+  // esbuild leaves Unicode in regular expressions. Escape UTF-16 units (including pairs).
+  const script = result.outputFiles.find((file) => file.path.endsWith('.js')).text
+    .replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+    .replace(/<\/(script)/gi, '<\\/$1')
+  const css = result.outputFiles.find((file) => file.path.endsWith('.css'))?.text ?? ''
   const csp = [
-    "default-src 'none'",
-    `script-src 'sha256-${scriptHash}'`,
-    "style-src 'unsafe-inline'",
-    'img-src data:',
-    "base-uri 'none'",
-    "form-action 'none'",
+    "default-src 'none'", `script-src 'sha256-${digest(script, 'base64')}'`,
+    "style-src 'unsafe-inline'", 'img-src data: blob:', 'font-src data:',
+    "connect-src 'none'", "frame-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'",
   ].join('; ')
-  const template = readFileSync(join(editorRoot, 'index.html'), 'utf8')
-  const entry = '<script type="module" src="./main.ts"></script>'
-  if (!template.includes(entry) || !template.includes('%CSP%')) throw new Error('The editor template no longer matches the build script')
-  // Function replacements: the bundle contains `$` sequences that string replacements would expand.
-  const html = template
-    .replace('%CSP%', () => csp)
-    .replace(entry, () => `<style>${String(style)}</style>\n<script>${safeScript}</script>`)
-
-  const schemaVersion = Number(/DOC_SCHEMA_VERSION = (\d+)/.exec(readFileSync(join(clientCoreSource, 'doc-schema/version.ts'), 'utf8'))?.[1])
-  const protocolVersion = Number(/EDITOR_PROTOCOL_VERSION = (\d+)/.exec(readFileSync(join(mobileRoot, 'src/features/files/editor/protocol.ts'), 'utf8'))?.[1])
-  if (!schemaVersion || !protocolVersion) throw new Error('Could not read the schema or protocol version')
-  return { html, schemaVersion, protocolVersion }
+  const html = read(join(editorRoot, 'index.html')).replace('%CSP%', () => csp)
+    .replace('<script type="module" src="./main.ts"></script>', () => `<style>${css}</style>\n<script>${script}</script>`)
+  const schemaVersion = kind === 'markdown'
+    ? Number(/DOC_SCHEMA_VERSION = (\d+)/.exec(read(join(clientCoreSource, 'doc-schema/version.ts')))?.[1])
+    : Number(new RegExp(kind + ': (\\d+)').exec(versions)?.[1])
+  if (!schemaVersion || !protocolVersion || /[\u0080-\uffff]/.test(html) || !html.includes(csp) || !html.includes(script)) throw new Error('Invalid editor bundle: ' + kind)
+  return { html, page: { kind, schemaVersion, protocolVersion, sha256: digest(html), bytes: html.length } }
 }
 
-// Run as a script (not imported by the test): write the module.
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { html, schemaVersion, protocolVersion } = await buildDocEditorPage()
-  writeFileSync(output, `// Generated by scripts/build-doc-editor.mjs from editor/ and @pulpo/client-core. Do not edit.
-export const EDITOR_BUNDLE = {
-  schemaVersion: ${schemaVersion},
-  protocolVersion: ${protocolVersion},
-  inputHash: '${docEditorInputHash()}',
-  html: ${JSON.stringify(html)},
-} as const
-`)
-  writeFileSync(versionOutput, `// Generated by scripts/build-doc-editor.mjs with editorBundle.generated.ts. Do not edit.
-export const EDITOR_SCHEMA_VERSION = ${schemaVersion}
-`)
-  console.log(`Wrote ${output} (${Math.round(html.length / 1024)} KiB)`)
+  const pages = {}
+  const destination = process.argv[2] ?? join(editorRoot, 'dist')
+  for (const kind of Object.keys(entries)) {
+    const { html, page } = await buildDocEditorPage(kind)
+    pages[kind] = page
+    mkdirSync(join(destination, kind), { recursive: true })
+    writeFileSync(join(destination, kind, 'index.html'), html)
+    console.log(kind, html.length, 'bytes')
+  }
+  const manifest = `// Generated by scripts/build-doc-editor.mjs. Do not edit.
+export const EDITOR_INPUT_HASH = '${docEditorInputHash()}'
+export const EDITOR_PAGES = ${JSON.stringify(pages, null, 2)} as const
+`
+  if (!process.argv[2]) writeFileSync(output, manifest)
+  else if (manifest !== read(output)) throw new Error('Stale editor manifest. Run npm run build:editor -w @pulpo/mobile.')
 }

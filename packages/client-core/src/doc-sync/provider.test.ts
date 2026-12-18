@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import { FakeServer, FakeSocket } from './testing.js'
 import { SocketIOYProvider, type DocSocket } from './provider.js'
+import { MARKDOWN_LAYOUT, type DocLayout } from './layout.js'
+import { DOC_SCHEMA_VERSION } from '../doc-schema/version.js'
 
 const text = (doc: Y.Doc) => doc.getText('t').toString()
 
@@ -77,5 +79,53 @@ describe('SocketIOYProvider', () => {
     expect(b.provider.awareness.getStates().get(a.doc.clientID)).toMatchObject({ user: { name: 'Chrome on macOS' } })
     b.socket.deliver('doc.peer-left', { docId: 'doc-1', clientIds: [a.doc.clientID] })
     expect(b.provider.awareness.getStates().has(a.doc.clientID)).toBe(false)
+  })
+
+  describe('document kinds', () => {
+    const sheet: DocLayout = { kind: 'spreadsheet', schemaVersion: 201, hasContent: (doc) => doc.getMap('workbook').size > 0 }
+
+    function join(server: FakeServer, options: ConstructorParameters<typeof SocketIOYProvider>[2]) {
+      const doc = new Y.Doc()
+      const provider = new SocketIOYProvider('DOC-1', doc, options)
+      provider.attach(new FakeSocket(server) as unknown as DocSocket)
+      return { doc, provider, input: server.joins.at(-1)! }
+    }
+
+    it('joins Markdown documents exactly as before kinds existed', () => {
+      const server = new FakeServer()
+      const { provider, input } = join(server, {})
+      expect(provider.layout).toBe(MARKDOWN_LAYOUT)
+      expect(Object.keys(input).sort()).toEqual(['awarenessClientId', 'docId', 'schemaVersion', 'stateVector'])
+      expect(input).toMatchObject({ docId: 'doc-1', schemaVersion: DOC_SCHEMA_VERSION })
+    })
+
+    it("sends another kind and that kind's schema version", () => {
+      const server = new FakeServer()
+      expect(join(server, { layout: sheet }).input).toMatchObject({ docKind: 'spreadsheet', schemaVersion: 201 })
+      // Clients that ship their editor separately override the version, not the kind.
+      expect(join(server, { layout: sheet, schemaVersion: 202 }).input).toMatchObject({ docKind: 'spreadsheet', schemaVersion: 202 })
+    })
+
+    it('stops with the refusal when the server hosts another kind', () => {
+      const server = new FakeServer()
+      server.join = (input) => (input.docKind ?? 'markdown') === 'spreadsheet' ? null : 'schema_outdated'
+      const markdown = join(server, {})
+      expect(markdown.provider.status).toEqual({ state: 'error', error: 'schema_outdated' })
+      markdown.doc.getXmlFragment('default').push([new Y.XmlElement('paragraph')])
+      vi.advanceTimersByTime(100)
+      expect(server.received).toBe(0)
+      const spreadsheet = join(server, { layout: sheet })
+      expect(spreadsheet.provider.status).toEqual({ state: 'synced' })
+      spreadsheet.doc.getMap('workbook').set('name', 'Budget')
+      vi.advanceTimersByTime(100)
+      expect(server.doc.getMap('workbook').get('name')).toBe('Budget')
+    })
+
+    it('tells the server when it leaves', () => {
+      const server = new FakeServer()
+      const { provider } = join(server, { layout: sheet })
+      provider.destroy()
+      expect(server.leaves).toBe(1)
+    })
   })
 })

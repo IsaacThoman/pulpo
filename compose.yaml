@@ -101,6 +101,44 @@ services:
     <<: *server
     command: ["npm", "run", "start:worker", "-w", "@pulpo/server"]
 
+  # Optional: converts legacy and OpenDocument files, previews and PDF exports in Files. Start it
+  # with COMPOSE_PROFILES=office, set the same 32+ character OFFICE_CONVERTER_TOKEN for it and the
+  # server, and OFFICE_CONVERTER_URL=http://office-converter:8790 for the server. Documents are
+  # untrusted, so it runs read-only, unprivileged and without capabilities, refuses requests
+  # without the token, resolves no outside names, and LibreOffice routes HTTP(S) to a dead proxy.
+  #
+  # SECURITY REQUIREMENT: always pair this service with `compose.office.yaml`
+  # (COMPOSE_FILE=compose.yaml:compose.office.yaml, or append `:compose.office.yaml` to your
+  # existing COMPOSE_FILE) so office-converter runs on an `internal: true` network shared only
+  # with api and worker. Running it on the default network exposes unauthenticated internal
+  # services (Redis, SeaweedFS, Ollama) and direct-IP egress. Root compose.yaml leaves other
+  # services' networks untouched for Coolify compatibility; see docs/self-hosting.md.
+  office-converter:
+    profiles: ["office"]
+    build:
+      context: .
+      dockerfile: infra/office-converter/Dockerfile
+    environment:
+      OFFICE_CONVERTER_TOKEN: ${OFFICE_CONVERTER_TOKEN:-}
+      OFFICE_CONVERTER_REQUIRE_TOKEN: "true"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=1g,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 4g
+    pids_limit: 512
+    dns: [127.0.0.1]
+    expose:
+      - "8790"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8790/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+
   postgres:
     image: pgvector/pgvector:0.8.6-pg17
     # Coolify generates deployment-scoped credentials that are reused by the

@@ -95,11 +95,15 @@ simulator's closed, open, and half-open poses.
 Files screens live in `src/features/files`; [docs/files.md](../../docs/files.md#mobile)
 describes how documents sync and stay on the device. Documents are edited by the
 web's TipTap editor running in the native `pulpo-doc-editor` view (a
-`WKWebView` on iOS, a `WebView` on Android). Its page comes from `editor/`. After
-changing it, or the shared editor code in `@pulpo/client-core`, run
-`npm run build:editor -w @pulpo/mobile` and commit the regenerated
-`src/features/files/editor/editorBundle.generated.ts`. A test fails while that
-file is stale. Changes to the native view need a new native build. The local
+`WKWebView` on iOS, a `WebView` on Android). Markdown, documents, spreadsheets, and presentations have
+separate pages in `editor/`. Run `npm run build:editor -w @pulpo/mobile` after
+changing a page or its shared dependencies. Commit the small digest manifest
+`src/features/files/editor/editorPages.generated.ts`. Native builds compile the
+pages directly into bundle resources and reject stale manifests. Keep the
+generated HTML in ignored `editor/dist/` out of Metro and git. To smoke test
+with Playwright installed, run `node scripts/test-editor-pages.mjs` and
+`node scripts/test-editor-pages.mjs webkit` here after building the pages.
+Page and native host changes require a new native build. The local
 acceptance setup (a disposable account, a gateway that can drop the connection,
 and a second device editing alongside) is described in
 [the Files validation notes](e2e/files-validation.md).

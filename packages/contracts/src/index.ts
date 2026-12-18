@@ -16,6 +16,7 @@ import { dataRetentionTagSchema, isLucideIconName, modelDataRetentionTagIdSchema
 import type { ComposerAck, ComposerSnapshot, ComposerWrite } from './composer.js'
 import type { DocAck, DocClosedEvent, DocJoinInput, DocJoinResult, DocUpdateMessage } from './files.js'
 import { fileAccessModeSchema, fileColorSchema, type FileColor } from './files.js'
+import { officeDocKindVersionsSchema } from './office.js'
 import { DEFAULT_TRASH_RETENTION, trashRetentionSchema } from './trash.js'
 export * from './composer.js'
 import { z } from 'zod'
@@ -239,11 +240,16 @@ export const mobileConfigSchema = z.object({
      * bundled editor speaks another version can open documents read only instead of failing to join.
      * `urlImport` is whether Files can save a web page as a document (POST /api/files/import-url),
      * which needs a page extraction provider; older servers omit it, and clients then hide it.
+     * `docKinds` lists the Office kinds the server hosts as live documents with each one's schema
+     * version (`docSchemaVersion` stays Markdown's); absent, documents are Markdown only.
+     * `officeConversion` is whether legacy and OpenDocument uploads can be converted and previewed.
      */
     files: z.object({
       enabled: z.boolean(),
       docSchemaVersion: z.number().int().positive(),
       urlImport: z.boolean().optional().default(false),
+      docKinds: officeDocKindVersionsSchema.optional(),
+      officeConversion: z.boolean().optional().default(false),
     }).optional(),
     /**
      * App Store subscriptions, with the StoreKit environments whose purchases this server accepts.
@@ -2752,6 +2758,8 @@ export interface ServerToClientEvents {
 
 export * from "./shelf.js"
 export * from "./files.js"
+export * from './doc-kinds.js'
+export * from './office.js'
 export * from "./computer.js"
 export * from "./phone.js"
 export * from "./workspace-screen.js"

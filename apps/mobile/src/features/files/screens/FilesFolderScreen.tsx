@@ -1,3 +1,6 @@
+import type { DocKind } from '@pulpo/contracts/doc-kinds'
+import { useNewDocumentTypes } from '../availability'
+import { officeSuffix, renameBase } from '../docKinds'
 import type { FileNode, TrashItem } from '@pulpo/contracts'
 import { DEFAULT_FILE_SORT, parseFileSort, sortFileNodes, type FileSort, type FileSortKey } from '@pulpo/client-core/files'
 import type { NativeStackHeaderItem, NativeStackScreenProps } from '@react-navigation/native-stack'
@@ -218,8 +221,9 @@ export function FilesFolderScreen({ navigation, route }: Props) {
   const newFolder = useCallback(() => promptName('New Folder', 'Untitled folder', 'Create', (name) => {
     void operations.createFolder(folderId, name).then((created) => { if (created) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics) })
   }), [folderId, operations])
-  const newDocument = useCallback(async () => {
-    const created = await operations.createDocument(folderId, children)
+  const types = useNewDocumentTypes()
+  const newDocument = useCallback(async (kind: DocKind) => {
+    const created = await operations.createDocument(folderId, children, kind)
     if (created) navigation.push('FileDocument', { fileId: created.id, name: created.name, created: true })
   }, [children, folderId, navigation, operations])
   const importUrl = useCallback(() => promptUrlImport({ namespace, parentId: folderId, queryClient }), [folderId, namespace, queryClient])
@@ -356,7 +360,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       case 'open': openNode(node); return
       case 'select': startSelection(node); return
       case 'rename':
-        promptName('Rename', node.name, 'Rename', (name) => { void operations.rename(node, name) })
+        promptName(officeSuffix(node) ? 'Rename · ' + officeSuffix(node) : 'Rename', renameBase(node), 'Rename', (name) => { void operations.rename(node, name) })
         return
       case 'move': setMoving([node]); return
       case 'appearance': setStyling([node]); return
@@ -472,8 +476,8 @@ export function FilesFolderScreen({ navigation, route }: Props) {
     identifier: 'files-add',
     menu: {
       items: [
-        { type: 'action', label: 'New Document', icon: { type: 'sfSymbol', name: 'doc.badge.plus' }, onPress: () => { void newDocument() } },
         { type: 'action', label: 'New Folder', icon: { type: 'sfSymbol', name: 'folder.badge.plus' }, onPress: newFolder },
+        ...types.map(({ kind, label, icon }) => ({ type: 'action', label, icon: { type: 'sfSymbol', name: icon }, onPress: () => { void newDocument(kind) } } as const)),
         ...(urlImportEnabled ? [{ type: 'action', label: 'Import from URL', icon: { type: 'sfSymbol', name: 'link' }, onPress: importUrl } as const] : []),
         {
           type: 'submenu',
@@ -633,7 +637,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
           ) : (
             <MaterialMenu label="Add" icon="plus" sections={[
               { id: 'new', actions: [
-                { label: 'New document', icon: 'doc.badge.plus', onPress: () => { void newDocument() } },
+                ...types.map(({ kind, label, icon }) => ({ label, icon, onPress: () => { void newDocument(kind) } })),
                 { label: 'New folder', icon: 'folder.badge.plus', onPress: newFolder },
                 ...(urlImportEnabled ? [{ label: 'Import from URL', icon: 'link', onPress: importUrl }] : []),
               ] },
@@ -730,9 +734,9 @@ export function FilesFolderScreen({ navigation, route }: Props) {
           <Text style={[styles.emptyTitle, { color: theme.text }]}>{search ? 'No matches' : 'This folder is empty'}</Text>
           {!search ? <Text style={[styles.emptyBody, { color: theme.secondary }]}>Create a document or folder, or upload photos and files.</Text> : null}
           {!search ? (
-            <AppPressable accessibilityRole="button" onPress={() => { void newDocument() }} style={[styles.emptyButton, { backgroundColor: theme.fillStrong }]} testID="files-empty-new-document">
+            <AppPressable accessibilityRole="button" onPress={() => { if (types[0]) void newDocument(types[0].kind) }} style={[styles.emptyButton, { backgroundColor: theme.fillStrong }]} testID="files-empty-new-document">
               <SymbolView name="doc.badge.plus" size={17} tintColor={theme.blue} />
-              <Text style={[styles.emptyButtonLabel, { color: theme.blue }]}>New Document</Text>
+              <Text style={[styles.emptyButtonLabel, { color: theme.blue }]}>{types[0] ? 'New ' + types[0].label : 'Update Pulpo to edit'}</Text>
             </AppPressable>
           ) : null}
         </View>

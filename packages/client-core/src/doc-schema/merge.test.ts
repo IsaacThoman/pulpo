@@ -7,6 +7,7 @@ import {
   docView,
   hasSuggestions,
   listSuggestions,
+  mergeDoc,
   mergeMarkdown,
   parseBlockSuggestion,
   SUGGESTION_BLOCK_ATTR,
@@ -375,6 +376,64 @@ describe('mergeMarkdown', () => {
     started = performance.now()
     expect(suggest(doc, Array.from({ length: 150 }, (_, i) => block('x', i).replace(`x${i}w5 `, '')).join('\n\n')).hunks).toBe(150)
     expect(performance.now() - started).toBeLessThan(2000)
+  })
+  it('preserves block suggestion attr on pending insertions and applies resolvePairedAttrs to container blocks', () => {
+    const schema = docSchema()
+    const p = (text: string, attrs?: Record<string, unknown>) => schema.nodes.paragraph!.create(attrs ?? null, schema.text(text))
+    const baseDoc = schema.nodes.doc!.create(null, [p('Original paragraph.')])
+    const push1Target = schema.nodes.doc!.create(null, [p('Original paragraph.'), p('Pending paragraph.')])
+    const resolvePairedAttrs = (old: ProseMirrorNode, fresh: ProseMirrorNode, mode: 'suggest' | 'write') => {
+      const strip = (attrs: Record<string, unknown>) => {
+        const { [SUGGESTION_BLOCK_ATTR]: _, ...rest } = attrs
+        return JSON.stringify(rest)
+      }
+      if (strip(old.attrs) === strip(fresh.attrs)) return old.attrs
+      return mode === 'suggest' ? null : { ...fresh.attrs }
+    }
+    const first = mergeDoc(baseDoc, push1Target, {
+      mode: 'suggest',
+      changeId: 'c1',
+      pairKey: (node) => node.type.name,
+      resolvePairedAttrs,
+    })
+    expect(listSuggestions(first.doc)).toHaveLength(1)
+    expect(first.doc.child(1).attrs[SUGGESTION_BLOCK_ATTR]).toMatch(/^insert\|c1\|/)
+
+    // Second Suggest push mutates attributes on the pending insertion:
+    // the block suggestion marker MUST be preserved and the accepted base view MUST NOT change!
+    const push2Target = schema.nodes.doc!.create(null, [
+      p('Original paragraph.'),
+      p('Pending paragraph revised.'),
+    ])
+    const second = mergeDoc(first.doc, push2Target, {
+      mode: 'suggest',
+      changeId: 'c1',
+      pairKey: (node) => node.type.name,
+      resolvePairedAttrs: (_old, fresh, mode) => mode === 'write' ? { ...fresh.attrs } : null,
+    })
+    expect(second.doc.child(1).attrs[SUGGESTION_BLOCK_ATTR]).toMatch(/^insert\|c1\|/)
+    expect(docView(second.doc, 'base').eq(docView(baseDoc, 'base'))).toBe(true)
+
+    // Container blocks (tableCell) receive resolvePairedAttrs in Write mode.
+    const cell = (text: string, align: string | null) =>
+      schema.nodes.tableCell!.create({ align }, [p(text)])
+    const tableDoc = schema.nodes.doc!.create(null, [
+      schema.nodes.table!.create(null, [
+        schema.nodes.tableRow!.create(null, [cell('A1', null), cell('B1', null)]),
+      ]),
+    ])
+    const alignedTableDoc = schema.nodes.doc!.create(null, [
+      schema.nodes.table!.create(null, [
+        schema.nodes.tableRow!.create(null, [cell('A1', 'right'), cell('B1', null)]),
+      ]),
+    ])
+    const tableWrite = mergeDoc(tableDoc, alignedTableDoc, {
+      mode: 'write',
+      changeId: 'c2',
+      resolvePairedAttrs,
+    })
+    expect(tableWrite.changed).toBe(true)
+    expect(tableWrite.doc.child(0).child(0).child(0).attrs.align).toBe('right')
   })
 })
 

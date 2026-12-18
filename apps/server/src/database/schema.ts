@@ -1012,6 +1012,9 @@ export const fileNodes = pgTable('file_nodes', {
   // Set while the item is an agent's suggestion awaiting review (see file_changes). Not a foreign
   // key: backups leave out change history, and a restored suggestion can still be reviewed.
   suggestionChangeId: uuid('suggestion_change_id'),
+  // A live document's kind (DocKind). Null is Markdown, which older binaries keep writing, so the
+  // value is never stored as 'markdown'.
+  docKind: text('doc_kind'),
   ...timestamps,
 }, (table) => [
   uniqueIndex('file_nodes_owner_system_role_unique').on(table.ownerUserId, table.systemRole).where(sql`${table.systemRole} is not null`),
@@ -1036,9 +1039,15 @@ export const fileNodes = pgTable('file_nodes', {
   // The Sidebar folder is the sidebar itself, so it cannot be pinned there.
   check('file_nodes_pinned_check', sql`not ${table.pinned} or ${table.systemRole} is distinct from 'chats'`),
   index('file_nodes_owner_pinned_idx').on(table.ownerUserId).where(sql`${table.pinned}`),
+  // Only documents have a kind. It also stops binaries from before Office documents from turning
+  // one into an ordinary file (their rename and repair paths flip `kind` and roll back here).
+  check('file_nodes_doc_kind_check', sql`${table.docKind} is null or (${table.kind} = 'doc' and ${table.docKind} in ('document', 'spreadsheet', 'presentation'))`),
 ])
 
-/** Collaborative document state: a compacted Yjs update plus Markdown derived from it. */
+/**
+ * Collaborative document state: a compacted Yjs update plus the text derived from it (`markdown`:
+ * Markdown for Markdown documents, the kind's text projection for Office documents).
+ */
 export const fileDocs = pgTable('file_docs', {
   nodeId: uuid('node_id').primaryKey().references(() => fileNodes.id, { onDelete: 'cascade' }),
   state: bytea('state').notNull(),
@@ -1114,7 +1123,8 @@ export const fileChanges = pgTable('file_changes', {
 
 /**
  * Stored content of an uploaded file that is not its current content: what an agent replaced
- * (kept for undo) or proposed (awaiting review). Counts toward the owner's storage.
+ * (kept for undo) or proposed (awaiting review), or (`reason` 'original') the upload an Office
+ * document was imported from, kept for a while after Edit. Counts toward the owner's storage.
  */
 export const fileVersions = pgTable('file_versions', {
   objectKey: text('object_key').primaryKey(),
@@ -1123,11 +1133,74 @@ export const fileVersions = pgTable('file_versions', {
   sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
   mimeType: text('mime_type'),
   checksum: text('checksum'),
+  // Null for undo and review contents; 'original' for an imported upload (with its name in `name`).
+  reason: text('reason'),
+  name: text('name'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   index('file_versions_user_idx').on(table.userId),
   index('file_versions_node_idx').on(table.nodeId),
   check('file_versions_size_check', sql`${table.sizeBytes} >= 0`),
+  check('file_versions_reason_check', sql`${table.reason} is null or ${table.reason} = 'original'`),
+])
+
+/**
+ * Binary parts of a live document kept outside its Yjs state: images, media, embedded fonts, and
+ * Office parts kept for round trips. The document refers to them by `sha256` (content addressed
+ * per document), never by object key, so restores can move the objects. Counts toward storage.
+ */
+export const fileDocAssets = pgTable('file_doc_assets', {
+  id: uuid('id').primaryKey(),
+  nodeId: uuid('node_id').notNull().references(() => fileNodes.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  sha256: text('sha256').notNull(),
+  objectKey: text('object_key').notNull().unique(),
+  mimeType: text('mime_type').notNull(),
+  sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+  width: integer('width'),
+  height: integer('height'),
+  // Pending until its bytes are uploaded and verified, like uploaded files.
+  status: text('status').notNull().default('ready'),
+  // Maintenance: when it last checked whether the document still refers to the asset, and since
+  // when it has not. An asset is dropped only after a week unreferenced, so undo in an open
+  // editor (which can bring an image back at any time) still finds it.
+  checkedAt: timestamp('checked_at', { withTimezone: true }).notNull().defaultNow(),
+  unreferencedAt: timestamp('unreferenced_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('file_doc_assets_node_sha256_unique').on(table.nodeId, table.sha256),
+  index('file_doc_assets_user_idx').on(table.userId),
+  index('file_doc_assets_checked_idx').on(table.checkedAt).where(sql`${table.status} = 'ready'`),
+  check('file_doc_assets_size_check', sql`${table.sizeBytes} >= 0`),
+  check('file_doc_assets_status_check', sql`${table.status} in ('pending', 'ready')`),
+  check('file_doc_assets_sha256_check', sql`${table.sha256} ~ '^[0-9a-f]{64}$'`),
+])
+
+/**
+ * Files the server derives and caches (PDF previews, conversions of legacy formats, thumbnails),
+ * one per source content and format. Not counted toward storage, not backed up, and deleted with
+ * their file or when its content changes.
+ */
+export const fileRenditions = pgTable('file_renditions', {
+  id: uuid('id').primaryKey(),
+  nodeId: uuid('node_id').notNull().references(() => fileNodes.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  // The source content this was made from: an upload's checksum, or a document state's digest.
+  sourceChecksum: text('source_checksum').notNull(),
+  format: text('format').notNull(),
+  status: text('status').notNull().default('pending'),
+  objectKey: text('object_key').unique(),
+  sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull().default(0),
+  error: text('error'),
+  // A PDF holding only the first pages of a long file.
+  truncated: boolean('truncated').notNull().default(false),
+  ...timestamps,
+}, (table) => [
+  uniqueIndex('file_renditions_source_format_unique').on(table.nodeId, table.sourceChecksum, table.format),
+  index('file_renditions_user_idx').on(table.userId),
+  check('file_renditions_format_check', sql`${table.format} in ('pdf', 'docx', 'xlsx', 'pptx', 'png')`),
+  check('file_renditions_status_check', sql`${table.status} in ('pending', 'ready', 'failed')`),
+  check('file_renditions_ready_check', sql`${table.status} <> 'ready' or ${table.objectKey} is not null`),
 ])
 
 export const episodicMemoryGenerations = pgTable('episodic_memory_generations', {

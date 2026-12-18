@@ -4,14 +4,15 @@ import { applyMarkdownToYDoc } from '../doc-schema/index.js'
 import { FakeServer, FakeSocket } from './testing.js'
 import type { DocSocket } from './provider.js'
 import { DocSessionController, type DocPersistence } from './session.js'
+import { MARKDOWN_LAYOUT, type DocLayout } from './layout.js'
 
 /** A local copy that loads when the test says so. */
 function controllableCache() {
-  const caches: Array<{ doc: Y.Doc; load: () => void; destroyed: boolean }> = []
-  const persistence = (doc: Y.Doc): DocPersistence => {
+  const caches: Array<{ doc: Y.Doc; layout: DocLayout; load: () => void; destroyed: boolean }> = []
+  const persistence = (doc: Y.Doc, layout: DocLayout): DocPersistence => {
     let load!: () => void
     const whenLoaded = new Promise<void>((resolve) => { load = resolve })
-    const entry = { doc, load, destroyed: false }
+    const entry = { doc, layout, load, destroyed: false }
     caches.push(entry)
     return { whenLoaded, origin: entry, destroy: () => { entry.destroyed = true } }
   }
@@ -101,5 +102,48 @@ describe('DocSessionController', () => {
     await vi.advanceTimersByTimeAsync(2_000)
     expect(listener).not.toHaveBeenCalled()
     expect(controller.getSnapshot().session).toBeNull()
+  })
+
+  describe('document kinds', () => {
+    const deck: DocLayout = { kind: 'presentation', schemaVersion: 301, hasContent: (doc) => doc.getArray('slides').length > 0 }
+
+    it('opens Markdown by default and hands the layout to the local copy', async () => {
+      const { caches, persistence } = controllableCache()
+      const controller = new DocSessionController({ docId: 'doc-1', persistence })
+      expect(caches[0]!.layout).toBe(MARKDOWN_LAYOUT)
+      caches[0]!.load()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(controller.getSnapshot().session?.provider.layout).toBe(MARKDOWN_LAYOUT)
+    })
+
+    it("judges cached content by the kind's own roots", async () => {
+      const { caches, persistence } = controllableCache()
+      const controller = new DocSessionController({ docId: 'doc-1', layout: deck, persistence })
+      expect(caches[0]!.layout).toBe(deck)
+      // A stray Markdown fragment is not content of a presentation.
+      caches[0]!.doc.getXmlFragment('default').push([new Y.XmlElement('paragraph')])
+      caches[0]!.load()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(controller.getSnapshot().session).toMatchObject({ provider: { layout: deck }, hasCachedContent: false })
+      controller.destroy()
+
+      const second = controllableCache()
+      const withSlides = new DocSessionController({ docId: 'doc-1', layout: deck, persistence: second.persistence })
+      second.caches[0]!.doc.getArray('slides').push(['slide-1'])
+      second.caches[0]!.load()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(withSlides.getSnapshot().session?.hasCachedContent).toBe(true)
+    })
+
+    it('joins with the kind', async () => {
+      const { caches, persistence } = controllableCache()
+      const server = new FakeServer()
+      const controller = new DocSessionController({ docId: 'doc-1', layout: deck, persistence })
+      controller.attach(new FakeSocket(server) as unknown as DocSocket)
+      caches[0]!.load()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(server.joins).toEqual([expect.objectContaining({ docKind: 'presentation', schemaVersion: 301 })])
+      expect(controller.getSnapshot().status.state).toBe('synced')
+    })
   })
 })

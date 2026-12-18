@@ -1,9 +1,14 @@
+import { importFormatForName } from '@pulpo/contracts/doc-kinds'
 import { attachmentKind } from './attachments'
 import { previewKindForFile } from './code-preview'
 import { QUIZ_EXTENSION } from '@pulpo/client-core/quiz'
 
-/** `sandbox` files (HTML, JSX) run in the isolated code preview sandbox; SVG stays a plain image. */
-export type AttachmentPreviewKind = 'image' | 'pdf' | 'markdown' | 'quiz' | 'text' | 'table' | 'audio' | 'video' | 'sandbox'
+/**
+ * `sandbox` files (HTML, JSX) run in the isolated code preview sandbox; SVG stays a plain image.
+ * `office` files (.docx, .xlsx, .pptx and their macro and template forms) show in the Office
+ * renderers Files uses for uploads.
+ */
+export type AttachmentPreviewKind = 'image' | 'pdf' | 'markdown' | 'quiz' | 'text' | 'table' | 'audio' | 'video' | 'sandbox' | 'office'
 
 export const MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024
 export const MAX_MEDIA_PREVIEW_BYTES = 100 * 1024 * 1024
@@ -11,6 +16,8 @@ export const MAX_TEXT_PREVIEW_CHARACTERS = 200_000
 /** Tables are parsed and rendered lazily, so they can preview much larger files than plain text. */
 export const MAX_TABLE_PREVIEW_BYTES = 25 * 1024 * 1024
 export const MAX_TABLE_PREVIEW_COLUMNS = 200
+/** Office files are parsed whole in the browser, like Files' previews of uploads. */
+export const MAX_OFFICE_PREVIEW_BYTES = 50 * 1024 * 1024
 
 const TEXT_EXTENSIONS = new Set([
   'c', 'cc', 'cpp', 'cs', 'css', 'go', 'h', 'hpp', 'html', 'java', 'js', 'jsx', 'json',
@@ -32,6 +39,10 @@ export function attachmentPreviewKind(name: string, mimeType: string): Attachmen
   if (kind === 'audio') return 'audio'
   if (kind === 'video') return 'video'
   if (mime === 'text/csv' || mime === 'text/tab-separated-values' || ext === 'csv' || ext === 'tsv') return 'table'
+  // Only formats the browser renderers read; older and OpenDocument files need the server's
+  // conversion service, which attachments don't go through.
+  const office = importFormatForName(name)
+  if (office && !office.needsConverter && !office.delimited) return 'office'
   if (ext === 'md' || mime === 'text/markdown') return 'markdown'
   if (ext === QUIZ_EXTENSION) return 'quiz'
   if (previewKindForFile(name, mimeType)) return 'sandbox'
@@ -49,6 +60,7 @@ export function isTextPreviewKind(kind: AttachmentPreviewKind): boolean {
 
 export function previewSizeLimit(kind: AttachmentPreviewKind): number {
   if (kind === 'table') return MAX_TABLE_PREVIEW_BYTES
+  if (kind === 'office') return MAX_OFFICE_PREVIEW_BYTES
   return isTextPreviewKind(kind) ? MAX_TEXT_PREVIEW_BYTES : MAX_MEDIA_PREVIEW_BYTES
 }
 

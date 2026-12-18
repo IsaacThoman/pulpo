@@ -10,17 +10,25 @@ import {
   previewSizeLimit,
   type AttachmentPreviewKind,
 } from '@/lib/attachment-previews'
-import { ui } from '@/i18n/ui'
+import { ui, uit } from '@/i18n/ui'
 import { mediaMimeType } from '@pulpo/client-core/files'
+import { importKindForName } from '@pulpo/contracts/doc-kinds'
 
 export type PreviewContent =
   | { status: 'idle' }
   | { status: 'loading' }
-  | { status: 'ready'; url: string | null; text: string | null; textTruncated: boolean; audio?: Blob }
+  | { status: 'ready'; url: string | null; text: string | null; textTruncated: boolean; audio?: Blob; blob?: Blob }
   | { status: 'error'; message: string }
 
-function previewLabel(kind: AttachmentPreviewKind): string {
+function previewLabel(kind: AttachmentPreviewKind, name: string): string {
   if (kind === 'pdf') return ui("PDF preview")
+  if (kind === 'office') {
+    switch (importKindForName(name)) {
+      case 'spreadsheet': return ui("Spreadsheet preview")
+      case 'presentation': return ui("Presentation preview")
+      default: return ui("Document preview")
+    }
+  }
   if (kind === 'table') return ui("Table preview")
   if (kind === 'markdown') return ui("Markdown preview")
   if (kind === 'quiz') return ui("Quiz")
@@ -30,7 +38,7 @@ function previewLabel(kind: AttachmentPreviewKind): string {
 }
 
 export function attachmentDescription(attachment: Attachment, kind: AttachmentPreviewKind): string {
-  return [previewLabel(kind), attachment.size > 0 ? formatBytes(attachment.size) : null]
+  return [previewLabel(kind, attachment.name), attachment.size > 0 ? formatBytes(attachment.size) : null]
     .filter(Boolean)
     .join(' · ')
 }
@@ -52,7 +60,7 @@ export function usePreviewContent(
     if (attachment.size > previewSizeLimit(kind)) {
       setContent({
         status: 'error',
-        message: `This file is too large to preview (${formatBytes(attachment.size)}).`,
+        message: uit`This file is too large to preview (${formatBytes(attachment.size)}).`,
       })
       return
     }
@@ -78,13 +86,18 @@ export function usePreviewContent(
         if (cancelled) return
         if (!blob) throw new Error(ui("This preview could not be loaded."))
         if (blob.size > previewSizeLimit(kind)) {
-          throw new Error(`This file is too large to preview (${formatBytes(blob.size)}).`)
+          throw new Error(uit`This file is too large to preview (${formatBytes(blob.size)}).`)
         }
 
         if (kind === 'table') {
           // Tables keep the whole file: rows are parsed and rendered on demand as the reader scrolls.
           const text = await blob.text()
           if (!cancelled) setContent({ status: 'ready', url: null, text, textTruncated: false })
+          return
+        }
+        if (kind === 'office') {
+          // Office renderers read the bytes themselves.
+          if (!cancelled) setContent({ status: 'ready', url: null, text: null, textTruncated: false, blob })
           return
         }
         if (isTextPreviewKind(kind)) {
@@ -103,11 +116,11 @@ export function usePreviewContent(
             ? blob
             : new Blob([blob], { type: attachment.mimeType })
         objectUrl = URL.createObjectURL(typedBlob)
-        setContent({ status: 'ready', url: objectUrl, text: null, textTruncated: false, audio: kind === 'audio' ? typedBlob : undefined })
+        setContent({ status: 'ready', url: objectUrl, text: null, textTruncated: false, audio: kind === 'audio' ? typedBlob : undefined, blob: kind === 'pdf' ? typedBlob : undefined })
       } catch (cause) {
         if (!cancelled) setContent({
           status: 'error',
-          message: cause instanceof Error ? cause.message : 'This preview could not be loaded.',
+          message: cause instanceof Error ? cause.message : ui("This preview could not be loaded."),
         })
       }
     })()

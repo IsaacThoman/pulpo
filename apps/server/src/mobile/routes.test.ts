@@ -22,6 +22,8 @@ vi.mock('../config.js', async (importOriginal) => {
 })
 
 vi.mock('../database/client.js', () => ({ db: { select: mocks.select } }))
+// The health probe itself is covered by files/office/converter.test.ts.
+vi.mock('../files/office/converter.js', () => ({ officeConversionEnabled: vi.fn(async () => Boolean(mocks.config.OFFICE_CONVERTER_URL)) }))
 
 vi.mock('../auth/initial-admin.js', () => ({ createInitialAdmin: mocks.createInitialAdmin }))
 vi.mock('../auth/service.js', () => ({
@@ -34,6 +36,7 @@ vi.mock('../auth/service.js', () => ({
 }))
 
 import { DOC_SCHEMA_VERSION } from '@pulpo/client-core/doc-schema'
+import { OFFICE_SCHEMA_VERSIONS } from '@pulpo/contracts'
 import { registerMobileRoutes } from './routes.js'
 
 describe('mobile dictation capability', () => {
@@ -104,6 +107,33 @@ describe('mobile Files capability', () => {
       post: vi.fn(),
     } as unknown as FastifyInstance)
     expect(await handler()).toMatchObject({ capabilities: { files: { urlImport } } })
+  })
+})
+
+describe('mobile Office capability', () => {
+  afterEach(() => { mocks.config = {} })
+
+  it.each([
+    [{}, undefined, true, false],
+    [{}, 'https://converter.internal', true, true],
+    [{ filesEnabled: false }, 'https://converter.internal', false, false],
+  ])('advertises hosted document kinds and conversion with Files (%j, %s)', async (auth, converterUrl, kinds, officeConversion) => {
+    mocks.config = { OFFICE_CONVERTER_URL: converterUrl }
+    const values = [[{ id: 'user' }], [{ value: auth }], [], []]
+    mocks.select.mockImplementation(() => {
+      const rows = values.shift()
+      const chain = { from: () => chain, where: () => chain, limit: async () => rows }
+      return chain
+    })
+    let handler!: () => Promise<{ capabilities: { files: Record<string, unknown> } }>
+    await registerMobileRoutes({
+      get: (path: string, callback: () => Promise<{ capabilities: { files: Record<string, unknown> } }>) => { if (path === '/api/mobile/config') handler = callback },
+      post: vi.fn(),
+    } as unknown as FastifyInstance)
+    const files = (await handler()).capabilities.files
+    expect(files.officeConversion).toBe(officeConversion)
+    if (kinds) expect(files.docKinds).toEqual({ document: OFFICE_SCHEMA_VERSIONS.document, spreadsheet: OFFICE_SCHEMA_VERSIONS.spreadsheet, presentation: OFFICE_SCHEMA_VERSIONS.presentation })
+    else expect(files).not.toHaveProperty('docKinds')
   })
 })
 

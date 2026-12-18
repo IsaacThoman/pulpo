@@ -12,6 +12,8 @@ import { expireNormalChats, markExpiredChatsForPurge, purgePendingChats } from '
 import { cleanupFiles, convertMisnamedDocs } from './files/tree-service.js'
 import { scheduleStaleDocCompactions } from './files/doc-store.js'
 import { cleanupFileChanges } from './files/agent/changes.js'
+import { cleanupDocAssets } from './files/doc-assets.js'
+import { cleanupRenditions } from './files/office/renditions.js'
 import { sanitizeContextForStorage } from './responses/public-output.js'
 import { persistResponseItems } from './responses/storage.js'
 import { parseBackupSettings, parseWebToolsSettings, publicWebToolsSettings } from './settings/application-settings.js'
@@ -129,6 +131,8 @@ export async function runCleanup(): Promise<void> {
   await cleanupFileChanges(now)
   await convertMisnamedDocs()
   await scheduleStaleDocCompactions(now)
+  await cleanupDocAssets(now)
+  await cleanupRenditions(now)
   await expireNormalChats(now)
   await markExpiredChatsForPurge(now)
   await db.delete(sessions).where(lt(sessions.expiresAt, now))

@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto'
+import type { Readable } from 'node:stream'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import type { FileAccessMode } from '@pulpo/contracts'
+import { DOC_KINDS, type FileAccessMode } from '@pulpo/contracts'
 import { mimeTypeFromName } from '../../attachments/generated.js'
 import { canonicalUploadedMimeType } from '../../attachments/policy.js'
 import { db } from '../../database/client.js'
 import { fileChanges, fileNodes, fileVersions } from '../../database/schema.js'
+import { AppError } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { getBlobStore } from '../../storage/index.js'
 import type { FileExecutor, FileNodeRow } from '../access.js'
@@ -27,6 +30,147 @@ export function blobSnapshot(node: FileNodeRow): BlobSnapshot {
 
 export function parseBlobSnapshot(value: unknown): BlobSnapshot | null {
   return blobSnapshotSchema.safeParse(value).data ?? null
+}
+
+/** MIME type for gzip-compressed live document undo/proposal snapshots stored in `file_versions`. */
+export const DOC_SNAPSHOT_MIME = 'application/x-pulpo-doc-snapshot'
+
+/** Maximum compressed bytes allowed when storing or loading a document snapshot. */
+export const MAX_DOC_SNAPSHOT_COMPRESSED_BYTES = 32 * 1024 * 1024
+/** Maximum decompressed JSON bytes allowed when storing or loading a document snapshot. */
+export const MAX_DOC_SNAPSHOT_DECOMPRESSED_BYTES = 64 * 1024 * 1024
+
+/** Reference to a gzip-compressed document model snapshot stored in `file_versions`. */
+export const docSnapshotRefSchema = z.object({
+  objectKey: z.string().min(1),
+  sizeBytes: z.number().int().nonnegative(),
+  checksum: z.string().min(1).optional(),
+})
+export type DocSnapshotRef = z.infer<typeof docSnapshotRefSchema>
+
+const spreadsheetProposalStatsSchema = z.object({
+  changedCells: z.number().int().nonnegative(),
+  changedSheets: z.number().int().nonnegative(),
+  addedSheets: z.array(z.string()),
+  deletedSheets: z.array(z.string()),
+  touchedSheets: z.array(z.string()),
+  structuralChanges: z.boolean(),
+  reorderedSheets: z.boolean(),
+})
+
+const presentationProposalStatsSchema = z.object({
+  modifiedSlides: z.number().int().nonnegative(),
+  addedSlides: z.number().int().nonnegative(),
+  deletedSlides: z.number().int().nonnegative(),
+  reordered: z.boolean(),
+})
+
+/** Structured diff summary attached to a spreadsheet or presentation suggest-mode proposal. */
+export const docProposalSummarySchema = z.object({
+  summary: z.string(),
+  count: z.number().int().nonnegative(),
+  kind: z.enum(['spreadsheet', 'presentation']).optional(),
+  stats: z.union([spreadsheetProposalStatsSchema, presentationProposalStatsSchema]).optional(),
+})
+export type DocProposalSummary = z.infer<typeof docProposalSummarySchema>
+
+/** Document change state stored in `file_changes.before` / `file_changes.after` for large or Office docs. */
+export const docChangeStateSchema = z.object({
+  hash: z.string().min(1),
+  snapshot: docSnapshotRefSchema,
+  docKind: z.enum(DOC_KINDS).optional(),
+  proposal: z.boolean().optional(),
+  diffSummary: docProposalSummarySchema.optional(),
+  assetDigests: z.array(z.string()).optional(),
+})
+export type DocChangeState = z.infer<typeof docChangeStateSchema>
+
+export function parseDocChangeState(value: unknown): DocChangeState | null {
+  return docChangeStateSchema.safeParse(value).data ?? null
+}
+
+export function isDocProposal(value: unknown): value is DocChangeState & { proposal: true } {
+  const parsed = parseDocChangeState(value)
+  return Boolean(parsed?.proposal)
+}
+
+/** Gzip-compresses a JSON document snapshot and stores it in object storage for `file_versions`. */
+export async function storeDocSnapshot(userId: string, payload: unknown): Promise<BlobSnapshot> {
+  const raw = Buffer.from(JSON.stringify(payload), 'utf8')
+  if (raw.byteLength > MAX_DOC_SNAPSHOT_DECOMPRESSED_BYTES) {
+    throw new AppError(413, 'doc_snapshot_too_large', 'Document snapshot exceeds maximum size limit')
+  }
+  const compressed = gzipSync(raw)
+  if (compressed.byteLength > MAX_DOC_SNAPSHOT_COMPRESSED_BYTES) {
+    throw new AppError(413, 'doc_snapshot_too_large', 'Compressed document snapshot exceeds maximum size limit')
+  }
+  const snapshot: BlobSnapshot = {
+    objectKey: `users/${userId}/files/${newId()}`,
+    sizeBytes: compressed.byteLength,
+    checksum: contentChecksum(compressed),
+    mimeType: DOC_SNAPSHOT_MIME,
+  }
+  await getBlobStore().put(snapshot.objectKey, compressed, { contentType: DOC_SNAPSHOT_MIME, contentLength: compressed.byteLength })
+  return snapshot
+}
+
+export interface LoadDocSnapshotOptions {
+  /** Expected SHA-256 base64url checksum of the compressed object bytes. */
+  expectedChecksum?: string | null
+  maxCompressedBytes?: number
+  maxDecompressedBytes?: number
+}
+
+/**
+ * Loads and decompresses a stored JSON document snapshot from object storage with strict
+ * compressed & decompressed byte caps and SHA-256 integrity verification.
+ */
+export async function loadDocSnapshot<T = unknown>(
+  objectKey: string,
+  options: LoadDocSnapshotOptions = {},
+): Promise<T> {
+  const maxCompressed = options.maxCompressedBytes ?? MAX_DOC_SNAPSHOT_COMPRESSED_BYTES
+  const maxDecompressed = options.maxDecompressedBytes ?? MAX_DOC_SNAPSHOT_DECOMPRESSED_BYTES
+  const stream = await getBlobStore().getStream(objectKey) as Readable
+  const chunks: Buffer[] = []
+  let total = 0
+  try {
+    for await (const chunk of stream) {
+      const buf = Buffer.from(chunk as Uint8Array)
+      total += buf.byteLength
+      if (total > maxCompressed) {
+        stream.destroy()
+        throw new AppError(413, 'doc_snapshot_too_large', 'Stored document snapshot exceeds maximum compressed size')
+      }
+      chunks.push(buf)
+    }
+  } catch (error) {
+    if (!stream.destroyed) stream.destroy()
+    throw error
+  }
+  const compressed = Buffer.concat(chunks)
+  if (options.expectedChecksum && contentChecksum(compressed) !== options.expectedChecksum) {
+    throw new AppError(500, 'doc_snapshot_corrupt', 'Stored document snapshot failed checksum verification', 'server_error')
+  }
+  let decompressed: Buffer
+  try {
+    decompressed = gunzipSync(compressed, { maxOutputLength: maxDecompressed })
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    if (code === 'ERR_BUFFER_TOO_LARGE' || error instanceof RangeError) {
+      throw new AppError(413, 'doc_snapshot_too_large', 'Stored document snapshot exceeds maximum decompressed size')
+    }
+    throw error
+  }
+  return JSON.parse(decompressed.toString('utf8')) as T
+}
+
+export function toDocSnapshotRef(snapshot: BlobSnapshot): DocSnapshotRef {
+  return {
+    objectKey: snapshot.objectKey,
+    sizeBytes: snapshot.sizeBytes,
+    ...(snapshot.checksum ? { checksum: snapshot.checksum } : {}),
+  }
 }
 
 /** The checksum Files keeps for uploaded bytes (see `inspectAttachmentStream`). */
@@ -91,13 +235,63 @@ export async function hasVersion(executor: FileExecutor, objectKey: string): Pro
 
 /**
  * Change rows that still need an object: Write-mode rows keep both sides for undo and redo,
- * and pending suggestions keep what they propose.
+ * and pending suggestions keep what they propose (including base+proposed snapshots for 3-way merge).
  */
 function referencesObject(objectKey: string | typeof fileVersions.objectKey) {
   return sql`(
-    (${fileChanges.mode} = 'write' and (${fileChanges.before}->>'objectKey' = ${objectKey} or ${fileChanges.after}->>'objectKey' = ${objectKey}))
-    or (${fileChanges.status} = 'pending' and ${fileChanges.after}->>'objectKey' = ${objectKey})
+    (${fileChanges.mode} = 'write' and (
+      ${fileChanges.before}->>'objectKey' = ${objectKey}
+      or ${fileChanges.after}->>'objectKey' = ${objectKey}
+      or ${fileChanges.before}->'snapshot'->>'objectKey' = ${objectKey}
+      or ${fileChanges.after}->'snapshot'->>'objectKey' = ${objectKey}
+    ))
+    or (${fileChanges.status} = 'pending' and (
+      ${fileChanges.after}->>'objectKey' = ${objectKey}
+      or ${fileChanges.before}->'snapshot'->>'objectKey' = ${objectKey}
+      or ${fileChanges.after}->'snapshot'->>'objectKey' = ${objectKey}
+    ))
   )`
+}
+
+/**
+ * Releases a stored document snapshot object if no active change row still references it.
+ * Used when a write row's `after` snapshot is replaced or a proposal is accepted/rejected/superseded.
+ */
+export async function releaseDocSnapshot(
+  tx: DatabaseTransaction,
+  effects: CommitEffects,
+  nodeId: string,
+  ref: DocSnapshotRef,
+): Promise<void> {
+  const [needed] = await tx.select({ id: fileChanges.id }).from(fileChanges)
+    .where(and(eq(fileChanges.nodeId, nodeId), referencesObject(ref.objectKey))).limit(1)
+  if (needed) return
+  await dropVersion(tx, ref.objectKey)
+  effects.deletedKeys.push(ref.objectKey)
+}
+
+/** This chat's pending proposal for a live spreadsheet or presentation, if any. */
+export async function pendingDocProposal(
+  executor: FileExecutor,
+  chatId: string,
+  nodeId: string,
+): Promise<{ id: string; responseId: string; before: DocChangeState; after: DocChangeState } | null> {
+  const [row] = await executor.select({
+    id: fileChanges.id,
+    responseId: fileChanges.responseId,
+    before: fileChanges.before,
+    after: fileChanges.after,
+  }).from(fileChanges).where(and(
+    eq(fileChanges.chatId, chatId),
+    eq(fileChanges.nodeId, nodeId),
+    eq(fileChanges.kind, 'update'),
+    eq(fileChanges.mode, 'suggest'),
+    eq(fileChanges.status, 'pending'),
+  )).orderBy(desc(fileChanges.seq)).limit(1)
+  if (!row) return null
+  const before = parseDocChangeState(row.before)
+  const after = parseDocChangeState(row.after)
+  return before && after?.proposal ? { id: row.id, responseId: row.responseId, before, after } : null
 }
 
 /**
@@ -138,10 +332,19 @@ export async function agentBlobView(executor: FileExecutor, chatId: string, node
   return proposal && await mode() === 'suggest' ? proposal.after : blobSnapshot(node)
 }
 
-/** Kept contents no change row needs any more. */
-const unusedVersion = sql`not exists (
-  select 1 from ${fileChanges} where ${fileChanges.nodeId} = ${fileVersions.nodeId} and ${referencesObject(fileVersions.objectKey)}
-)`
+/** How long the upload an Office document was imported from is kept after Edit. */
+export const ORIGINAL_VERSION_RETENTION_DAYS = 30
+
+/**
+ * Kept contents nothing needs any more: undo and review contents no change row needs, and
+ * imported originals past their retention.
+ */
+const unusedVersion = sql`case when ${fileVersions.reason} = 'original'
+  then ${fileVersions.createdAt} < now() - interval '${sql.raw(String(ORIGINAL_VERSION_RETENTION_DAYS))} days'
+  else not exists (
+    select 1 from ${fileChanges} where ${fileChanges.nodeId} = ${fileVersions.nodeId} and ${referencesObject(fileVersions.objectKey)}
+  )
+end`
 
 /**
  * Maintenance: deletes kept contents nothing needs any more, object first so a failed delete is

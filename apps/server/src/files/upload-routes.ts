@@ -11,14 +11,14 @@ import { withReservedStorage } from '../attachments/storage-quota.js'
 import { AttachmentSizeMismatchError, exactSizeStream, inspectAttachmentStream } from '../attachments/streams.js'
 import { getConfig } from '../config.js'
 import { db } from '../database/client.js'
-import { fileNodes, users } from '../database/schema.js'
+import { fileDocAssets, fileNodes, users } from '../database/schema.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { getBlobStore } from '../storage/index.js'
 import { resolveFileAccess } from './access.js'
 import { createMediaStreamToken, MEDIA_STREAM_TTL_SECONDS, parseByteRange, verifyMediaStreamToken } from './media-stream.js'
 import { filesFeatureEnabled, parseFileInput, requireFilesUser } from './request.js'
-import { availableName, deleteFileNode, lockFileTree, mutateFileTree, toFileNode } from './tree-service.js'
+import { availableName, deleteFileNode, lockFileTreeForUpload, mutateFileTree, toFileNode } from './tree-service.js'
 import { topSortOrder } from './order.js'
 
 const idParams = z.object({ id: z.uuid() })
@@ -37,6 +37,15 @@ async function ownedBlobByKey(userId: string, key: string, status: 'pending' | '
   return node
 }
 
+async function pendingDocAssetByKey(userId: string, key: string) {
+  const [asset] = await db.select({ sizeBytes: fileDocAssets.sizeBytes, mimeType: fileDocAssets.mimeType }).from(fileDocAssets).where(and(
+    eq(fileDocAssets.objectKey, key),
+    eq(fileDocAssets.userId, userId),
+    eq(fileDocAssets.status, 'pending'),
+  )).limit(1)
+  return asset
+}
+
 export async function registerFileUploadRoutes(app: FastifyInstance): Promise<void> {
   // Reserve storage and a sibling name, then hand back a URL for the bytes. The node stays
   // hidden from listings until the upload is confirmed.
@@ -46,10 +55,7 @@ export async function registerFileUploadRoutes(app: FastifyInstance): Promise<vo
     const id = newId()
     const objectKey = `users/${user.id}/files/${id}`
     const reservation = await withReservedStorage(user.id, input.sizeBytes, async (tx) => {
-      // Do not mint upload URLs after deletion starts; acceptance waits for this short lock.
-      const [owner] = await tx.select({ deleting: users.deletionRequestedAt }).from(users).where(eq(users.id, user.id)).for('share')
-      if (!owner || owner.deleting) throw new AppError(403, 'account_deleting', 'Account deletion has started')
-      await lockFileTree(tx, user.id)
+      await lockFileTreeForUpload(tx, user.id)
       if (input.parentId) {
         const parent = await resolveFileAccess(tx, user.id, input.parentId)
         if (!parent || parent.node.trashedAt || parent.node.kind !== 'folder') throw notFound('Folder')
@@ -74,7 +80,8 @@ export async function registerFileUploadRoutes(app: FastifyInstance): Promise<vo
     const user = await requireFilesUser(request)
     if (getConfig().STORAGE_DRIVER !== 'local') throw notFound('Upload')
     const { key } = request.params as { key: string }
-    const node = await ownedBlobByKey(user.id, key, 'pending')
+    // An uploaded file, or an asset of a document (an image, say), waiting for its bytes.
+    const node = await ownedBlobByKey(user.id, key, 'pending') ?? await pendingDocAssetByKey(user.id, key)
     if (!node) throw notFound('Upload')
     const contentLength = Number(request.headers['content-length'])
     if (Number.isFinite(contentLength) && contentLength !== node.sizeBytes) {

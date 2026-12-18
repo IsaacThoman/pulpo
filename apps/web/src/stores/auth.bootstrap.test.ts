@@ -142,6 +142,22 @@ it('refreshes the Codex policy and fails closed when settings cannot be read', a
   expect(useAuth.getState().codexEnabled).toBe(false)
 })
 
+it('takes Office capabilities from the server, and clears them for one that predates them', async () => {
+  const refresh = useAuth.getState().refreshSettings()
+  requests[0]!.resolve({ officeDocKinds: { document: 101 }, officeConversionEnabled: true })
+  await refresh
+  expect(useAuth.getState()).toMatchObject({ officeDocKinds: { document: 101 }, officeConversionEnabled: true })
+  // Settings that cannot be read keep what is known.
+  const unavailable = useAuth.getState().refreshSettings()
+  requests[1]!.reject(new TypeError('Offline'))
+  await unavailable
+  expect(useAuth.getState().officeDocKinds).toEqual({ document: 101 })
+  const older = useAuth.getState().refreshSettings()
+  requests[2]!.resolve({ signupEnabled: true })
+  await older
+  expect(useAuth.getState()).toMatchObject({ officeDocKinds: null, officeConversionEnabled: false })
+})
+
 it('defaults usage visibility for profiles that predate it', async () => {
   const pending = useAuth.getState().bootstrap()
   respond()

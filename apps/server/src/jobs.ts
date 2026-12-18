@@ -28,6 +28,10 @@ export interface FileDocJob {
   nodeId: string
 }
 
+export interface OfficeRenderJob {
+  renditionId: string
+}
+
 const connection = { url: getConfig().REDIS_URL }
 
 export const generationQueue = new Queue<GenerationJob>('generation', {
@@ -84,8 +88,18 @@ export const analyticsQueue = new Queue<AnalyticsJob>('analytics', {
   defaultJobOptions: { attempts: 2, backoff: { type: 'exponential', delay: 5_000 }, removeOnComplete: 100, removeOnFail: 100 },
 })
 
-/** Folds collaborative document update logs into their snapshot and refreshes derived Markdown. */
+/** Folds collaborative document update logs into their snapshot and refreshes their derived text. */
 export const fileDocQueue = new Queue<FileDocJob>('file-docs', {
   connection,
   defaultJobOptions: { attempts: 3, backoff: { type: 'exponential', delay: 2_000 }, removeOnComplete: true, removeOnFail: 1_000 },
+})
+
+/**
+ * Makes renditions of Files items with the Office conversion service: PDF previews, conversions
+ * of legacy formats, and thumbnails. Busy or unreachable conversions are retried.
+ */
+export const OFFICE_RENDER_ATTEMPTS = 3
+export const officeRenderQueue = new Queue<OfficeRenderJob>('office-render', {
+  connection,
+  defaultJobOptions: { attempts: OFFICE_RENDER_ATTEMPTS, backoff: { type: 'exponential', delay: 5_000 }, removeOnComplete: true, removeOnFail: true },
 })

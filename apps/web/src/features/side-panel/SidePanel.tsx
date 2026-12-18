@@ -63,7 +63,8 @@ export function SidePanel({ available, full = false }: { available: number; full
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey
-      if (!mod || event.altKey) return
+      // An editor that handled the key itself (an Office editor's own shortcuts) keeps it.
+      if (!mod || event.altKey || event.defaultPrevented) return
       const state = useSidePanel.getState()
       if (event.key === '\\' && !event.shiftKey) {
         event.preventDefault()

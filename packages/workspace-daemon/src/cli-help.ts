@@ -4,13 +4,14 @@ export const FILES_HELP = `Usage: pulpo files <command> [options]
 Read and change the user's Pulpo Files. Paths start at the top of My files
 and look like "Projects/Plan.md" (no leading slash; names are
 case-insensitive). Items the user mentioned in this chat work right away;
-reaching anything else asks the user first and waits for their answer. Markdown documents (.md) are live documents in Pulpo; other
+reaching anything else asks the user first and waits for their answer. Markdown documents (.md) and live Office documents (.docx, .xlsx, .pptx) are live collaborative documents in Pulpo; other
 files are stored as uploaded bytes.
 
 Browse:
   ls [path] [-R]                list a folder (-R: include subfolders)
   tree [path] [--depth N]       show the folder tree (default depth 3, max 8)
-  cat <path>...                 print documents or text files
+  cat [--sheet S] [--range R] [--slide N] <path>...
+                                print live documents (as text) or text files
   grep [-i] [-F] <pattern> [path]
                                 search text (JavaScript regex; -F literal, -i ignore case)
 Change:
@@ -55,14 +56,23 @@ Show the folder tree under path (default: the top of My files).
 Example:
   pulpo files tree Projects --depth 2
 `,
-  cat: `Usage: pulpo files cat <path>...
+  cat: `Usage: pulpo files cat [--sheet <name>] [--range <A1:Z50>] [--slide <n>] <path>...
 
-Print documents (as Markdown) or text files. Documents show pending suggestions
-as if they were accepted. Binary or very large files cannot be printed: pull
-them and inspect the local copy instead.
+Print live documents (as text) or text files. Live documents show pending
+suggestions as if they were accepted:
+  - Markdown (.md) and Word documents (.docx): Markdown text
+  - Spreadsheets (.xlsx): Sheet1!A1 = value (formulas show =SUM(...) -> value)
+  - Presentations (.pptx): ## Slide n headers, [id name] shape text, and notes
+Binary or very large files cannot be printed: pull them and inspect the local
+copy instead.
+  --sheet <name>      for spreadsheets, print only this sheet
+  --range <A1:Z50>    for spreadsheets, print only this range (may include Sheet!)
+  --slide <n>         for presentations, print only slide n (1-based)
 
-Example:
+Examples:
   pulpo files cat Projects/Plan.md
+  pulpo files cat Projects/Budget.xlsx --sheet Summary --range A1:F20
+  pulpo files cat Projects/Deck.pptx --slide 2
 `,
   grep: `Usage: pulpo files grep [-i] [-F] <pattern> [path]
 
@@ -80,34 +90,41 @@ Examples:
 
 Copy a file or folder from Files into the workspace so you can read or edit it
 with normal tools. The default destination is /workspace/files/<path>; an
-existing directory given as dest receives the item inside it. Documents arrive
-as Markdown (.md). Pulling again overwrites the local copies.
+existing directory given as dest receives the item inside it. Markdown documents
+arrive as .md; live Office documents arrive as real .docx, .xlsx or .pptx files
+(with pending suggestions accepted) so you can edit them in place with
+python-docx, openpyxl or python-pptx. Pulling again overwrites the local copies.
 Limits: 1000 files and 500 MiB per pull.
 
 Examples:
   pulpo files pull Projects/Plan.md
+  pulpo files pull Projects/Budget.xlsx
   pulpo files pull Projects
   pulpo files pull Data/sales.csv /tmp/sales.csv
 `,
   status: `Usage: pulpo files status
 
 Compare local copies with what you last pulled or pushed, without contacting
-Pulpo. Lists modified pulled files, new files under /workspace/files (names
-starting with "." are ignored) and pulled files deleted locally.
+Pulpo. Lists modified pulled files, new files under /workspace/files (dot-names
+and Office lock/temp files like ~$*, .~lock.*#, ~WRL*.tmp are ignored) and
+pulled files deleted locally.
 `,
   push: `Usage: pulpo files push [local...] [--to <path>] [--force]
 
 Save local files back to Files. Without arguments, pushes every modified or new
 file under /workspace/files plus modified pulled files elsewhere. Pulled files
 go back where they came from; a new file at /workspace/files/<path> is created
-at <path>. Directories are pushed recursively (changed and new files only).
+at <path>. New .md, .docx, .xlsx and .pptx files become live documents in Pulpo.
+Directories are pushed recursively (changed and new files only).
   --to <path>     Files destination for one local file (end it with / to keep the file name)
   -f, --force     overwrite the item even if it changed in Files since you pulled it
 
 Each file reports created, updated, suggested (waiting for the user to accept),
-unchanged, conflict, denied or error. A conflict means the item changed in
-Files after you pulled it. Deleting a local copy never deletes anything in
-Files; use \`pulpo files rm\` for that.
+unchanged, conflict, denied or error. Re-saving an Office file without content
+changes reports unchanged. Pulpo applies minimal diffs to live Office documents
+and recalculates spreadsheet formulas after push. A conflict means the item
+changed in Files after you pulled it. Deleting a local copy never deletes
+anything in Files; use \`pulpo files rm\` for that.
 
 Examples:
   pulpo files push

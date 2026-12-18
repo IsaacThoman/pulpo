@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { useEffect, useMemo, useState } from 'react'
+import { useLocation, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ydocToMarkdown } from '@pulpo/client-core/doc-schema'
-import { isMarkdownName, type FileConversionPreview, type FileNode } from '@pulpo/contracts'
-import { ChevronRight, CloudCheck, CloudOff, Download, FolderOpen, HardDrive, Loader2, Pencil, TriangleAlert } from 'lucide-react'
+import { importKindForName, isMarkdownName, type FileConversionPreview, type FileNode } from '@pulpo/contracts'
+import { Loader2, Pencil } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { ui, uit } from '@/i18n/ui'
 import { formatBytes } from '@/lib/attachments'
 import { cn } from '@/lib/utils'
@@ -21,240 +20,19 @@ import {
   fetchFileNode,
   fileNodeQueryKey,
   filesQueryKey,
-  updateFileNode,
 } from '@/features/files/api'
-import { filesErrorMessage } from '@/features/files/file-display'
+import { filesErrorMessage, isPdfFile } from '@/features/files/file-display'
 import { DocEditor } from '@/features/files/editor/DocEditor'
-import type { DocSyncStatus } from '@pulpo/client-core/doc-sync'
-import { useDocSession, type PresencePeer } from '@/features/files/editor/use-doc-session'
+import { useDocSession } from '@/features/files/editor/use-doc-session'
 import { useSuggestionRecount } from '@/features/files/editor/use-suggestion-recount'
 import { FilePreviewBody } from '@/features/files/FilePreview'
-import { FileSuggestionBanner } from '@/features/files/FileSuggestion'
+import { PAGE_VIEW, statusProblem, type FileViewContext } from '@/features/files/file-view'
+import { DocStatusAlert, FileAlert, FileHeader, FileViewMessage, Presence, SuggestionBanner, SyncIndicator } from '@/features/files/FileView'
 import { MarkdownConversionDialog } from '@/features/files/MarkdownConversionDialog'
-import { revealFileInPlace } from '@/features/files/reveal'
-import { PanelWindowButtons } from '@/features/side-panel/PanelControls'
-import { usePanelStripShown } from '@/features/side-panel/panel-strip'
-import { locationIsCurrent, openBeside, showInMain, useMainNavigate } from '@/features/side-panel/use-panel-actions'
-import { SplitViewButton } from '@/features/side-panel/AgentActions'
-import { usePublishFilesView, type AgentItem, type FilesViewPlace } from '@/features/side-panel/agent'
+import { nodeDocKind } from '@/features/office/kinds'
+import { OfficeEditor, OfficeFilePreview, PdfFileView } from '@/features/office/routes'
+import { locationIsCurrent } from '@/features/side-panel/use-panel-actions'
 import { panelShows, panelTabActions, samePanelContent, useSidePanel, type PanelContent } from '@/features/side-panel/store'
-
-function statusProblem(status: DocSyncStatus): string | null {
-  if (status.state === 'closed') {
-    if (status.reason === 'trashed') return ui("This document was moved to the trash. Restore it to keep editing.")
-    if (status.reason === 'converted') return ui("This file was renamed without a Markdown extension, so it's no longer editable.")
-    return ui("This document was deleted.")
-  }
-  if (status.state !== 'error' || status.error === 'rate_limited') return null
-  switch (status.error) {
-    case 'schema_outdated': return ui("A newer version of Pulpo is available. Reload to keep editing.")
-    case 'doc_too_large': return ui("This document is too large to edit.")
-    case 'unauthorized': return ui("You can't edit this document.")
-    default: return ui("Syncing stopped. Reload to keep editing.")
-  }
-}
-
-function SyncIndicator({ status }: { status: DocSyncStatus }) {
-  if (status.state === 'synced') return <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><CloudCheck className="size-3.5" />{ui("Synced")}</span>
-  if (status.state === 'offline') {
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span className="flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400"><CloudOff className="size-3.5" />{ui("Offline")}</span>
-        </TooltipTrigger>
-        <TooltipContent>{ui("Edits are kept on this device and sync when you reconnect.")}</TooltipContent>
-      </Tooltip>
-    )
-  }
-  if (status.state === 'connecting' || status.state === 'syncing' || (status.state === 'error' && status.error === 'rate_limited')) {
-    return <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin" />{ui("Syncing")}</span>
-  }
-  return null
-}
-
-function Presence({ peers }: { peers: PresencePeer[] }) {
-  if (!peers.length) return null
-  return (
-    <div className="flex items-center -space-x-1.5" aria-label={ui("Also editing")}>
-      {peers.slice(0, 4).map((peer) => (
-        <Tooltip key={peer.clientId}>
-          <TooltipTrigger asChild>
-            <span
-              className="grid size-6 place-items-center rounded-full border-2 border-background text-[10px] font-semibold text-white"
-              style={{ backgroundColor: peer.color }}
-            >
-              {peer.name.slice(0, 1).toUpperCase()}
-            </span>
-          </TooltipTrigger>
-          <TooltipContent>{peer.name}</TooltipContent>
-        </Tooltip>
-      ))}
-      {peers.length > 4 && <span className="grid size-6 place-items-center rounded-full border-2 border-background bg-muted text-[10px] font-semibold">+{peers.length - 4}</span>}
-    </div>
-  )
-}
-
-function DocTitle({ node }: { node: FileNode }) {
-  const queryClient = useQueryClient()
-  const userId = useAuth((state) => state.user?.id)
-  const [name, setName] = useState(node.name)
-  const [error, setError] = useState<string | null>(null)
-  // Escape blurs the field too; the blur must not save the name being abandoned.
-  const cancelled = useRef(false)
-  useEffect(() => setName(node.name), [node.name])
-
-  const save = async () => {
-    if (cancelled.current) {
-      cancelled.current = false
-      setName(node.name)
-      return
-    }
-    const trimmed = name.trim()
-    if (!trimmed || trimmed === node.name) {
-      setName(node.name)
-      return
-    }
-    try {
-      await updateFileNode(node.id, { name: trimmed, expectedRevision: node.revision })
-      setError(null)
-      await queryClient.invalidateQueries({ queryKey: filesQueryKey(userId) })
-    } catch (cause) {
-      setError(filesErrorMessage(cause, trimmed))
-      setName(node.name)
-    }
-  }
-
-  const text = 'px-1.5 py-0.5 text-lg font-semibold tracking-tight'
-  return (
-    <div className="min-w-0 flex-1">
-      {/* The field is as wide as its text: a hidden copy of the name sizes the shared grid cell,
-          so the clickable area follows the name as it is edited and truncates when it is long. */}
-      <div className="inline-grid max-w-full grid-cols-[minmax(0,auto)] align-top">
-        <span aria-hidden className={cn('invisible col-start-1 row-start-1 truncate whitespace-pre pr-2.5', text)}>{name || ' '}</span>
-        <input
-          value={name}
-          // Without a size the field asks for about 20 characters and sets the width itself.
-          size={1}
-          aria-label={ui("Document name")}
-          onChange={(event) => setName(event.target.value)}
-          onBlur={() => void save()}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') event.currentTarget.blur()
-            if (event.key === 'Escape') { cancelled.current = true; setName(node.name); event.currentTarget.blur() }
-          }}
-          className={cn('col-start-1 row-start-1 w-full min-w-0 truncate rounded-md bg-transparent outline-none hover:bg-accent/60 focus:bg-accent/60', text)}
-        />
-      </div>
-      {error && <p className="px-1.5 text-xs text-destructive">{error}</p>}
-    </div>
-  )
-}
-
-/**
- * The folders above a file. In the side panel they open in its tab, so the panel can walk back
- * up; Alt/Option-click opens one in the other view, as in the Files browser.
- */
-function FilePath({ ancestors, inPanel }: { ancestors: FileNode[]; inPanel: boolean }) {
-  const goMain = useMainNavigate()
-  const panelTabs = usePanelStripShown()
-  const showInPanel = (id: string | null) => (event: MouseEvent) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey) return
-    const folder = { kind: 'folder' as const, id }
-    if (event.altKey) {
-      event.preventDefault()
-      // From the panel the folder opens in the main view; the panel keeps its file in its tab
-      // (without tabs, with Files turned off, the main view takes over).
-      if (inPanel) showInMain(folder, goMain, panelTabs)
-      else openBeside(folder, goMain)
-    } else if (inPanel) {
-      event.preventDefault()
-      useSidePanel.getState().navigate(folder)
-    }
-  }
-  return (
-    <nav aria-label={ui("Folder path")} className="flex min-w-0 items-center gap-0.5 overflow-hidden text-xs text-muted-foreground">
-      <Link to="/files" onClick={showInPanel(null)} className="flex shrink-0 items-center gap-1 rounded px-1 hover:text-foreground"><HardDrive className="size-3" />{ui("My files")}</Link>
-      {ancestors.map((folder) => (
-        <span key={folder.id} className="flex min-w-0 items-center gap-0.5">
-          <ChevronRight className="size-3 shrink-0" />
-          <Link to={`/files/f/${folder.id}`} onClick={showInPanel(folder.id)} className="truncate rounded px-1 hover:text-foreground">{folder.name}</Link>
-        </span>
-      ))}
-    </nav>
-  )
-}
-
-/** Where a file view renders: the full page, or the side panel next to another view. */
-interface FileViewContext {
-  layout: 'page' | 'panel'
-  /** Set in the side panel, for its window controls. */
-  panel?: PanelContent
-}
-
-const PAGE_VIEW: FileViewContext = { layout: 'page' }
-
-/** Closes the panel's tab showing a file view (the panel hides after its last), from the view itself. */
-function closePanelView(view: FileViewContext): void {
-  if (view.panel) panelTabActions.closeShowing(view.panel)
-  else useSidePanel.getState().close()
-}
-
-/**
- * A suggested file's banner. Rejecting deletes the suggestion (the file, or the suggested folder
- * it is in), so the view closes or shows the folder that held it.
- */
-function SuggestionBanner({ node, ancestors, view }: { node: FileNode | undefined; ancestors: FileNode[]; view: FileViewContext }) {
-  const navigate = useNavigate()
-  if (!node?.suggestion) return null
-  return (
-    <FileSuggestionBanner
-      node={node}
-      ancestors={ancestors}
-      onRejected={(root) => {
-        if (view.layout === 'panel') closePanelView(view)
-        else navigate(root.parentId ? `/files/f/${root.parentId}` : '/files', { replace: true })
-      }}
-    />
-  )
-}
-
-/** Title bar shared by every file view; in a side panel without tabs it adds full-page and close buttons. */
-function FileHeader({ node, ancestors, view, onDownload, children }: {
-  node: FileNode | undefined
-  ancestors: FileNode[]
-  view: FileViewContext
-  onDownload: () => void
-  children?: ReactNode
-}) {
-  const place = useMemo<FilesViewPlace | null>(() => node ? { layout: view.layout, view: { kind: 'file', id: node.id } } : null, [node, view.layout])
-  const item = useMemo<AgentItem | null>(() => node ? { id: node.id } : null, [node])
-  usePublishFilesView(place ?? { layout: view.layout, view: { kind: 'folder', id: null } }, item)
-  const goMain = useMainNavigate()
-  // The panel's tab strip carries its window buttons, when it shows.
-  const stripShown = usePanelStripShown()
-  return (
-    <header className={cn('flex items-center gap-1.5 border-b px-4 py-1.5', view.layout === 'panel' && 'side-panel-header')}>
-      <div className="min-w-0 flex-1">
-        <FilePath ancestors={ancestors} inPanel={view.layout === 'panel'} />
-        {node ? <DocTitle node={node} /> : <div className="h-8" />}
-      </div>
-      {children}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button variant="ghost" size="icon-sm" aria-label={ui("Show in folder")} disabled={!node} onClick={() => node && revealFileInPlace(node, view.layout === 'panel', goMain)}><FolderOpen /></Button>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">{ui("Show in folder")}</TooltipContent>
-      </Tooltip>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button variant="ghost" size="icon-sm" aria-label={ui("Download")} disabled={!node} onClick={onDownload}><Download /></Button>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">{ui("Download")}</TooltipContent>
-      </Tooltip>
-      {view.panel ? !stripShown && <PanelWindowButtons content={view.panel} /> : place && <SplitViewButton view={place.view} />}
-    </header>
-  )
-}
 
 function OpenDoc({ userId, docId, view }: { userId: string; docId: string; view: FileViewContext }) {
   const nodeQuery = useQuery({ queryKey: fileNodeQueryKey(userId, docId), queryFn: () => fetchFileNode(docId) })
@@ -293,14 +71,7 @@ function OpenDoc({ userId, docId, view }: { userId: string; docId: string; view:
       </FileHeader>
       <SuggestionBanner node={node} ancestors={ancestors} view={view} />
 
-      {(problem || notice) && (
-        <div role="alert" className={cn('flex items-center gap-2 border-b px-4 py-2 text-sm sm:px-6', problem ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'bg-destructive/5 text-destructive')}>
-          <TriangleAlert className="size-4 shrink-0" />
-          <span className="min-w-0 flex-1">{problem ?? notice}</span>
-          {status.state === 'error' && <Button size="sm" variant="outline" onClick={() => window.location.reload()}>{ui("Reload")}</Button>}
-          {status.state === 'closed' && <Button asChild size="sm" variant="outline"><Link to={status.reason === 'trashed' ? '/files/trash' : parentPath}>{status.reason === 'trashed' ? ui("Open trash") : ui("Back to My files")}</Link></Button>}
-        </div>
-      )}
+      <DocStatusAlert status={status} problem={problem} notice={notice} parentPath={parentPath} />
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {session ? (
@@ -385,12 +156,7 @@ function MarkdownFileView({ node, ancestors, view }: { node: FileNode; ancestors
         </Button>
       </FileHeader>
       <SuggestionBanner node={node} ancestors={ancestors} view={view} />
-      {notice && (
-        <div role="alert" className="flex items-center gap-2 border-b bg-destructive/5 px-4 py-2 text-sm text-destructive sm:px-6">
-          <TriangleAlert className="size-4 shrink-0" />
-          <span className="min-w-0 flex-1">{notice}</span>
-        </div>
-      )}
+      {notice && <FileAlert tone="error">{notice}</FileAlert>}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className={contentWidth(view, chatWidth)}>
           {content.isPending ? (
@@ -423,7 +189,7 @@ function BlobFileView({ node, ancestors, view }: { node: FileNode; ancestors: Fi
         <span className="hidden text-xs text-muted-foreground tabular-nums sm:inline">{formatBytes(node.sizeBytes)}</span>
       </FileHeader>
       <SuggestionBanner node={node} ancestors={ancestors} view={view} />
-      {notice && <p role="alert" className="border-b bg-destructive/5 px-4 py-2 text-sm text-destructive sm:px-6">{notice}</p>}
+      {notice && <FileAlert tone="error">{notice}</FileAlert>}
       <div className="min-h-0 flex-1 overflow-auto bg-muted/20 p-4">
         <FilePreviewBody node={node} />
       </div>
@@ -431,21 +197,10 @@ function BlobFileView({ node, ancestors, view }: { node: FileNode; ancestors: Fi
   )
 }
 
-function FileViewMessage({ message, view, back }: { message: string; view: FileViewContext; back: string }) {
-  return (
-    <div className="grid h-full place-items-center p-8">
-      <div className="max-w-md rounded-xl border p-6 text-center">
-        <TriangleAlert className="mx-auto size-8 text-amber-500" />
-        <p className="mt-3 text-sm text-muted-foreground">{message}</p>
-        {view.layout === 'panel'
-          ? <Button variant="outline" size="sm" className="mt-4" onClick={() => closePanelView(view)}>{ui("Close")}</Button>
-          : <Button asChild variant="outline" size="sm" className="mt-4"><Link to={back}>{ui("Back to My files")}</Link></Button>}
-      </div>
-    </div>
-  )
-}
-
-/** Opens a file by what its name says it is: Markdown is edited, anything else previews. */
+/**
+ * Opens a file by what it is: live documents in their kind's editor; uploads Pulpo can import
+ * (Markdown, Office) read-only with Edit; PDFs in the PDF viewer; anything else as a preview.
+ */
 function FileRoute({ userId, fileId, view }: { userId: string; fileId: string; view: FileViewContext }) {
   const nodeQuery = useQuery({ queryKey: fileNodeQueryKey(userId, fileId), queryFn: () => fetchFileNode(fileId) })
   if (nodeQuery.isPending) return <div className="grid h-full place-items-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
@@ -453,9 +208,16 @@ function FileRoute({ userId, fileId, view }: { userId: string; fileId: string; v
   const back = node?.parentId ? `/files/f/${node.parentId}` : '/files'
   if (nodeQuery.isError || !node) return <FileViewMessage message={filesErrorMessage(nodeQuery.error)} view={view} back={back} />
   if (node.kind === 'folder') return <FileViewMessage message={ui("Folders open in the Files view.")} view={view} back={`/files/f/${node.id}`} />
-  if (node.kind === 'doc') return <OpenDoc key={`doc:${fileId}`} userId={userId} docId={fileId} view={view} />
+  if (node.kind === 'doc') {
+    const kind = nodeDocKind(node)
+    if (kind === 'markdown') return <OpenDoc key={`doc:${fileId}`} userId={userId} docId={fileId} view={view} />
+    return <OfficeEditor key={`${kind}:${fileId}`} kind={kind} userId={userId} docId={fileId} view={view} />
+  }
   const ancestors = nodeQuery.data.ancestors
   if (isMarkdownName(node.name)) return <MarkdownFileView key={`md:${fileId}`} node={node} ancestors={ancestors} view={view} />
+  const importKind = importKindForName(node.name)
+  if (importKind) return <OfficeFilePreview key={`office:${fileId}`} kind={importKind} node={node} ancestors={ancestors} view={view} />
+  if (isPdfFile(node)) return <PdfFileView key={`pdf:${fileId}`} node={node} ancestors={ancestors} view={view} />
   return <BlobFileView key={`blob:${fileId}`} node={node} ancestors={ancestors} view={view} />
 }
 

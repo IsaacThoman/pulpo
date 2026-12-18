@@ -21,6 +21,18 @@ const LOCK_WAIT_MS = 60_000
 const LOCK_STALE_MS = 300_000
 // Daemons before hidden upload names staged pulls as `<name>.<uuid>.upload` next to the target.
 const LEGACY_UPLOAD = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.upload$/
+// Microsoft Office and LibreOffice lock/temp files (`~$Report.docx`, `.~lock.Report.docx#`, `~WRL0001.tmp`).
+const OFFICE_TEMP_FILE = /^(?:~\$|~WRL.*\.tmp$|\.~lock\..*#$)/i
+
+/** Whether `name` is an Office/LibreOffice lock or temporary file that should never be synced. */
+export function isOfficeTempFileName(name: string): boolean {
+  return OFFICE_TEMP_FILE.test(name)
+}
+
+/** Shared ignore predicate across directory traversal, manifest reconciliation, and push planning. */
+export function isIgnoredFileName(name: string): boolean {
+  return name.startsWith('.') || LEGACY_UPLOAD.test(name) || OFFICE_TEMP_FILE.test(name)
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const isEntry = (value: unknown): value is ManifestEntry => isRecord(value) && ['remote', 'nodeId', 'version', 'sha256'].every((key) => typeof value[key] === 'string')
@@ -110,7 +122,7 @@ export function remotePath(value: string, mirrorRoot: string): string {
   return path === '.' ? '' : path
 }
 
-/** Regular files below a directory, skipping dot-names (editor droppings, uploads in progress) and symlinks. */
+/** Regular files below a directory, skipping dot-names, Office lock/temp files, uploads in progress, and symlinks. */
 export async function* walkFiles(directory: string): AsyncGenerator<string> {
   let entries
   try { entries = await readdir(directory, { withFileTypes: true }) } catch (error) {
@@ -118,7 +130,7 @@ export async function* walkFiles(directory: string): AsyncGenerator<string> {
     throw error
   }
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-    if (entry.name.startsWith('.') || LEGACY_UPLOAD.test(entry.name)) continue
+    if (isIgnoredFileName(entry.name)) continue
     const path = join(directory, entry.name)
     if (entry.isDirectory()) yield* walkFiles(path)
     else if (entry.isFile()) yield path
@@ -141,6 +153,7 @@ export async function localStatus(mirrorRoot: string, manifest: Manifest): Promi
   }
   for (const [local, entry] of Object.entries(manifest.files).sort(([left], [right]) => left.localeCompare(right))) {
     if (seen.has(local)) continue
+    if (isIgnoredFileName(basename(local))) continue
     const metadata = await stat(local).catch(() => undefined)
     if (!metadata) { status.deleted.push({ local, remote: entry.remote }); continue }
     if (!metadata.isFile()) continue
@@ -175,6 +188,17 @@ export async function planPush(input: { mirrorRoot: string; manifest: Manifest; 
     const add = async (local: string, explicit: boolean) => {
       if (seen.has(local)) return
       seen.add(local)
+      const name = basename(local)
+      if (isIgnoredFileName(name)) {
+        if (explicit) {
+          const remote = isInside(local, mirrorRoot) && local !== mirrorRoot ? mirrorRemote(local, mirrorRoot) : name
+          const message = isOfficeTempFileName(name)
+            ? `Skipped Office lock/temporary file "${name}" (never pushed to ${store.place}).`
+            : `Skipped ignored temporary/hidden file "${name}" (never pushed to ${store.place}).`
+          refused.push({ local, remote, message })
+        }
+        return
+      }
       const tombstone = manifest.files[local] ? undefined : manifest.moved[local]
       if (tombstone && input.to === undefined) { refused.push({ local, remote: tombstone.remote, message: detachedMessage(tombstone, store) }); return }
       const sha256 = await sha256File(local)

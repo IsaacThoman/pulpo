@@ -10,6 +10,7 @@ import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { getBlobStore } from '../storage/index.js'
 import type { FileNodeRow } from './access.js'
+import { docExtensionLocked, docKindOf, docStateNotMarkdown, stateDocKinds } from './doc-kinds.js'
 import { initialDocState, mergedDocState } from './doc-state.js'
 
 type DatabaseTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -80,12 +81,18 @@ export async function convertBlobToDocInTx(tx: DatabaseTransaction, node: FileNo
 }
 
 /**
- * Turns an editable document into an ordinary file holding its Markdown, for renames away from
- * .md. The object is written first; the document state is dropped with the row change.
+ * Turns a Markdown document into an ordinary file holding its Markdown, for renames away from
+ * .md. The object is written first; the document state is dropped with the row change. Office
+ * documents never become files this way: they keep their extension (`docExtensionLocked`).
  */
 export async function convertDocToBlobInTx(tx: DatabaseTransaction, userId: string, node: FileNodeRow): Promise<FileNodeRow> {
+  const kind = docKindOf(node)
+  if (kind !== 'markdown') throw kind ? docExtensionLocked(kind) : notFound('Document')
+  const state = await mergedDocState(tx, node.id)
+  // Its Markdown is all that is kept: never drop a state that holds anything else.
+  if (!stateDocKinds(state).includes('markdown')) throw docStateNotMarkdown()
   const doc = new Y.Doc()
-  Y.applyUpdate(doc, await mergedDocState(tx, node.id))
+  Y.applyUpdate(doc, state)
   const bytes = Buffer.from(ydocToMarkdown(doc), 'utf8')
   // A fresh key: the node's earlier objects may still be kept as versions under their own keys.
   const objectKey = `users/${userId}/files/${newId()}`

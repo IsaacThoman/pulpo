@@ -9,7 +9,7 @@ import { clearLocalUserData, indexedDbPersister } from '@/lib/local-first/databa
 import { clearRuntimeComposerDrafts } from '@/lib/local-first/composer-drafts'
 import { queryClient } from '@/lib/query-client'
 import { authReturn } from '@/lib/auth-return'
-import { DEFAULT_MAX_INLINE_IMAGES, DEFAULT_MAX_ATTACHMENT_BYTES, DEFAULT_USAGE_VISIBILITY, type MobileConfig, type NativeAuthResponse, type PasskeyCeremony, type SignedInAccount, type UsageVisibility } from '@pulpo/contracts'
+import { DEFAULT_MAX_INLINE_IMAGES, DEFAULT_MAX_ATTACHMENT_BYTES, DEFAULT_USAGE_VISIBILITY, type MobileConfig, type NativeAuthResponse, type OfficeDocKindVersions, type PasskeyCeremony, type SignedInAccount, type UsageVisibility } from '@pulpo/contracts'
 import { normalizeInstanceUrl } from '@pulpo/client-core'
 import { authenticateDesktopPasskey, DesktopPasskeyCancelledError } from '@/lib/desktop-passkeys'
 import {
@@ -68,6 +68,10 @@ interface PublicAuthSettings {
   codexEnabled: boolean
   dictationEnabled: boolean
   urlImportEnabled: boolean
+  /** Office kinds the server hosts as live documents, with their schema versions; older servers omit it. */
+  officeDocKinds?: OfficeDocKindVersions | null
+  /** Whether legacy and OpenDocument uploads can be converted and previewed; older servers omit it. */
+  officeConversionEnabled?: boolean
   /** Pulpo Search origin, when this instance runs Search. */
   searchUrl: string | null
 }
@@ -92,6 +96,9 @@ interface AuthState {
   codexEnabled: boolean
   dictationEnabled: boolean
   urlImportEnabled: boolean
+  /** Null: documents are Markdown only. */
+  officeDocKinds: OfficeDocKindVersions | null
+  officeConversionEnabled: boolean
   searchUrl: string | null
   instanceUrl: string
   instanceName: string
@@ -166,6 +173,14 @@ async function forgetActiveAccountQueries(): Promise<void> {
   await indexedDbPersister.removeClient()
 }
 
+/**
+ * A server's Office capabilities. Servers from before Office documents leave them out, which must
+ * clear what another instance reported (desktop accounts can switch servers).
+ */
+function officeSettings(settings: PublicAuthSettings): Pick<PublicAuthSettings, 'officeDocKinds' | 'officeConversionEnabled'> {
+  return { officeDocKinds: settings.officeDocKinds ?? null, officeConversionEnabled: settings.officeConversionEnabled === true }
+}
+
 function fallbackPublicSettings(state: AuthState): PublicAuthSettings {
   return {
     signupEnabled: state.signupEnabled,
@@ -182,6 +197,8 @@ function fallbackPublicSettings(state: AuthState): PublicAuthSettings {
     codexEnabled: false,
     dictationEnabled: state.dictationEnabled,
     urlImportEnabled: state.urlImportEnabled,
+    officeDocKinds: state.officeDocKinds,
+    officeConversionEnabled: state.officeConversionEnabled,
     searchUrl: state.searchUrl,
   }
 }
@@ -227,6 +244,8 @@ export const useAuth = create<AuthState>()((set, get) => ({
   codexEnabled: false,
   dictationEnabled: false,
   urlImportEnabled: false,
+  officeDocKinds: null,
+  officeConversionEnabled: false,
   searchUrl: null,
   instanceUrl: runtimeInstanceUrl(),
   instanceName: 'Pulpo',
@@ -238,7 +257,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
     const settings = await apiRequest<PublicAuthSettings>('/api/auth/settings').catch(() => null)
     if (version !== bootstrapVersion) return
     if (settings) lastSettingsFetchedAt = Date.now()
-    set({ ...(settings ?? {}), codexEnabled: settings?.codexEnabled === true })
+    set({ ...(settings ?? {}), codexEnabled: settings?.codexEnabled === true, ...(settings ? officeSettings(settings) : {}) })
   },
 
   bootstrap: () => {
@@ -300,6 +319,8 @@ export const useAuth = create<AuthState>()((set, get) => ({
           codexEnabled: false,
           dictationEnabled: false,
           urlImportEnabled: false,
+          officeDocKinds: config.capabilities.files?.docKinds ?? null,
+          officeConversionEnabled: config.capabilities.files?.officeConversion === true,
           searchUrl: null,
         }
         if (!stored) {
@@ -311,7 +332,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
             instanceName: config.instance.name,
             instanceReady: true,
             instanceError: '',
-            ...publicSettings, codexEnabled: publicSettings.codexEnabled === true,
+            ...publicSettings, codexEnabled: publicSettings.codexEnabled === true, ...officeSettings(publicSettings),
           })
           return
         }
@@ -327,7 +348,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
             instanceName: config.instance.name,
             instanceReady: true,
             instanceError: '',
-            ...publicSettings, codexEnabled: publicSettings.codexEnabled === true,
+            ...publicSettings, codexEnabled: publicSettings.codexEnabled === true, ...officeSettings(publicSettings),
           })
         } else {
           const error = authResult?.error
@@ -335,7 +356,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
             await clearDesktopSession()
             configureDesktopRuntime({ instanceUrl, token: null, onUnauthorized: () => { void get().handleDesktopUnauthorized() } })
             cacheProfile(null)
-            set({ user: null, checkingSession: false, setupRequired: config.setupRequired, instanceUrl, instanceName: config.instance.name, instanceReady: true, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true })
+            set({ user: null, checkingSession: false, setupRequired: config.setupRequired, instanceUrl, instanceName: config.instance.name, instanceReady: true, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true, ...officeSettings(publicSettings) })
           } else {
             set({
               user: readCachedProfile(),
@@ -345,7 +366,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
               instanceName: config.instance.name,
               instanceReady: false,
               instanceError: error instanceof Error ? error.message : 'Could not validate the saved session.',
-              ...publicSettings, codexEnabled: publicSettings.codexEnabled === true,
+              ...publicSettings, codexEnabled: publicSettings.codexEnabled === true, ...officeSettings(publicSettings),
             })
           }
         }
@@ -371,16 +392,16 @@ export const useAuth = create<AuthState>()((set, get) => ({
         const response = authResult.value
         const user = normalizeUser(response.user)
         cacheProfile(user)
-        set({ user, checkingSession: false, setupRequired: setupStatus?.required ?? false, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true })
+        set({ user, checkingSession: false, setupRequired: setupStatus?.required ?? false, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true, ...officeSettings(publicSettings) })
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
           cacheProfile(null)
-          set({ user: null, checkingSession: false, setupRequired: setupStatus?.required ?? false, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true })
+          set({ user: null, checkingSession: false, setupRequired: setupStatus?.required ?? false, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true, ...officeSettings(publicSettings) })
           return
         }
         // A cached profile may render offline data, while every server mutation
         // remains protected by the HTTP-only session once connectivity returns.
-        set({ checkingSession: false, setupRequired: setupStatus?.required ?? get().setupRequired, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true })
+        set({ checkingSession: false, setupRequired: setupStatus?.required ?? get().setupRequired, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true, ...officeSettings(publicSettings) })
       }
     })()
     bootstrapPromise = request
@@ -409,7 +430,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
       if (authResult.ok) {
         const user = normalizeUser(authResult.value.user)
         cacheProfile(user)
-        set({ user, checkingSession: false, setupRequired: setupStatus?.required ?? false, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true })
+        set({ user, checkingSession: false, setupRequired: setupStatus?.required ?? false, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true, ...officeSettings(publicSettings) })
         const accountChanged = previousUserId !== null && previousUserId !== user.id
         // The persisted query cache belongs to the account that was active before.
         if (accountChanged) await forgetActiveAccountQueries()
@@ -418,7 +439,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
       const error = authResult.error
       if (error instanceof ApiError && error.status === 401) {
         cacheProfile(null)
-        set({ user: null, checkingSession: false, setupRequired: setupStatus?.required ?? false, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true })
+        set({ user: null, checkingSession: false, setupRequired: setupStatus?.required ?? false, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true, ...officeSettings(publicSettings) })
         const accountChanged = previousUserId !== null
         if (accountChanged) await forgetActiveAccountQueries()
         return { accountChanged }
@@ -426,7 +447,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
       // The session cookie may already belong to a different account; never preserve the
       // previously cached profile or query cache when session validation fails.
       cacheProfile(null)
-      set({ user: null, checkingSession: false, setupRequired: setupStatus?.required ?? get().setupRequired, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true })
+      set({ user: null, checkingSession: false, setupRequired: setupStatus?.required ?? get().setupRequired, ...publicSettings, codexEnabled: publicSettings.codexEnabled === true, ...officeSettings(publicSettings) })
       await forgetActiveAccountQueries()
       throw error
     })()
@@ -590,9 +611,11 @@ export const useAuth = create<AuthState>()((set, get) => ({
         codexEnabled: false,
         dictationEnabled: false,
         urlImportEnabled: false,
+        officeDocKinds: config.capabilities.files?.docKinds ?? null,
+        officeConversionEnabled: config.capabilities.files?.officeConversion === true,
         searchUrl: null,
       }
-      set({ checkingSession: false, setupRequired: config.setupRequired, instanceUrl, instanceName: config.instance.name, instanceReady: true, instanceError: '', ...settings, codexEnabled: settings.codexEnabled === true })
+      set({ checkingSession: false, setupRequired: config.setupRequired, instanceUrl, instanceName: config.instance.name, instanceReady: true, instanceError: '', ...settings, codexEnabled: settings.codexEnabled === true, ...officeSettings(settings) })
       window.location.reload()
     } catch (error) {
       set({ checkingSession: false, instanceReady: false, instanceError: error instanceof Error ? error.message : 'Could not connect to this Pulpo instance.' })

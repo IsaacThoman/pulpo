@@ -140,6 +140,13 @@ const configSchema = z.object({
   WORKSPACE_CONTROLLER_URL: optionalEnvironmentValue(z.url()),
   WORKSPACE_CONTROLLER_TOKEN: optionalEnvironmentValue(z.string().min(32)),
   WORKSPACE_CONTROLLER_CA_CERT_BASE64: optionalEnvironmentValue(z.string().min(1)),
+  // The Office conversion service (LibreOffice): legacy and OpenDocument imports, PDF previews and
+  // exports. Optional; without it those features report themselves unavailable.
+  OFFICE_CONVERTER_URL: optionalEnvironmentValue(z.url({ protocol: /^https?$/ })),
+  OFFICE_CONVERTER_TOKEN: optionalEnvironmentValue(z.string().regex(/^[!-~]{32,}$/)),
+  OFFICE_CONVERTER_TIMEOUT_SECONDS: z.coerce.number().positive().max(600).default(60),
+  // Renditions (previews, conversions) the worker makes at once.
+  OFFICE_RENDER_CONCURRENCY: z.coerce.number().int().positive().max(16).default(2),
   PULPO_INSTANCE_ID: optionalEnvironmentValue(z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/)),
   PULPO_BOOTSTRAP_PRESET: optionalEnvironmentValue(z.literal('ci-preview')),
   PULPO_PREVIEW_ADMIN_EMAIL: optionalEnvironmentValue(z.email()),

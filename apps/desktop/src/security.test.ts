@@ -5,6 +5,7 @@ import {
   desktopDevelopmentRequestHeaders,
   desktopDevelopmentResponseHeaders,
   desktopPermissionAllowed,
+  isAllowedPresenterWindowOpen,
   isSandboxUrl,
   isTrustedRendererUrl,
   rendererAssetHeaders,
@@ -94,5 +95,13 @@ describe('desktop security helpers', () => {
     expect(() => validatedProtocolUrl('pulpo://evil/passkey')).toThrow()
     expect(rendererAssetPath('/assets/app.js')).toBe('assets/app.js')
     expect(rendererAssetPath('/%2e%2e/secrets')).toBeNull()
+  })
+
+  it('allows only blank Presenter View popups in setWindowOpenHandler', () => {
+    expect(isAllowedPresenterWindowOpen('pulpo-presenter-view', '')).toBe(true)
+    expect(isAllowedPresenterWindowOpen('pulpo-presenter-view', 'about:blank')).toBe(true)
+    expect(isAllowedPresenterWindowOpen('pulpo-presenter-view', 'https://evil.example/')).toBe(false)
+    expect(isAllowedPresenterWindowOpen('other-frame', '')).toBe(false)
+    expect(isAllowedPresenterWindowOpen('', 'about:blank')).toBe(false)
   })
 })

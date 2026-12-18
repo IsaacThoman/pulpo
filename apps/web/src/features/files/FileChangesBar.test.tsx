@@ -12,7 +12,12 @@ import { FileChangesBar } from './FileChangesBar'
 vi.hoisted(() => {
   window.matchMedia = (() => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined })) as never
 })
-const api = vi.hoisted(() => ({ fetchFileChanges: vi.fn(), updateFileChanges: vi.fn(), resolveFileChange: vi.fn() }))
+const api = vi.hoisted(() => ({
+  fetchFileChanges: vi.fn(),
+  fetchFileChangeDiff: vi.fn(),
+  updateFileChanges: vi.fn(),
+  resolveFileChange: vi.fn(),
+}))
 vi.mock('./api', async (actual) => ({ ...await actual<object>(), ...api }))
 
 function change(overrides: Partial<FileChangeSummary>): FileChangeSummary {
@@ -131,5 +136,91 @@ describe('reply Files changes', () => {
     const view = renderBar()
     await waitFor(() => expect(api.fetchFileChanges).toHaveBeenCalled())
     expect(view.container.textContent).toBe('')
+  })
+
+  it('shows localized structured summaries and opens accessible Review changes dialog with Accept and Reject', async () => {
+    const pending: FileChangesResponse = {
+      changes: [
+        change({
+          id: 'c-sheet',
+          nodeId: 'n-sheet',
+          name: 'Budget.xlsx',
+          nodeKind: 'doc',
+          docKind: 'spreadsheet',
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          mode: 'suggest',
+          status: 'pending',
+          proposal: {
+            kind: 'spreadsheet',
+            stats: {
+              changedCells: 4,
+              changedSheets: 1,
+              addedSheets: [],
+              deletedSheets: [],
+              touchedSheets: ['Summary'],
+              structuralChanges: false,
+              reorderedSheets: false,
+            },
+          },
+          proposalSummary: '4 cells in Summary',
+          proposalCount: 4,
+        }),
+        change({
+          id: 'c-slides',
+          nodeId: 'n-slides',
+          name: 'Deck.pptx',
+          nodeKind: 'doc',
+          docKind: 'presentation',
+          mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          mode: 'suggest',
+          status: 'pending',
+          proposal: {
+            kind: 'presentation',
+            stats: { modifiedSlides: 2, addedSlides: 0, deletedSlides: 0, reordered: false },
+          },
+          proposalSummary: '2 slides edited',
+          proposalCount: 2,
+        }),
+      ],
+      canUndo: false,
+      canRedo: false,
+    }
+    api.fetchFileChanges.mockResolvedValue(pending)
+    api.fetchFileChangeDiff.mockResolvedValue({
+      kind: 'spreadsheet',
+      changeId: 'c-sheet',
+      nodeId: 'n-sheet',
+      name: 'Budget.xlsx',
+      status: 'pending',
+      stats: pending.changes[0]!.proposal!.stats,
+      cells: [{ sheet: 'Summary', cell: 'B2', before: '10', after: '42' }],
+      structural: [{ kind: 'sheet_structure', sheet: 'Summary', detail: 'frozen panes (1 rows, 0 cols)' }],
+      totalCells: 1,
+      offset: 0,
+      limit: 100,
+      hasMore: false,
+    })
+    answers(api.resolveFileChange, {
+      ...pending,
+      changes: [{ ...pending.changes[0]!, status: 'accepted' }, pending.changes[1]!],
+    })
+    renderBar()
+
+    expect(await screen.findByText('4 cells in Summary')).toBeTruthy()
+    expect(screen.getByText('2 slides edited')).toBeTruthy()
+
+    // Open the accessible Review changes dialog and verify cell diff + Accept action!
+    fireEvent.click(screen.getByRole('button', { name: 'Review changes to Budget.xlsx' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Review changes to Budget.xlsx')).toBeTruthy()
+    expect(await within(dialog).findByText('B2')).toBeTruthy()
+    expect(within(dialog).getByText('10')).toBeTruthy()
+    expect(within(dialog).getByText('42')).toBeTruthy()
+    expect(api.fetchFileChangeDiff).toHaveBeenCalledWith('c-sheet', { offset: 0, limit: 100 })
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Accept' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await screen.findByText('accepted')
+    expect(api.resolveFileChange).toHaveBeenCalledWith('c-sheet', 'accept')
   })
 })

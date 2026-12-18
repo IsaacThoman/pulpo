@@ -153,7 +153,7 @@ def deploy(source, root, log, lock_fd):
         install_dependencies,
     )
     # Workspace packages expose dist/. Build the snapshot, never copy stale outputs.
-    for package in ('contracts', 'client-core'):
+    for package in ('contracts', 'client-core', 'office'):
         remove(checkout / 'packages' / package / 'dist')
         run(['npm', 'run', 'build', '-w', '@pulpo/' + package], cwd=checkout)
 

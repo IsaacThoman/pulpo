@@ -355,6 +355,56 @@ Under **Admin panel → Settings → Episodic Memory**, **Enable relevant-chat r
 downloads a small embedding model (about 240 MB) into the bundled Ollama service and
 indexes the chats of people who turned on Memories.
 
+### Office documents
+
+Pulpo's editors open Word, Excel, and PowerPoint files (`.docx`, `.xlsx`, `.pptx`) without
+any extra service. An optional converter built on LibreOffice adds the rest:
+
+- Importing `.doc`, `.xls`, `.ppt`, OpenDocument (`.odt`, `.ods`, `.odp`), RTF, and
+  WordPerfect files into the editors. The original file is kept as an earlier version.
+- Page previews of office files, and PDF export from the editors.
+- Previews of EMF and WMF pictures.
+
+Without it these options are hidden. The converter parses untrusted documents, so it
+runs read-only and unprivileged, accepts only requests carrying its token, and never
+fetches anything a document links to. It needs about 1.3 GB of disk for its image and
+up to 4 GB of RAM while converting large files.
+
+Add to `.env`, and include `compose.office.yaml` in `COMPOSE_FILE`:
+
+```sh
+cat >> .env <<EOF
+COMPOSE_PROFILES=office
+OFFICE_CONVERTER_URL=http://office-converter:8790
+OFFICE_CONVERTER_TOKEN=$(openssl rand -hex 32)
+EOF
+```
+
+Update `COMPOSE_FILE` in `.env` to append `compose.office.yaml`:
+
+```dotenv
+COMPOSE_FILE=compose.yaml:compose.selfhost.yaml:compose.office.yaml
+```
+
+(If you run locally without `compose.selfhost.yaml`, use
+`COMPOSE_FILE=compose.yaml:compose.override.yaml:compose.office.yaml` or
+`COMPOSE_FILE=compose.yaml:compose.office.yaml`.)
+
+> **Security requirement:** Always enable `compose.office.yaml` (or an equivalent
+> `internal: true` Docker network shared only with `api` and `worker`). Because the
+> converter runs LibreOffice on untrusted user files, running it on the `default` network
+> exposes unauthenticated internal services (Redis, SeaweedFS, Ollama) to a compromised
+> converter process and allows direct-IP egress to the internet or local network even
+> though DNS is disabled (`dns: 127.0.0.1`). `compose.office.yaml` isolates
+> `office-converter` onto an `internal: true` network with no route out and attaches only
+> `api` and `worker` to it.
+
+The same token reaches both the converter and the API. Then `docker compose up -d --build`
+and `docker compose restart web`. The first build of
+the converter takes a few minutes. `docker compose ps` should show `office-converter` as
+`healthy`; the options appear in Files within a minute. `infra/office-converter/README.md`
+describes the converter's security model and limits.
+
 ### Storing files on local disk
 
 Pulpo can keep files in a Docker volume and serve them through the API instead of
@@ -445,6 +495,9 @@ manages providers, models, users, and settings from a terminal.
 - Turn on two-factor authentication for administrator accounts in their account
   settings.
 - Publish only ports 80 and 443. The Compose file for servers publishes nothing else.
+- If you enable the [office converter](#office-documents), always include `compose.office.yaml`
+  in `COMPOSE_FILE` so it runs on an `internal: true` network isolated from Redis,
+  SeaweedFS, Ollama, and outbound internet/LAN routes.
 - Keep `.env` private (`chmod 600`) and backed up.
 - Update regularly.
 
@@ -496,5 +549,8 @@ The settings most installations touch. `.env.example` lists the rest.
 | `SMTP_URL`, `SMTP_FROM` | empty | Outgoing email for password resets. |
 | `SESSION_TTL_DAYS` | `30` | How long a sign-in lasts. |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, or `silent`. |
+| `OFFICE_CONVERTER_URL`, `OFFICE_CONVERTER_TOKEN` | empty | Connection to the [office converter](#office-documents). |
+| `OFFICE_CONVERTER_TIMEOUT_SECONDS` | `60` | How long the API and worker wait for one conversion. |
+| `OFFICE_RENDER_CONCURRENCY` | `2` | Office previews the worker converts at once. |
 | `WORKSPACE_CONTROLLER_URL`, `WORKSPACE_CONTROLLER_TOKEN`, `WORKSPACE_CONTROLLER_CA_CERT_BASE64` | empty | Connection to an [agent workspace cluster](self-hosting-agent-workspaces.md). |
 | `PULPO_BILLING_ENABLED` | `false` | Leave off. The billing features are not covered by the license. |

@@ -14,6 +14,7 @@ export interface DesktopSignedInAccounts {
 
 /** Commands the desktop app's menu sends to the page. */
 export type DesktopCommand = 'new-chat' | 'settings' | 'files-new-tab' | 'files-close-tab' | 'files-reopen-tab'
+  | 'files-new-document' | 'files-new-spreadsheet' | 'files-new-presentation' | 'files-new-markdown'
 
 interface DesktopApi {
   platform: 'desktop'
@@ -32,6 +33,8 @@ interface DesktopApi {
   onCommand(listener: (command: DesktopCommand) => void): () => void
   /** Shows Files tab items (New Tab, Close Tab, Reopen Closed Tab) in the menu; missing in older apps. */
   setFilesTabsMenu?(shown: boolean): Promise<void>
+  /** Shows New Document, Spreadsheet, Presentation, and Markdown Note in the File menu for these kinds; missing in older apps. */
+  setNewFileMenu?(kinds: Array<'document' | 'spreadsheet' | 'presentation' | 'markdown'>): Promise<void>
   appInfo(): Promise<{ name: string; version: string; packaged: boolean }>
   windowControls: {
     minimize(): Promise<void>

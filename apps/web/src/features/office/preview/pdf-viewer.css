@@ -1,0 +1,137 @@
+/*
+ * The PDF viewer's pages and text layers. The text layer rules follow pdf.js's own viewer
+ * (pdfjs-dist/web/pdf_viewer.css, Apache-2.0), trimmed to what Pulpo uses: transparent text over
+ * the canvas for selection and find, positioned by the variables a page sets.
+ */
+.pulpo-pdf-page {
+  --user-unit: 1;
+  --total-scale-factor: calc(var(--scale-factor) * var(--user-unit));
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  /* Positioned by its page (absolute, filling it): unlayered rules here would beat Tailwind's. */
+  direction: ltr;
+}
+
+.pulpo-pdf-page canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.pulpo-pdf-page [data-main-rotation="90"] {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.pulpo-pdf-page [data-main-rotation="180"] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.pulpo-pdf-page [data-main-rotation="270"] {
+  transform: rotate(270deg) translateX(-100%);
+}
+
+.pulpo-pdf-page .textLayer {
+  color-scheme: only light;
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 0;
+
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.pulpo-pdf-page .textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+}
+
+.pulpo-pdf-page .textLayer > :not(.markedContent),
+.pulpo-pdf-page .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.pulpo-pdf-page .textLayer .markedContent {
+  display: contents;
+}
+
+.pulpo-pdf-page .textLayer span[role="img"] {
+  user-select: none;
+  cursor: default;
+}
+
+.pulpo-pdf-page .textLayer .highlight {
+  margin: -1px;
+  padding: 1px;
+  background-color: rgb(250 204 21 / 0.45);
+  border-radius: 3px;
+}
+
+.pulpo-pdf-page .textLayer .highlight.appended {
+  position: initial;
+}
+
+.pulpo-pdf-page .textLayer .highlight.begin {
+  border-radius: 3px 0 0 3px;
+}
+
+.pulpo-pdf-page .textLayer .highlight.end {
+  border-radius: 0 3px 3px 0;
+}
+
+.pulpo-pdf-page .textLayer .highlight.middle {
+  border-radius: 0;
+}
+
+.pulpo-pdf-page .textLayer .highlight.selected {
+  background-color: rgb(249 115 22 / 0.55);
+}
+
+.pulpo-pdf-page .textLayer ::selection {
+  background: color-mix(in srgb, AccentColor, transparent 50%);
+  color: transparent;
+}
+
+.pulpo-pdf-page .textLayer br::selection {
+  background: transparent;
+}
+
+.pulpo-pdf-page .textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+
+.pulpo-pdf-page .textLayer.selecting .endOfContent {
+  top: 0;
+}
+
+@media (forced-colors: active) {
+  .pulpo-pdf-page .textLayer .highlight {
+    background-color: transparent;
+    outline: 2px solid Highlight;
+  }
+}

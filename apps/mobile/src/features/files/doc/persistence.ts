@@ -1,3 +1,4 @@
+import type { DocKind } from '@pulpo/contracts/doc-kinds'
 import { SocketIOYProvider, type DocPersistence } from '@pulpo/client-core/doc-sync'
 import * as Y from 'yjs'
 import type { DocStore } from './store'
@@ -39,14 +40,14 @@ export class SqliteDocPersistence implements DocPersistence {
     private readonly docId: string,
     private readonly doc: Y.Doc,
     private readonly schemaVersion: number,
+    private readonly kind: DocKind = 'markdown',
   ) {
     doc.on('update', this.onUpdate)
     this.whenLoaded = store.load(namespace, docId).then(async (stored) => {
-      if (this.destroyed) return
-      // Schemas only grow, so a copy an earlier version of the app stored still fits. One from a
-      // newer version (after a downgrade) may hold content this editor would drop: it is discarded,
-      // unless it has edits the server doesn't have yet.
-      if (stored.schemaVersion !== null && stored.schemaVersion > schemaVersion) {
+      if (this.destroyed || this.frozen) return
+      // A different kind uses unrelated roots. A newer schema may hold content
+      // this app would drop. Protect any unsynced copy in either case.
+      if ((stored.kind && stored.kind !== kind) || (stored.schemaVersion !== null && stored.schemaVersion > schemaVersion)) {
         if (stored.dirty) {
           // Never ready either: the copy is not marked in sync, or compacted, from here.
           this.frozen = true
@@ -54,7 +55,7 @@ export class SqliteDocPersistence implements DocPersistence {
           this.pendingLocal = false
           return
         }
-        await store.remove(namespace, docId)
+        await store.remove(namespace, docId, stored.kind ?? kind)
         // No copy is left to wait for.
         this.ready = !this.destroyed && !this.frozen
         return
@@ -86,6 +87,7 @@ export class SqliteDocPersistence implements DocPersistence {
     const doc = this.doc
     this.tail = this.store.append(this.namespace, this.docId, updates, {
       local,
+      kind: this.kind,
       schemaVersion: this.schemaVersion,
       snapshot: () => Y.encodeStateAsUpdate(doc),
     }).catch(() => {
@@ -108,7 +110,7 @@ export class SqliteDocPersistence implements DocPersistence {
     // Queued right behind the pending writes (the database runs operations in call order), so an
     // earlier edit cannot set the flag again afterwards, and a later one is never cleared by it.
     void this.flush()
-    this.tail = this.store.markSynced(this.namespace, this.docId).catch(() => undefined)
+    this.tail = this.store.markSynced(this.namespace, this.docId, this.kind).catch(() => undefined)
     return this.tail
   }
 
@@ -123,7 +125,7 @@ export class SqliteDocPersistence implements DocPersistence {
     this.pendingLocal = false
     if (this.timer !== undefined) clearTimeout(this.timer)
     this.timer = undefined
-    this.tail = this.tail.then(() => this.whenLoaded).then(() => this.store.remove(this.namespace, this.docId)).catch(() => undefined)
+    this.tail = this.tail.then(() => this.whenLoaded).then(() => this.store.remove(this.namespace, this.docId, this.kind)).catch(() => undefined)
     return this.tail
   }
 

@@ -34,9 +34,10 @@ const CODE_EXTENSIONS = new Set([
   'kt', 'kts', 'php', 'py', 'rb', 'rs', 'sh', 'sql', 'swift', 'toml', 'ts', 'tsx', 'vue',
   'xml', 'yaml', 'yml',
 ])
-const TEXT_EXTENSIONS = new Set(['doc', 'docx', 'log', 'md', 'odt', 'pages', 'rtf', 'txt'])
-const SPREADSHEET_EXTENSIONS = new Set(['csv', 'numbers', 'ods', 'tsv', 'xls', 'xlsm', 'xlsx'])
-const PRESENTATION_EXTENSIONS = new Set(['key', 'odp', 'ppt', 'pptx'])
+// Word processing, spreadsheet, and presentation formats match the Files icons (blue, green, orange).
+const TEXT_EXTENSIONS = new Set(['doc', 'docm', 'docx', 'dot', 'dotm', 'dotx', 'log', 'md', 'odt', 'pages', 'rtf', 'txt', 'wpd'])
+const SPREADSHEET_EXTENSIONS = new Set(['csv', 'numbers', 'ods', 'tsv', 'xls', 'xlsb', 'xlsm', 'xlsx', 'xlt', 'xltm', 'xltx'])
+const PRESENTATION_EXTENSIONS = new Set(['key', 'odp', 'pot', 'potm', 'potx', 'pps', 'ppsm', 'ppsx', 'ppt', 'pptm', 'pptx'])
 const ARCHIVE_EXTENSIONS = new Set(['7z', 'bz2', 'gz', 'rar', 'tar', 'tgz', 'xz', 'zip'])
 const AUDIO_EXTENSIONS = new Set(['aac', 'flac', 'm4a', 'mp3', 'ogg', 'wav', 'wma'])
 const VIDEO_EXTENSIONS = new Set(['avi', 'm4v', 'mkv', 'mov', 'mp4', 'mpeg', 'webm', 'wmv'])

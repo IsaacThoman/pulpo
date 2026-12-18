@@ -6,7 +6,7 @@ export type Invocation =
   | { command: 'help'; topic?: CommandName }
   | { command: 'ls'; path?: string; recursive: boolean }
   | { command: 'tree'; path?: string; depth?: number }
-  | { command: 'cat'; paths: string[] }
+  | { command: 'cat'; paths: string[]; sheet?: string; range?: string; slide?: number }
   | { command: 'grep'; pattern: string; path?: string; ignoreCase: boolean; fixed: boolean }
   | { command: 'pull'; path: string; dest?: string }
   | { command: 'status' }
@@ -27,7 +27,7 @@ const flag = (short?: string) => ({ type: 'boolean' as const, ...(short ? { shor
 const COMMANDS: Record<CommandName, { options: Options; min: number; max: number; operands: string }> = {
   ls: { options: { recursive: flag('r'), R: flag('R') }, min: 0, max: 1, operands: '[path]' },
   tree: { options: { depth: { type: 'string', short: 'L' } }, min: 0, max: 1, operands: '[path]' },
-  cat: { options: {}, min: 1, max: Infinity, operands: '<path>...' },
+  cat: { options: { sheet: { type: 'string' }, range: { type: 'string' }, slide: { type: 'string' } }, min: 1, max: Infinity, operands: '<path>...' },
   grep: { options: { 'ignore-case': flag('i'), 'fixed-strings': flag('F'), recursive: flag('r'), R: flag('R'), 'line-number': flag('n') }, min: 1, max: 2, operands: '<pattern> [path]' },
   pull: { options: {}, min: 1, max: 2, operands: '<path> [dest]' },
   status: { options: {}, min: 0, max: 0, operands: 'no arguments' },
@@ -94,7 +94,31 @@ function parseCommand(store: CliStore, name: string | undefined, rest: string[])
       if (!Number.isInteger(depth) || depth < 1 || depth > 8) throw new UsageError('--depth must be a whole number from 1 to 8.', name)
       return { command: 'tree', path: operands[0], depth }
     }
-    case 'cat': return { command: 'cat', paths: operands }
+    case 'cat': {
+      const sheet = values.sheet as string | undefined
+      const range = values.range as string | undefined
+      const slideRaw = values.slide as string | undefined
+      if (store.group === 'computer' && (sheet !== undefined || range !== undefined || slideRaw !== undefined)) {
+        throw new UsageError('--sheet, --range and --slide are only available with `pulpo files cat`.', name)
+      }
+      if (sheet !== undefined && !sheet.trim()) throw new UsageError('--sheet needs a sheet name.', name)
+      if (range !== undefined && !range.trim()) throw new UsageError('--range needs a range such as A1:Z50.', name)
+      let slide: number | undefined
+      if (slideRaw !== undefined) {
+        slide = Number(slideRaw)
+        if (!Number.isInteger(slide) || slide < 1 || slide > 10_000) throw new UsageError('--slide must be a whole number from 1 to 10000.', name)
+      }
+      if (slide !== undefined && (sheet !== undefined || range !== undefined)) {
+        throw new UsageError('--slide cannot be combined with --sheet or --range.', name)
+      }
+      return {
+        command: 'cat',
+        paths: operands,
+        ...(sheet !== undefined ? { sheet } : {}),
+        ...(range !== undefined ? { range } : {}),
+        ...(slide !== undefined ? { slide } : {}),
+      }
+    }
     case 'grep': {
       if (!operands[0]) throw new UsageError('the search pattern is empty.', name)
       return { command: 'grep', pattern: operands[0], path: operands[1], ignoreCase: Boolean(values['ignore-case']), fixed: Boolean(values['fixed-strings']) }

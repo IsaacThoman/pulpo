@@ -1,5 +1,6 @@
+import type { DocKind } from '@pulpo/contracts/doc-kinds'
+import { newDocName, renameValue } from './docKinds'
 import type { FileNode } from '@pulpo/contracts'
-import { uniqueChildName } from '@pulpo/client-core/files'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { usePrototypeStore } from '../../mockup5/src/store/prototypeStore'
@@ -76,14 +77,17 @@ export function useFileOperations(namespace: string) {
         return run(() => createFolder(parentId, name.trim()), name.trim())
       },
 
-      /** A new empty document named after `siblings`' free "Untitled.md". */
-      async createDocument(parentId: string | null, siblings: readonly FileNode[], name = 'Untitled.md'): Promise<FileNode | undefined> {
-        return run(() => createDoc(parentId, uniqueChildName(name, siblings)))
+      async createDocument(parentId: string | null, siblings: readonly FileNode[], kind: DocKind = 'markdown'): Promise<FileNode | undefined> {
+        return run(() => createDoc(parentId, newDocName(kind, siblings), undefined, kind))
       },
 
       /** Resolves false when the rename was refused, so a prompt can offer it again. */
       async rename(node: FileNode, name: string): Promise<boolean> {
-        const next = name.trim()
+        const next = renameValue(node, name)
+        if (next === null) {
+          show({ message: 'Keep the original document extension.', tone: 'error' })
+          return false
+        }
         if (!next || next === node.name) return true
         return Boolean(await run(() => updateFileNode(node.id, { name: next, expectedRevision: node.revision }), next, node.kind === 'chat'))
       },

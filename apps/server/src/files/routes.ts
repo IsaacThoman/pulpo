@@ -26,6 +26,7 @@ import {
   updateFileNode,
 } from './tree-service.js'
 import { registerFileUploadRoutes } from './upload-routes.js'
+import { registerOfficeRoutes } from './office-routes.js'
 import { importUrlAsDoc } from './url-import.js'
 import { listTrashedFiles } from '../trash/service.js'
 import { getFolderLayout, normalizeInput, updateFolderLayout } from './layout-service.js'
@@ -33,10 +34,15 @@ import { liveChatIds } from './chat-items.js'
 import { ensureSystemFolders } from './system-folders.js'
 import { listFileChanges } from './agent/changes.js'
 import { FileChangesConflictError, redoFileChanges, undoFileChanges } from './agent/history.js'
+import { getFileChangeProposalDiff } from './agent/proposal-diff.js'
 import { reviewFileChange, reviewNodeSuggestion, reviewReplyChanges } from './agent/review.js'
 
 const idParams = z.object({ id: z.uuid() })
 const changeParams = z.object({ changeId: z.uuid() })
+const diffQuery = z.object({
+  offset: z.coerce.number().int().min(0).default(0),
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+})
 const reviewParams = z.object({ id: z.uuid(), action: z.enum(['accept', 'reject']) })
 
 export async function registerFileRoutes(app: FastifyInstance): Promise<void> {
@@ -64,6 +70,13 @@ export async function registerFileRoutes(app: FastifyInstance): Promise<void> {
     const user = await requireFilesUser(request)
     const { id, action } = reviewParams.parse(request.params)
     return reviewReplyChanges(user.id, id, action)
+  })
+
+  app.get('/api/file-changes/:changeId/diff', async (request) => {
+    const user = await requireFilesUser(request)
+    const { changeId } = changeParams.parse(request.params)
+    const { offset, limit } = diffQuery.parse(request.query)
+    return getFileChangeProposalDiff(user.id, changeId, { offset, limit })
   })
 
   app.post('/api/file-changes/:changeId/:action', async (request) => {
@@ -192,6 +205,7 @@ export async function registerFileRoutes(app: FastifyInstance): Promise<void> {
     return result.node
   })
 
+  // Old clients' download: the derived text of any live document (Markdown, or an Office text projection).
   app.get('/api/files/:id/markdown', async (request) => {
     const user = await requireFilesUser(request)
     return readDocMarkdown(user.id, idParams.parse(request.params).id)
@@ -221,4 +235,5 @@ export async function registerFileRoutes(app: FastifyInstance): Promise<void> {
   })
 
   await registerFileUploadRoutes(app)
+  await registerOfficeRoutes(app)
 }

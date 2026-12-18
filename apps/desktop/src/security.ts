@@ -87,6 +87,16 @@ export function validatedProtocolUrl(value: string): string {
   return url.toString()
 }
 
+export const PRESENTER_VIEW_FRAME_NAME = 'pulpo-presenter-view'
+
+/**
+ * Presenter View opens a blank popup (`window.open('', 'pulpo-presenter-view', ...)`) that the
+ * renderer populates via a React portal. Only that exact frame name with a blank URL is allowed.
+ */
+export function isAllowedPresenterWindowOpen(frameName: string, url: string): boolean {
+  return frameName === PRESENTER_VIEW_FRAME_NAME && (url === '' || url === 'about:blank')
+}
+
 export function rendererAssetPath(pathname: string): string | null {
   let decoded: string
   try {

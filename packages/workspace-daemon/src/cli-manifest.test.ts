@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { UsageError } from './cli-args.js'
-import { localStatus, planPush, pruneEmptyDirectories, readManifest, remotePath, updateManifest, type Manifest } from './cli-manifest.js'
+import { isIgnoredFileName, localStatus, planPush, pruneEmptyDirectories, readManifest, remotePath, updateManifest, type Manifest } from './cli-manifest.js'
 
 const directories: string[] = []
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
@@ -98,6 +98,9 @@ describe('local status', () => {
     await put(join(mirror, 'Projects/Same.md'), 'same')
     await put(join(mirror, 'Projects/New.txt'), 'new')
     await put(join(mirror, 'Projects/.draft.swp'), 'ignored')
+    await put(join(mirror, 'Projects/~$Report.docx'), 'office lock')
+    await put(join(mirror, 'Projects/.~lock.Budget.xlsx#'), 'libreoffice lock')
+    await put(join(mirror, 'Projects/~WRL0001.tmp'), 'word temp')
     await put(join(mirror, 'Projects/.0a1b2c3d4e5f.pulpo-upload'), 'upload in progress')
     await put(join(mirror, 'Projects/Big.pdf.0f8fad5b-d9cb-469f-a165-70867728950e.upload'), 'old daemon upload')
     await put(join(mirror, '.cache/blob'), 'ignored')
@@ -206,6 +209,39 @@ describe('push selection', () => {
     await expect(planPush({ mirrorRoot: mirror, manifest, locals: [join(mirror, 'Projects')], to: 'X', force: false })).rejects.toThrow('not a directory')
     await expect(planPush({ mirrorRoot: mirror, manifest, locals: [join(mirror, 'Projects/New.txt'), join(root, 'report.pdf')], to: 'X', force: false })).rejects.toThrow(UsageError)
     await expect(planPush({ mirrorRoot: mirror, manifest, locals: [join(root, 'missing.txt')], force: false })).rejects.toThrow('does not exist')
+  })
+
+  it('#23: ignores Office lock/temp files consistently across walk, manifest reconciliation, and explicit push', async () => {
+    expect(isIgnoredFileName('~$Report.docx')).toBe(true)
+    expect(isIgnoredFileName('.~lock.Budget.xlsx#')).toBe(true)
+    expect(isIgnoredFileName('~WRL0001.tmp')).toBe(true)
+    expect(isIgnoredFileName('Report.docx')).toBe(false)
+
+    const { mirror, put } = await workspace()
+    const lockPath = join(mirror, 'Projects/~$Report.docx')
+    const librePath = join(mirror, 'Projects/.~lock.Budget.xlsx#')
+    await put(lockPath, 'lock-bytes-modified')
+    await put(librePath, 'libre-lock')
+
+    // Even if a stale manifest entry tracked an Office temp file, localStatus ignores it.
+    const manifest: Manifest = {
+      version: 1,
+      moved: {},
+      files: {
+        [lockPath]: { remote: 'Projects/~$Report.docx', nodeId: 'n-lock', version: 'v1', sha256: sha('old') },
+      },
+    }
+    const status = await localStatus(mirror, manifest)
+    expect(status.modified).toEqual([])
+    expect(status.added).toEqual([])
+    expect(status.deleted).toEqual([])
+
+    // Explicitly passing an Office lock file to push skips it with a clear refused note.
+    const explicit = await planPush({ mirrorRoot: mirror, manifest, locals: [lockPath, librePath], force: false })
+    expect(explicit.items).toEqual([])
+    expect(explicit.refused).toHaveLength(2)
+    expect(explicit.refused[0]!.message).toMatch(/Office lock\/temporary file/)
+    expect(explicit.refused[1]!.message).toMatch(/Office lock\/temporary file/)
   })
 })
 

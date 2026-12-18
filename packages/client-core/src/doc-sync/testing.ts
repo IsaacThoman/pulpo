@@ -1,4 +1,5 @@
 /** In-memory stand-ins for the server's document rooms, for tests of document sync. */
+import type { DocJoinInput, DocSyncError } from '@pulpo/contracts'
 import * as Y from 'yjs'
 
 type Handler = (...args: unknown[]) => void
@@ -8,6 +9,15 @@ export class FakeServer {
   readonly doc = new Y.Doc()
   readonly sockets = new Set<FakeSocket>()
   received = 0
+  /** Every join request, in order, as the client sent it. */
+  readonly joins: DocJoinInput[] = []
+  /** Number of `doc.leave` requests received. */
+  leaves = 0
+  /**
+   * Decides each join: return an error to refuse it (e.g. `schema_outdated` for another kind or
+   * version), or null to accept. Accepts every join by default.
+   */
+  join: ((input: DocJoinInput) => DocSyncError | null) | null = null
 
   broadcast(from: FakeSocket, event: string, payload: unknown) {
     for (const socket of this.sockets) if (socket !== from && socket.connected) socket.deliver(event, payload)
@@ -41,7 +51,13 @@ export class FakeSocket {
   emit(event: string, input: { docId: string; update?: Uint8Array; stateVector?: Uint8Array }, ack?: (result: unknown) => void) {
     if (!this.connected) return this
     if (event === 'doc.join') {
-      ack?.({ ok: true, update: Y.encodeStateAsUpdate(this.server.doc, input.stateVector), stateVector: Y.encodeStateVector(this.server.doc) })
+      const join = input as DocJoinInput
+      this.server.joins.push(join)
+      const error = this.server.join?.(join) ?? null
+      if (error) ack?.({ ok: false, error })
+      else ack?.({ ok: true, update: Y.encodeStateAsUpdate(this.server.doc, input.stateVector), stateVector: Y.encodeStateVector(this.server.doc) })
+    } else if (event === 'doc.leave') {
+      this.server.leaves += 1
     } else if (event === 'doc.update') {
       this.server.received += 1
       Y.applyUpdate(this.server.doc, input.update!)

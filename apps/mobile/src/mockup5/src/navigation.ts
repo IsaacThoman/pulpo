@@ -25,6 +25,7 @@ export type RootStackParamList = {
   /** A collaborative document; `created` opens a new one ready to type in. */
   FileDocument: { fileId: string; name?: string; created?: boolean };
   /** An uploaded Markdown file: read only until it is made editable. */
+  FileOfficePreview: { fileId: string; name?: string };
   FileMarkdown: { fileId: string; name?: string };
   AudioPreview: { uri: string; name: string; mimeType: string };
   /** A text, code or Markdown file already on the device, shown in Pulpo (Android). */

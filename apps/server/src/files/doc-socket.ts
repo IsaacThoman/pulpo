@@ -1,12 +1,12 @@
 import type { Server, Socket } from 'socket.io'
 import * as Y from 'yjs'
 import { z } from 'zod'
-import { DOC_SCHEMA_VERSION } from '@pulpo/client-core/doc-schema'
 import type { ClientToServerEvents, DocClosedEvent, DocSyncError, ServerToClientEvents } from '@pulpo/contracts'
 import { db } from '../database/client.js'
 import { AppError } from '../lib/errors.js'
 import type { SocketData } from '../realtime/socket.js'
 import { resolveFileAccess } from './access.js'
+import { docAdapter, docKindOf } from './doc-kinds.js'
 import { appendDocUpdate, loadDocUpdate, MAX_DOC_UPDATE_BYTES } from './doc-store.js'
 import { filesFeatureEnabled } from './request.js'
 
@@ -23,6 +23,8 @@ const joinSchema = z.object({
   stateVector: bytes,
   awarenessClientId: z.number().int().nonnegative().max(0xffffffff),
   schemaVersion: z.number().int(),
+  // Kept as any string: a kind this server does not know is refused as outdated, not as missing.
+  docKind: z.string().max(64).optional(),
 })
 const messageSchema = z.object({ docId: docIdSchema, update: bytes })
 const leaveSchema = z.object({ docId: docIdSchema })
@@ -107,9 +109,13 @@ export function bindDocSocket(socket: PulpoSocket): void {
         ack({ ok: false, error })
       }
       if (adminChatAccess || !await filesFeatureEnabled()) return deny('unauthorized')
-      if (input.schemaVersion !== DOC_SCHEMA_VERSION) return deny('schema_outdated')
       const access = await resolveFileAccess(db, userId, input.docId)
       if (!access || access.node.kind !== 'doc' || access.node.trashedAt) return deny('not_found')
+      // The client's editor must render this document's kind at its schema version. Clients from
+      // before document kinds send no kind, which is Markdown; every client shows this denial as
+      // "update the app", and only a joined socket may send updates.
+      const kind = docKindOf(access.node)!
+      if ((input.docKind ?? 'markdown') !== kind || input.schemaVersion !== docAdapter(kind).schemaVersion) return deny('schema_outdated')
       if (!current()) return ack({ ok: false, error: 'not_found' })
       // Join before reading so any update committed after the read still reaches this socket.
       await socket.join(docRoom(input.docId))

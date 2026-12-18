@@ -32,10 +32,18 @@ vi.mock('@/features/files/editor/use-doc-session', async () => {
     return { session: sessions.session, status: { state: 'offline' }, peers: [] }
   } }
 })
+const routedNodes = vi.hoisted(() => new Map<string, Record<string, unknown>>())
 vi.mock('@/features/files/api', async (original) => ({
   ...await original<typeof import('@/features/files/api')>(),
   downloadDocMarkdown,
-  fetchFileNode: async (id: string) => ({ node: { id, name: 'Plan.md', kind: 'doc', parentId: null, trashedAt: null }, ancestors: [] }),
+  fetchFileNode: async (id: string) => ({ node: routedNodes.get(id) ?? { id, name: 'Plan.md', kind: 'doc', parentId: null, trashedAt: null }, ancestors: [] }),
+}))
+// The Office views are their own chunks; here only which one a file opens in matters.
+vi.mock('@/features/office/routes', () => ({
+  OfficeEditor: ({ kind, docId }: { kind: string; docId: string }) => <div data-testid="office-editor" data-kind={kind} data-id={docId} />,
+  OfficeFilePreview: ({ kind, node }: { kind: string; node: { id: string } }) => <div data-testid="office-preview" data-kind={kind} data-id={node.id} />,
+  PdfFileView: ({ node }: { node: { id: string } }) => <div data-testid="pdf-view" data-id={node.id} />,
+  PdfPreview: () => null,
 }))
 
 function Panel() {
@@ -61,6 +69,7 @@ beforeEach(() => {
   sessions.maximum = 0
   sessions.session = null
   downloadDocMarkdown.mockClear()
+  routedNodes.clear()
   window.history.replaceState(null, '')
   // The panel is hidden, with a tab for the document, as after closing it.
   useSidePanel.setState({ content: null, tabs: [createTab({ kind: 'file', id: 'plan' }, { id: 'plan-tab' })], activeId: 'plan-tab', closed: [] })
@@ -135,5 +144,57 @@ describe('one document session per main and panel layout', () => {
     await waitFor(() => expect(document.querySelectorAll('input[aria-label="Document name"]')).toHaveLength(2))
     expect(useSidePanel.getState().content).toEqual({ kind: 'file', id: 'other' })
     expect(sessions.active).toBe(2)
+  })
+})
+
+describe('opening a file by what it is', () => {
+  const node = (id: string, name: string, extra: Record<string, unknown> = {}) => routedNodes.set(id, { id, name, kind: 'blob', parentId: null, trashedAt: null, sizeBytes: 10, mimeType: null, ...extra })
+
+  it.each([
+    ['document', 'Report.docx'],
+    ['spreadsheet', 'Budget.xlsx'],
+    ['presentation', 'Deck.pptx'],
+  ])('opens a live %s in its editor', async (kind, name) => {
+    node('live', name, { kind: 'doc', docKind: kind })
+    const view = mount('/files/d/live')
+    const editor = await view.findByTestId('office-editor')
+    expect(editor.dataset.kind).toBe(kind)
+    expect(editor.dataset.id).toBe('live')
+    expect(sessions.active).toBe(0)
+  })
+
+  it('keeps Markdown documents in the Markdown editor', async () => {
+    node('notes', 'Notes.md', { kind: 'doc', docKind: 'markdown' })
+    const view = mount('/files/d/notes')
+    await waitFor(() => expect(sessions.active).toBe(1))
+    expect(view.queryByTestId('office-editor')).toBeNull()
+  })
+
+  it.each([
+    ['document', 'Report.docx'],
+    ['document', 'Old.doc'],
+    ['spreadsheet', 'Budget.ods'],
+    ['presentation', 'Deck.ppt'],
+  ])('opens an uploaded %s file (%s) read-only with Edit', async (kind, name) => {
+    node('upload', name)
+    const view = mount('/files/d/upload')
+    expect((await view.findByTestId('office-preview')).dataset.kind).toBe(kind)
+  })
+
+  it('opens PDFs in the PDF viewer, by type or extension', async () => {
+    node('scan', 'scan', { mimeType: 'application/pdf' })
+    const view = mount('/files/d/scan')
+    expect((await view.findByTestId('pdf-view')).dataset.id).toBe('scan')
+    cleanup()
+    node('paper', 'Paper.PDF')
+    expect((await mount('/files/d/paper').findByTestId('pdf-view')).dataset.id).toBe('paper')
+  })
+
+  it('previews other uploads as before', async () => {
+    node('photo', 'photo.zip', { mimeType: 'application/zip' })
+    const view = mount('/files/d/photo')
+    expect(await view.findByText('No preview is available for this file. Download it to open it.')).toBeTruthy()
+    expect(view.queryByTestId('office-preview')).toBeNull()
+    expect(view.queryByTestId('pdf-view')).toBeNull()
   })
 })

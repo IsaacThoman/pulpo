@@ -1,15 +1,29 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm'
+import * as Y from 'yjs'
 import { ydocToNode } from '@pulpo/client-core/doc-schema'
-import { FILE_TREE_MAX_DEPTH, type FileChangeConflict, type FileChangeKind, type FileChangesResponse } from '@pulpo/contracts'
+import { FILE_TREE_MAX_DEPTH, type DocKind, type FileChangeConflict, type FileChangeKind, type FileChangesResponse } from '@pulpo/contracts'
+import { applyDocumentModelDiff, type DocumentModel } from '@pulpo/office/document'
+import { applyDeckDiff, type Deck } from '@pulpo/office/presentation'
+import { applyWorkbookDiff, type WorkbookSnapshot } from '@pulpo/office/spreadsheet'
 import { db } from '../../database/client.js'
 import { fileChanges, fileNodes, responses } from '../../database/schema.js'
 import { AppError } from '../../lib/errors.js'
 import { resolveFileAccess, type FileNodeRow } from '../access.js'
+import { docKindOf } from '../doc-kinds.js'
 import { moveNodeInTx, restoreNodeInTx, trashNodeInTx } from '../tree-service.js'
 import { listFileChanges, parsePlace, setChangeStatus, type FileChangeRow } from './changes.js'
 import { mutateAgentFiles, TREE_AND_CHAT_SCOPES, type CommitEffects, type DatabaseTransaction } from './commit.js'
-import { docFromJSON, loadDocInTx, lockDocs, proposedMarkdown, writeDocInTx } from './docs.js'
-import { dropVersion, hasVersion, keepVersion, parseBlobSnapshot, setBlobContent } from './versions.js'
+import { appendLiveDocUpdateInTx, docFromJSON, loadDocInTx, lockDocs, proposedMarkdown, writeDocInTx } from './docs.js'
+import { liveDocConflictText, liveDocStateHash, snapshotConflictText } from './live-docs.js'
+import {
+  dropVersion,
+  hasVersion,
+  keepVersion,
+  loadDocSnapshot,
+  parseBlobSnapshot,
+  parseDocChangeState,
+  setBlobContent,
+} from './versions.js'
 
 type Direction = 'undo' | 'redo'
 
@@ -78,10 +92,34 @@ async function undoCreation(step: Step): Promise<FileChangeConflict | null> {
   const { tx, row, node } = step
   if (node.trashedAt) return conflictFor(row, node, 'trashed')
   const created = (step.from ?? {}) as { doc?: unknown; objectKey?: string }
-  if (node.kind === 'doc' && created.doc) {
-    const current = ydocToNode(await loadDocInTx(tx, node.id))
-    const expected = docFromJSON(created.doc)
-    if (!current.eq(expected)) return conflictFor(row, node, 'edited', { expected: proposedMarkdown(expected), current: proposedMarkdown(current) })
+  const docRef = parseDocChangeState(step.from)
+  if (node.kind === 'doc') {
+    const kind = docKindOf(node)!
+    if (docRef) {
+      const ydoc = await loadDocInTx(tx, node.id)
+      try {
+        if (liveDocStateHash(kind, ydoc) !== docRef.hash) {
+          const expected = await hasVersion(tx, docRef.snapshot.objectKey)
+            ? snapshotConflictText(kind, await loadDocSnapshot(docRef.snapshot.objectKey, { expectedChecksum: docRef.snapshot.checksum }))
+            : undefined
+          return conflictFor(row, node, 'edited', {
+            ...(expected !== undefined ? { expected } : {}),
+            current: liveDocConflictText(kind, ydoc),
+          })
+        }
+      } finally {
+        ydoc.destroy()
+      }
+    } else if (created.doc && kind === 'markdown') {
+      const ydoc = await loadDocInTx(tx, node.id)
+      try {
+        const current = ydocToNode(ydoc)
+        const expected = docFromJSON(created.doc)
+        if (!current.eq(expected)) return conflictFor(row, node, 'edited', { expected: proposedMarkdown(expected), current: proposedMarkdown(current) })
+      } finally {
+        ydoc.destroy()
+      }
+    }
   }
   if (node.kind === 'blob' && created.objectKey && node.objectKey !== created.objectKey) return conflictFor(row, node, 'replaced')
   if (node.kind === 'folder' && await holdsOthersWork(tx, row, node.id)) return conflictFor(row, node, 'edited')
@@ -115,17 +153,84 @@ function docSnapshot(value: unknown): unknown {
   return (value as { doc?: unknown } | null)?.doc
 }
 
+function isDocUpdateValue(value: unknown): boolean {
+  return Boolean(docSnapshot(value) || parseDocChangeState(value))
+}
+
+async function applyRestoredPayload(
+  tx: DatabaseTransaction,
+  effects: CommitEffects,
+  userId: string,
+  nodeId: string,
+  kind: DocKind,
+  ydoc: Y.Doc,
+  payload: unknown,
+): Promise<void> {
+  if (kind === 'markdown') {
+    await writeDocInTx(tx, effects, { nodeId, doc: ydoc, node: docFromJSON(payload), actorUserId: userId, origin: 'restore' })
+    return
+  }
+  const vector = Y.encodeStateVector(ydoc)
+  let changed = false
+  if (kind === 'document') {
+    changed = applyDocumentModelDiff(ydoc, payload as DocumentModel, { origin: 'restore', mode: 'restore' })
+  } else if (kind === 'spreadsheet') {
+    changed = applyWorkbookDiff(ydoc, payload as WorkbookSnapshot, { origin: 'restore', mode: 'restore', preserveMissingDrawings: false }).changed
+  } else {
+    changed = applyDeckDiff(ydoc, payload as Deck, { origin: 'restore', mode: 'restore' }).changed
+  }
+  if (changed) {
+    await appendLiveDocUpdateInTx(tx, effects, {
+      nodeId,
+      kind,
+      doc: ydoc,
+      update: Y.encodeStateAsUpdate(ydoc, vector),
+      actorUserId: userId,
+      origin: 'restore',
+    })
+  }
+}
+
 async function replaceDoc({ tx, effects, userId, row, node, from, to }: Step): Promise<FileChangeConflict | null> {
   if (node.trashedAt) return conflictFor(row, node, 'trashed')
   if (node.kind !== 'doc') return conflictFor(row, node, 'replaced')
-  const doc = await loadDocInTx(tx, node.id)
-  const current = ydocToNode(doc)
-  const expected = docFromJSON(docSnapshot(from))
-  if (!current.eq(expected)) {
-    return conflictFor(row, node, 'edited', { expected: proposedMarkdown(expected), current: proposedMarkdown(current) })
+  const kind = docKindOf(node)!
+  const fromRef = parseDocChangeState(from)
+  const toRef = parseDocChangeState(to)
+  const ydoc = await loadDocInTx(tx, node.id)
+  try {
+    // Conflict check: compare canonical stateHash without loading snapshots for snapshot-ref rows.
+    if (fromRef) {
+      if (liveDocStateHash(kind, ydoc) !== fromRef.hash) {
+        const expected = await hasVersion(tx, fromRef.snapshot.objectKey)
+          ? snapshotConflictText(kind, await loadDocSnapshot(fromRef.snapshot.objectKey, { expectedChecksum: fromRef.snapshot.checksum }))
+          : undefined
+        return conflictFor(row, node, 'edited', {
+          ...(expected !== undefined ? { expected } : {}),
+          current: liveDocConflictText(kind, ydoc),
+        })
+      }
+    } else {
+      if (kind !== 'markdown') return conflictFor(row, node, 'replaced')
+      const current = ydocToNode(ydoc)
+      const expected = docFromJSON(docSnapshot(from))
+      if (!current.eq(expected)) {
+        return conflictFor(row, node, 'edited', { expected: proposedMarkdown(expected), current: proposedMarkdown(current) })
+      }
+    }
+
+    if (toRef) {
+      if (!await hasVersion(tx, toRef.snapshot.objectKey)) return conflictFor(row, node, 'deleted')
+      const targetPayload = await loadDocSnapshot(toRef.snapshot.objectKey, { expectedChecksum: toRef.snapshot.checksum })
+      await applyRestoredPayload(tx, effects, userId, node.id, kind, ydoc, targetPayload)
+      return null
+    }
+    if (kind !== 'markdown') return conflictFor(row, node, 'replaced')
+    await writeDocInTx(tx, effects, { nodeId: node.id, doc: ydoc, node: docFromJSON(docSnapshot(to)), actorUserId: userId, origin: 'restore' })
+    return null
+  } finally {
+    ydoc.destroy()
   }
-  await writeDocInTx(tx, effects, { nodeId: node.id, doc, node: docFromJSON(docSnapshot(to)), actorUserId: userId, origin: 'restore' })
-  return null
 }
 
 async function replaceBlob({ tx, userId, row, node, from, to }: Step): Promise<FileChangeConflict | null> {
@@ -146,8 +251,8 @@ const STEPS: Record<FileChangeKind, Record<Direction, (step: Step) => Promise<Fi
   trash: { undo: restoreAgain, redo: trashAgain },
   move: { undo: moveBack, redo: moveBack },
   update: {
-    undo: (step) => docSnapshot(step.from) ? replaceDoc(step) : replaceBlob(step),
-    redo: (step) => docSnapshot(step.from) ? replaceDoc(step) : replaceBlob(step),
+    undo: (step) => isDocUpdateValue(step.from) || isDocUpdateValue(step.to) ? replaceDoc(step) : replaceBlob(step),
+    redo: (step) => isDocUpdateValue(step.from) || isDocUpdateValue(step.to) ? replaceDoc(step) : replaceBlob(step),
   },
 }
 

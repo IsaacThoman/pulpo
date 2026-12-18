@@ -7,7 +7,8 @@ import { getBlobStore } from '../../storage/index.js'
 import type { FileNodeRow } from '../access.js'
 import { parsePlace } from './changes.js'
 import { formatSize, joinPath, type CommandContext, type CommandOutput } from './command-context.js'
-import { readProposedMarkdown } from './docs.js'
+import { docKindLabel, docKindOf } from '../doc-kinds.js'
+import { readLiveDocText, type CatSelectors } from './live-docs.js'
 import { createLineMatcher } from './matcher.js'
 import { MODE_LABELS } from './prompt.js'
 import { FilesCommandError, locateExisting, modeFor, scopePathOf } from './scope.js'
@@ -46,7 +47,7 @@ async function pendingNotes(ctx: CommandContext, nodes: FileNodeRow[]): Promise<
 
 function describeNode(ctx: CommandContext, node: FileNodeRow, notes: Map<string, string[]>): string {
   const parts = node.kind === 'folder' ? ['folder'] : [
-    node.kind === 'doc' ? 'Markdown document' : node.mimeType ?? 'file',
+    node.kind === 'doc' ? docKindLabel(docKindOf(node)!) : node.mimeType ?? 'file',
     formatSize(node.sizeBytes),
     `updated ${node.updatedAt.toISOString().slice(0, 10)}`,
   ]
@@ -103,8 +104,14 @@ async function readBlobText(key: string): Promise<string> {
  * A file's text as the agent sees it (documents with suggestions accepted, uploaded files with
  * this chat's proposed content), or null when it is not readable text of a reasonable size.
  */
-async function agentText(ctx: CommandContext, node: FileNodeRow): Promise<string | null> {
-  if (node.kind === 'doc') return readProposedMarkdown(node.id)
+async function agentText(ctx: CommandContext, node: FileNodeRow, selectors?: CatSelectors): Promise<string | null> {
+  if (node.kind === 'doc') return readLiveDocText(ctx, node, selectors)
+  if (selectors?.sheet !== undefined || selectors?.range !== undefined) {
+    throw new FilesCommandError('--sheet and --range are only supported for live spreadsheets (.xlsx)')
+  }
+  if (selectors?.slide !== undefined) {
+    throw new FilesCommandError('--slide is only supported for live presentations (.pptx)')
+  }
   const view = await agentBlobView(db, ctx.chatId, node, () => modeFor(ctx.scope, node.id))
   if (!readsAsText(node.name, view.mimeType) || view.sizeBytes > TEXT_READ_LIMIT_BYTES) return null
   try {
@@ -114,15 +121,21 @@ async function agentText(ctx: CommandContext, node: FileNodeRow): Promise<string
   }
 }
 
-/** `cat <path>`: a document's Markdown or a text file. */
-export async function catCommand(ctx: CommandContext, args: { path: string }): Promise<CommandOutput> {
+/** `cat <path> [--sheet S] [--range R] [--slide N]`: a live document's text projection or a text file. */
+export async function catCommand(ctx: CommandContext, args: { path: string; sheet?: string; range?: string; slide?: number }): Promise<CommandOutput> {
   const located = await locateExisting(ctx.scope, args.path)
   if (!located.node || located.node.kind === 'folder') throw new FilesCommandError(`"${located.path || 'My files'}" is a folder; list it with pulpo files ls`)
-  const text = await agentText(ctx, located.node)
+  const text = await agentText(ctx, located.node, { sheet: args.sheet, range: args.range, slide: args.slide })
   if (text === null) {
     throw new FilesCommandError(`"${located.path}" is not a text file Pulpo can print (${located.node.mimeType ?? 'binary'}, ${formatSize(located.node.sizeBytes)}); pull it to work with it in the workspace`)
   }
-  return { output: text }
+  const kind = located.node.kind === 'doc' ? docKindOf(located.node) : null
+  const truncateHint = kind === 'spreadsheet'
+    ? '[Output truncated; narrow with --sheet <name> --range <A1:Z50> or pull the file to see the rest.]'
+    : kind === 'presentation'
+      ? '[Output truncated; narrow with --slide <n> or pull the file to see the rest.]'
+      : undefined
+  return { output: text, ...(truncateHint ? { truncateHint } : {}) }
 }
 
 /** The files a search covers: everything under `path` (by default, My files). */

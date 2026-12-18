@@ -53,6 +53,77 @@ function randomId(): string {
   return id
 }
 
+export interface MergeDocOptions {
+  mode: 'suggest' | 'write'
+  changeId: string
+  newId?: () => string
+  /** Key deciding whether two blocks match as unchanged. Defaults to canonical JSON without suggestion attrs. */
+  blockKey?: (node: ProseMirrorNode | null, wrap: Wrap) => string
+  /** Secondary key after a lossy round-trip (used by Markdown). */
+  normalBlockKey?: (node: ProseMirrorNode | null, key: string, schema: ProseMirrorNode['type']['schema']) => string
+  /** Stable block id (e.g. Word `w14:paraId`) for pairing edited blocks before content similarity. */
+  stableId?: (node: ProseMirrorNode) => string | null
+  /** Key deciding whether two blocks of the same kind may pair and diff recursively. */
+  pairKey?: (node: ProseMirrorNode) => string
+  /** Keep blank paragraphs on delete (Markdown round-trips drop them; Docs preserves explicit deletions). */
+  keepBlankParagraphs?: boolean
+  /**
+   * Resolves block attributes when two textblocks pair up. Return the merged attrs to diff inline
+   * content in place, or null to fall back to whole-block delete + insert.
+   */
+  resolvePairedAttrs?: (old: ProseMirrorNode, fresh: ProseMirrorNode, mode: Mode) => Record<string, unknown> | null
+  /** Marks ignored when comparing inline runs (e.g. comment anchors kept on existing text). */
+  ignoreMark?: (mark: Mark) => boolean
+}
+
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, item]) => item !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(',')}}`
+}
+
+function defaultBlockKey(node: ProseMirrorNode | null): string {
+  if (!node) return '\u0000removed'
+  const strip = (value: unknown): unknown => {
+    if (!value || typeof value !== 'object') return value
+    if (Array.isArray(value)) return value.map(strip)
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (key === SUGGESTION_BLOCK_ATTR) continue
+      out[key] = strip(item)
+    }
+    return out
+  }
+  return stableJson(strip(node.toJSON()))
+}
+
+/**
+ * Rewrites `current` so that its proposed view becomes `target`, leaving untouched blocks as they
+ * were (other suggestions included). Generalized across Markdown and Word-processor Docs schemas.
+ */
+export function mergeDoc(
+  current: ProseMirrorNode,
+  target: ProseMirrorNode,
+  options: MergeDocOptions,
+): MergeMarkdownResult {
+  const merge = new Merge(current, options)
+  const children = merge.children(current, target, (child) => current.type.create(current.attrs, child), options.mode)
+  const doc = current.type.create(current.attrs, Fragment.fromArray(children), current.marks)
+  if (options.mode === 'suggest') {
+    const beforeBase = docView(current, 'base')
+    const afterBase = docView(doc, 'base')
+    const normalizedBefore = beforeBase.childCount === 0 ? (beforeBase.type.createAndFill() ?? beforeBase) : beforeBase
+    const normalizedAfter = afterBase.childCount === 0 ? (afterBase.type.createAndFill() ?? afterBase) : afterBase
+    if (!normalizedBefore.eq(normalizedAfter)) {
+      throw new Error('Suggest-mode merge mutated the accepted base document')
+    }
+  }
+  return { doc, changed: !doc.eq(current), hunks: merge.hunks }
+}
+
 /**
  * Rewrites `current` so that its proposed view becomes `markdown`, leaving every part the
  * Markdown does not change exactly as it was (other suggestions included).
@@ -74,10 +145,13 @@ export function mergeMarkdown(
   if (markdown.replace(/\n+$/, '') === proposed.replace(/\n+$/, '')) return { doc: current, changed: false, hunks: 0 }
   const target = markdownToDoc(markdown, current.type.schema)
   if (docToMarkdown(target) === proposed) return { doc: current, changed: false, hunks: 0 }
-  const merge = new Merge(current, options.mode, options.changeId, options.newId ?? randomId)
-  const children = merge.children(current, target, (child) => current.type.create(current.attrs, child), options.mode)
-  const doc = current.type.create(current.attrs, Fragment.fromArray(children), current.marks)
-  return { doc, changed: !doc.eq(current), hunks: merge.hunks }
+  return mergeDoc(current, target, {
+    ...options,
+    blockKey: serialize,
+    normalBlockKey: (node, key, schema) => node ? docToMarkdown(markdownToDoc(key, schema)) : key,
+    pairKey,
+    keepBlankParagraphs: true,
+  })
 }
 
 function blockSuggestion(node: ProseMirrorNode): SuggestionKind | undefined {
@@ -310,9 +384,10 @@ interface Token {
   parts: Array<{ piece: number; from: number; to: number }>
 }
 
-function markKey(marks: readonly Mark[]): string {
-  return marks.filter((mark) => !isSuggestionMark(mark))
-    .map((mark) => mark.type.name === 'link' ? `link:${mark.attrs.href}|${mark.attrs.title ?? ''}` : `${mark.type.name}:${JSON.stringify(mark.attrs)}`)
+function markKey(marks: readonly Mark[], ignoreMark?: (mark: Mark) => boolean): string {
+  return marks.filter((mark) => !isSuggestionMark(mark) && !ignoreMark?.(mark))
+    .map((mark) => mark.type.name === 'link' ? `link:${mark.attrs.href}|${mark.attrs.title ?? ''}` : `${mark.type.name}:${stableJson(mark.attrs)}`)
+    .sort()
     .join(',')
 }
 
@@ -321,7 +396,7 @@ function pieceSize(node: ProseMirrorNode): number {
 }
 
 /** Splits a textblock's visible content into tokens that each keep one set of marks. */
-function tokenize(block: ProseMirrorNode): { pieces: Piece[]; tokens: Token[] } {
+function tokenize(block: ProseMirrorNode, ignoreMark?: (mark: Mark) => boolean): { pieces: Piece[]; tokens: Token[] } {
   const pieces: Piece[] = []
   block.forEach((node) => pieces.push({ node, hidden: inlineSuggestion(node) === 'delete' }))
   const tokens: Token[] = []
@@ -347,7 +422,7 @@ function tokenize(block: ProseMirrorNode): { pieces: Piece[]; tokens: Token[] } 
   pieces.forEach(({ node, hidden }, piece) => {
     if (hidden) return
     if (node.isText) {
-      const key = markKey(node.marks)
+      const key = markKey(node.marks, ignoreMark)
       if (run?.key !== key) {
         flush()
         run = { key, text: '', segments: [] }
@@ -356,7 +431,7 @@ function tokenize(block: ProseMirrorNode): { pieces: Piece[]; tokens: Token[] } 
       run!.text += node.text
     } else {
       flush()
-      tokens.push({ key: `\u0001${node.type.name}:${JSON.stringify(node.attrs)}:${markKey(node.marks)}`, space: false, atom: true, parts: [{ piece, from: 0, to: 1 }] })
+      tokens.push({ key: `\u0001${node.type.name}:${stableJson(node.attrs)}:${markKey(node.marks, ignoreMark)}`, space: false, atom: true, parts: [{ piece, from: 0, to: 1 }] })
     }
   })
   flush()
@@ -401,10 +476,30 @@ class Hunk {
 
 class Merge {
   hunks = 0
+  readonly mode: Mode
+  readonly changeId: string
+  private readonly generateId: () => string
+  private readonly blockKeyFn: (node: ProseMirrorNode | null, wrap: Wrap) => string
+  private readonly normalBlockKeyFn?: (node: ProseMirrorNode | null, key: string, schema: ProseMirrorNode['type']['schema']) => string
+  private readonly stableIdFn?: (node: ProseMirrorNode) => string | null
+  private readonly pairKeyFn: (node: ProseMirrorNode) => string
+  private readonly keepBlankParagraphs: boolean
+  private readonly resolvePairedAttrsFn?: (old: ProseMirrorNode, fresh: ProseMirrorNode, mode: Mode) => Record<string, unknown> | null
+  private readonly ignoreMarkFn?: (mark: Mark) => boolean
   private readonly ids = new Set<string>()
   private similarityWork = 0
 
-  constructor(current: ProseMirrorNode, readonly mode: Mode, readonly changeId: string, private readonly generateId: () => string) {
+  constructor(current: ProseMirrorNode, options: MergeDocOptions) {
+    this.mode = options.mode
+    this.changeId = options.changeId
+    this.generateId = options.newId ?? randomId
+    this.blockKeyFn = options.blockKey ?? ((node) => defaultBlockKey(node))
+    this.normalBlockKeyFn = options.normalBlockKey
+    this.stableIdFn = options.stableId
+    this.pairKeyFn = options.pairKey ?? pairKey
+    this.keepBlankParagraphs = options.keepBlankParagraphs ?? false
+    this.resolvePairedAttrsFn = options.resolvePairedAttrs
+    this.ignoreMarkFn = options.ignoreMark
     current.descendants((node) => {
       const block = parseBlockSuggestion(node.attrs[SUGGESTION_BLOCK_ATTR])
       if (block) this.ids.add(block.id)
@@ -452,19 +547,37 @@ class Merge {
     const oldView = (i: number) => oldViews.has(i) ? oldViews.get(i)! : oldViews.set(i, proposedNode(visible[i]!)).get(i)!
     const oldKeys = new Map<number, string>()
     const newKeys = new Map<number, string>()
-    const oldKey = (i: number) => oldKeys.get(i) ?? oldKeys.set(i, serialize(oldView(i), wrap)).get(i)!
-    const newKey = (j: number) => newKeys.get(j) ?? newKeys.set(j, serialize(next[j]!, wrap)).get(j)!
+    const oldKey = (i: number) => oldKeys.get(i) ?? oldKeys.set(i, this.blockKeyFn(oldView(i), wrap)).get(i)!
+    const newKey = (j: number) => newKeys.get(j) ?? newKeys.set(j, this.blockKeyFn(next[j]!, wrap)).get(j)!
     // A block the agent left alone reads back as its Markdown after one trip through the
     // parser, which may differ from the block's own serialization where that is lossy.
     const normalKeys = new Map<number, string>()
-    const normalKey = (i: number) => normalKeys.get(i) ?? normalKeys.set(i, oldView(i) ? docToMarkdown(markdownToDoc(oldKey(i), old.type.schema)) : oldKey(i)).get(i)!
+    const normalKey = (i: number) => normalKeys.get(i) ?? normalKeys.set(i, this.normalBlockKeyFn ? this.normalBlockKeyFn(oldView(i), oldKey(i), old.type.schema) : oldKey(i)).get(i)!
     // Reading back only shifts whitespace and structure, so blocks with other words differ anyway.
     const oldWordsOnly = new Map<number, string>()
     const newWordsOnly = new Map<number, string>()
     const wordsOnly = (node: ProseMirrorNode | null) => node?.textContent.replace(/\s+/g, '') ?? ''
     const sameWords = (i: number, j: number) =>
       (oldWordsOnly.get(i) ?? oldWordsOnly.set(i, wordsOnly(oldView(i))).get(i)!) === (newWordsOnly.get(j) ?? newWordsOnly.set(j, wordsOnly(next[j]!)).get(j)!)
-    const equal = (i: number, j: number) => visible[i]!.eq(next[j]!) || oldKey(i) === newKey(j) || (sameWords(i, j) && normalKey(i) === newKey(j))
+
+    // Stable block ids (e.g. w14:paraId) keep identical-text blocks anchored to their own twin.
+    const oldStableIds = this.stableIdFn ? visible.map((node) => this.stableIdFn!(node)) : null
+    const newStableIds = this.stableIdFn ? next.map((node) => this.stableIdFn!(node)) : null
+    const oldStableSet = oldStableIds ? new Set(oldStableIds.filter((id): id is string => id !== null)) : null
+    const newStableSet = newStableIds ? new Set(newStableIds.filter((id): id is string => id !== null)) : null
+    const stableConflict = (i: number, j: number) => {
+      if (!oldStableIds || !newStableIds) return false
+      const oldId = oldStableIds[i]
+      const newId = newStableIds[j]
+      if (!oldId || !newId || oldId === newId) return false
+      return oldStableSet!.has(newId) || newStableSet!.has(oldId)
+    }
+
+    const equal = (i: number, j: number) => !stableConflict(i, j) && (
+      visible[i]!.eq(next[j]!)
+      || oldKey(i) === newKey(j)
+      || (Boolean(this.normalBlockKeyFn) && sameWords(i, j) && normalKey(i) === newKey(j))
+    )
 
     const oldWords = new Map<number, WordBag>()
     const newWords = new Map<number, WordBag>()
@@ -473,10 +586,14 @@ class Merge {
 
     const oldPairKeys = new Map<number, string>()
     const newPairKeys = new Map<number, string>()
-    const oldPairKey = (i: number) => oldPairKeys.get(i) ?? oldPairKeys.set(i, pairKey(visible[i]!)).get(i)!
-    const newPairKey = (j: number) => newPairKeys.get(j) ?? newPairKeys.set(j, pairKey(next[j]!)).get(j)!
+    const oldPairKey = (i: number) => oldPairKeys.get(i) ?? oldPairKeys.set(i, this.pairKeyFn(visible[i]!)).get(i)!
+    const newPairKey = (j: number) => newPairKeys.get(j) ?? newPairKeys.set(j, this.pairKeyFn(next[j]!)).get(j)!
 
-    const alike = (i: number, j: number) => oldView(i) !== null && oldPairKey(i) === newPairKey(j) ? this.similarity(oldBag(i), newBag(j)) : -1
+    const alike = (i: number, j: number) => {
+      if (oldView(i) === null || oldPairKey(i) !== newPairKey(j)) return -1
+      if (oldStableIds && newStableIds && oldStableIds[i] && oldStableIds[i] === newStableIds[j]) return 2
+      return this.similarity(oldBag(i), newBag(j))
+    }
     const pairs = commonSubsequence(visible.length, next.length, equal)
     const ops = editScript(pairs, visible.length, next.length, (oldFrom, oldTo, newFrom, newTo) => pairBlocks(oldFrom, oldTo, newFrom, newTo, alike))
 
@@ -502,7 +619,7 @@ class Merge {
       for (const i of deletes) {
         const node = visible[i]!
         // Markdown round trips lose blank paragraphs; deleting them would only be noise.
-        const blank = node.type.name === 'paragraph' && !oldView(i)?.textContent.trim() && blockSuggestion(node) !== 'insert'
+        const blank = this.keepBlankParagraphs && node.type.name === 'paragraph' && !oldView(i)?.textContent.trim() && blockSuggestion(node) !== 'insert'
         keep(i, blank ? node : hunk.delete(node))
       }
       for (const j of inserts) {
@@ -537,24 +654,34 @@ class Merge {
    */
   private node(old: ProseMirrorNode, fresh: ProseMirrorNode, wrap: Wrap, mode: Mode): ProseMirrorNode | null {
     // A block that is itself a pending insertion is edited in place: its whole content is
-    // already a suggestion.
+    // already a suggestion. Its block suggestion attribute MUST be preserved so repeated edits
+    // cannot strip the pending marker and bypass Suggest review.
     const inner: Mode = blockSuggestion(old) === 'insert' ? 'write' : mode
+    const rawAttrs = this.resolvePairedAttrsFn ? this.resolvePairedAttrsFn(old, fresh, inner) : old.attrs
+    if (rawAttrs === null) return null
+    const existingSuggestion = old.attrs[SUGGESTION_BLOCK_ATTR]
+    const attrs = existingSuggestion && rawAttrs[SUGGESTION_BLOCK_ATTR] !== existingSuggestion
+      ? { ...rawAttrs, [SUGGESTION_BLOCK_ATTR]: existingSuggestion }
+      : rawAttrs
     if (old.isTextblock) {
       const content = this.inline(old, fresh, inner)
-      return content && old.type.create(old.attrs, content, old.marks)
+      return content && old.type.create(attrs, content, old.marks)
     }
-    const childWrap: Wrap = (child) => wrap(old.type.create(old.attrs, child))
+    const childWrap: Wrap = (child) => wrap(old.type.create(attrs, child))
     if (old.type.name === 'tableRow' && old.childCount === fresh.childCount) {
-      // Cells pair up by column: a Markdown table cannot insert or delete a single cell.
+      // Cells pair up by column: a table row cannot insert or delete a single cell.
       const cells: ProseMirrorNode[] = []
-      old.forEach((cell, _, index) => {
+      for (let index = 0; index < old.childCount; index++) {
+        const cell = old.child(index)
         const next = fresh.child(index)
-        const same = cell.eq(next) || serialize(proposedNode(cell), childWrap) === serialize(next, childWrap)
-        cells.push(same ? cell : this.node(cell, next, childWrap, inner)!)
-      })
-      return old.type.create(old.attrs, cells, old.marks)
+        const same = cell.eq(next) || this.blockKeyFn(proposedNode(cell), childWrap) === this.blockKeyFn(next, childWrap)
+        const merged = same ? cell : this.node(cell, next, childWrap, inner)
+        if (!merged) return null
+        cells.push(merged)
+      }
+      return old.type.create(attrs, cells, old.marks)
     }
-    return old.type.create(old.attrs, Fragment.fromArray(this.children(old, fresh, childWrap, inner)), old.marks)
+    return old.type.create(attrs, Fragment.fromArray(this.children(old, fresh, childWrap, inner)), old.marks)
   }
 
   /**
@@ -563,8 +690,8 @@ class Merge {
    * marked as a suggestion.
    */
   private inline(old: ProseMirrorNode, fresh: ProseMirrorNode, mode: Mode): Fragment | null {
-    const before = tokenize(old)
-    const after = tokenize(fresh)
+    const before = tokenize(old, this.ignoreMarkFn)
+    const after = tokenize(fresh, this.ignoreMarkFn)
     const pairs = commonSubsequence(before.tokens.length, after.tokens.length, (i, j) => before.tokens[i]!.key === after.tokens[j]!.key)
     const ops = editScript(pairs, before.tokens.length, after.tokens.length, (oldFrom, oldTo, newFrom, newTo) => [
       ...Array.from({ length: oldTo - oldFrom }, (_, k): Op => ({ kind: 'delete', old: oldFrom + k })),

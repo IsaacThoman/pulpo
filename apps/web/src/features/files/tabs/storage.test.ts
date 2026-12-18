@@ -9,7 +9,7 @@ const DOC = '0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c'
 function sample(): FilesTabsData {
   const root = createTab({ kind: 'folder', id: null }, { id: 'root-tab', pinned: true })
   const folder = createTab({ kind: 'folder', id: FOLDER }, { id: 'folder-tab', snapshot: { kind: 'folder', name: 'Projects', mimeType: null, color: 'green' } })
-  const doc = createTab({ kind: 'file', id: DOC }, { id: 'doc-tab', openerId: 'folder-tab' })
+  const doc = createTab({ kind: 'file', id: DOC }, { id: 'doc-tab', openerId: 'folder-tab', snapshot: { kind: 'doc', name: 'Budget.xlsx', mimeType: null, docKind: 'spreadsheet' } })
   const trash = createTab({ kind: 'folder', id: `trash:${FOLDER}` }, { id: 'trash-tab' })
   return { tabs: [root, folder, doc], activeId: 'doc-tab', closed: [{ tabs: [{ tab: trash, index: 3 }] }] }
 }
@@ -53,6 +53,13 @@ describe('stored Files tabs', () => {
     expect(data.tabs[0]!.snapshot).toBeNull()
     // An active tab that is not there falls back to the first.
     expect(data.activeId).toBe('c')
+  })
+
+  it("keeps a live document's kind, and ignores kinds it doesn't know", () => {
+    const read = (docKind: unknown) => parseTabs(JSON.stringify({ v: 1, activeId: 'a', tabs: [{ id: 'a', location: `file:${DOC}`, snapshot: { kind: 'doc', name: 'Deck.pptx', mimeType: null, docKind } }] }))!.tabs[0]!.snapshot
+    expect(read('presentation')).toEqual({ kind: 'doc', name: 'Deck.pptx', mimeType: null, docKind: 'presentation' })
+    expect(read('slides')).toEqual({ kind: 'doc', name: 'Deck.pptx', mimeType: null })
+    expect(read('markdown')).toEqual({ kind: 'doc', name: 'Deck.pptx', mimeType: null })
   })
 
   it('keeps tabs per account and window on the web', () => {

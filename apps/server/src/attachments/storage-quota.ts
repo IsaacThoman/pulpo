@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../database/client.js'
-import { applicationSettings, attachments, fileNodes, fileVersions, users } from '../database/schema.js'
+import { applicationSettings, attachments, fileDocAssets, fileNodes, fileVersions, users } from '../database/schema.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { parseAuthSettings } from '../settings/application-settings.js'
 import { formatAttachmentSizeLimit } from '@pulpo/client-core'
@@ -25,10 +25,12 @@ export function attachmentSizeError(sizeBytes: number, maxAttachmentBytes: numbe
 
 /**
  * Bytes charged to the account: live chat attachments plus every Files item, including trashed
- * ones, and the earlier or proposed contents of uploaded files kept for undo and review.
+ * ones, the earlier or proposed contents of uploaded files kept for undo and review (and the
+ * uploads Office documents were imported from), and documents' assets (images and other parts
+ * stored beside their state), reserved or stored. Renditions are derived and not charged.
  */
 export async function storageUsedBytes(executor: typeof db | DatabaseTransaction, userId: string): Promise<number> {
-  const [[attachmentUsage], [fileUsage], [versionUsage]] = await Promise.all([
+  const [[attachmentUsage], [fileUsage], [versionUsage], [assetUsage]] = await Promise.all([
     executor.select({ bytes: sql<string>`coalesce(sum(${attachments.sizeBytes}), 0)::bigint` }).from(attachments)
       .where(and(eq(attachments.userId, userId), inArray(attachments.status, ['pending', 'ready']))),
     // Folders are zero bytes; documents carry their compacted state size.
@@ -36,8 +38,10 @@ export async function storageUsedBytes(executor: typeof db | DatabaseTransaction
       .where(eq(fileNodes.ownerUserId, userId)),
     executor.select({ bytes: sql<string>`coalesce(sum(${fileVersions.sizeBytes}), 0)::bigint` }).from(fileVersions)
       .where(eq(fileVersions.userId, userId)),
+    executor.select({ bytes: sql<string>`coalesce(sum(${fileDocAssets.sizeBytes}), 0)::bigint` }).from(fileDocAssets)
+      .where(eq(fileDocAssets.userId, userId)),
   ])
-  return Number(attachmentUsage?.bytes ?? 0) + Number(fileUsage?.bytes ?? 0) + Number(versionUsage?.bytes ?? 0)
+  return Number(attachmentUsage?.bytes ?? 0) + Number(fileUsage?.bytes ?? 0) + Number(versionUsage?.bytes ?? 0) + Number(assetUsage?.bytes ?? 0)
 }
 
 export async function getStorageUsage(userId: string): Promise<StorageUsage> {
@@ -77,6 +81,23 @@ export async function assertStorageCapacity(
 /** Serializes storage reservations per account. Take it before any Files tree lock. */
 export async function lockAccountStorage(tx: DatabaseTransaction, userId: string): Promise<void> {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`pulpo-storage:${userId}`}))`)
+}
+
+/**
+ * Verifies that an account's current storage usage (plus any uncompacted byte growth) stays
+ * within its storage limit. Call while holding `lockAccountStorage`.
+ */
+export async function assertStorageWithinLimit(
+  tx: DatabaseTransaction,
+  userId: string,
+  additionalBytes = 0,
+): Promise<void> {
+  const [user] = await tx.select({ storageLimitBytes: users.storageLimitBytes }).from(users).where(eq(users.id, userId)).limit(1)
+  if (!user) throw notFound('User')
+  const usedBytes = await storageUsedBytes(tx, userId)
+  if (usedBytes + Math.max(0, additionalBytes) > Number(user.storageLimitBytes)) {
+    throw new AppError(413, 'storage_quota_exceeded', 'This file would exceed your storage allowance', 'invalid_request_error')
+  }
 }
 
 /**

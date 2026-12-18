@@ -91,7 +91,12 @@ export async function runCli(argv: string[], cliContext: CliContext): Promise<nu
       case 'status': return await status(context)
       case 'pull': return await pull(invocation, context)
       case 'push': return await push(invocation, context)
-      case 'cat': return await each(context, 'cat', invocation.paths, (path) => ({ path }))
+      case 'cat': return await each(context, 'cat', invocation.paths, (path) => ({
+        path,
+        ...(invocation.sheet !== undefined ? { sheet: invocation.sheet } : {}),
+        ...(invocation.range !== undefined ? { range: invocation.range } : {}),
+        ...(invocation.slide !== undefined ? { slide: invocation.slide } : {}),
+      }))
       case 'mkdir': return await each(context, 'mkdir', invocation.paths, (path) => ({ path, ...(invocation.parents ? { parents: true } : {}) }))
       case 'rm': return await each(context, 'rm', invocation.paths, (path) => ({ path, ...(invocation.recursive ? { recursive: true } : {}) }), (path) => forget(context, path, null))
       case 'mv': {

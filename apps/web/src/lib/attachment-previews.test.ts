@@ -20,7 +20,11 @@ describe('attachmentPreviewKind', () => {
     ['results.csv', 'application/octet-stream', 'table'],
     ['audio.m4a', 'audio/mp4', 'audio'],
     ['demo.mp4', 'video/mp4', 'video'],
-    ['document.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', null],
+    ['document.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'office'],
+    ['Budget.XLSM', 'application/octet-stream', 'office'],
+    ['Deck.pptx', 'application/octet-stream', 'office'],
+    ['Report.doc', 'application/msword', null],
+    ['Budget.ods', 'application/vnd.oasis.opendocument.spreadsheet', null],
     ['archive.zip', 'application/zip', null],
   ] as const)('selects the preview for %s', (name, mimeType, expected) => {
     expect(attachmentPreviewKind(name, mimeType)).toBe(expected)

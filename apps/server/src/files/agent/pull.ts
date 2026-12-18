@@ -1,10 +1,10 @@
 import type { Readable } from 'node:stream'
-import { FILE_TREE_MAX_DEPTH } from '@pulpo/contracts'
+import { FILE_TREE_MAX_DEPTH, type DocKind } from '@pulpo/contracts'
 import { db } from '../../database/client.js'
 import { getBlobStore } from '../../storage/index.js'
 import type { FileNodeRow } from '../access.js'
 import { formatSize, localWorkspacePath, type CommandContext, type CommandOutput } from './command-context.js'
-import { markdownVersion, readProposedMarkdown } from './docs.js'
+import { exportLiveDocForPull } from './live-docs.js'
 import { FilesCommandError, locateExisting, modeFor } from './scope.js'
 import { agentBlobView, blobVersion } from './versions.js'
 import { walkTree } from './walk.js'
@@ -20,6 +20,7 @@ export interface PulledFile {
   nodeId: string
   version: string
   kind: 'doc' | 'blob'
+  docKind?: DocKind
   sizeBytes: number
 }
 
@@ -34,11 +35,17 @@ async function writeLocal(ctx: CommandContext, local: string, body: Uint8Array |
 /** Writes one file as the agent sees it into the workspace and returns its manifest entry. */
 async function pullFile(ctx: CommandContext, node: FileNodeRow, remote: string, local: string): Promise<PulledFile> {
   if (node.kind === 'doc') {
-    const markdown = await readProposedMarkdown(node.id)
-    // A text file ends with a newline, so a line the agent appends (echo >>) starts a new one.
-    const bytes = Buffer.from(markdown && !markdown.endsWith('\n') ? `${markdown}\n` : markdown, 'utf8')
-    await writeLocal(ctx, local, bytes, bytes.byteLength)
-    return { remote, local, nodeId: node.id, version: markdownVersion(markdown), kind: 'doc', sizeBytes: bytes.byteLength }
+    const exported = await exportLiveDocForPull(ctx, node)
+    await writeLocal(ctx, local, exported.bytes, exported.bytes.byteLength)
+    return {
+      remote,
+      local,
+      nodeId: node.id,
+      version: exported.version,
+      kind: 'doc',
+      docKind: exported.docKind,
+      sizeBytes: exported.bytes.byteLength,
+    }
   }
   const view = await agentBlobView(db, ctx.chatId, node, () => modeFor(ctx.scope, node.id))
   const body = await getBlobStore().getStream(view.objectKey)
@@ -52,8 +59,9 @@ async function pullFile(ctx: CommandContext, node: FileNodeRow, remote: string, 
 }
 
 /**
- * `pull <path> <dest>`: copies a file, or every file in a folder, into the workspace. Documents
- * arrive as Markdown of their proposed view; `data.files` is what the CLI's manifest records.
+ * `pull <path> <dest>`: copies a file, or every file in a folder, into the workspace. Markdown
+ * documents arrive as `.md` and live Office documents arrive as real `.docx`/`.xlsx`/`.pptx`
+ * exported from their proposed view; `data.files` is what the CLI's manifest records.
  */
 export async function pullCommand(ctx: CommandContext, args: { path: string; dest: string }): Promise<CommandOutput> {
   const destination = localWorkspacePath(ctx.workspace, args.dest)
@@ -69,15 +77,23 @@ export async function pullCommand(ctx: CommandContext, args: { path: string; des
     }
     const prefix = located.path ? located.path.length + 1 : 0
     // Through the workspace again, so a computer's own separators are used (Files names hold no `/`, `.` or `..`).
-    for (const item of files) items.push({ node: item.node, remote: item.path, local: localWorkspacePath(ctx.workspace, `${destination}/${item.path.slice(prefix)}`) })
+    for (const item of files) {
+      items.push({ node: item.node, remote: item.path, local: localWorkspacePath(ctx.workspace, `${destination}/${item.path.slice(prefix)}`) })
+    }
   }
   if (items.reduce((total, item) => total + item.node.sizeBytes, 0) > PULL_MAX_BYTES) {
     throw new FilesCommandError(`"${located.path || 'My files'}" is larger than ${formatSize(PULL_MAX_BYTES)}; pull the folders inside it one at a time`)
   }
   const files: PulledFile[] = []
+  let pulledBytes = 0
   for (const item of items) {
     ctx.signal?.throwIfAborted()
-    files.push(await pullFile(ctx, item.node, item.remote, item.local))
+    const pulled = await pullFile(ctx, item.node, item.remote, item.local)
+    pulledBytes += pulled.sizeBytes
+    if (pulledBytes > PULL_MAX_BYTES) {
+      throw new FilesCommandError(`"${located.path || 'My files'}" is larger than ${formatSize(PULL_MAX_BYTES)}; pull the folders inside it one at a time`)
+    }
+    files.push(pulled)
   }
   const what = located.node && located.node.kind !== 'folder' ? `"${located.path}"` : `${files.length} file${files.length === 1 ? '' : 's'} from "${located.path || 'My files'}"`
   const listed = files.length > 1 ? files.slice(0, 50).map((file) => `  ${file.local}`) : []

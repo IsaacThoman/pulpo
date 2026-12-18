@@ -1,5 +1,5 @@
 import { and, eq, inArray } from 'drizzle-orm'
-import { FILE_NAME_MAX_LENGTH, type FileColor, type FileIcon, type FileNode, type FileSystemRole } from '@pulpo/contracts'
+import { FILE_NAME_MAX_LENGTH, type DocKind, type FileColor, type FileIcon, type FileNode, type FileSystemRole } from '@pulpo/contracts'
 import { chats, fileNodes } from '../database/schema.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
@@ -40,6 +40,7 @@ export async function shortcutTargets(executor: FileExecutor, userId: string, ro
         id: node.id,
         name: node.name,
         mimeType: node.mimeType,
+        docKind: (node.docKind as DocKind | null) ?? null,
         systemRole: (node.systemRole as FileSystemRole | null) ?? null,
         // A shortcut looks like what it opens.
         color: (node.color as FileColor | null) ?? null,

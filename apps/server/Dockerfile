@@ -8,6 +8,7 @@ COPY apps/search/package.json apps/search/package.json
 COPY apps/server/package.json apps/server/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/client-core/package.json packages/client-core/package.json
+COPY packages/office/package.json packages/office/package.json
 COPY packages/workspace-controller/package.json packages/workspace-controller/package.json
 COPY packages/workspace-daemon/package.json packages/workspace-daemon/package.json
 # Build tooling is a dev dependency. Install it even when a platform injects
@@ -15,8 +16,9 @@ COPY packages/workspace-daemon/package.json packages/workspace-daemon/package.js
 RUN npm ci --include=dev
 COPY packages/contracts packages/contracts
 COPY packages/client-core packages/client-core
+COPY packages/office packages/office
 COPY apps/server apps/server
-RUN npm run build -w @pulpo/contracts && npm run build -w @pulpo/client-core && npm run build -w @pulpo/server
+RUN npm run build -w @pulpo/contracts && npm run build -w @pulpo/client-core && npm run build -w @pulpo/office && npm run build -w @pulpo/server
 
 FROM node:22.23.4-bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
@@ -29,11 +31,13 @@ COPY apps/search/package.json apps/search/package.json
 COPY apps/server/package.json apps/server/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/client-core/package.json packages/client-core/package.json
+COPY packages/office/package.json packages/office/package.json
 COPY packages/workspace-controller/package.json packages/workspace-controller/package.json
 COPY packages/workspace-daemon/package.json packages/workspace-daemon/package.json
 RUN npm ci --omit=dev
 COPY --from=build /app/packages/contracts/dist packages/contracts/dist
 COPY --from=build /app/packages/client-core/dist packages/client-core/dist
+COPY --from=build /app/packages/office/dist packages/office/dist
 COPY --from=build /app/apps/server/dist apps/server/dist
 COPY --from=build /app/apps/server/drizzle apps/server/drizzle
 COPY --from=build /app/apps/server/data/search-weather/cities.json.gz apps/server/data/search-weather/cities.json.gz

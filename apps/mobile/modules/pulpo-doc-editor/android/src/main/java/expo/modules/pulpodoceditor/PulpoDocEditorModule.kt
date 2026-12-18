@@ -15,6 +15,7 @@ class DocEditorToolbarState : Record {
 class PulpoDocEditorModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("PulpoDocEditor")
+    Constant("protocolVersion") { 2 }
     Events("onFinalState")
 
     OnCreate { current = this@PulpoDocEditorModule }
@@ -24,7 +25,7 @@ class PulpoDocEditorModule : Module() {
       Events("onMessage", "onTerminate", "onToolbarAction")
 
       Prop("instanceId") { view: PulpoDocEditorView, value: String -> view.instanceId = value }
-      Prop("html") { view: PulpoDocEditorView, value: String -> view.load(value) }
+      Prop("page") { view: PulpoDocEditorView, value: String -> view.load(value) }
       Prop("pageBackground") { view: PulpoDocEditorView, value: String -> view.setPageBackground(value) }
       // The formatting bar is drawn by React Native above the keyboard on Android.
       Prop("toolbar") { _: PulpoDocEditorView, _: DocEditorToolbarState -> }

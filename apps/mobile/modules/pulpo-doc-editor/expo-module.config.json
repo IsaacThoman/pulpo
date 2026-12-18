@@ -1,9 +1,9 @@
 {
   "platforms": ["apple", "android"],
   "apple": {
-    "modules": ["PulpoDocEditorModule"]
+    "modules": ["PulpoDocEditorModule", "PulpoOfficePreviewModule"]
   },
   "android": {
-    "modules": ["expo.modules.pulpodoceditor.PulpoDocEditorModule"]
+    "modules": ["expo.modules.pulpodoceditor.PulpoDocEditorModule", "expo.modules.pulpodoceditor.PulpoOfficePreviewModule"]
   }
 }

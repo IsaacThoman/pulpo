@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DOC_KINDS, docKindForName, liveExtensions, OFFICE_DOC_KINDS, type DocKind, type OfficeDocKind } from './doc-kinds.js'
 
 export const FILE_NAME_MAX_LENGTH = 255
 /** Folder nesting limit; keeps ancestor walks and breadcrumbs bounded. */
@@ -67,6 +68,8 @@ export function nextAvailableName(desired: string, takenLowercase: ReadonlySet<s
  */
 export const fileNodeKindSchema = z.enum(['folder', 'doc', 'blob', 'chat', 'shortcut'])
 export const fileNodeStatusSchema = z.enum(['pending', 'ready'])
+export const docKindSchema = z.enum(DOC_KINDS)
+export const officeDocKindSchema = z.enum(OFFICE_DOC_KINDS)
 
 /**
  * Folders every account has at the top of My files. `chats` is the Sidebar folder: the sidebar
@@ -120,12 +123,19 @@ export const fileNodeSchema = z.object({
    * an agent working in Suggest mode, and rejecting the suggestion deletes it.
    */
   suggestion: z.object({ changeId: z.uuid() }).nullable().optional(),
+  /**
+   * A `doc` node's kind of live document, which decides its editor. Null or omitted (and always
+   * omitted by older servers) means Markdown; other nodes never have one.
+   */
+  docKind: docKindSchema.nullable().optional(),
   /** What a shortcut opens. `available` is false while the target is in the trash. */
   target: z.object({
     kind: z.enum(['folder', 'doc', 'blob', 'chat']),
     id: z.uuid(),
     name: z.string(),
     mimeType: z.string().nullable(),
+    /** As the node's own `docKind`, for a shortcut to a document. */
+    docKind: docKindSchema.nullable().optional(),
     systemRole: fileSystemRoleSchema.nullable(),
     color: fileColorSchema.nullable().optional(),
     icon: fileIconSchema.nullable().optional(),
@@ -140,11 +150,26 @@ export const createFileFolderSchema = z.object({
 
 export const FILE_DOC_MAX_MARKDOWN_LENGTH = 2_000_000
 
+/**
+ * A new live document. `docKind` defaults to Markdown (older servers ignore it and accept only
+ * Markdown names), and `name` defaults to the kind's (`DOC_KIND_DEFAULT_NAMES`). When `docKind` is
+ * given, a name must carry one of that kind's extensions ("Report.docx" for a document). Requests
+ * without it keep the server's own Markdown name check, and its `file_not_markdown` error.
+ */
 export const createFileDocSchema = z.object({
   parentId: z.uuid().nullable().default(null),
   name: fileNameSchema.optional(),
-  /** Initial content, e.g. when importing an uploaded .md file. */
+  docKind: docKindSchema.optional(),
+  /** Initial content of a Markdown document, e.g. when importing an uploaded .md file. */
   markdown: z.string().max(FILE_DOC_MAX_MARKDOWN_LENGTH).optional(),
+}).superRefine((input, context) => {
+  const kind: DocKind = input.docKind ?? 'markdown'
+  if (input.docKind !== undefined && input.name !== undefined && docKindForName(input.name) !== kind) {
+    context.addIssue({ code: 'custom', path: ['name'], message: `A ${kind} document's name must end in ${liveExtensions(kind).join(' or ')}` })
+  }
+  if (input.markdown !== undefined && kind !== 'markdown') {
+    context.addIssue({ code: 'custom', path: ['markdown'], message: 'Only Markdown documents take Markdown content' })
+  }
 })
 
 export const FILE_IMPORT_URL_MAX_LENGTH = 2048
@@ -367,7 +392,14 @@ export interface DocJoinInput {
   stateVector: Uint8Array
   /** The client's awareness clientID, so the server can clear its cursor when the socket leaves. */
   awarenessClientId: number
+  /** The client editor's schema version for `docKind`; servers refuse other versions (`schema_outdated`). */
   schemaVersion: number
+  /**
+   * The kind of document the client's editor renders. Omitted by clients from before document
+   * kinds, and by current clients for Markdown; servers treat that as Markdown and refuse joins
+   * whose kind is not the document's (`schema_outdated`, which every client shows as "update").
+   */
+  docKind?: DocKind
 }
 
 export type DocJoinResult =
@@ -383,7 +415,10 @@ export interface DocUpdateMessage {
 
 export interface DocClosedEvent {
   docId: string
-  /** `converted`: renamed to a non-Markdown name, so it became an ordinary file. */
+  /**
+   * `converted`: no longer a live document of the kind the client joined, e.g. a Markdown document
+   * renamed to a non-Markdown name, so it became an ordinary file.
+   */
   reason: 'trashed' | 'deleted' | 'converted'
 }
 
@@ -707,6 +742,79 @@ export type FileChangeKind = z.infer<typeof fileChangeKindSchema>
 export const fileChangeStatusSchema = z.enum(['applied', 'undone', 'pending', 'accepted', 'rejected'])
 export type FileChangeStatus = z.infer<typeof fileChangeStatusSchema>
 
+export interface SpreadsheetProposalStats {
+  changedCells: number
+  changedSheets: number
+  addedSheets: string[]
+  deletedSheets: string[]
+  touchedSheets: string[]
+  structuralChanges: boolean
+  reorderedSheets: boolean
+}
+
+export interface PresentationProposalStats {
+  modifiedSlides: number
+  addedSlides: number
+  deletedSlides: number
+  reordered: boolean
+}
+
+/** Structured proposal counts so clients can format localized labels and open diff review. */
+export type FileChangeProposal =
+  | { kind: 'spreadsheet'; stats: SpreadsheetProposalStats }
+  | { kind: 'presentation'; stats: PresentationProposalStats }
+
+export interface SpreadsheetCellDiff {
+  sheet: string
+  /** A1 cell address, e.g. "B2". */
+  cell: string
+  before: string | null
+  after: string | null
+}
+
+export interface SpreadsheetStructuralDiff {
+  kind: 'sheet_added' | 'sheet_removed' | 'sheet_renamed' | 'sheets_reordered' | 'sheet_structure' | 'workbook_structure'
+  sheet?: string
+  detail?: string
+}
+
+export interface PresentationSlideDiff {
+  slideNumber: number
+  title: string | null
+  status: 'added' | 'edited' | 'removed' | 'reordered'
+  changes: string[]
+}
+
+/** Bounded, paginated structured diff for reviewing a spreadsheet or presentation proposal. */
+export type FileChangeProposalDiff =
+  | {
+      kind: 'spreadsheet'
+      changeId: string
+      nodeId: string
+      name: string
+      status: FileChangeStatus
+      stats: SpreadsheetProposalStats
+      cells: SpreadsheetCellDiff[]
+      structural: SpreadsheetStructuralDiff[]
+      totalCells: number
+      offset: number
+      limit: number
+      hasMore: boolean
+    }
+  | {
+      kind: 'presentation'
+      changeId: string
+      nodeId: string
+      name: string
+      status: FileChangeStatus
+      stats: PresentationProposalStats
+      slides: PresentationSlideDiff[]
+      totalSlides: number
+      offset: number
+      limit: number
+      hasMore: boolean
+    }
+
 /** One item an agent reply changed, as listed under that reply. */
 export interface FileChangeSummary {
   id: string
@@ -714,12 +822,20 @@ export interface FileChangeSummary {
   /** The item's current name; it may since have been renamed. */
   name: string
   nodeKind: 'folder' | 'doc' | 'blob'
+  /** Live Office document kind (`null`/omitted for Markdown and non-docs). */
+  docKind?: OfficeDocKind | null
   mimeType: string | null
   kind: FileChangeKind
   mode: 'write' | 'suggest'
   status: FileChangeStatus
   /** Unresolved inline suggestions, for a document changed in Suggest mode. */
   pendingSuggestions?: number
+  /** Structured proposal metadata for spreadsheet/presentation Suggest proposals (localized client-side). */
+  proposal?: FileChangeProposal
+  /** Legacy human-readable diff summary (kept for backwards compatibility with older clients). */
+  proposalSummary?: string
+  /** Number of changed cells (spreadsheets) or slides (presentations) in a proposal. */
+  proposalCount?: number
   /** For moves: where the item was and where it goes. Paths are from the top of My files. */
   fromPath?: string
   toPath?: string

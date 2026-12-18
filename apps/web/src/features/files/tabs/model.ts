@@ -11,7 +11,7 @@ export type FilesLocation = { kind: 'folder'; id: string | null } | { kind: 'fil
 export type TabLocation = FilesLocation | { kind: 'attachment'; id: string }
 
 /** The last name and look a tab's folder or file was seen with, so a tab reads right before its view loads. */
-export type TabSnapshot = Pick<FileNode, 'kind' | 'name' | 'mimeType'> & Partial<Pick<FileNode, 'systemRole' | 'color' | 'icon'>>
+export type TabSnapshot = Pick<FileNode, 'kind' | 'name' | 'mimeType'> & Partial<Pick<FileNode, 'systemRole' | 'color' | 'icon' | 'docKind'>>
 
 export interface FilesTab<L extends TabLocation = FilesLocation> {
   id: string
@@ -332,6 +332,7 @@ function snapshotEquals(left: TabSnapshot | null, right: TabSnapshot): boolean {
     && (left!.systemRole ?? null) === (right.systemRole ?? null)
     && (left!.color ?? null) === (right.color ?? null)
     && (left!.icon ?? null) === (right.icon ?? null)
+    && (left!.docKind ?? null) === (right.docKind ?? null)
 }
 
 export function toSnapshot(node: TabSnapshot): TabSnapshot {
@@ -342,6 +343,8 @@ export function toSnapshot(node: TabSnapshot): TabSnapshot {
     ...(node.systemRole ? { systemRole: node.systemRole } : {}),
     ...(node.color ? { color: node.color } : {}),
     ...(node.icon ? { icon: node.icon } : {}),
+    // Documents other than Markdown, so a tab shows the kind's icon before its view loads.
+    ...(node.docKind && node.docKind !== 'markdown' ? { docKind: node.docKind } : {}),
   }
 }
 
