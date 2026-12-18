@@ -16,7 +16,7 @@ export interface IncomingShare {
 
 declare class PulpoFileImportModule extends NativeModule<{ onShare: () => void }> {
   /** Copies a file handed to the app (a file URL on iOS, a `content://` address on Android) into storage the app owns. */
-  importFile(uri: string): Promise<ImportedFile>
+  importFile(uri: string, maxBytes?: number | null): Promise<ImportedFile>
   /** Android only. Shares that arrived since the last call, including one that started the app; each is handed over once. */
   takePendingShares?(): IncomingShare[]
 }

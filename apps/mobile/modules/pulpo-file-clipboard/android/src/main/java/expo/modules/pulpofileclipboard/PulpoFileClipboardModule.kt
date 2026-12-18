@@ -31,6 +31,10 @@ class PulpoFileClipboardModule : Module() {
         view.sendWithEnter = sendWithEnter
       }
 
+      Prop("maxAttachmentBytes") { view: ComposerPasteView, maxBytes: Double? ->
+        view.maxAttachmentBytes = maxBytes?.takeIf { it.isFinite() && it >= 0.0 }?.toLong()
+      }
+
       OnViewDestroys { view: ComposerPasteView -> view.release() }
     }
   }

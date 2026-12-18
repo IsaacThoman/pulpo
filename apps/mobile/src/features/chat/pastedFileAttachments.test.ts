@@ -37,4 +37,16 @@ describe('pastedFileAttachments', () => {
       '2 pasted items couldn’t be read.',
     ].join('\n'))
   })
+
+  it('includes native copy-limit errors alongside accepted items', () => {
+    const result = pastedFileAttachments({
+      failed: 0,
+      errors: ['huge.mp4: Attachment exceeds the 25 MB limit'],
+      files: [
+        { uri: 'file:///a/notes.txt', name: 'notes.txt', mimeType: 'text/plain', size: 30 },
+      ],
+    }, id)
+    expect(result.attachments.map((attachment) => attachment.name)).toEqual(['notes.txt'])
+    expect(result.error).toBe('huge.mp4: Attachment exceeds the 25 MB limit')
+  })
 })

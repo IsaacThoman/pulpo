@@ -14,11 +14,12 @@ import type { PastedFiles } from './pastedFileAttachments'
  * Pasted and keyboard-inserted images attach as they do in the composer, and Enter on a hardware
  * keyboard sends there too (Shift+Enter starts a new line).
  */
-export function ComposerExpandedEditor({ inputStore, editable, placeholder, maxFontSizeMultiplier, onChangeText, onFocus, onBlur, onPasteFiles, pasteContext, onSubmitKey, onClose }: {
+export function ComposerExpandedEditor({ inputStore, editable, placeholder, maxFontSizeMultiplier, maxAttachmentBytes, onChangeText, onFocus, onBlur, onPasteFiles, pasteContext, onSubmitKey, onClose }: {
   inputStore: ComposerInputStore
   editable: boolean
   placeholder: string
   maxFontSizeMultiplier: number
+  maxAttachmentBytes?: number
   onChangeText: (value: string) => void
   onFocus: () => void
   onBlur: () => void
@@ -38,7 +39,7 @@ export function ComposerExpandedEditor({ inputStore, editable, placeholder, maxF
     inputRef.current?.setSelection(start, end)
   }, [])
   return <MaterialDialog visible fullScreen="compact" title="Message" onClose={() => onClose(selection.current)}>
-    <ComposerPasteView onPasteFiles={onPasteFiles} onSubmitKey={onSubmitKey} pasteContext={pasteContext} style={styles.pasteTarget}>
+    <ComposerPasteView onPasteFiles={onPasteFiles} onSubmitKey={onSubmitKey} maxAttachmentBytes={maxAttachmentBytes} pasteContext={pasteContext} style={styles.pasteTarget}>
     <TextInput
       ref={inputRef}
       accessibilityLabel="Message"
