@@ -14,6 +14,19 @@ declare module 'fastify' {
   }
 }
 
+const MANAGEMENT_TOKEN_LAST_USED_THROTTLE_MS = 5 * 60 * 1_000
+const MANAGEMENT_TOKEN_TOUCH_CACHE_MAX = 10_000
+const recentManagementTokenTouches = new Map<string, number>()
+
+function recordManagementTokenTouch(tokenId: string, nowMs: number): void {
+  recentManagementTokenTouches.delete(tokenId)
+  recentManagementTokenTouches.set(tokenId, nowMs)
+  if (recentManagementTokenTouches.size > MANAGEMENT_TOKEN_TOUCH_CACHE_MAX) {
+    const oldestKey = recentManagementTokenTouches.keys().next().value
+    if (oldestKey !== undefined) recentManagementTokenTouches.delete(oldestKey)
+  }
+}
+
 function bearerManagementToken(authorization: string | undefined): string | undefined {
   if (!authorization) return undefined
   return /^Bearer (mt-pulpo-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{32,})$/.exec(authorization)?.[1]
@@ -38,7 +51,17 @@ export async function authenticateManagementToken(request: FastifyRequest): Prom
   request.user = serializeUser(row.user)
   request.managementTokenId = row.token.id
   request.managementScopes = scopes
-  await db.update(managementTokens).set({ lastUsedAt: new Date() }).where(eq(managementTokens.id, row.token.id))
+  const nowMs = Date.now()
+  const lastUsedMs = Math.max(
+    row.token.lastUsedAt?.getTime() ?? 0,
+    recentManagementTokenTouches.get(row.token.id) ?? 0,
+  )
+  if (nowMs - lastUsedMs > MANAGEMENT_TOKEN_LAST_USED_THROTTLE_MS) {
+    recordManagementTokenTouch(row.token.id, nowMs)
+    void db.update(managementTokens).set({ lastUsedAt: new Date(nowMs) }).where(eq(managementTokens.id, row.token.id)).catch((error) => {
+      console.warn('[management-auth] failed to update managementToken lastUsedAt', error)
+    })
+  }
 }
 
 export function requireManagementScope(

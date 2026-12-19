@@ -1,5 +1,6 @@
 import { and, eq, gte, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { ResponseUsage } from '@pulpo/contracts'
+import { getConfig } from '../config.js'
 import { db } from '../database/client.js'
 import {
   agentRuns,
@@ -34,8 +35,8 @@ import {
   type Pricing,
 } from './pricing.js'
 import { itemizeUsageCost } from './cost-breakdown.js'
-import { loadBillingEntitlements } from '../billing/entitlements.js'
-import { addDailyUsage, DAILY_SPEND_LIMIT_CODE, dailySpendLimitMessage, loadDailySpend } from '../billing/usage-tiers.js'
+import { loadBillingEntitlements, loadPendingUserReservations, type BillingEntitlements } from '../billing/entitlements.js'
+import { addDailyUsage, DAILY_SPEND_LIMIT_CODE, dailySpendLimitMessage, loadDailySpend, type DailySpendPreloaded } from '../billing/usage-tiers.js'
 import { queueAutoTopUpChecks } from '../billing/auto-top-up.js'
 import {
   allocateCustomSettlementMicros,
@@ -57,7 +58,7 @@ import {
   allocateInOrderMicros,
   totalMicros,
 } from '../billing/allocation.js'
-import { loadPoolAllowance, recordSharedUsage } from '../billing/shared-allowance.js'
+import { emptyPoolAllowance, loadBillingSettingsTx, loadPoolAllowance, recordSharedUsage } from '../billing/shared-allowance.js'
 import { activePoolMembers, activePoolMembership, pendingFundingByUser } from '../pools/service.js'
 import { scheduleAnalyticsFinalization } from '../analytics/capture.js'
 
@@ -89,6 +90,8 @@ export async function reserveBudget(input: {
   maxOutputTokens: number
   minimumOutputReservationTokens?: number
   pricing: ActivePricing
+  /** Optional known model IDs for custom limit matching to skip querying the response row. */
+  modelIds?: readonly string[]
 }): Promise<{ amountMicros: number; maxOutputTokens: number }> {
   const fundingUserIds = new Set([input.userId])
   try {
@@ -126,19 +129,49 @@ function reserveBudgetTransaction(
     const lockedUsers = await tx.select().from(users).where(inArray(users.id, participantIds)).orderBy(users.id).for('update')
     const user = lockedUsers.find((row) => row.id === input.userId)
     if (!user || user.blocked) throw new AppError(403, 'account_blocked', 'The account cannot make requests')
-    const entitlements = await loadBillingEntitlements(tx, input.userId)
+    const now = new Date()
+    const billingEnabled = getConfig().PULPO_BILLING_ENABLED
+    const [billingSettings, accountRows, pendingByUser, pendingReservations] = await Promise.all([
+      billingEnabled ? loadBillingSettingsTx(tx) : Promise.resolve(undefined),
+      tx.select().from(billingAccounts).where(inArray(billingAccounts.userId, participantIds)),
+      pendingFundingByUser(tx, participantIds),
+      billingEnabled ? loadPendingUserReservations(tx, input.userId) : Promise.resolve(undefined),
+    ])
+    const accountsByUserId = new Map(accountRows.map((row) => [row.userId, row]))
+    const callerAccount = accountsByUserId.get(input.userId)
+    const entitlements = await loadBillingEntitlements(tx, input.userId, now, {
+      billingSettings,
+      account: callerAccount,
+      pendingBalanceMicros: pendingByUser.get(input.userId) ?? 0,
+      pendingReservations,
+    })
     if (entitlements.onHold) throw new AppError(403, 'billing_hold', 'Billing access is temporarily on hold')
-    const pendingByUser = await pendingFundingByUser(tx, participantIds)
-    const holdRows = await tx.select({ userId: billingAccounts.userId, holdAt: billingAccounts.holdAt, holdClearedAt: billingAccounts.holdClearedAt }).from(billingAccounts).where(inArray(billingAccounts.userId, participantIds))
-    const held = new Set(holdRows.filter((row) => row.holdAt && !row.holdClearedAt).map((row) => row.userId))
+    const held = new Set(accountRows.filter((row) => row.holdAt && !row.holdClearedAt).map((row) => row.userId))
     const balances = lockedUsers.filter((row) => !row.blocked && (row.id === input.userId || !held.has(row.id))).map((row) => ({
       userId: row.id,
       availableMicros: Math.max(0, availableAccountBalanceMicros({ balanceMicros: row.balanceMicros, pendingBalanceMicros: pendingByUser.get(row.id) ?? 0 })),
     }))
     const sharingOwnerIds = sharingCandidates(lockedUsers, held, input.userId)
-    const poolAllowance = await loadPoolAllowance(tx, input.userId, sharingOwnerIds)
+    const peerEntitlements = new Map<string, BillingEntitlements>()
+    const poolAllowance = sharingOwnerIds.length > 0
+      ? await loadPoolAllowance(tx, input.userId, sharingOwnerIds, now, {
+        billingSettings,
+        pendingReservations,
+        accountsByUserId,
+        pendingBalanceByUserId: pendingByUser,
+        peerEntitlements,
+      })
+      : emptyPoolAllowance()
+    const modelIds = response
+      ? (response.modelIds ?? await responseLimitModelIds(tx, response.responseId))
+      : []
     const eligibleCustomSources = await loadCustomFunding(tx, {
-      userId: user.id, plan: entitlements.plan, modelIds: response ? await responseLimitModelIds(tx, response.responseId) : [], sharingOwnerIds,
+      userId: user.id,
+      plan: entitlements.plan,
+      modelIds,
+      sharingOwnerIds,
+      now,
+      peerEntitlements,
     })
     const customSources = response ? eligibleCustomSources : eligibleCustomSources.filter((source) => source.coversExtras)
     const capacity = await reservationCapacity(tx, { userId: user.id, role: user.role, apiKeyId: response?.apiKeyId, weeklyLimitMicros: entitlements.weeklyLimitMicros }, {
@@ -147,6 +180,10 @@ function reserveBudgetTransaction(
         + poolAllowance.availableMicros
         + balances.reduce((sum, row) => sum + row.availableMicros, 0),
       extraMicros: 0,
+    }, { amountMicros: 0, customMicros: 0 }, {
+      billingSettings,
+      dailyLimitOverrideMicros: callerAccount?.dailyLimitOverrideMicros ?? null,
+      pendingReservations,
     })
     const reservation = 'costMicros' in input
       ? (input.costMicros <= capacity.amountMicros ? { amountMicros: input.costMicros, maxOutputTokens: 0 } : null)
@@ -263,13 +300,17 @@ async function reservationCapacity(tx: Transaction, caller: {
   role: string
   apiKeyId: string | null | undefined
   weeklyLimitMicros: number
-}, funding: { coveringMicros: number; inferenceOnlyMicros: number; otherMicros: number; extraMicros: number }, current = { amountMicros: 0, customMicros: 0 }) {
+}, funding: { coveringMicros: number; inferenceOnlyMicros: number; otherMicros: number; extraMicros: number }, current = { amountMicros: 0, customMicros: 0 }, dailyPreloaded?: DailySpendPreloaded) {
   const currentReservationMicros = current.amountMicros
   let capacity = { amountMicros: funding.otherMicros, code: 'insufficient_balance', message: 'Insufficient balance for input and the minimum output allowance' }
   // Like the API key budgets, capacity is the reservation's total size, so the
   // daily remainder excludes the reservation being resized. Custom limit
   // allowances are included usage, so the daily cap only limits the rest.
-  const daily = await loadDailySpend(tx, { ...caller, currentReservationMicros: current.amountMicros - current.customMicros })
+  const daily = await loadDailySpend(tx, {
+    ...caller,
+    currentReservationMicros: current.amountMicros - current.customMicros,
+    preloaded: dailyPreloaded,
+  })
   if (daily?.remainingMicros != null && daily.remainingMicros < capacity.amountMicros) {
     capacity = { amountMicros: daily.remainingMicros, code: DAILY_SPEND_LIMIT_CODE, message: dailySpendLimitMessage(daily) }
   }
@@ -316,21 +357,39 @@ export async function chargeMeteredUsage(input: {
     const lockedUsers = await tx.select().from(users).where(inArray(users.id, participantIds)).orderBy(users.id).for('update')
     const caller = lockedUsers.find((row) => row.id === input.userId)
     if (!caller || caller.blocked) throw new AppError(403, 'account_blocked', 'The account cannot make requests')
-    const entitlements = await loadBillingEntitlements(tx, input.userId)
+    const now = new Date()
+    const billingEnabled = getConfig().PULPO_BILLING_ENABLED
+    const [billingSettings, accountRows, pendingByUser, pendingReservations] = await Promise.all([
+      billingEnabled ? loadBillingSettingsTx(tx) : Promise.resolve(undefined),
+      tx.select().from(billingAccounts).where(inArray(billingAccounts.userId, participantIds)),
+      pendingFundingByUser(tx, participantIds),
+      billingEnabled ? loadPendingUserReservations(tx, input.userId) : Promise.resolve(undefined),
+    ])
+    const accountsByUserId = new Map(accountRows.map((row) => [row.userId, row]))
+    const entitlements = await loadBillingEntitlements(tx, input.userId, now, {
+      billingSettings,
+      account: accountsByUserId.get(input.userId),
+      pendingBalanceMicros: pendingByUser.get(input.userId) ?? 0,
+      pendingReservations,
+    })
     if (entitlements.onHold) throw new AppError(403, 'billing_hold', 'Billing access is temporarily on hold')
     const allocation = allocateReservationMicros(input.costMicros, entitlements.weeklyRemainingMicros, entitlements.fiveHourRemainingMicros)
     const fiveHourPeriodStart = allocation.fiveHourMicros > 0
       ? entitlements.fiveHourPeriodStart ?? new Date()
       : null
-    const pendingByUser = await pendingFundingByUser(tx, participantIds)
-    const holdRows = await tx.select({ userId: billingAccounts.userId, holdAt: billingAccounts.holdAt, holdClearedAt: billingAccounts.holdClearedAt }).from(billingAccounts).where(inArray(billingAccounts.userId, participantIds))
-    const held = new Set(holdRows.filter((row) => row.holdAt && !row.holdClearedAt).map((row) => row.userId))
+    const held = new Set(accountRows.filter((row) => row.holdAt && !row.holdClearedAt).map((row) => row.userId))
     const balances = lockedUsers.filter((row) => !row.blocked && (row.id === input.userId || !held.has(row.id))).map((row) => ({
       userId: row.id,
       availableMicros: availableAccountBalanceMicros({ balanceMicros: row.balanceMicros, pendingBalanceMicros: pendingByUser.get(row.id) ?? 0 }),
     }))
-    const poolAllowance = allocation.balanceMicros > 0 && membership
-      ? await loadPoolAllowance(tx, input.userId, sharingCandidates(lockedUsers, held, input.userId))
+    const sharingOwnerIds = sharingCandidates(lockedUsers, held, input.userId)
+    const poolAllowance = allocation.balanceMicros > 0 && membership && sharingOwnerIds.length > 0
+      ? await loadPoolAllowance(tx, input.userId, sharingOwnerIds, now, {
+        billingSettings,
+        pendingReservations,
+        accountsByUserId,
+        pendingBalanceByUserId: pendingByUser,
+      })
       : null
     const shared = poolAllowance
       ? allocateSharedAllowanceMicros(allocation.balanceMicros, poolAllowance.fiveHour.remainingMicros,
@@ -686,25 +745,43 @@ async function lockReservationBalances(
   reservation: typeof budgetReservations.$inferSelect,
 ) {
   if (reservation.poolId) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`pool:${reservation.poolId}`}))`)
-  const existing = await tx.select().from(budgetReservationFunders).where(eq(budgetReservationFunders.reservationId, reservation.id))
-  const allowanceFunders = await tx.select().from(budgetReservationAllowanceFunders).where(eq(budgetReservationAllowanceFunders.reservationId, reservation.id))
-  const customFunders = await tx.select().from(budgetReservationCustomFunders).where(eq(budgetReservationCustomFunders.reservationId, reservation.id))
-  const active = reservation.poolId ? await activePoolMembers(tx, reservation.poolId) : []
+  const [existing, allowanceFunders, customFunders, active] = await Promise.all([
+    tx.select().from(budgetReservationFunders).where(eq(budgetReservationFunders.reservationId, reservation.id)),
+    tx.select().from(budgetReservationAllowanceFunders).where(eq(budgetReservationAllowanceFunders.reservationId, reservation.id)),
+    tx.select().from(budgetReservationCustomFunders).where(eq(budgetReservationCustomFunders.reservationId, reservation.id)),
+    reservation.poolId ? activePoolMembers(tx, reservation.poolId) : Promise.resolve([]),
+  ])
   const activeIds = new Set(active.map((row) => row.user.id))
   const ids = [...new Set([reservation.userId, ...activeIds, ...existing.map((row) => row.userId), ...allowanceFunders.map((row) => row.ownerUserId), ...customFunders.map((row) => row.ownerUserId)])].sort()
   const lockedUsers = await tx.select().from(users).where(inArray(users.id, ids)).orderBy(users.id).for('update')
   const caller = lockedUsers.find(row => row.id === reservation.userId)
   if (!caller || caller.blocked) throw new AppError(403, 'account_blocked', 'The account cannot make requests')
-  const pending = await pendingFundingByUser(tx, ids)
-  const holdRows = await tx.select({ userId: billingAccounts.userId, holdAt: billingAccounts.holdAt, holdClearedAt: billingAccounts.holdClearedAt }).from(billingAccounts).where(inArray(billingAccounts.userId, ids))
-  const held = new Set(holdRows.filter((row) => row.holdAt && !row.holdClearedAt).map((row) => row.userId))
+  const billingEnabled = getConfig().PULPO_BILLING_ENABLED
+  const [billingSettings, accountRows, pending, pendingReservations] = await Promise.all([
+    billingEnabled ? loadBillingSettingsTx(tx) : Promise.resolve(undefined),
+    tx.select().from(billingAccounts).where(inArray(billingAccounts.userId, ids)),
+    pendingFundingByUser(tx, ids),
+    billingEnabled ? loadPendingUserReservations(tx, reservation.userId) : Promise.resolve(undefined),
+  ])
+  const accountsByUserId = new Map(accountRows.map((row) => [row.userId, row]))
+  const held = new Set(accountRows.filter((row) => row.holdAt && !row.holdClearedAt).map((row) => row.userId))
   const current = new Map(existing.map((row) => [row.userId, row.reservedMicros]))
   const balances = lockedUsers.filter((row) => !row.blocked && (row.id === reservation.userId || !held.has(row.id))).map((row) => {
     const available = Math.max(0, availableAccountBalanceMicros({ balanceMicros: row.balanceMicros, pendingBalanceMicros: pending.get(row.id) ?? 0, currentBalanceReservedMicros: current.get(row.id) ?? 0 }))
     return { userId: row.id, availableMicros: activeIds.has(row.id) || row.id === reservation.userId ? available : Math.min(available, current.get(row.id) ?? 0) }
   })
   const sharingOwnerIds = sharingCandidates(lockedUsers.filter((row) => activeIds.has(row.id)), held, reservation.userId)
-  return { caller, balances, allowanceFunders, customFunders, sharingOwnerIds }
+  return {
+    caller,
+    balances,
+    allowanceFunders,
+    customFunders,
+    sharingOwnerIds,
+    billingSettings,
+    accountsByUserId,
+    pendingByUser: pending,
+    pendingReservations,
+  }
 }
 
 /** `extraMicros` is the part of the new amount held for extras. */
@@ -714,10 +791,36 @@ async function resizeLockedReservation<T extends { amountMicros: number }>(
   calculate: (capacityMicros: number, currentAmountMicros: number) => T | null,
   extraMicros = reservation.extraReservedMicros,
 ): Promise<T> {
-  const { caller, balances, allowanceFunders, customFunders, sharingOwnerIds } = await lockReservationBalances(tx, reservation)
-  const entitlements = await loadBillingEntitlements(tx, reservation.userId)
+  const {
+    caller,
+    balances,
+    allowanceFunders,
+    customFunders,
+    sharingOwnerIds,
+    billingSettings,
+    accountsByUserId,
+    pendingByUser,
+    pendingReservations,
+  } = await lockReservationBalances(tx, reservation)
+  const now = new Date()
+  const callerAccount = accountsByUserId.get(reservation.userId)
+  const entitlements = await loadBillingEntitlements(tx, reservation.userId, now, {
+    billingSettings,
+    account: callerAccount,
+    pendingBalanceMicros: pendingByUser.get(reservation.userId) ?? 0,
+    pendingReservations,
+  })
   if (entitlements.onHold) throw new AppError(403, 'billing_hold', 'Billing access is temporarily on hold')
-  const poolAllowance = reservation.poolId ? await loadPoolAllowance(tx, reservation.userId, sharingOwnerIds) : null
+  const peerEntitlements = new Map<string, BillingEntitlements>()
+  const poolAllowance = reservation.poolId && sharingOwnerIds.length > 0
+    ? await loadPoolAllowance(tx, reservation.userId, sharingOwnerIds, now, {
+      billingSettings,
+      pendingReservations,
+      accountsByUserId,
+      pendingBalanceByUserId: pendingByUser,
+      peerEntitlements,
+    })
+    : null
   // Shared draws already reserved stay available; fresh draws come only from the
   // windows the reservation started in, so crossing a reset never acquires a new allowance.
   const sharedFiveHourAvailable = reservation.sharedReservedMicros + (poolAllowance
@@ -746,8 +849,12 @@ async function resizeLockedReservation<T extends { amountMicros: number }>(
     currentFiveHourPeriodStart: entitlements.fiveHourPeriodStart,
   })
   const customSources = resizedCustomSources(customFunders, await loadCustomFunding(tx, {
-    userId: reservation.userId, plan: entitlements.plan,
-    modelIds: reservation.responseId ? await responseLimitModelIds(tx, reservation.responseId) : [], sharingOwnerIds,
+    userId: reservation.userId,
+    plan: entitlements.plan,
+    modelIds: reservation.responseId ? await responseLimitModelIds(tx, reservation.responseId) : [],
+    sharingOwnerIds,
+    now,
+    peerEntitlements,
   }))
   const subscriptionCapacity = allocate(Number.MAX_SAFE_INTEGER).weeklyMicros
   const sharedCapacity = totalMicros(allocateShared(Number.MAX_SAFE_INTEGER))
@@ -755,7 +862,11 @@ async function resizeLockedReservation<T extends { amountMicros: number }>(
     ...customCapacity(customSources),
     otherMicros: subscriptionCapacity + sharedCapacity + balances.reduce((sum, row) => sum + row.availableMicros, 0),
     extraMicros: Math.max(0, extraMicros),
-  }, { amountMicros: reservation.amountMicros, customMicros: reservation.customReservedMicros })
+  }, { amountMicros: reservation.amountMicros, customMicros: reservation.customReservedMicros }, {
+    billingSettings,
+    dailyLimitOverrideMicros: callerAccount?.dailyLimitOverrideMicros ?? null,
+    pendingReservations,
+  })
   const result = calculate(capacity.amountMicros, reservation.amountMicros)
   if (!result || result.amountMicros > capacity.amountMicros) throw new AppError(402, capacity.code, capacity.message)
   const extra = Math.min(Math.max(0, extraMicros), result.amountMicros)

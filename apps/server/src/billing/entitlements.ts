@@ -11,11 +11,48 @@ import {
   fiveHourUsagePeriods,
   weeklyUsagePeriods,
 } from '../database/schema.js'
-import { parseBillingSettings } from '../settings/application-settings.js'
+import { parseBillingSettings, type BillingSettings } from '../settings/application-settings.js'
 import { FIVE_HOURS_MS, fiveHourEnd, remainingPercentage, resolvePlanEntitlement, utcWeekEnd, utcWeekStart, type BillingPlan } from './plans.js'
 import { storageDefaultForPlan } from './storage-entitlements.js'
 
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+type DbOrTx = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0]
+
+export type BillingAccountRow = typeof billingAccounts.$inferSelect
+
+export interface PendingUserReservation {
+  amountMicros: number
+  customReservedMicros: number
+  weeklyPeriodStart: Date | null
+  weeklyReservedMicros: number
+  fiveHourPeriodStart: Date | null
+  fiveHourReservedMicros: number
+  sharedFiveHourPeriodStart: Date | null
+  sharedReservedMicros: number
+}
+
+export interface BillingEntitlementsPreloaded {
+  billingSettings?: BillingSettings
+  account?: BillingAccountRow | undefined
+  pendingBalanceMicros?: number
+  pendingReservations?: readonly PendingUserReservation[]
+}
+
+export async function loadPendingUserReservations(
+  tx: DbOrTx,
+  userId: string,
+): Promise<PendingUserReservation[]> {
+  return tx.select({
+    amountMicros: budgetReservations.amountMicros,
+    customReservedMicros: budgetReservations.customReservedMicros,
+    weeklyPeriodStart: budgetReservations.weeklyPeriodStart,
+    weeklyReservedMicros: budgetReservations.weeklyReservedMicros,
+    fiveHourPeriodStart: budgetReservations.fiveHourPeriodStart,
+    fiveHourReservedMicros: budgetReservations.fiveHourReservedMicros,
+    sharedFiveHourPeriodStart: budgetReservations.sharedFiveHourPeriodStart,
+    sharedReservedMicros: budgetReservations.sharedReservedMicros,
+  }).from(budgetReservations)
+    .where(and(eq(budgetReservations.userId, userId), eq(budgetReservations.status, 'pending')))
+}
 
 export interface BillingEntitlements {
   subscriptionPlan: BillingPlan
@@ -44,16 +81,19 @@ export interface BillingEntitlements {
 }
 
 export async function loadBillingEntitlements(
-  tx: Transaction,
+  tx: DbOrTx,
   userId: string,
   now = new Date(),
+  preloaded?: BillingEntitlementsPreloaded,
 ): Promise<BillingEntitlements> {
   const periodStart = utcWeekStart(now)
   if (!getConfig().PULPO_BILLING_ENABLED) {
-    const [pending] = await tx.select({
-      balance: sql<number>`coalesce(sum(${budgetReservationFunders.reservedMicros}), 0)::bigint`,
-    }).from(budgetReservationFunders).innerJoin(budgetReservations, eq(budgetReservations.id, budgetReservationFunders.reservationId))
-      .where(and(eq(budgetReservationFunders.userId, userId), eq(budgetReservations.status, 'pending')))
+    const balancePendingMicros = preloaded?.pendingBalanceMicros !== undefined
+      ? preloaded.pendingBalanceMicros
+      : Number((await tx.select({
+        balance: sql<number>`coalesce(sum(${budgetReservationFunders.reservedMicros}), 0)::bigint`,
+      }).from(budgetReservationFunders).innerJoin(budgetReservations, eq(budgetReservations.id, budgetReservationFunders.reservationId))
+        .where(and(eq(budgetReservationFunders.userId, userId), eq(budgetReservations.status, 'pending'))))[0]?.balance ?? 0)
     return {
       subscriptionPlan: 'baby',
       plan: 'baby',
@@ -76,14 +116,17 @@ export async function loadBillingEntitlements(
       fiveHourLimitOverridden: false,
       storageLimitBytes: 0,
       storageLimitOverridden: false,
-      balancePendingMicros: Number(pending?.balance ?? 0),
+      balancePendingMicros,
       onHold: false,
     }
   }
 
   const fiveHourCutoff = new Date(now.getTime() - FIVE_HOURS_MS)
-  const [[account], subscriptions, [setting], [period], [pendingBalance], [activeFiveHourPeriod], [activePendingFiveHour]] = await Promise.all([
-    tx.select().from(billingAccounts).where(eq(billingAccounts.userId, userId)).limit(1),
+  const hasPreloadedAccount = preloaded !== undefined && 'account' in preloaded
+  const [account, subscriptions, settings, [period], balancePendingMicros, [activeFiveHourPeriod], pendingReservations, [pendingShared]] = await Promise.all([
+    hasPreloadedAccount
+      ? Promise.resolve(preloaded.account)
+      : tx.select().from(billingAccounts).where(eq(billingAccounts.userId, userId)).limit(1).then(([row]) => row),
     tx.select({
       plan: billingSubscriptions.plan,
       paidPlan: billingSubscriptions.paidPlan,
@@ -91,38 +134,27 @@ export async function loadBillingEntitlements(
       paidThrough: billingSubscriptions.paidThrough,
     })
       .from(billingSubscriptions).where(eq(billingSubscriptions.userId, userId)),
-    tx.select({ value: applicationSettings.value }).from(applicationSettings).where(eq(applicationSettings.key, 'billing')).limit(1),
+    preloaded?.billingSettings
+      ? Promise.resolve(preloaded.billingSettings)
+      : tx.select({ value: applicationSettings.value }).from(applicationSettings).where(eq(applicationSettings.key, 'billing')).limit(1)
+        .then(([setting]) => parseBillingSettings(setting?.value)),
     tx.select({ spentMicros: weeklyUsagePeriods.spentMicros }).from(weeklyUsagePeriods)
       .where(and(eq(weeklyUsagePeriods.userId, userId), eq(weeklyUsagePeriods.periodStart, periodStart))).limit(1),
-    tx.select({
-      balance: sql<number>`coalesce(sum(${budgetReservationFunders.reservedMicros}), 0)::bigint`,
-    }).from(budgetReservationFunders).innerJoin(budgetReservations, eq(budgetReservations.id, budgetReservationFunders.reservationId))
-      .where(and(eq(budgetReservationFunders.userId, userId), eq(budgetReservations.status, 'pending'))),
+    preloaded?.pendingBalanceMicros !== undefined
+      ? Promise.resolve(preloaded.pendingBalanceMicros)
+      : tx.select({
+        balance: sql<number>`coalesce(sum(${budgetReservationFunders.reservedMicros}), 0)::bigint`,
+      }).from(budgetReservationFunders).innerJoin(budgetReservations, eq(budgetReservations.id, budgetReservationFunders.reservationId))
+        .where(and(eq(budgetReservationFunders.userId, userId), eq(budgetReservations.status, 'pending')))
+        .then(([row]) => Number(row?.balance ?? 0)),
     tx.select({ periodStart: fiveHourUsagePeriods.periodStart, spentMicros: fiveHourUsagePeriods.spentMicros })
       .from(fiveHourUsagePeriods).where(and(
         eq(fiveHourUsagePeriods.userId, userId),
         gt(fiveHourUsagePeriods.periodStart, fiveHourCutoff),
       )).orderBy(desc(fiveHourUsagePeriods.periodStart)).limit(1),
-    tx.select({ periodStart: budgetReservations.fiveHourPeriodStart })
-      .from(budgetReservations).where(and(
-        eq(budgetReservations.userId, userId),
-        eq(budgetReservations.status, 'pending'),
-        gt(budgetReservations.fiveHourPeriodStart, fiveHourCutoff),
-      )).orderBy(desc(budgetReservations.fiveHourPeriodStart)).limit(1),
-  ])
-
-  const fiveHourPeriodStart = activePendingFiveHour?.periodStart
-    && (!activeFiveHourPeriod || activePendingFiveHour.periodStart > activeFiveHourPeriod.periodStart)
-    ? activePendingFiveHour.periodStart
-    : activeFiveHourPeriod?.periodStart ?? null
-  const [[pendingWeekly], [pendingShared], [pendingFiveHour]] = await Promise.all([
-    tx.select({
-      weekly: sql<number>`coalesce(sum(${budgetReservations.weeklyReservedMicros}), 0)::bigint`,
-    }).from(budgetReservations).where(and(
-      eq(budgetReservations.userId, userId),
-      eq(budgetReservations.status, 'pending'),
-      eq(budgetReservations.weeklyPeriodStart, periodStart),
-    )),
+    preloaded?.pendingReservations
+      ? Promise.resolve(preloaded.pendingReservations)
+      : loadPendingUserReservations(tx, userId),
     // Pool members' pending draws on this user's shared allowance use the same weekly allowance.
     tx.select({
       shared: sql<number>`coalesce(sum(${budgetReservationAllowanceFunders.reservedMicros}), 0)::bigint`,
@@ -133,18 +165,39 @@ export async function loadBillingEntitlements(
         eq(budgetReservationAllowanceFunders.weeklyPeriodStart, periodStart),
         eq(budgetReservations.status, 'pending'),
       )),
-    fiveHourPeriodStart
-      ? tx.select({ fiveHour: sql<number>`coalesce(sum(${budgetReservations.fiveHourReservedMicros}), 0)::bigint` })
-        .from(budgetReservations).where(and(
-          eq(budgetReservations.userId, userId),
-          eq(budgetReservations.status, 'pending'),
-          eq(budgetReservations.fiveHourPeriodStart, fiveHourPeriodStart),
-        ))
-      : Promise.resolve([{ fiveHour: 0 }]),
   ])
 
+  const fiveHourCutoffMs = fiveHourCutoff.getTime()
+  const periodStartMs = periodStart.getTime()
+  let activePendingFiveHourStart: Date | null = null
+  let pendingWeeklyOwn = 0
+  for (const row of pendingReservations) {
+    if (row.fiveHourPeriodStart && row.fiveHourPeriodStart.getTime() > fiveHourCutoffMs) {
+      if (!activePendingFiveHourStart || row.fiveHourPeriodStart.getTime() > activePendingFiveHourStart.getTime()) {
+        activePendingFiveHourStart = row.fiveHourPeriodStart
+      }
+    }
+    if (row.weeklyPeriodStart && row.weeklyPeriodStart.getTime() === periodStartMs) {
+      pendingWeeklyOwn += row.weeklyReservedMicros
+    }
+  }
+
+  const fiveHourPeriodStart = activePendingFiveHourStart
+    && (!activeFiveHourPeriod || activePendingFiveHourStart.getTime() > activeFiveHourPeriod.periodStart.getTime())
+    ? activePendingFiveHourStart
+    : activeFiveHourPeriod?.periodStart ?? null
+
+  let fiveHourPendingMicros = 0
+  if (fiveHourPeriodStart) {
+    const fiveHourStartMs = fiveHourPeriodStart.getTime()
+    for (const row of pendingReservations) {
+      if (row.fiveHourPeriodStart && row.fiveHourPeriodStart.getTime() === fiveHourStartMs) {
+        fiveHourPendingMicros += row.fiveHourReservedMicros
+      }
+    }
+  }
+
   const { subscriptionPlan, plan, planOverridden } = resolvePlanEntitlement(subscriptions, account?.planOverride, now)
-  const settings = parseBillingSettings(setting?.value)
   const defaultLimit = plan === 'eight'
     ? settings.eightWeeklyLimitMicros
     : plan === 'fat'
@@ -159,12 +212,11 @@ export async function loadBillingEntitlements(
   const fiveHourLimitMicros = account?.fiveHourLimitOverrideMicros ?? defaultFiveHourLimit
   const storageLimitBytes = account?.storageLimitOverrideBytes ?? storageDefaultForPlan(settings, plan)
   const weeklySpentMicros = period?.spentMicros ?? 0
-  const weeklyPendingMicros = Number(pendingWeekly?.weekly ?? 0) + Number(pendingShared?.shared ?? 0)
+  const weeklyPendingMicros = pendingWeeklyOwn + Number(pendingShared?.shared ?? 0)
   const weeklyRemainingMicros = Math.max(0, weeklyLimitMicros - weeklySpentMicros - weeklyPendingMicros)
   const fiveHourSpentMicros = activeFiveHourPeriod && fiveHourPeriodStart?.getTime() === activeFiveHourPeriod.periodStart.getTime()
     ? activeFiveHourPeriod.spentMicros
     : 0
-  const fiveHourPendingMicros = Number(pendingFiveHour?.fiveHour ?? 0)
   const fiveHourRemainingMicros = Math.max(0, fiveHourLimitMicros - fiveHourSpentMicros - fiveHourPendingMicros)
 
   return {
@@ -189,7 +241,7 @@ export async function loadBillingEntitlements(
     fiveHourLimitOverridden: account?.fiveHourLimitOverrideMicros !== null && account?.fiveHourLimitOverrideMicros !== undefined,
     storageLimitBytes,
     storageLimitOverridden: account?.storageLimitOverrideBytes !== null && account?.storageLimitOverrideBytes !== undefined,
-    balancePendingMicros: Number(pendingBalance?.balance ?? 0),
+    balancePendingMicros,
     onHold: Boolean(account?.holdAt && !account.holdClearedAt),
   }
 }

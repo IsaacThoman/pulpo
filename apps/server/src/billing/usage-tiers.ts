@@ -10,9 +10,10 @@ import {
   users,
 } from '../database/schema.js'
 import { AppError } from '../lib/errors.js'
-import { parseBillingSettings, type UsageTier } from '../settings/application-settings.js'
-import { loadBillingEntitlements } from './entitlements.js'
+import { parseBillingSettings, type BillingSettings, type UsageTier } from '../settings/application-settings.js'
+import { loadBillingEntitlements, loadPendingUserReservations, type PendingUserReservation } from './entitlements.js'
 import { utcDayEnd, utcDayStart } from './plans.js'
+import { loadBillingSettingsTx } from './shared-allowance.js'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -77,6 +78,12 @@ export interface DailySpend extends UsageTierProgress {
   resetAt: Date
 }
 
+export interface DailySpendPreloaded {
+  billingSettings?: BillingSettings
+  dailyLimitOverrideMicros?: number | null
+  pendingReservations?: readonly PendingUserReservation[]
+}
+
 /**
  * The caller's daily spend across subscription allowances, credits, and pool funding.
  * Custom limit allowances are left out: like plan usage they are included, not paid.
@@ -90,14 +97,22 @@ export async function loadDailySpend(tx: Transaction, input: {
   /** The part of a reservation being resized that already counts in the pending total. */
   currentReservationMicros?: number
   now?: Date
+  preloaded?: DailySpendPreloaded
 }): Promise<DailySpend | null> {
   if (!getConfig().PULPO_BILLING_ENABLED) return null
   const now = input.now ?? new Date()
   const periodStart = utcDayStart(now)
-  const [[setting], [account], [payments], [period], [pending]] = await Promise.all([
-    tx.select({ value: applicationSettings.value }).from(applicationSettings).where(eq(applicationSettings.key, 'billing')).limit(1),
-    tx.select({ dailyLimitOverrideMicros: billingAccounts.dailyLimitOverrideMicros }).from(billingAccounts)
-      .where(eq(billingAccounts.userId, input.userId)).limit(1),
+  const hasPreloadedOverride = input.preloaded !== undefined && 'dailyLimitOverrideMicros' in input.preloaded
+  const [settings, override, [payments], [period], pendingTotal] = await Promise.all([
+    input.preloaded?.billingSettings
+      ? Promise.resolve(input.preloaded.billingSettings)
+      : tx.select({ value: applicationSettings.value }).from(applicationSettings).where(eq(applicationSettings.key, 'billing')).limit(1)
+        .then(([setting]) => parseBillingSettings(setting?.value)),
+    hasPreloadedOverride
+      ? Promise.resolve(input.preloaded!.dailyLimitOverrideMicros ?? null)
+      : tx.select({ dailyLimitOverrideMicros: billingAccounts.dailyLimitOverrideMicros }).from(billingAccounts)
+        .where(eq(billingAccounts.userId, input.userId)).limit(1)
+        .then(([account]) => account?.dailyLimitOverrideMicros ?? null),
     tx.select({
       paidCents: sql<number>`coalesce(sum(greatest(${billingOrders.netAmountCents} - ${billingOrders.refundedAmountCents}, 0)), 0)::bigint`,
       firstPaidAt: sql<Date | null>`min(${billingOrders.paidAt}) filter (where ${billingOrders.netAmountCents} > ${billingOrders.refundedAmountCents})`
@@ -109,19 +124,23 @@ export async function loadDailySpend(tx: Transaction, input: {
     )),
     tx.select({ spentMicros: dailyUsagePeriods.spentMicros }).from(dailyUsagePeriods)
       .where(and(eq(dailyUsagePeriods.userId, input.userId), eq(dailyUsagePeriods.periodStart, periodStart))).limit(1),
-    tx.select({ total: sql<number>`coalesce(sum(${budgetReservations.amountMicros} - ${budgetReservations.customReservedMicros}), 0)::bigint` }).from(budgetReservations)
-      .where(and(eq(budgetReservations.userId, input.userId), eq(budgetReservations.status, 'pending'))),
+    input.preloaded?.pendingReservations
+      ? Promise.resolve(
+        input.preloaded.pendingReservations.reduce((sum, row) => sum + (row.amountMicros - row.customReservedMicros), 0),
+      )
+      : tx.select({ total: sql<number>`coalesce(sum(${budgetReservations.amountMicros} - ${budgetReservations.customReservedMicros}), 0)::bigint` }).from(budgetReservations)
+        .where(and(eq(budgetReservations.userId, input.userId), eq(budgetReservations.status, 'pending')))
+        .then(([pending]) => Number(pending?.total ?? 0)),
   ])
-  const tiers = parseBillingSettings(setting?.value).usageTiers
+  const tiers = settings.usageTiers
   const paidCents = Number(payments?.paidCents ?? 0)
   const firstPaidAt = payments?.firstPaidAt ?? null
   const progress = resolveUsageTier({ tiers, paidCents, firstPaidAt, now })
-  const override = account?.dailyLimitOverrideMicros ?? null
   const limitMicros = input.role === 'admin'
     ? null
     : override ?? Math.max(tiers[progress.tier]!.dailyLimitMicros, input.weeklyLimitMicros)
   const spentMicros = period?.spentMicros ?? 0
-  const pendingMicros = Math.max(0, Number(pending?.total ?? 0) - (input.currentReservationMicros ?? 0))
+  const pendingMicros = Math.max(0, pendingTotal - (input.currentReservationMicros ?? 0))
   return {
     ...progress,
     limitMicros,
@@ -156,10 +175,30 @@ export async function addDailyUsage(tx: Transaction, userId: string, micros: num
 export async function assertDailySpendAvailable(userId: string): Promise<void> {
   if (!getConfig().PULPO_BILLING_ENABLED) return
   await db.transaction(async (tx) => {
-    const [user] = await tx.select({ role: users.role }).from(users).where(eq(users.id, userId)).limit(1)
+    const now = new Date()
+    const [[user], billingSettings, [account], pendingReservations] = await Promise.all([
+      tx.select({ role: users.role }).from(users).where(eq(users.id, userId)).limit(1),
+      loadBillingSettingsTx(tx),
+      tx.select().from(billingAccounts).where(eq(billingAccounts.userId, userId)).limit(1),
+      loadPendingUserReservations(tx, userId),
+    ])
     if (!user) return
-    const entitlements = await loadBillingEntitlements(tx, userId)
-    const spend = await loadDailySpend(tx, { userId, role: user.role, weeklyLimitMicros: entitlements.weeklyLimitMicros })
+    const entitlements = await loadBillingEntitlements(tx, userId, now, {
+      billingSettings,
+      account,
+      pendingReservations,
+    })
+    const spend = await loadDailySpend(tx, {
+      userId,
+      role: user.role,
+      weeklyLimitMicros: entitlements.weeklyLimitMicros,
+      now,
+      preloaded: {
+        billingSettings,
+        dailyLimitOverrideMicros: account?.dailyLimitOverrideMicros ?? null,
+        pendingReservations,
+      },
+    })
     if (spend?.remainingMicros === 0) throw new AppError(402, DAILY_SPEND_LIMIT_CODE, dailySpendLimitMessage(spend))
   })
 }

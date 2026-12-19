@@ -1,7 +1,7 @@
 import { eq, inArray } from 'drizzle-orm'
 import { db } from '../database/client.js'
 import { applicationSettings } from '../database/schema.js'
-import { redis } from '../redis.js'
+import * as redisModule from '../redis.js'
 
 /** Short TTL keeps cross-process reads fresh even if a Pub/Sub invalidation is missed. */
 export const APPLICATION_SETTINGS_CACHE_TTL_MS = 5_000
@@ -37,9 +37,10 @@ export function clearLocalApplicationSettingCache(keys?: string | readonly strin
 /** Invalidate local cache immediately and broadcast to other API/worker processes via Redis Pub/Sub. */
 export function invalidateApplicationSetting(keys?: string | readonly string[]): void {
   clearLocalApplicationSettingCache(keys)
-  if (typeof redis.publish === 'function') {
+  const client = (redisModule as { redis?: { publish?: (channel: string, message: string) => Promise<unknown> } }).redis
+  if (typeof client?.publish === 'function') {
     const payload = JSON.stringify(keys === undefined ? { all: true } : { keys: typeof keys === 'string' ? [keys] : [...keys] })
-    void redis.publish(APPLICATION_SETTINGS_INVALIDATION_CHANNEL, payload).catch(() => undefined)
+    void client.publish(APPLICATION_SETTINGS_INVALIDATION_CHANNEL, payload).catch(() => undefined)
   }
 }
 

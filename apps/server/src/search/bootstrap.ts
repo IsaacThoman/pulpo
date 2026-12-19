@@ -7,7 +7,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { getConfig } from '../config.js'
 import { db } from '../database/client.js'
-import { applicationSettings, userPreferences } from '../database/schema.js'
+import { userPreferences } from '../database/schema.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { parseInstanceColorThemes } from '../settings/instance-color-themes.js'
 import { savedSearchPreferences } from '../settings/search-preferences.js'
 
@@ -84,9 +85,8 @@ async function searchAppearance(values: Record<string, unknown> | undefined) {
   const theme = z.enum(['system', 'light', 'dark']).catch('system').parse(values?.theme)
   const colorTheme = colorThemeIdSchema.catch(DEFAULT_COLOR_THEME_ID).parse(values?.colorTheme)
   if (colorTheme.startsWith(INSTANCE_COLOR_THEME_PREFIX)) {
-    const [row] = await db.select({ value: applicationSettings.value }).from(applicationSettings)
-      .where(eq(applicationSettings.key, INSTANCE_COLOR_THEMES_SETTING_KEY)).limit(1)
-    const instanceTheme = parseInstanceColorThemes(row?.value).find(item => INSTANCE_COLOR_THEME_PREFIX + item.id === colorTheme)
+    const setting = await getApplicationSetting(INSTANCE_COLOR_THEMES_SETTING_KEY)
+    const instanceTheme = parseInstanceColorThemes(setting).find(item => INSTANCE_COLOR_THEME_PREFIX + item.id === colorTheme)
     return { theme, colorTheme, instanceTheme }
   }
   const customTheme = customThemesSchema.catch([]).parse(values?.customThemes).find(item => item.id === colorTheme)

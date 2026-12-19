@@ -4,7 +4,7 @@ import { db } from '../database/client.js'
 import { billingCustomLimits, budgetReservationCustomFunders, budgetReservations, customLimitSpend, models, responses } from '../database/schema.js'
 import { newId } from '../lib/ids.js'
 import { allocateCustomSettlementSplit } from './allocation.js'
-import { loadBillingEntitlements } from './entitlements.js'
+import { loadBillingEntitlements, type BillingEntitlements } from './entitlements.js'
 import { FIVE_HOURS_MS, utcDayEnd, utcDayStart, utcWeekEnd, utcWeekStart, type BillingPlan } from './plans.js'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -185,25 +185,47 @@ export async function loadCustomFunding(tx: Transaction, input: {
   modelIds: readonly string[]
   sharingOwnerIds: readonly string[]
   now?: Date
+  /** Preloaded peer entitlements (e.g. from loadPoolAllowance) to avoid duplicate queries. */
+  peerEntitlements?: ReadonlyMap<string, BillingEntitlements>
 }): Promise<CustomFundingSource[]> {
   const now = input.now ?? new Date()
   const limits = (await enabledCustomLimits(tx)).filter((limit) => customLimitAppliesToModels(limit, input.modelIds))
-  const sources: CustomFundingSource[] = []
-  for (const limit of limits.filter((row) => customLimitAppliesToUser(row, input))) {
-    const allowance = await loadCustomAllowance(tx, limit, input.userId, now)
-    sources.push({ limitId: limit.id, ownerUserId: input.userId, periodStart: allowance.periodStart, coversExtras: limit.coversExtras, availableMicros: allowance.remainingMicros })
-  }
+  if (!limits.length) return []
+  const ownLimits = limits.filter((row) => customLimitAppliesToUser(row, input))
   const shareable = limits.filter((limit) => limit.sharePercent > 0)
-  if (!shareable.length) return sources
-  for (const ownerUserId of [...new Set(input.sharingOwnerIds)].filter((id) => id !== input.userId).sort()) {
-    const entitlements = await loadBillingEntitlements(tx, ownerUserId, now)
-    if (entitlements.onHold) continue
-    for (const limit of shareable.filter((row) => customLimitAppliesToUser(row, { userId: ownerUserId, plan: entitlements.plan }))) {
-      const allowance = await loadCustomAllowance(tx, limit, ownerUserId, now)
-      sources.push({ limitId: limit.id, ownerUserId, periodStart: allowance.periodStart, coversExtras: limit.coversExtras, availableMicros: allowance.sharedAvailableMicros })
-    }
-  }
-  return sources
+  const peerIds = shareable.length
+    ? [...new Set(input.sharingOwnerIds)].filter((id) => id !== input.userId).sort()
+    : []
+  const [ownAllowances, peerSourceGroups] = await Promise.all([
+    Promise.all(ownLimits.map(async (limit): Promise<CustomFundingSource> => {
+      const allowance = await loadCustomAllowance(tx, limit, input.userId, now)
+      return {
+        limitId: limit.id,
+        ownerUserId: input.userId,
+        periodStart: allowance.periodStart,
+        coversExtras: limit.coversExtras,
+        availableMicros: allowance.remainingMicros,
+      }
+    })),
+    peerIds.length
+      ? Promise.all(peerIds.map(async (ownerUserId): Promise<CustomFundingSource[]> => {
+        const entitlements = input.peerEntitlements?.get(ownerUserId) ?? await loadBillingEntitlements(tx, ownerUserId, now)
+        if (entitlements.onHold) return []
+        const matching = shareable.filter((row) => customLimitAppliesToUser(row, { userId: ownerUserId, plan: entitlements.plan }))
+        return Promise.all(matching.map(async (limit): Promise<CustomFundingSource> => {
+          const allowance = await loadCustomAllowance(tx, limit, ownerUserId, now)
+          return {
+            limitId: limit.id,
+            ownerUserId,
+            periodStart: allowance.periodStart,
+            coversExtras: limit.coversExtras,
+            availableMicros: allowance.sharedAvailableMicros,
+          }
+        }))
+      }))
+      : Promise.resolve<CustomFundingSource[][]>([]),
+  ])
+  return [...ownAllowances, ...peerSourceGroups.flat()]
 }
 
 /**

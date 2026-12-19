@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import {
+  chatTrashRetentionSql,
   DEFAULT_TRASH_RETENTION,
   filePurgeAtFor,
   fileTrashRetentionSql,
@@ -46,6 +47,15 @@ describe('trash retention', () => {
     expect(filePurgeAtFor(deletedAt, '90d', unifiedSince)?.toISOString()).toBe('2026-04-01T00:00:00.000Z')
     expect(filePurgeAtFor(deletedAt, 'indefinite', unifiedSince)).toBeNull()
     expect(filePurgeAtFor(deletedAt, 'instant', deletedAt)?.toISOString()).toBe('2026-01-02T00:00:00.000Z')
+  })
+
+  it('reads chat retention from preferences in SQL, preserving instant and indefinite semantics', () => {
+    const query = new PgDialect().sqlToQuery(chatTrashRetentionSql(sql`prefs.values`))
+    expect(query.sql).toContain("interval '0 milliseconds'")
+    expect(query.sql).toContain("interval '86400000 milliseconds'")
+    expect(query.sql).toContain('null::interval')
+    expect(query.sql).toMatch(/else interval '2592000000 milliseconds' end\)$/)
+    expect(query.params).toEqual([...trashRetentionValues])
   })
 
   it('reads Files retention from preferences in SQL, defaulting to 30 days', () => {

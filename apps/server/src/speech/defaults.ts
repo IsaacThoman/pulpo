@@ -6,10 +6,11 @@ import { db } from '../database/client.js'
 import { applicationSettings, auditEvents, providerConnections, speechModels } from '../database/schema.js'
 import { AppError } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
+import { getApplicationSetting, invalidateApplicationSetting } from '../settings/cache.js'
 
 export async function readSpeechDefaults() {
-  const [row] = await db.select().from(applicationSettings).where(eq(applicationSettings.key, 'speech')).limit(1)
-  return speechDefaultsSchema.parse(row?.value ?? {})
+  const value = await getApplicationSetting('speech')
+  return speechDefaultsSchema.parse(value ?? {})
 }
 
 export function registerSpeechDefaultsRoutes(app: FastifyInstance) {
@@ -31,6 +32,7 @@ export function registerSpeechDefaultsRoutes(app: FastifyInstance) {
         .onConflictDoUpdate({ target: applicationSettings.key, set: { value, updatedBy: admin.id, updatedAt: new Date() } })
       await tx.insert(auditEvents).values({ id: newId(), actorUserId: admin.id, action: 'settings.speech.update', targetType: 'application', metadata: value })
     })
+    invalidateApplicationSetting('speech')
     return value
   })
 }

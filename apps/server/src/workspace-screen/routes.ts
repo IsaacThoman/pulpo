@@ -8,11 +8,12 @@ import {
   type WorkspaceScreenStatus,
 } from '@pulpo/contracts'
 import { db } from '../database/client.js'
-import { applicationSettings, chats, workspaceLeases } from '../database/schema.js'
+import { chats, workspaceLeases } from '../database/schema.js'
 import { requireUser } from '../auth/service.js'
 import { AppError, forbidden, notFound } from '../lib/errors.js'
 import { getConfig } from '../config.js'
 import { parseAgentSettings } from '../settings/application-settings.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { accessibleChatCondition } from '../chats/temporary.js'
 import { workspaceControllerRequest } from '../agent/controller-http.js'
 import { boundedBody } from '../agent/controller.js'
@@ -92,8 +93,7 @@ async function screenContext(request: FastifyRequest): Promise<ScreenContext> {
     eq(chats.id, chatId), eq(chats.userId, user.id), isNull(chats.deletedAt), isNull(chats.purgeStartedAt), accessibleChatCondition(now),
   )).limit(1)
   if (!chat) throw notFound('Chat')
-  const [settingsRow] = await db.select().from(applicationSettings).where(eq(applicationSettings.key, 'agent')).limit(1)
-  const settings = parseAgentSettings(settingsRow?.value)
+  const settings = parseAgentSettings(await getApplicationSetting('agent'))
   const config = getConfig()
   const enabled = settings.enabled && settings.workspaceDesktop && Boolean(config.WORKSPACE_CONTROLLER_URL && config.WORKSPACE_CONTROLLER_TOKEN)
   const idleTimeoutMs = settings.idleTimeoutSeconds * 1000

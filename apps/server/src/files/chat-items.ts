@@ -38,13 +38,24 @@ const liveChat = (userId: string) => and(
   accessibleChatCondition(),
 )
 
+const chatFileNodeColumns = {
+  id: chats.id,
+  folderId: chats.folderId,
+  inFilesRoot: chats.inFilesRoot,
+  title: chats.title,
+  pinned: chats.pinned,
+  sortOrder: chats.sortOrder,
+  createdAt: chats.createdAt,
+  updatedAt: chats.updatedAt,
+} as const
+
 /** The chats inside `folder` (null is the top of My files). */
 export async function listFolderChats(executor: FileExecutor, userId: string, folder: FileNodeRow | null): Promise<FileNode[]> {
   if (!folder) {
-    const rows = await executor.select().from(chats).where(and(liveChat(userId), isNull(chats.folderId), eq(chats.inFilesRoot, true)))
+    const rows = await executor.select(chatFileNodeColumns).from(chats).where(and(liveChat(userId), isNull(chats.folderId), eq(chats.inFilesRoot, true)))
     return rows.map((chat) => chatToFileNode(chat, null))
   }
-  const rows = await executor.select().from(chats).where(and(
+  const rows = await executor.select(chatFileNodeColumns).from(chats).where(and(
     liveChat(userId),
     folder.systemRole === 'chats'
       ? or(eq(chats.folderId, folder.id), and(isNull(chats.folderId), eq(chats.inFilesRoot, false)))

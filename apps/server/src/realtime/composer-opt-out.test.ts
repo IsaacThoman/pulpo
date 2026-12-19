@@ -6,11 +6,17 @@ const mocks = vi.hoisted(() => ({
   connection: null as null | ((socket: unknown) => void),
   message: null as null | ((channel: string, message: string) => void),
   enabled: true, access: vi.fn(), to: vi.fn(), emit: vi.fn(), local: vi.fn(), volatile: vi.fn(),
+  dbSelect: vi.fn(),
+  rooms: null as null | Map<string, Set<string>>,
 }))
-vi.mock('../database/client.js', () => ({ db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ values: { composerSyncEnabled: mocks.enabled } }] }) }) }) } }))
+vi.mock('../database/client.js', () => ({ db: { select: () => {
+  mocks.dbSelect()
+  return { from: () => ({ where: () => ({ limit: async () => [{ values: { composerSyncEnabled: mocks.enabled } }] }) }) }
+} } }))
 vi.mock('socket.io', () => ({ Server: class {
   use() {}
   on(event: string, callback: (socket: unknown) => void) { if (event === 'connection') mocks.connection = callback }
+  of() { return { adapter: { rooms: mocks.rooms } } }
   to(room: string) { mocks.to(room); return this }
   get local() { mocks.local(); return this }
   get volatile() { mocks.volatile(); return this }
@@ -40,6 +46,7 @@ function connect(auth = {}, adminChatAccess: unknown = null) {
 beforeEach(async () => {
   vi.clearAllMocks()
   mocks.enabled = true
+  mocks.rooms = null
   await createSocketServer(createServer())
   mocks.access.mockResolvedValue({ ok: true, snapshot: { draftId: 'new', revision: 1, clearedRevision: 0, mutationId: null, state: emptyComposerState() } })
 })
@@ -106,4 +113,24 @@ it('does not broadcast temporary composer snapshots from older publishers', asyn
   } }))
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(mocks.emit).not.toHaveBeenCalled()
+})
+
+it('short-circuits pulpo:chat-started before querying DB when no local socket is in the composer room', async () => {
+  mocks.rooms = new Map()
+  mocks.message!('pulpo:chat-started', JSON.stringify({ userId: 'owner', chatId: 'chat', responseId: 'response' }))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(mocks.dbSelect).not.toHaveBeenCalled()
+  expect(mocks.emit).not.toHaveBeenCalled()
+
+  mocks.rooms.set('composer:owner', new Set(['sock-1']))
+  mocks.message!('pulpo:chat-started', JSON.stringify({ userId: 'owner', chatId: 'chat', responseId: 'response' }))
+  await vi.waitFor(() => expect(mocks.emit).toHaveBeenCalledWith('chat.started', { chatId: 'chat', responseId: 'response' }))
+  expect(mocks.dbSelect).toHaveBeenCalledTimes(1)
+})
+
+it('checks composerAccountEnabled only once per composerTask write instead of twice', async () => {
+  const client = connect(), ack = vi.fn()
+  await client.call('composer.read', { draftId: 'new' }, ack)
+  await vi.waitFor(() => expect(mocks.emit).toHaveBeenCalledWith('composer.changed', expect.anything()))
+  expect(mocks.dbSelect).toHaveBeenCalledTimes(1)
 })

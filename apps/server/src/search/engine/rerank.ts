@@ -45,23 +45,81 @@ export interface RerankOptions {
   domainRule?: ReturnType<typeof createDomainRuleLookup>
 }
 
-function quality(result: RankedResult, url: URL, options: RerankOptions): number {
-  const { plan, smallWebBoost } = options
+const SIGNAL_SCRAPER = 1 << 0
+const SIGNAL_CONTENT_MILL = 1 << 1
+const SIGNAL_CLUTTER = 1 << 2
+const SIGNAL_SECONDARY_DOCS = 1 << 3
+const SIGNAL_OFFICIAL_DOCS = 1 << 4
+const SIGNAL_PRIMARY = 1 << 5
+const SIGNAL_SMALL_WEB = 1 << 6
+const SIGNAL_LARGE_PLATFORMS = 1 << 7
+
+const domainSignalMasks: ReadonlyMap<string, number> = (() => {
+  const map = new Map<string, number>()
+  const add = (domains: readonly string[], bit: number) => {
+    for (const domain of domains) {
+      map.set(domain, (map.get(domain) ?? 0) | bit)
+    }
+  }
+  add(domainSignals.scraper, SIGNAL_SCRAPER)
+  add(domainSignals.contentMill, SIGNAL_CONTENT_MILL)
+  add(domainSignals.clutter, SIGNAL_CLUTTER)
+  add(domainSignals.secondaryDocs, SIGNAL_SECONDARY_DOCS)
+  add(domainSignals.officialDocs, SIGNAL_OFFICIAL_DOCS)
+  add(domainSignals.primary, SIGNAL_PRIMARY)
+  add(domainSignals.smallWeb, SIGNAL_SMALL_WEB)
+  add(domainSignals.largePlatforms, SIGNAL_LARGE_PLATFORMS)
+  return map
+})()
+
+function lookupDomainSignals(host: string): number {
+  let mask = 0
+  let suffix = host
+  while (suffix) {
+    const bits = domainSignalMasks.get(suffix)
+    if (bits !== undefined) mask |= bits
+    const dot = suffix.indexOf('.')
+    if (dot < 0) break
+    suffix = suffix.slice(dot + 1)
+  }
+  return mask
+}
+
+function matchesAnyDomainInSet(host: string, domains: ReadonlySet<string>): boolean {
+  let suffix = host
+  while (suffix) {
+    if (domains.has(suffix)) return true
+    const dot = suffix.indexOf('.')
+    if (dot < 0) break
+    suffix = suffix.slice(dot + 1)
+  }
+  return false
+}
+
+interface CompiledRerankContext {
+  plan: QueryPlan
+  planTokens: ReadonlySet<string>
+  smallWebBoost: boolean
+  boostDomainSet: ReadonlySet<string> | null
+}
+
+function quality(result: RankedResult, url: URL, context: CompiledRerankContext): number {
+  const { plan, planTokens, smallWebBoost, boostDomainSet } = context
   const host = canonicalHost(url.hostname)
-  const on = (domains: readonly string[]) => domains.some(domain => matchesDomain(host, domain))
+  const signals = lookupDomainSignals(host)
   const requested = plan.includeDomains.some(domain => matchesDomain(host, domain))
-    || [...titleTokens(plan.text)].some(term => host.split('.').includes(term))
+    || (planTokens.size > 0 && host.split('.').some(label => planTokens.has(label)))
   const words = result.title.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []
   let factor = 1
-  if (on(domainSignals.scraper)) factor *= 0.45
-  if (on(domainSignals.contentMill)) factor *= 0.55
-  if (!requested && on(domainSignals.clutter)) factor *= 0.58
-  if (plan.intent === 'code' && on(domainSignals.secondaryDocs)) factor *= 0.78
-  if (on(domainSignals.officialDocs)) factor *= plan.intent === 'code' ? 1.32 : 1.12
-  if (on(domainSignals.primary) || /\.(?:gov|edu)(?:\.[a-z]{2})?$/.test(host)) factor *= 1.16
-  if (on(domainSignals.smallWeb)) factor *= smallWebBoost ? 1.36 : 1.06
-  if (smallWebBoost && on(domainSignals.largePlatforms)) factor *= 0.7
-  if (options.boostDomains && on(options.boostDomains)) factor *= 1.23
+  if (signals & SIGNAL_SCRAPER) factor *= 0.45
+  if (signals & SIGNAL_CONTENT_MILL) factor *= 0.55
+  if (!requested && (signals & SIGNAL_CLUTTER)) factor *= 0.58
+  if (plan.intent === 'code' && (signals & SIGNAL_SECONDARY_DOCS)) factor *= 0.78
+  if (signals & SIGNAL_OFFICIAL_DOCS) factor *= plan.intent === 'code' ? 1.32 : 1.12
+  if ((signals & SIGNAL_PRIMARY) || /\.(?:gov|edu)(?:\.[a-z]{2})?$/.test(host)) factor *= 1.16
+  if (signals & SIGNAL_SMALL_WEB) factor *= smallWebBoost ? 1.36 : 1.06
+  if (smallWebBoost && (signals & SIGNAL_LARGE_PLATFORMS)) factor *= 0.7
+  if (boostDomainSet && matchesAnyDomainInSet(host, boostDomainSet)) factor *= 1.23
   if (words.length >= 10 && new Set(words).size / words.length < 0.6) factor *= 0.7
   if (/\b(?:top|best)\s+\d{2,}\b|\b(?:you won.t believe|you need to see)\b/i.test(result.title)) factor *= 0.76
   const params = [...url.searchParams.keys()]
@@ -105,12 +163,18 @@ export function createDomainRuleLookup(rules: DomainRules) {
 /** Apply quality and user preference scores, removing blocked hosts before slicing the result pool. */
 export function rerankSearchResults(results: readonly RankedResult[], options: RerankOptions): RankedResult[] {
   const domainRule = options.domainRule ?? createDomainRuleLookup(options.rules ?? {})
+  const context: CompiledRerankContext = {
+    plan: options.plan,
+    planTokens: titleTokens(options.plan.text),
+    smallWebBoost: Boolean(options.smallWebBoost),
+    boostDomainSet: options.boostDomains?.length ? new Set(options.boostDomains) : null,
+  }
   return results.flatMap(result => {
     const url = URL.parse(result.url)
     if (!url) return []
     const rule = domainRule(url.hostname)
     if (rule === 'block') return []
     const factor = rule === 'boost' ? 1.35 : rule === 'lower' ? 0.45 : 1
-    return [{ result: { ...result, score: result.score * quality(result, url, options) * factor }, pinned: rule === 'pin' }]
+    return [{ result: { ...result, score: result.score * quality(result, url, context) * factor }, pinned: rule === 'pin' }]
   }).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.result.score - a.result.score).map(row => row.result)
 }

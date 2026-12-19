@@ -95,5 +95,8 @@ it('handles a deep lineage and malformed descendant cycles without recursion or 
   const deep = Array.from({ length: 20000 }, (_, i) => ({ id: String(i), parentResponseId: i ? String(i - 1) : null, input: [] }))
   expect(lineageFromLeaf(deep, '19999')).toEqual(deep)
   expect(newestDescendantId(deep, '0')).toBe('19999')
-  expect(newestDescendantId([{ id: 'a', parentResponseId: 'b', input: [] }, { id: 'b', parentResponseId: 'a', input: [] }], 'a')).toBe('b')
+  expect(cascadeDeletionIds(deep, deep[0]!, false).size).toBe(20000)
+  const cyclic = [{ id: 'a', parentResponseId: 'b', input: [] }, { id: 'b', parentResponseId: 'a', input: [] }]
+  expect(newestDescendantId(cyclic, 'a')).toBe('b')
+  expect([...cascadeDeletionIds(cyclic, cyclic[0]!, false)]).toEqual(['a', 'b'])
 })

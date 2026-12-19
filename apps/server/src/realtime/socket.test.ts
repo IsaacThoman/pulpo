@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createResponseOwnerResolver, FULL_STATE_INVALIDATION_SCOPES, realtimeResourceId, socketSessionToken } from './socket.js'
+import { createComposerEnabledResolver, createResponseOwnerResolver, FULL_STATE_INVALIDATION_SCOPES, realtimeResourceId, socketSessionToken } from './socket.js'
 
 describe('response owner cache', () => {
   const owner = { userId: 'user', chatId: 'chat' }
@@ -92,5 +92,31 @@ describe('realtimeResourceId', () => {
 describe('reconnect invalidation', () => {
   it('refreshes folder metadata after a missed account revision', () => {
     expect(FULL_STATE_INVALIDATION_SCOPES).toContain('folders')
+  })
+})
+
+describe('composer enabled cache', () => {
+  it('caches per-user preference within TTL, invalidates on preference change, and retries failures', async () => {
+    let now = 0
+    const load = vi.fn<(userId: string) => Promise<boolean>>()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockResolvedValueOnce(true)
+    const resolve = createComposerEnabledResolver(load, { ttlMs: 5_000, now: () => now })
+
+    await expect(resolve('user-1')).resolves.toBe(true)
+    now = 4_999
+    await expect(resolve('user-1')).resolves.toBe(true)
+    expect(load).toHaveBeenCalledTimes(1)
+
+    resolve.invalidate('user-1')
+    await expect(resolve('user-1')).resolves.toBe(false)
+    expect(load).toHaveBeenCalledTimes(2)
+
+    now = 10_000
+    await expect(resolve('user-1')).rejects.toThrow('db down')
+    await expect(resolve('user-1')).resolves.toBe(true)
+    expect(load).toHaveBeenCalledTimes(4)
   })
 })

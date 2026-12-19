@@ -111,7 +111,8 @@ export class WorkspaceManager implements AgentWorkspace, AppHost {
     if (lease?.controllerLeaseId && (!lease.expiresAt || lease.expiresAt > new Date()) && (!lease.hardExpiresAt || lease.hardExpiresAt > new Date())) {
       return '[Pulpo workspace context] Continuing the workspace for this execution history. Inspect files before relying on historical tool results.'
     }
-    return this.resetNotice(await this.attachmentManifest())
+    this.workspaceNotice = this.resetNotice(await this.attachmentManifest())
+    return this.workspaceNotice
   }
 
   private resetNotice(files: Array<{ path: string }>): string {

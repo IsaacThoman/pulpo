@@ -1,12 +1,10 @@
 import type { FastifyRequest } from 'fastify'
-import { eq } from 'drizzle-orm'
 import type { z } from 'zod'
 import { fileNameError, normalizeFileName } from '@pulpo/contracts'
 import { requireUser, type AuthenticatedUser } from '../auth/service.js'
-import { db } from '../database/client.js'
-import { applicationSettings } from '../database/schema.js'
 import { AppError } from '../lib/errors.js'
 import { parseAuthSettings } from '../settings/application-settings.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { fileNameMessage } from './names.js'
 
 /** Surfaces the specific name rule instead of a generic validation error. */
@@ -20,9 +18,7 @@ export function parseFileInput<T>(schema: z.ZodType<T>, body: unknown): T {
 }
 
 export async function filesFeatureEnabled(): Promise<boolean> {
-  const [setting] = await db.select({ value: applicationSettings.value }).from(applicationSettings)
-    .where(eq(applicationSettings.key, 'auth')).limit(1)
-  return parseAuthSettings(setting?.value).filesEnabled
+  return parseAuthSettings(await getApplicationSetting('auth')).filesEnabled
 }
 
 export async function requireFilesUser(request: FastifyRequest): Promise<AuthenticatedUser> {

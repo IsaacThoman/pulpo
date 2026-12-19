@@ -400,6 +400,7 @@ export async function createResponse(options: CreateResponseOptions) {
       maxOutputTokens,
       minimumOutputReservationTokens: model.minimumOutputReservationTokens,
       pricing,
+      modelIds: [model.id],
     })
     await generationQueue.add('generate', { responseId: id }, { jobId: id })
     if (updatedChat?.temporary && updatedChat.expiresAt) {
@@ -431,7 +432,7 @@ export async function createResponse(options: CreateResponseOptions) {
     throw error
   }
   // Fire-and-forget admin usage broadcast & request analytics after queueing so telemetry never blocks TTFT.
-  void publishAdminUsage(requestLogId, true).catch((error) => {
+  void Promise.resolve(publishAdminUsage(requestLogId, true)).catch((error) => {
     console.warn(JSON.stringify({
       level: 'warn', service: 'pulpo-api', event: 'admin_usage.publish_failed',
       responseId: id, requestLogId, error: error instanceof Error ? error.message : String(error),

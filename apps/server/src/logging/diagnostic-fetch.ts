@@ -49,14 +49,18 @@ export function diagnosticFetch(defaults?: DiagnosticContext, baseFetch: typeof 
         const part = chunk.subarray(0, MAX_DIAGNOSTIC_BYTES - bytes); chunks.push(part.slice()); bytes += part.length
       }
       if (type.includes('text/event-stream')) {
-        tokenTail = (tokenTail + decoder.decode(chunk, { stream: true })).slice(-MAX_DIAGNOSTIC_BYTES)
+        let decoded = decoder.decode(chunk, { stream: true })
+        if (decoded.includes('\r')) decoded = decoded.replaceAll('\r\n', '\n')
+        if (tokenTail.endsWith('\r') && decoded.startsWith('\n')) tokenTail = tokenTail.slice(0, -1)
+        tokenTail = (tokenTail + decoded).slice(-MAX_DIAGNOSTIC_BYTES)
         // Count actual text/reasoning/tool argument deltas, not HTTP headers or role-only events.
         if (firstTokenMs === undefined && /"(?:delta|content|text|thinking|arguments)"\s*:\s*"[^"\s]/.test(tokenTail)) firstTokenMs = Date.now() - started
         let boundary: number
-        tokenTail = tokenTail.replaceAll('\r\n', '\n')
         while ((boundary = tokenTail.indexOf('\n\n')) !== -1) {
           const frame = tokenTail.slice(0, boundary); tokenTail = tokenTail.slice(boundary + 2)
+          if (!row.capture && !frame.includes('"error"') && !frame.includes('"response.failed"')) continue
           const data = frame.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n')
+          if (!data || (!row.capture && !data.includes('"error"') && !data.includes('"response.failed"'))) continue
           try { const event = JSON.parse(data); if (event.type === 'error' || event.type === 'response.failed' || event.error) {
             const error = event.error ?? event.response?.error ?? event
             streamError = { failureStage: 'provider_stream', errorCode: safeDiagnosticText(error.code, secrets), errorMessage: safeDiagnosticText(error.message, secrets) ?? 'Provider stream failed' }

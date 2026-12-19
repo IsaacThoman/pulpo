@@ -2,6 +2,8 @@ import { getTableConfig, type PgTable } from 'drizzle-orm/pg-core'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
+  agentRuns,
+  apiKeys,
   backupJobs,
   billingAccounts,
   billingHandoffCodes,
@@ -9,12 +11,16 @@ import {
   billingOrders,
   billingSubscriptions,
   budgetReservations,
+  chatShares,
+  chats,
   creditLedger,
   dailyUsageRollups,
   exportJobs,
+  fileDocs,
   fiveHourUsagePeriods,
   friendships,
   inviteCodes,
+  ocrAttempts,
   twoFactorRecoveryCodes,
   userPasskeyCredentials,
   passkeyCeremonies,
@@ -280,5 +286,31 @@ describe('user-owned operational records', () => {
     expect(migration.indexOf('DROP TABLE "saved_memory_embeddings"')).toBeLessThan(migration.indexOf('DROP TABLE "memories"'))
     expect(migration).not.toContain('DROP TABLE "chat_turn_embeddings"')
     expect(migration).toContain('CREATE INDEX "user_memory_document_revisions_user_superseded_idx"')
+  })
+
+  it('defines all full-stack performance indexes in both schema and migration 0123', () => {
+    const expectedIndexes: Array<[PgTable, string]> = [
+      [apiKeys, 'api_keys_user_idx'],
+      [queuedMessages, 'queued_messages_user_idx'],
+      [chats, 'chats_user_live_updated_idx'],
+      [chats, 'chats_user_files_root_idx'],
+      [chats, 'chats_user_folder_live_idx'],
+      [agentRuns, 'agent_runs_workspace_lease_idx'],
+      [ocrAttempts, 'ocr_attempts_log_idx'],
+      [chatShares, 'chat_shares_chat_idx'],
+      [chatShares, 'chat_shares_user_idx'],
+      [fileDocs, 'file_docs_pending_edited_idx'],
+      [responses, 'responses_chat_lineage_active_idx'],
+    ]
+    const migration = readFileSync(new URL('../../drizzle/0123_perf_indexes_full_stack.sql', import.meta.url), 'utf8')
+    const journal = JSON.parse(readFileSync(new URL('../../drizzle/meta/_journal.json', import.meta.url), 'utf8')) as {
+      entries: Array<{ idx: number; tag: string }>
+    }
+
+    for (const [table, indexName] of expectedIndexes) {
+      expect(getTableConfig(table).indexes.map((item) => item.config.name)).toContain(indexName)
+      expect(migration).toContain(`CREATE INDEX IF NOT EXISTS "${indexName}"`)
+    }
+    expect(journal.entries.at(-1)).toMatchObject({ idx: 123, tag: '0123_perf_indexes_full_stack' })
   })
 })
