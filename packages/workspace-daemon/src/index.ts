@@ -8,6 +8,7 @@ import { dirname, isAbsolute, join, resolve, relative } from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { StringDecoder } from 'node:string_decoder'
 import { readTextFile, resolveReadableVmPath } from './read.js'
 import { saveLargeOutput } from './saved-output.js'
 import { WorkspaceDesktop } from './desktop.js'
@@ -21,6 +22,7 @@ const maxImageBytes = Number(process.env.PULPO_WORKSPACE_MAX_IMAGE_BYTES ?? 20 *
 const maxExportBytes = Number(process.env.PULPO_WORKSPACE_MAX_EXPORT_BYTES ?? 25 * 1024 * 1024)
 const maxFileBytes = Number(process.env.PULPO_WORKSPACE_MAX_FILE_BYTES ?? 1_000 * 1024 * 1024)
 const maxCommandOutputBytes = 10_000_000
+const maxCompletedOperationsCache = 16
 const savedOutputRoot = resolve(process.env.PULPO_WORKSPACE_TOOL_OUTPUT_DIR ?? '/tmp/pulpo-tool-output')
 const relaySocket = resolve(process.env.PULPO_RELAY_SOCKET ?? '/tmp/pulpo-relay.sock')
 const relayTimeoutMs = Number(process.env.PULPO_RELAY_TIMEOUT_MS ?? 900_000)
@@ -35,6 +37,7 @@ if (!token || token.length < 32) throw new Error('PULPO_WORKSPACE_TOKEN must con
 type Operation = { id: string; status: 'running' | 'completed' | 'failed' | 'cancelled'; output: string; exitCode: number | null; error?: string; details?: Record<string, unknown>; startedAt: string; completedAt?: string }
 const stagedFiles = new StagedFiles()
 const operations = new Map<string, Operation>()
+const completedOperationsCache = new Set<string>()
 const children = new Map<string, ChildProcess>()
 const journalRoot = resolve(root, '.pulpo', 'operations')
 /** The workspace's screen; images without one lack the version file, and nothing about it starts until it is asked for. */
@@ -53,11 +56,35 @@ const relayRequests = new Map<string, RelayRequest>()
  * Per running operation: output revisions let a long-poll return output its poller has not seen yet.
  * Only relay-aware servers long-poll, so `longPolled` tells whether anyone will answer `pulpo files`.
  */
-type LiveOperation = { outputRevision: number; servedRevision: number; longPolled: boolean; wake: Set<() => void> }
+type LiveOperation = { outputRevision: number; renderedRevision: number; servedRevision: number; longPolled: boolean; wake: Set<() => void>; textChunks?: string[] }
 const live = new Map<string, LiveOperation>()
 
 function pendingRelay(operationId: string): RelayRequest[] { return [...relayRequests.values()].filter((request) => request.operationId === operationId) }
 function wake(operationId: string): void { for (const check of [...live.get(operationId)?.wake ?? []]) check() }
+
+/** Materializes pending decoded stdout/stderr chunks onto `operation.output` only when read. */
+function syncLiveOutput(operation: Operation): void {
+  const state = live.get(operation.id)
+  if (!state?.textChunks || state.outputRevision === state.renderedRevision) return
+  const joined = state.textChunks.length <= 1 ? (state.textChunks[0] ?? '') : state.textChunks.join('')
+  if (state.textChunks.length > 1) {
+    state.textChunks.length = 0
+    if (joined) state.textChunks.push(joined)
+  }
+  operation.output = joined
+  state.renderedRevision = state.outputRevision
+}
+
+function rememberCompletedOperation(id: string): void {
+  completedOperationsCache.delete(id)
+  completedOperationsCache.add(id)
+  while (completedOperationsCache.size > maxCompletedOperationsCache) {
+    const oldest = completedOperationsCache.values().next().value
+    if (oldest === undefined) break
+    completedOperationsCache.delete(oldest)
+    if (operations.get(oldest)?.status !== 'running') operations.delete(oldest)
+  }
+}
 
 /** Held CLI requests fail once their bash command stops, and long-polls return at once. */
 function stopped(operation: Operation): void {
@@ -66,6 +93,7 @@ function stopped(operation: Operation): void {
 }
 
 function operationView(operation: Operation) {
+  syncLiveOutput(operation)
   const state = live.get(operation.id); if (state) state.servedRevision = state.outputRevision
   return { ...operation, relay: { version: 1, pending: pendingRelay(operation.id).map(({ id, command, args }) => ({ id, command, args })) } }
 }
@@ -91,19 +119,32 @@ function waitForChange(operation: Operation, waitMs: number, response: ServerRes
 function journalPath(id: string): string { return resolve(journalRoot, `${createHash('sha256').update(id).digest('hex')}.json`) }
 async function saveOperation(operation: Operation): Promise<void> { await mkdir(journalRoot, { recursive: true }); await writeFile(journalPath(operation.id), JSON.stringify(operation), 'utf8') }
 async function findOperation(id: string): Promise<Operation | undefined> {
-  const current = operations.get(id); if (current) return current
+  const current = operations.get(id)
+  if (current) {
+    if (current.status !== 'running') rememberCompletedOperation(id)
+    return current
+  }
   try {
     const stored = JSON.parse(await readFile(journalPath(id), 'utf8')) as Operation
     if (stored.status === 'running') { stored.status = 'failed'; stored.error = 'Operation outcome is unknown after daemon restart'; stored.completedAt = new Date().toISOString(); await saveOperation(stored) }
-    operations.set(id, stored); return stored
+    operations.set(id, stored)
+    rememberCompletedOperation(id)
+    return stored
   } catch { return undefined }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === 'object' && !Array.isArray(value) }
 
-function json(response: ServerResponse, status: number, value: unknown): void {
-  response.writeHead(status, { 'content-type': 'application/json' })
+function json(response: ServerResponse, status: number, value: unknown, extraHeaders?: Record<string, string>): void {
+  response.writeHead(status, { 'content-type': 'application/json', ...extraHeaders })
   response.end(JSON.stringify(value))
+}
+
+function jsonOperation(response: ServerResponse, status: number, operation: Operation): void {
+  json(response, status, operationView(operation), {
+    'x-pulpo-operation-id': operation.id,
+    'x-pulpo-operation-status': operation.status,
+  })
 }
 
 async function body(request: IncomingMessage, limit = maxBody): Promise<Buffer> {
@@ -187,10 +228,64 @@ async function execute(id: string, type: string, args: Record<string, unknown>):
   const existing = await findOperation(id)
   if (existing) return existing
   const operation: Operation = { id, status: 'running', output: '', exitCode: null, startedAt: new Date().toISOString() }
-  operations.set(id, operation); live.set(id, { outputRevision: 0, servedRevision: 0, longPolled: false, wake: new Set() })
+  operations.set(id, operation); live.set(id, { outputRevision: 0, renderedRevision: 0, servedRevision: 0, longPolled: false, wake: new Set() })
   await saveOperation(operation)
   void finishOperation(operation, type, args)
   return operation
+}
+
+function runBoundedProcess(
+  operation: Operation,
+  file: string,
+  spawnArgs: string[],
+  options: { cwd: string; env?: NodeJS.ProcessEnv },
+  timeoutMs: number,
+): Promise<{ output: string; outputComplete: boolean }> {
+  const id = operation.id
+  return new Promise((resolveOutput, reject) => {
+    const child = spawn(file, spawnArgs, { ...options, detached: true })
+    children.set(id, child)
+    const textChunks: string[] = []
+    const state = live.get(id)
+    if (state) state.textChunks = textChunks
+    const stdoutDecoder = new StringDecoder('utf8')
+    const stderrDecoder = new StringDecoder('utf8')
+    let bytes = 0
+    let outputComplete = true
+    const collect = (decoder: StringDecoder) => (chunk: Buffer) => {
+      if (bytes >= maxCommandOutputBytes) { outputComplete = false; return }
+      bytes += chunk.length
+      const piece = decoder.write(chunk)
+      if (piece) textChunks.push(piece)
+      if (state) state.outputRevision += 1
+      wake(id)
+    }
+    child.stdout?.on('data', collect(stdoutDecoder))
+    child.stderr?.on('data', collect(stderrDecoder))
+    const timer = setTimeout(() => killProcessGroup(child, 'SIGKILL'), timeoutMs)
+    child.once('error', (error) => {
+      clearTimeout(timer)
+      children.delete(id)
+      if (state) state.textChunks = undefined
+      reject(error)
+    })
+    child.once('close', (code, signal) => {
+      clearTimeout(timer)
+      children.delete(id)
+      operation.exitCode = code
+      const stdoutTail = stdoutDecoder.end()
+      if (stdoutTail) textChunks.push(stdoutTail)
+      const stderrTail = stderrDecoder.end()
+      if (stderrTail) textChunks.push(stderrTail)
+      const output = textChunks.length <= 1 ? (textChunks[0] ?? '') : textChunks.join('')
+      if (state) {
+        state.textChunks = undefined
+        state.renderedRevision = state.outputRevision
+      }
+      if (signal && operation.status !== 'cancelled') reject(new Error(`Command terminated by ${signal}`))
+      else resolveOutput({ output, outputComplete })
+    })
+  })
 }
 
 async function finishOperation(operation: Operation, type: string, args: Record<string, unknown>): Promise<void> {
@@ -200,27 +295,15 @@ async function finishOperation(operation: Operation, type: string, args: Record<
     if (type === 'bash') {
       const command = String(args.command ?? '')
       const timeoutMs = Math.min(Number(args.timeoutMs ?? 600_000), 3_600_000)
-      operation.output = await new Promise<string>((resolveOutput, reject) => {
-        const child = spawn('/bin/bash', ['-lc', command], { cwd: workspacePath(args.cwd), env: { ...process.env, HOME: '/home/agent', PULPO_OPERATION_ID: id, PULPO_RELAY_SOCKET: relaySocket }, detached: true })
-        children.set(id, child)
-        const chunks: Buffer[] = []; let bytes = 0
-        const collect = (chunk: Buffer) => {
-          if (bytes >= maxCommandOutputBytes) { outputComplete = false; return }
-          chunks.push(chunk); bytes += chunk.length
-          operation.output = Buffer.concat(chunks).toString('utf8')
-          const state = live.get(id); if (state) state.outputRevision += 1
-          wake(id)
-        }
-        child.stdout?.on('data', collect); child.stderr?.on('data', collect)
-        const timer = setTimeout(() => killProcessGroup(child, 'SIGKILL'), timeoutMs)
-        child.once('error', reject)
-        child.once('close', (code, signal) => {
-          clearTimeout(timer); children.delete(id); operation.exitCode = code
-          const output = Buffer.concat(chunks).toString('utf8')
-          if (signal && operation.status !== 'cancelled') reject(new Error(`Command terminated by ${signal}`))
-          else resolveOutput(output)
-        })
-      })
+      const result = await runBoundedProcess(
+        operation,
+        '/bin/bash',
+        ['-lc', command],
+        { cwd: workspacePath(args.cwd), env: { ...process.env, HOME: '/home/agent', PULPO_OPERATION_ID: id, PULPO_RELAY_SOCKET: relaySocket } },
+        timeoutMs,
+      )
+      operation.output = result.output
+      outputComplete = result.outputComplete
     } else if (type === 'read') {
       const result = await readTextFile(await resolveReadableVmPath(root, args.path), args)
       operation.output = result.output
@@ -238,11 +321,10 @@ async function finishOperation(operation: Operation, type: string, args: Record<
       const command = type === 'find'
         ? ['--files', '--glob', String(args.pattern ?? '*'), String(args.path ?? '.')]
         : ['--line-number', '--no-heading', '--', String(args.pattern ?? ''), String(args.path ?? '.')]
-      operation.output = await new Promise<string>((resolveOutput, reject) => {
-        const child = spawn('rg', command, { cwd: root }); const chunks: Buffer[] = []
-        child.stdout.on('data', (chunk) => chunks.push(Buffer.from(chunk))); child.stderr.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
-        child.once('error', reject); child.once('close', (code) => { operation.exitCode = code; resolveOutput(Buffer.concat(chunks).toString('utf8')) })
-      })
+      const timeoutMs = Math.min(Number(args.timeoutMs ?? 600_000), 3_600_000)
+      const result = await runBoundedProcess(operation, 'rg', command, { cwd: root }, timeoutMs)
+      operation.output = result.output
+      outputComplete = result.outputComplete
     } else if (type === 'stat') operation.output = JSON.stringify(await stat(workspacePath(args.path)))
     else if (type === 'app_list' || type === 'app_act') {
       const cancel = new AbortController(); desktopCancels.set(id, cancel)
@@ -264,6 +346,7 @@ async function finishOperation(operation: Operation, type: string, args: Record<
   operation.completedAt = new Date().toISOString()
   stopped(operation); live.delete(id)
   await saveOperation(operation)
+  rememberCompletedOperation(id)
 }
 
 const server = createServer(async (request, response) => {
@@ -303,10 +386,18 @@ const server = createServer(async (request, response) => {
       }
     }
     if (request.method === 'GET' && url.pathname === '/v1/images') {
-      const path = vmPath(url.searchParams.get('path')); const metadata = await stat(path)
-      if (!metadata.isFile()) throw new Error('Image path must be a regular file')
-      if (metadata.size > maxImageBytes) throw new Error(`Image exceeds the ${maxImageBytes} byte limit`)
-      response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': metadata.size }); response.end(await readFile(path)); return
+      const path = vmPath(url.searchParams.get('path'))
+      const handle = await open(path, constants.O_RDONLY)
+      try {
+        const metadata = await handle.stat()
+        if (!metadata.isFile()) throw new Error('Image path must be a regular file')
+        if (metadata.size > maxImageBytes) throw new Error(`Image exceeds the ${maxImageBytes} byte limit`)
+        response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': metadata.size })
+        await pipeline(handle.createReadStream({ autoClose: false }), response)
+        return
+      } finally {
+        await handle.close()
+      }
     }
     if (await desktopRoute(desktop, request, response, url, (limit) => body(request, limit))) return
     const match = url.pathname.match(/^\/v1\/operations\/([^/]+)(?:\/(cancel))?$/)
@@ -318,18 +409,19 @@ const server = createServer(async (request, response) => {
         await waitForChange(operation, waitMs, response)
       }
       if (response.destroyed) return
-      return json(response, 200, operationView(operation))
+      return jsonOperation(response, 200, operation)
     }
     if (request.method === 'POST' && match?.[2] === 'cancel') {
       const operation = await findOperation(match[1]!); if (!operation) return json(response, 404, { error: 'not_found' })
       operation.status = 'cancelled'; stopped(operation)
+      syncLiveOutput(operation)
       const child = children.get(operation.id); if (child) killProcessGroup(child, 'SIGTERM')
       desktopCancels.get(operation.id)?.abort()
-      await saveOperation(operation); return json(response, 202, operationView(operation))
+      await saveOperation(operation); return jsonOperation(response, 202, operation)
     }
     if (request.method === 'POST' && url.pathname === '/v1/operations') {
       const input = JSON.parse((await body(request)).toString('utf8')) as { id?: string; type?: string; args?: Record<string, unknown> }
-      return json(response, 200, operationView(await execute(input.id ?? randomUUID(), String(input.type ?? ''), input.args ?? {})))
+      return jsonOperation(response, 200, await execute(input.id ?? randomUUID(), String(input.type ?? ''), input.args ?? {}))
     }
     const relayMatch = url.pathname.match(/^\/v1\/relay\/([^/]+)$/)
     if (request.method === 'POST' && relayMatch) {

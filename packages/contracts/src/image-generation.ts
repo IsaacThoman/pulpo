@@ -24,6 +24,14 @@ export const imageTokenPricesSchema = z.object({
   imageOutput: price.nullable().default(null),
 })
 export type ImageTokenPrices = z.infer<typeof imageTokenPricesSchema>
+const DEFAULT_IMAGE_TOKEN_PRICES: ImageTokenPrices = {
+  input: null,
+  cachedInput: null,
+  output: null,
+  imageInput: null,
+  cachedImageInput: null,
+  imageOutput: null,
+}
 export const IMAGE_TOKEN_RATE_LABELS: Record<keyof ImageTokenPrices, string> = {
   input: 'Input tokens', cachedInput: 'Cached input tokens', output: 'Output tokens',
   imageInput: 'Image input tokens', cachedImageInput: 'Cached image input tokens', imageOutput: 'Image output tokens',
@@ -57,7 +65,7 @@ export const imageModelSchema = z.object({
   billUsers: z.boolean().default(false),
   imagePriceMicros: price.default(0),
   billingUnit: z.enum(['images', 'tokens']).default('images'),
-  tokenPrices: imageTokenPricesSchema.default(() => imageTokenPricesSchema.parse({})),
+  tokenPrices: imageTokenPricesSchema.default(() => ({ ...DEFAULT_IMAGE_TOKEN_PRICES })),
   reservationMicros: price.default(0),
 }).superRefine((model, ctx) => {
   if (model.billingUnit !== 'tokens') return
@@ -81,7 +89,7 @@ export type PublicImageModel = Omit<ImageModel, 'providerConnectionId' | 'upstre
 export const AZURE_MAI_IMAGE_PRESET = {
   adapter: 'azure-mai', name: 'MAI-Image-2.6-Flash', upstreamModelId: 'MAI-Image-2.6-Flash',
   enabled: false, sortOrder: 0, billUsers: false, imagePriceMicros: 0,
-  billingUnit: 'images', tokenPrices: imageTokenPricesSchema.parse({}), reservationMicros: 0,
+  billingUnit: 'images', tokenPrices: { ...DEFAULT_IMAGE_TOKEN_PRICES }, reservationMicros: 0,
   supportsAutoAspectRatio: true,
 } satisfies Omit<ImageModel, 'id' | 'providerConnectionId'>
 export const META_MUSE_IMAGE_PRESET = {

@@ -121,7 +121,9 @@ describe('pulpo computer over the relay socket', () => {
 
     expect((await run('computer', 'pull', 'src/app.ts')).code).toBe(0)
     expect(calls[0]?.args).toEqual({ path: 'src/app.ts', dest: local })
-    expect((await manifest('computer.json')).files).toEqual({ [local]: { remote: 'src/app.ts', nodeId: 'src/app.ts', version: sha('one\n'), sha256: sha('one\n') } })
+    expect((await manifest('computer.json')).files).toEqual({
+      [local]: { remote: 'src/app.ts', nodeId: 'src/app.ts', version: sha('one\n'), sha256: sha('one\n'), size: expect.any(Number), mtimeMs: expect.any(Number) },
+    })
     expect(await stat(join(root, '.pulpo', 'files.json')).catch(() => undefined)).toBeUndefined()
     expect(await run('files', 'status')).toMatchObject({ stdout: expect.stringContaining('Nothing has been pulled yet') })
 

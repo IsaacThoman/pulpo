@@ -350,6 +350,28 @@ describe('preprocessMarkdown', () => {
 
     const manyImages = '![a](u) '.repeat(5_000)
     expect(linkMarkdownImages(manyImages)).toBe('[🖼 a](u) '.repeat(5_000))
+
+    // O(N) protectLiteralDollars on long `$$$` runs and trailing currency
+    const tripleDollars = '$$$a '.repeat(1_000)
+    expect(normalizeMathDelimiters(tripleDollars)).toBe('$$\\$a '.repeat(1_000))
+    const tripleDollarsWithCurrency = '$$$a '.repeat(1_000) + '$5'
+    expect(normalizeMathDelimiters(tripleDollarsWithCurrency)).toBe('$$\\$a '.repeat(1_000) + '\\$5')
+    expect(normalizeMathDelimiters('$$$a $$$b\n$x+1$ and $5\n$$$c $$$d')).toBe('$$\\$a $$\\$b\n$x+1$ and \\$5\n$$\\$c $$\\$d')
+
+    // O(N) normalizeInlineMath on long runs of `\(...\)`, both with and without table checks
+    const manyParens = String.raw`\(x\) `.repeat(1_000)
+    expect(normalizeMathDelimiters(manyParens)).toBe('$x$ '.repeat(1_000))
+    expect(normalizeMathDelimiters(manyParens, { maxInlineMathWidth: 20 })).toBe('$x$ '.repeat(1_000))
+
+    const wide = String.raw`a_1+b_1+c_1+d_1+e_1+f_1+g_1+h_1+i_1+j_1`
+    const tableAndProse = [
+      `  \t| ${String.raw`\(x\) `.repeat(200)} \\(${wide}\\) $${wide}$ |`,
+      `After \\(${wide}\\) and $${wide}$`,
+    ].join('\n')
+    expect(normalizeMathDelimiters(tableAndProse, { maxInlineMathWidth: 10 })).toBe([
+      `  \t| ${'$x$ '.repeat(200)} $${wide}$ $${wide}$ |`,
+      `After \n\n$$${wide}$$\n\n and \n\n$$${wide}$$\n\n`,
+    ].join('\n'))
   })
 })
 

@@ -120,7 +120,9 @@ describe('pulpo files over the relay socket', () => {
     expect(await run('pull', 'Projects/Plan.md')).toMatchObject({ code: 0, stdout: `Pulled Projects/Plan.md to ${local}\n` })
 
     expect(calls[0]?.args).toEqual({ path: 'Projects/Plan.md', dest: local })
-    expect((await manifest()).files).toEqual({ [local]: { remote: 'Projects/Plan.md', nodeId: 'node-1', version: 'v1', sha256: sha('# Plan\n') } })
+    expect((await manifest()).files).toEqual({
+      [local]: { remote: 'Projects/Plan.md', nodeId: 'node-1', version: 'v1', sha256: sha('# Plan\n'), size: expect.any(Number), mtimeMs: expect.any(Number) },
+    })
     expect(await run('status')).toMatchObject({ code: 0, stdout: 'No local changes.\n' })
   })
 
@@ -160,7 +162,9 @@ describe('pulpo files over the relay socket', () => {
     expect(await run('push')).toEqual({ code: 0, stdout: 'updated Projects/Plan.md (suggested to the user)\n', stderr: '' })
 
     expect(pushed).toEqual({ items: [{ local, remote: 'Projects/Plan.md', base: { nodeId: 'node-1', version: 'v1' } }] })
-    expect((await manifest()).files[local]).toEqual({ remote: 'Projects/Plan.md', nodeId: 'node-1', version: 'v2', sha256: sha('# Plan\n\nMore.\n') })
+    expect((await manifest()).files[local]).toEqual({
+      remote: 'Projects/Plan.md', nodeId: 'node-1', version: 'v2', sha256: sha('# Plan\n\nMore.\n'), size: expect.any(Number), mtimeMs: expect.any(Number),
+    })
     expect(await run('push')).toMatchObject({ code: 0, stdout: expect.stringContaining('Nothing to push') })
   })
 
@@ -184,7 +188,9 @@ describe('pulpo files over the relay socket', () => {
     expect(result.stdout).toContain('push with --force')
     const files = (await manifest()).files
     expect(files[local]?.version).toBe('v1')
-    expect(files[join(context.mirrorRoot, 'Projects/New.txt')]).toEqual({ remote: 'Projects/New.txt', nodeId: 'node-2', version: 'n1', sha256: sha('new') })
+    expect(files[join(context.mirrorRoot, 'Projects/New.txt')]).toEqual({
+      remote: 'Projects/New.txt', nodeId: 'node-2', version: 'n1', sha256: sha('new'), size: expect.any(Number), mtimeMs: expect.any(Number),
+    })
   })
 
   it('splits large pushes into batches of 200', async () => {
@@ -220,7 +226,10 @@ describe('pulpo files over the relay socket', () => {
 
     expect((await run('push', local, '--to', 'Archive/Plan.md')).code).toBe(0)
     expect(calls.at(-1)?.args).toEqual({ items: [{ local, remote: 'Archive/Plan.md', base: null }] })
-    expect(await manifest()).toEqual({ version: 1, files: { [local]: { remote: 'Archive/Plan.md', nodeId: 'node-9', version: 'v9', sha256: sha('# Plan\n\nEdited.\n') } } })
+    expect(await manifest()).toEqual({
+      version: 1,
+      files: { [local]: { remote: 'Archive/Plan.md', nodeId: 'node-9', version: 'v9', sha256: sha('# Plan\n\nEdited.\n'), size: expect.any(Number), mtimeMs: expect.any(Number) } },
+    })
   })
 
   it('after rm and mv forgets the old path and removes unchanged mirror copies', async () => {

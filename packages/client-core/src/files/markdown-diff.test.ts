@@ -21,4 +21,27 @@ describe('Markdown conversion diff', () => {
     expect(rows.filter((row) => row.kind !== 'gap').map((row) => 'text' in row && row.text)).toEqual(['line 9', 'line 10', 'LINE 10', 'line 11'])
     expect(rows.at(-1)).toEqual({ kind: 'gap', count: 8 })
   })
+
+  it('diffs 2,500+ line files with scattered small edits cleanly via bounded Myers', () => {
+    const base = Array.from({ length: 2_500 }, (_, i) => `paragraph line ${i}`)
+    const updated = base.slice()
+    updated[10] = 'edited top line'
+    updated[2_490] = 'edited bottom line'
+    const diff = lineDiff(base.join('\n'), updated.join('\n'))
+    expect(diff).not.toBeNull()
+    expect(diff!.filter((line) => line.kind === 'removed').map((line) => line.text)).toEqual([
+      'paragraph line 10',
+      'paragraph line 2490',
+    ])
+    expect(diff!.filter((line) => line.kind === 'added').map((line) => line.text)).toEqual([
+      'edited top line',
+      'edited bottom line',
+    ])
+  })
+
+  it('returns null when files exceed the bounded edit distance', () => {
+    const before = Array.from({ length: 1_500 }, (_, i) => `old ${i}`).join('\n')
+    const after = Array.from({ length: 1_500 }, (_, i) => `new ${i}`).join('\n')
+    expect(lineDiff(before, after)).toBeNull()
+  })
 })

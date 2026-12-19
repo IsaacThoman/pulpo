@@ -855,7 +855,11 @@ export class PulpoManagementClient {
     return body as T
   }
 
-  async download(path: string, timeoutMs = 300_000, options?: { method: 'POST'; body: unknown }): Promise<{ bytes: Uint8Array; contentType: string | null; filename: string | null }> {
+  private async fetchDownload(
+    path: string,
+    timeoutMs: number,
+    options?: { method: 'POST'; body: unknown },
+  ): Promise<Response> {
     const headers = new Headers()
     if (options) headers.set('content-type', 'application/json')
     if (this.token) headers.set('authorization', `Bearer ${this.token}`)
@@ -873,9 +877,28 @@ export class PulpoManagementClient {
         body,
       )
     }
+    return response
+  }
+
+  async download(path: string, timeoutMs = 300_000, options?: { method: 'POST'; body: unknown }): Promise<{ bytes: Uint8Array; contentType: string | null; filename: string | null }> {
+    const response = await this.fetchDownload(path, timeoutMs, options)
     const disposition = response.headers.get('content-disposition')
     return {
       bytes: new Uint8Array(await response.arrayBuffer()),
+      contentType: response.headers.get('content-type'),
+      filename: /filename="?([^";]+)"?/i.exec(disposition ?? '')?.[1] ?? null,
+    }
+  }
+
+  async downloadStream(
+    path: string,
+    timeoutMs = 300_000,
+    options?: { method: 'POST'; body: unknown },
+  ): Promise<{ body: ReadableStream<Uint8Array> | null; contentType: string | null; filename: string | null }> {
+    const response = await this.fetchDownload(path, timeoutMs, options)
+    const disposition = response.headers.get('content-disposition')
+    return {
+      body: response.body,
       contentType: response.headers.get('content-type'),
       filename: /filename="?([^";]+)"?/i.exec(disposition ?? '')?.[1] ?? null,
     }
