@@ -87,6 +87,24 @@ describe('bounded VM reads', () => {
     expect(result.output).toContain('2: second')
     expect(result.output).not.toContain('�')
     expect(result.details).toMatchObject({ longLines: 1, eof: true, truncated: true })
+
+    // 1,500 astral code points = 3,000 UTF-16 code units, which is still <= 2,000 characters and must NOT truncate.
+    const notTooLong = `${'🐙'.repeat(1_500)}\nnext`
+    const fullEmoji = await readTextFile(await fixture('unicode-fit.txt', notTooLong), {})
+    expect(fullEmoji.output).not.toContain('line truncated')
+    expect(fullEmoji.details).toMatchObject({ longLines: 0, eof: true, truncated: false, totalLines: 2 })
+  })
+
+  it('fast-skips lines before offset, handles CRLF across chunks, and rejects null bytes beyond the header sample', async () => {
+    const lines = Array.from({ length: 5_000 }, (_, i) => `row-${i + 1}-${'x'.repeat(20)}`)
+    const path = await fixture('large-offset.txt', `${lines.join('\r\n')}\r\n`)
+    const slice = await readTextFile(path, { offset: 4_995, limit: 3 })
+    expect(slice.output).toContain('4995: row-4995-')
+    expect(slice.output).toContain('4997: row-4997-')
+    expect(slice.details).toMatchObject({ firstLine: 4_995, lastLine: 4_997, nextOffset: 4_998, eof: false, truncated: true })
+
+    const lateNul = await fixture('late-nul.txt', `${'a'.repeat(5_000)}\nline2\0bad\n`)
+    await expect(readTextFile(lateNul, {})).rejects.toThrow('binary file')
   })
 
   it('rejects binary and invalid UTF-8 content', async () => {

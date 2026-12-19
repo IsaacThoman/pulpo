@@ -100,6 +100,7 @@ import { useItemDrag } from '@/features/files/browser/use-item-drag'
 import { archiveSidebarSelection, createShortcutInteractively, pinSidebarItems, useSidebarState } from '@/features/sidebar/api'
 import { openShareDialog, duplicateChats } from '@/features/chat/chat-actions'
 import { ChatExpiryMenuItem } from '@/features/chat/ChatExpiryMenuItem'
+import { chatById } from '@/lib/chat-index'
 import { useChat } from '@/stores/chat'
 import { folderPath, isBuiltInFolder, isTrashFolder, TRASH_FOLDER_ID, trashFolderNode, trashFolderRef, trashLocation } from '@/features/trash/folder'
 import { TrashBanner } from '@/features/trash/TrashBanner'
@@ -136,7 +137,7 @@ function resolveShortcut(node: FileNode): FileNode {
 
 /** What the chat menu offers for a chat that Files offers nowhere else: its expiry and share link. */
 function FilesChatMenuItems({ chatId }: { chatId: string }) {
-  const chat = useChat((state) => state.chats.find((candidate) => candidate.id === chatId))
+  const chat = useChat((state) => chatById(state.chats, chatId))
   return (
     <>
       {chat && <ChatExpiryMenuItem chat={chat} />}

@@ -4,18 +4,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   selectRows: [] as Array<Record<string, unknown>>,
+  selectCalls: [] as Array<unknown>,
   insertedChats: [] as Array<Record<string, unknown>>,
   createResponse: vi.fn(),
 }))
 
 vi.mock('../database/client.js', () => ({
   db: {
-    select: vi.fn(() => ({
-      from: vi.fn(() => ({
-        innerJoin: vi.fn().mockReturnThis(),
-        where: vi.fn(() => ({ limit: vi.fn(async () => mocks.selectRows) })),
-      })),
-    })),
+    select: vi.fn((projection?: unknown) => {
+      mocks.selectCalls.push(projection)
+      return {
+        from: vi.fn(() => ({
+          innerJoin: vi.fn().mockReturnThis(),
+          where: vi.fn(() => ({ limit: vi.fn(async () => mocks.selectRows) })),
+        })),
+      }
+    }),
     insert: vi.fn(() => ({ values: vi.fn(async (value: Record<string, unknown>) => { mocks.insertedChats.push(value) }) })),
     delete: vi.fn(() => ({ where: vi.fn(async () => undefined) })),
   },
@@ -34,7 +38,8 @@ vi.mock('../chats/temporary.js', () => ({
 }))
 
 import { createRedis } from '../redis.js'
-import { readResponseEvents } from '../responses/events.js'
+import { readResponseEvents, responseLiveSnapshotsChannel } from '../responses/events.js'
+import { closeLivePubSub } from '../responses/live-pubsub.js'
 import { executePublicGeneration, waitForTerminalResponse } from './generation.js'
 
 const createdAt = new Date('2026-08-27T12:00:00.000Z')
@@ -148,19 +153,32 @@ describe('public generation streaming keep-alive', () => {
     stream: true, background: false, publiclyStored: true, ignoredParameters: [], fingerprintValue: {},
   })
 
-  beforeEach(() => {
+  function makeFakeSubscriber() {
+    return Object.assign(new EventEmitter(), {
+      subscribe: vi.fn(async () => undefined),
+      unsubscribe: vi.fn(async () => undefined),
+      disconnect: vi.fn(),
+    })
+  }
+
+  let subscriber: ReturnType<typeof makeFakeSubscriber>
+
+  beforeEach(async () => {
+    await closeLivePubSub()
     vi.clearAllMocks()
     vi.useFakeTimers()
+    mocks.selectCalls = []
     // The model lookup and the stream's status check both read this row; it stays in progress.
     mocks.selectRows = [{ id: 'model-1', status: 'in_progress' }]
     mocks.createResponse.mockResolvedValue(row)
-    const subscriber = Object.assign(new EventEmitter(), { subscribe: vi.fn(async () => undefined), disconnect: vi.fn() })
+    subscriber = makeFakeSubscriber()
     vi.mocked(createRedis).mockReturnValue(subscriber as never)
     vi.mocked(readResponseEvents).mockResolvedValue([])
   })
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers()
+    await closeLivePubSub()
   })
 
   it('writes SSE comment keep-alives every 15 seconds until the client disconnects', async () => {
@@ -184,27 +202,92 @@ describe('public generation streaming keep-alive', () => {
     await executePublicGeneration({ reply, key: { id: 'key-1', userId: 'user-1' }, request: streamRequest('anthropic_messages') })
     vi.advanceTimersByTime(15_000)
     expect(raw.write).toHaveBeenCalledWith('event: ping\ndata: {"type":"ping"}\n\n')
+    raw.emit('close')
+  })
+
+  it('shares a single Redis subscriber across concurrent SSE streams and cleans up on early disconnect', async () => {
+    const first = streamingReply()
+    const second = streamingReply()
+    await executePublicGeneration({ reply: first.reply, key: { id: 'key-1', userId: 'user-1' }, request: streamRequest('responses') })
+    await executePublicGeneration({ reply: second.reply, key: { id: 'key-1', userId: 'user-1' }, request: streamRequest('responses') })
+    expect(createRedis).toHaveBeenCalledTimes(1)
+
+    first.raw.emit('close')
+    second.raw.emit('close')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(subscriber.unsubscribe).toHaveBeenCalledWith('pulpo:response:response-1:events:live')
+    expect(subscriber.unsubscribe).toHaveBeenCalledWith('pulpo:response:response-1:snapshots:live')
+
+    // Client disconnects while subscribe is still in-flight: must unsubscribe cleanly without leaking keep-alives.
+    subscriber.subscribe.mockClear()
+    let finishSubscribe: (() => void) | undefined
+    subscriber.subscribe.mockImplementationOnce(() => new Promise<undefined>((resolve) => { finishSubscribe = () => resolve(undefined) }))
+    const early = streamingReply()
+    const pending = executePublicGeneration({ reply: early.reply, key: { id: 'key-1', userId: 'user-1' }, request: streamRequest('responses') })
+    await vi.waitFor(() => expect(finishSubscribe).toBeDefined())
+    early.raw.emit('close')
+    finishSubscribe!()
+    await pending
+    vi.advanceTimersByTime(30_000)
+    expect(early.raw.write).not.toHaveBeenCalled()
+    expect(early.raw.end).toHaveBeenCalledTimes(1)
   })
 })
 
 describe('waitForTerminalResponse', () => {
-  afterEach(() => {
-    vi.useRealTimers()
+  let subscriber: EventEmitter & { subscribe: ReturnType<typeof vi.fn>; unsubscribe: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }
+
+  beforeEach(async () => {
+    await closeLivePubSub()
+    vi.clearAllMocks()
+    mocks.selectCalls = []
+    subscriber = Object.assign(new EventEmitter(), {
+      subscribe: vi.fn(async () => undefined),
+      unsubscribe: vi.fn(async () => undefined),
+      disconnect: vi.fn(),
+    })
+    vi.mocked(createRedis).mockReturnValue(subscriber as never)
   })
 
-  it('polls for up to an hour before giving up', async () => {
+  afterEach(async () => {
+    vi.useRealTimers()
+    await closeLivePubSub()
+  })
+
+  it('wakes immediately on terminal snapshot notification and fetches the full row only once', async () => {
+    vi.useFakeTimers()
+    mocks.selectRows = [{ id: 'response-1', status: 'in_progress' }]
+    const pending = waitForTerminalResponse('response-1')
+    await vi.waitFor(() => expect(subscriber.subscribe).toHaveBeenCalledWith(responseLiveSnapshotsChannel('response-1')))
+    await vi.waitFor(() => expect(mocks.selectCalls).toHaveLength(1))
+    // Initial check uses lightweight status-only projection.
+    expect(mocks.selectCalls[0]).toEqual({ status: expect.anything() })
+
+    // Terminal snapshot arrives via Redis Pub/Sub -> wakes without waiting for fallback timer.
+    mocks.selectRows = [{ ...row, status: 'completed' }]
+    subscriber.emit('message', responseLiveSnapshotsChannel('response-1'), JSON.stringify({ responseId: 'response-1', status: 'completed' }))
+    const resolved = await pending
+    expect(resolved).toMatchObject({ id: 'response-1', status: 'completed' })
+    // Second query is the single full-row fetch.
+    expect(mocks.selectCalls).toHaveLength(2)
+    expect(mocks.selectCalls[1]).toBeUndefined()
+    expect(subscriber.unsubscribe).toHaveBeenCalledWith(responseLiveSnapshotsChannel('response-1'))
+  })
+
+  it('falls back to periodic status checks for up to an hour before giving up', async () => {
     vi.useFakeTimers()
     mocks.selectRows = [{ id: 'response-1', status: 'in_progress' }]
     const outcome = waitForTerminalResponse('response-1').then(() => 'resolved', (error: Error) => error.message)
     // Well past the previous six-minute limit, the request is still waiting.
     await vi.advanceTimersByTimeAsync(10 * 60_000)
     mocks.selectRows = [{ id: 'response-1', status: 'completed' }]
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(10_000)
     await expect(outcome).resolves.toBe('resolved')
 
     mocks.selectRows = [{ id: 'response-1', status: 'in_progress' }]
     const timedOut = waitForTerminalResponse('response-1').then(() => 'resolved', (error: Error) => error.message)
-    await vi.advanceTimersByTimeAsync(18_000 * 200)
+    await vi.advanceTimersByTimeAsync(3_600_000)
     await expect(timedOut).resolves.toBe('Response did not reach a terminal state')
   })
 })

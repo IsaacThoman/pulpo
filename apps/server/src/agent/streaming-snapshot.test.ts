@@ -1,6 +1,6 @@
 import type { ResponseSnapshot } from '@pulpo/contracts'
 import { buildAgentOutput, type ToolTimelineItem } from './timeline.js'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { projectNextAgentResponseEvent, selectAgentResponseCheckpoint } from './streaming-snapshot.js'
 
 const responseId = '00000000-0000-4000-8000-000000000001'
@@ -125,5 +125,38 @@ describe('agent streaming snapshots', () => {
     tool.output = 'future output'
 
     expect(projected.output).toEqual([{ id: 'tool-1', type: 'pulpo_tool', status: 'queued', output: '' }])
+  })
+
+  it('uses shallow copy instead of structuredClone for flat text and reasoning deltas while preserving isolation', () => {
+    const cloneSpy = vi.spyOn(globalThis, 'structuredClone')
+    try {
+      const textPayload = { delta: 'Hello', item_id: 'agent:1:0:message', agent_turn: 1, content_index: 0 }
+      const textProjected = projectNextAgentResponseEvent(snapshot(), {
+        type: 'response.output_text.delta',
+        payload: textPayload,
+        emittedAt: '2026-08-14T12:00:01.000Z',
+      })
+      textPayload.delta = 'Mutated'
+      expect((textProjected.event.payload as { delta: string }).delta).toBe('Hello')
+
+      const reasoningPayload = { delta: 'Thinking', item_id: 'agent:1:0:reasoning', agent_turn: 1, content_index: 0 }
+      const reasoningProjected = projectNextAgentResponseEvent(textProjected.projection, {
+        type: 'response.reasoning_summary_text.delta',
+        payload: reasoningPayload,
+        emittedAt: '2026-08-14T12:00:02.000Z',
+      })
+      reasoningPayload.delta = 'Mutated'
+      expect((reasoningProjected.event.payload as { delta: string }).delta).toBe('Thinking')
+      expect(cloneSpy).not.toHaveBeenCalled()
+
+      projectNextAgentResponseEvent(reasoningProjected.projection, {
+        type: 'pulpo.agent.tool.queued',
+        payload: { id: 'tool-1', type: 'pulpo_tool', arguments: { nested: { a: 1 } }, status: 'queued', output: '' },
+        emittedAt: '2026-08-14T12:00:03.000Z',
+      })
+      expect(cloneSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      cloneSpy.mockRestore()
+    }
   })
 })

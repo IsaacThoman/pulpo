@@ -9,10 +9,18 @@ import {
   sharedFiveHourUsagePeriods,
 } from '../database/schema.js'
 import { parseBillingSettings, type BillingSettings } from '../settings/application-settings.js'
-import { loadBillingEntitlements, type BillingEntitlements } from './entitlements.js'
+import {
+  loadBillingEntitlements,
+  loadPendingUserReservations,
+  type BillingAccountRow,
+  type BillingEntitlements,
+  type BillingEntitlementsPreloaded,
+  type PendingUserReservation,
+} from './entitlements.js'
 import { FIVE_HOURS_MS, fiveHourEnd } from './plans.js'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+type DbOrTx = typeof db | Transaction
 
 /**
  * Part of a Fat subscriber's weekly allowance that other pool members may draw on.
@@ -49,7 +57,31 @@ export interface PoolAllowance {
   availableMicros: number
 }
 
-export async function loadBillingSettingsTx(tx: Transaction): Promise<BillingSettings> {
+export interface PoolAllowancePreloaded {
+  billingSettings?: BillingSettings
+  pendingReservations?: readonly PendingUserReservation[]
+  accountsByUserId?: ReadonlyMap<string, BillingAccountRow | undefined>
+  pendingBalanceByUserId?: ReadonlyMap<string, number>
+  /** Cache populated with loaded peer entitlements so subsequent callers (e.g. custom limits) reuse them. */
+  peerEntitlements?: Map<string, BillingEntitlements>
+}
+
+export function emptyPoolAllowance(): PoolAllowance {
+  return {
+    fiveHour: {
+      limitMicros: 0,
+      spentMicros: 0,
+      pendingMicros: 0,
+      remainingMicros: 0,
+      periodStart: null,
+      resetAt: null,
+    },
+    owners: [],
+    availableMicros: 0,
+  }
+}
+
+export async function loadBillingSettingsTx(tx: DbOrTx): Promise<BillingSettings> {
   const [row] = await tx.select({ value: applicationSettings.value }).from(applicationSettings)
     .where(eq(applicationSettings.key, 'billing')).limit(1)
   return parseBillingSettings(row?.value)
@@ -61,7 +93,7 @@ export function sharedLimitMicros(entitlements: Pick<BillingEntitlements, 'plan'
 }
 
 export async function loadOwnerSharedAllowance(
-  tx: Transaction,
+  tx: DbOrTx,
   ownerUserId: string,
   entitlements: BillingEntitlements,
   settings: BillingSettings,
@@ -97,38 +129,45 @@ export async function loadOwnerSharedAllowance(
 }
 
 export async function loadSharedFiveHourWindow(
-  tx: Transaction,
+  tx: DbOrTx,
   userId: string,
   settings: BillingSettings,
   now = new Date(),
+  preloaded?: { pendingReservations?: readonly PendingUserReservation[] },
 ): Promise<SharedFiveHourWindow> {
   const cutoff = new Date(now.getTime() - FIVE_HOURS_MS)
-  const [[active], [activePending]] = await Promise.all([
+  const [[active], pendingReservations] = await Promise.all([
     tx.select({ periodStart: sharedFiveHourUsagePeriods.periodStart, spentMicros: sharedFiveHourUsagePeriods.spentMicros })
       .from(sharedFiveHourUsagePeriods)
       .where(and(eq(sharedFiveHourUsagePeriods.userId, userId), gt(sharedFiveHourUsagePeriods.periodStart, cutoff)))
       .orderBy(desc(sharedFiveHourUsagePeriods.periodStart)).limit(1),
-    tx.select({ periodStart: budgetReservations.sharedFiveHourPeriodStart })
-      .from(budgetReservations).where(and(
-        eq(budgetReservations.userId, userId),
-        eq(budgetReservations.status, 'pending'),
-        gt(budgetReservations.sharedFiveHourPeriodStart, cutoff),
-      )).orderBy(desc(budgetReservations.sharedFiveHourPeriodStart)).limit(1),
+    preloaded?.pendingReservations
+      ? Promise.resolve(preloaded.pendingReservations)
+      : loadPendingUserReservations(tx, userId),
   ])
-  const periodStart = activePending?.periodStart && (!active || activePending.periodStart > active.periodStart)
-    ? activePending.periodStart
+  const cutoffMs = cutoff.getTime()
+  let activePendingStart: Date | null = null
+  for (const row of pendingReservations) {
+    if (row.sharedFiveHourPeriodStart && row.sharedFiveHourPeriodStart.getTime() > cutoffMs) {
+      if (!activePendingStart || row.sharedFiveHourPeriodStart.getTime() > activePendingStart.getTime()) {
+        activePendingStart = row.sharedFiveHourPeriodStart
+      }
+    }
+  }
+  const periodStart = activePendingStart && (!active || activePendingStart.getTime() > active.periodStart.getTime())
+    ? activePendingStart
     : active?.periodStart ?? null
-  const [pending] = periodStart
-    ? await tx.select({ total: sql<number>`coalesce(sum(${budgetReservations.sharedReservedMicros}), 0)::bigint` })
-      .from(budgetReservations).where(and(
-        eq(budgetReservations.userId, userId),
-        eq(budgetReservations.status, 'pending'),
-        eq(budgetReservations.sharedFiveHourPeriodStart, periodStart),
-      ))
-    : [{ total: 0 }]
+  let pendingMicros = 0
+  if (periodStart) {
+    const periodStartMs = periodStart.getTime()
+    for (const row of pendingReservations) {
+      if (row.sharedFiveHourPeriodStart && row.sharedFiveHourPeriodStart.getTime() === periodStartMs) {
+        pendingMicros += row.sharedReservedMicros
+      }
+    }
+  }
   const limitMicros = settings.sharedFiveHourLimitMicros
   const spentMicros = active && periodStart?.getTime() === active.periodStart.getTime() ? active.spentMicros : 0
-  const pendingMicros = Number(pending?.total ?? 0)
   return {
     limitMicros,
     spentMicros,
@@ -148,16 +187,27 @@ export async function loadPoolAllowance(
   userId: string,
   candidateOwnerIds: string[],
   now = new Date(),
+  preloaded?: PoolAllowancePreloaded,
 ): Promise<PoolAllowance> {
-  const settings = await loadBillingSettingsTx(tx)
-  const fiveHour = await loadSharedFiveHourWindow(tx, userId, settings, now)
-  const owners: SharedOwnerAllowance[] = []
-  if (getConfig().PULPO_BILLING_ENABLED) {
-    for (const ownerUserId of [...new Set(candidateOwnerIds)].filter((id) => id !== userId).sort()) {
-      const allowance = await loadOwnerSharedAllowance(tx, ownerUserId, await loadBillingEntitlements(tx, ownerUserId, now), settings)
-      if (allowance) owners.push(allowance)
-    }
-  }
+  const settings = preloaded?.billingSettings ?? await loadBillingSettingsTx(tx)
+  const ownerIds = [...new Set(candidateOwnerIds)].filter((id) => id !== userId).sort()
+  const [fiveHour, ownerResults] = await Promise.all([
+    loadSharedFiveHourWindow(tx, userId, settings, now, { pendingReservations: preloaded?.pendingReservations }),
+    getConfig().PULPO_BILLING_ENABLED && ownerIds.length > 0
+      ? Promise.all(ownerIds.map(async (ownerUserId) => {
+        let entitlements = preloaded?.peerEntitlements?.get(ownerUserId)
+        if (!entitlements) {
+          const ownerPreloaded: BillingEntitlementsPreloaded = { billingSettings: settings }
+          if (preloaded?.accountsByUserId) ownerPreloaded.account = preloaded.accountsByUserId.get(ownerUserId)
+          if (preloaded?.pendingBalanceByUserId) ownerPreloaded.pendingBalanceMicros = preloaded.pendingBalanceByUserId.get(ownerUserId) ?? 0
+          entitlements = await loadBillingEntitlements(tx, ownerUserId, now, ownerPreloaded)
+          preloaded?.peerEntitlements?.set(ownerUserId, entitlements)
+        }
+        return loadOwnerSharedAllowance(tx, ownerUserId, entitlements, settings)
+      }))
+      : Promise.resolve<Array<SharedOwnerAllowance | null>>([]),
+  ])
+  const owners = ownerResults.filter((allowance): allowance is SharedOwnerAllowance => allowance !== null)
   const ownersAvailable = owners.reduce((sum, owner) => sum + owner.availableMicros, 0)
   return { fiveHour, owners, availableMicros: owners.length ? Math.min(fiveHour.remainingMicros, ownersAvailable) : 0 }
 }
@@ -227,14 +277,15 @@ export function sharedAllowanceBar(allowance: SharedOwnerAllowance): UsageLimitB
  * Shared usage across every Fat subscriber in the pool, plus the viewer's own five-hour
  * window when someone else shares with them. Null when nobody in the pool shares.
  */
-export async function poolSharedUsageSummary(tx: Transaction, viewerUserId: string, memberIds: string[], now = new Date()) {
+export async function poolSharedUsageSummary(tx: DbOrTx, viewerUserId: string, memberIds: string[], now = new Date()) {
   if (!getConfig().PULPO_BILLING_ENABLED) return null
   const settings = await loadBillingSettingsTx(tx)
-  const owners: SharedOwnerAllowance[] = []
-  for (const ownerUserId of [...new Set(memberIds)].sort()) {
-    const allowance = await loadOwnerSharedAllowance(tx, ownerUserId, await loadBillingEntitlements(tx, ownerUserId, now), settings)
-    if (allowance) owners.push(allowance)
-  }
+  const ownerIds = [...new Set(memberIds)].sort()
+  const ownerResults = await Promise.all(ownerIds.map(async (ownerUserId) => {
+    const entitlements = await loadBillingEntitlements(tx, ownerUserId, now, { billingSettings: settings })
+    return loadOwnerSharedAllowance(tx, ownerUserId, entitlements, settings)
+  }))
+  const owners = ownerResults.filter((allowance): allowance is SharedOwnerAllowance => allowance !== null)
   if (!owners.length) return null
   const sum = (pick: (owner: SharedOwnerAllowance) => number) => owners.reduce((total, owner) => total + pick(owner), 0)
   const total = usageLimitBar({

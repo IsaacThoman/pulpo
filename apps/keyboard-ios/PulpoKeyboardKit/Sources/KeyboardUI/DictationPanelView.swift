@@ -196,10 +196,21 @@ final class DictationWaveformView: UIView {
   static let height: CGFloat = 28
   private static let minimumBarHeight: CGFloat = 2
 
-  var color: UIColor = .label { didSet { setNeedsDisplay() } }
+  var color: UIColor = .label {
+    didSet {
+      resolvedInterfaceStyle = .unspecified
+      setNeedsDisplay()
+    }
+  }
   /// The newest level, 0…1; sampled into the history every `DictationLevels.interval`.
   var level: Float = 0
   private var history = [Float](repeating: 0, count: DictationLevels.samples)
+  private var head = 0
+  private var colorR: CGFloat = 0
+  private var colorG: CGFloat = 0
+  private var colorB: CGFloat = 0
+  private var colorA: CGFloat = 1
+  private var resolvedInterfaceStyle: UIUserInterfaceStyle = .unspecified
   private var link: CADisplayLink?
   private var lastSample: CFTimeInterval = 0
   private var now: CFTimeInterval = 0
@@ -217,7 +228,8 @@ final class DictationWaveformView: UIView {
   /// Starts from a flat line, as each recording does in the app.
   func start() {
     guard link == nil else { return }
-    history = [Float](repeating: 0, count: DictationLevels.samples)
+    for index in history.indices { history[index] = 0 }
+    head = 0
     level = 0
     lastSample = CACurrentMediaTime()
     now = lastSample
@@ -242,30 +254,57 @@ final class DictationWaveformView: UIView {
   fileprivate func tick(_ link: CADisplayLink) {
     now = link.targetTimestamp
     let elapsed = now - lastSample
+    var sampled = false
     if elapsed >= DictationLevels.interval {
       // After a stall, take one sample and resume from now rather than catching up.
       lastSample = elapsed > 3 * DictationLevels.interval ? now : lastSample + DictationLevels.interval
-      history.removeFirst()
-      history.append(max(0, min(1, level)))
+      history[head] = max(0, min(1, level))
+      head = (head + 1) % history.count
+      sampled = true
     }
-    setNeedsDisplay()
+    if sampled || !UIAccessibility.isReduceMotionEnabled {
+      setNeedsDisplay()
+    }
+  }
+
+  private func resolveColorComponents() {
+    let resolved = color.resolvedColor(with: traitCollection)
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+    if resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
+      colorR = r; colorG = g; colorB = b; colorA = a
+    } else if resolved.getWhite(&r, alpha: &a) {
+      colorR = r; colorG = r; colorB = r; colorA = a
+    }
+    resolvedInterfaceStyle = traitCollection.userInterfaceStyle
   }
 
   override func draw(_ rect: CGRect) {
+    guard let ctx = UIGraphicsGetCurrentContext() else { return }
+    if resolvedInterfaceStyle != traitCollection.userInterfaceStyle {
+      resolveColorComponents()
+    }
     let pitch = CGFloat(DictationLevels.barPitch)
     let barWidth = CGFloat(DictationLevels.barWidth)
+    let radius = barWidth / 2
     let count = DictationLevels.barCount(width: Double(bounds.width))
     // Each new sample moves every bar one slot left; sliding the row back from one pitch to
     // the right over an interval turns those steps into a continuous scroll.
     let progress = UIAccessibility.isReduceMotionEnabled ? 1 : min(1, max(0, (now - lastSample) / DictationLevels.interval))
     let offset = pitch * CGFloat(1 - progress)
+    let midY = bounds.height / 2
+    let sampleCount = history.count
+    ctx.setLineCap(.round)
+    ctx.setLineWidth(barWidth)
     for index in 0..<count {
-      let level = CGFloat(history[DictationLevels.samples - count + index])
+      let ringIndex = (head + sampleCount - count + index) % sampleCount
+      let level = CGFloat(history[ringIndex])
       let height = Self.minimumBarHeight + level * (Self.height - Self.minimumBarHeight)
-      let x = bounds.width - barWidth - CGFloat(count - 1 - index) * pitch + offset
-      let bar = CGRect(x: x, y: (bounds.height - height) / 2, width: barWidth, height: height)
-      color.withAlphaComponent(0.22 + level * 0.78).setFill()
-      UIBezierPath(roundedRect: bar, cornerRadius: barWidth / 2).fill()
+      let centerX = bounds.width - radius - CGFloat(count - 1 - index) * pitch + offset
+      let halfSpan = max(0, height / 2 - radius)
+      ctx.setStrokeColor(red: colorR, green: colorG, blue: colorB, alpha: colorA * (0.22 + level * 0.78))
+      ctx.move(to: CGPoint(x: centerX, y: midY - halfSpan))
+      ctx.addLine(to: CGPoint(x: centerX, y: midY + halfSpan))
+      ctx.strokePath()
     }
   }
 

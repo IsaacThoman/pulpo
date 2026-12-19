@@ -1,6 +1,33 @@
 import ExpoModulesCore
+import ImageIO
 import QuickLook
 import UIKit
+
+private func imageHeaderSize(at url: URL) -> CGSize? {
+  guard
+    let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+    CGImageSourceGetCount(source) > 0
+  else {
+    return nil
+  }
+  guard
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+    let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+    let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+    width > 0,
+    height > 0
+  else {
+    return .zero
+  }
+  let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
+  let rotated = orientation >= 5 && orientation <= 8
+  return rotated ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+}
+
+private func decodeImageForDisplay(at url: URL) -> UIImage? {
+  guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+  return image.preparingForDisplay() ?? image
+}
 
 private struct PulpoImageTransitionFrame: Record {
   @Field var x: Double = 0
@@ -202,9 +229,22 @@ private final class PulpoZoomingImageCell: UICollectionViewCell, UIScrollViewDel
 
 private final class PulpoImageGalleryViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
   let items: [PulpoPreviewItem]
-  private var images: [UIImage?]
+  private var imageURLs: [URL?]
+  private var itemVersions: [Int]
+  private var inFlightVersions: [Int: Int] = [:]
+  private let imageCache: NSCache<NSNumber, UIImage> = {
+    let cache = NSCache<NSNumber, UIImage>()
+    cache.countLimit = 5
+    return cache
+  }()
+  private let decodeQueue = DispatchQueue(
+    label: "ai.pulpo.attachment-preview.image-decode",
+    qos: .userInitiated,
+    attributes: .concurrent
+  )
   let initialIndex: Int
   var onDidDismiss: (() -> Void)?
+  var onImageSizeResolved: ((Int, CGSize) -> Void)?
 
   private let collectionView: UICollectionView
   private let layout = UICollectionViewFlowLayout()
@@ -224,12 +264,16 @@ private final class PulpoImageGalleryViewController: UIViewController, UICollect
     collectionView.cellForItem(at: IndexPath(item: currentIndex, section: 0)) as? PulpoZoomingImageCell
   }
 
-  init(items: [PulpoPreviewItem], images: [UIImage?], initialIndex: Int) {
+  init(items: [PulpoPreviewItem], imageURLs: [URL?], initialIndex: Int, initialImage: UIImage?) {
     self.items = items
-    self.images = images
+    self.imageURLs = imageURLs
+    self.itemVersions = Array(repeating: 0, count: items.count)
     let safeInitialIndex = min(max(0, initialIndex), max(0, items.count - 1))
     self.initialIndex = safeInitialIndex
     currentIndex = safeInitialIndex
+    if let initialImage {
+      imageCache.setObject(initialImage, forKey: NSNumber(value: safeInitialIndex))
+    }
     layout.scrollDirection = .horizontal
     layout.minimumLineSpacing = 0
     layout.minimumInteritemSpacing = 0
@@ -273,6 +317,7 @@ private final class PulpoImageGalleryViewController: UIViewController, UICollect
     configureControls()
     configureGestures()
     updateTitleControl()
+    prefetchNeighbors(around: currentIndex)
   }
 
   override func viewDidLayoutSubviews() {
@@ -324,19 +369,62 @@ private final class PulpoImageGalleryViewController: UIViewController, UICollect
       withReuseIdentifier: PulpoZoomingImageCell.reuseIdentifier,
       for: indexPath
     ) as! PulpoZoomingImageCell
-    cell.configure(image: images[indexPath.item], title: items[indexPath.item].previewItemTitle ?? "Image")
+    let index = indexPath.item
+    let title = items[index].previewItemTitle ?? "Image"
+    if let cached = imageCache.object(forKey: NSNumber(value: index)) {
+      cell.configure(image: cached, title: title)
+    } else {
+      cell.configure(image: nil, title: title)
+      loadImageIfNeeded(at: index)
+    }
+    prefetchNeighbors(around: index)
     return cell
   }
 
   func updateImage(id: String, url: URL, image: UIImage, previewOnly: Bool) -> Bool {
     guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
-    images[index] = image
+    imageURLs[index] = url
+    itemVersions[index] += 1
+    inFlightVersions.removeValue(forKey: index)
+    imageCache.setObject(image, forKey: NSNumber(value: index))
     items[index].updatePreviewURL(previewOnly ? nil : url)
     if let cell = collectionView.cellForItem(at: IndexPath(item: index, section: 0)) as? PulpoZoomingImageCell {
       cell.configure(image: image, title: items[index].previewItemTitle ?? "Image")
     }
     if index == currentIndex { updateTitleControl() }
     return true
+  }
+
+  private func prefetchNeighbors(around center: Int) {
+    for index in [center - 1, center + 1] where imageURLs.indices.contains(index) {
+      loadImageIfNeeded(at: index)
+    }
+  }
+
+  private func loadImageIfNeeded(at index: Int) {
+    guard imageURLs.indices.contains(index), let url = imageURLs[index] else { return }
+    let key = NSNumber(value: index)
+    if imageCache.object(forKey: key) != nil { return }
+    let version = itemVersions[index]
+    if inFlightVersions[index] == version { return }
+    inFlightVersions[index] = version
+    decodeQueue.async { [weak self] in
+      let decoded = decodeImageForDisplay(at: url)
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        guard self.itemVersions.indices.contains(index), self.itemVersions[index] == version else { return }
+        if self.inFlightVersions[index] == version {
+          self.inFlightVersions.removeValue(forKey: index)
+        }
+        guard let decoded else { return }
+        let visibleCell = self.collectionView.cellForItem(at: IndexPath(item: index, section: 0)) as? PulpoZoomingImageCell
+        if visibleCell != nil || abs(index - self.currentIndex) <= 2 {
+          self.imageCache.setObject(decoded, forKey: NSNumber(value: index))
+        }
+        self.onImageSizeResolved?(index, decoded.size)
+        visibleCell?.configure(image: decoded, title: self.items[index].previewItemTitle ?? "Image")
+      }
+    }
   }
 
   func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
@@ -442,6 +530,7 @@ private final class PulpoImageGalleryViewController: UIViewController, UICollect
     guard currentIndex != boundedIndex else { return }
     currentIndex = boundedIndex
     updateTitleControl()
+    prefetchNeighbors(around: boundedIndex)
     UISelectionFeedbackGenerator().selectionChanged()
   }
 
@@ -471,6 +560,7 @@ private final class PulpoImageGalleryViewController: UIViewController, UICollect
     currentIndex = index
     collectionView.scrollToItem(at: IndexPath(item: index, section: 0), at: .centeredHorizontally, animated: true)
     updateTitleControl()
+    prefetchNeighbors(around: index)
   }
 
   private func setControlsVisible(_ visible: Bool) {
@@ -527,19 +617,30 @@ private final class PulpoImageGalleryCoordinator: NSObject {
 
   init(
     items: [PulpoPreviewItem],
-    images: [UIImage?],
+    imageURLs: [URL?],
+    initialImage: UIImage?,
+    imageSizes: [CGSize?],
     sourceNativeIds: [String?],
     initialIndex: Int,
     sourceWindow: UIWindow?
   ) {
     self.items = items
     let safeInitialIndex = min(max(0, initialIndex), max(0, items.count - 1))
-    viewController = PulpoImageGalleryViewController(items: items, images: images, initialIndex: safeInitialIndex)
-    transitionImageSizes = images.map { $0?.size }
+    viewController = PulpoImageGalleryViewController(
+      items: items,
+      imageURLs: imageURLs,
+      initialIndex: safeInitialIndex,
+      initialImage: initialImage
+    )
+    transitionImageSizes = imageSizes
     transitionSourceNativeIds = sourceNativeIds
     transitionSourceWindow = sourceWindow
     super.init()
     viewController.onDidDismiss = { [weak self] in self?.finishDismissal() }
+    viewController.onImageSizeResolved = { [weak self] index, size in
+      guard let self, self.transitionImageSizes.indices.contains(index) else { return }
+      self.transitionImageSizes[index] = size
+    }
     viewController.loadViewIfNeeded()
     viewController.view.layoutIfNeeded()
 
@@ -631,126 +732,177 @@ public final class PulpoAttachmentPreviewModule: Module {
   // A Quick Look coordinator or a web preview controller; only one document preview is open at a time.
   private var activePreview: NSObject?
   private var activeImageGallery: PulpoImageGalleryCoordinator?
+  private var isPresentingPreview = false
   private var activeImageTransition: UIViewPropertyAnimator?
   private weak var activeImageTransitionOverlay: UIView?
+  private var isStartingImageTransition = false
 
   public func definition() -> ModuleDefinition {
     Name("PulpoAttachmentPreview")
 
-    AsyncFunction("previewImages") { (
+    AsyncFunction("previewImages") { [self] (
       values: [PulpoImageGalleryItem],
       initialIndex: Int,
       sourceFrame: PulpoImageTransitionFrame?
-    ) in
-      if let activeGallery = self.activeImageGallery {
-        let controllerVisible = activeGallery.viewController.presentingViewController != nil
-          || activeGallery.viewController.viewIfLoaded?.window != nil
-        if controllerVisible {
+    ) async throws in
+      try await MainActor.run {
+        guard !self.isPresentingPreview else {
           throw Exception(
             name: "AttachmentPreviewBusy",
-            description: "Another attachment preview is still closing.",
+            description: "Another attachment preview is already open.",
             code: "ERR_ATTACHMENT_PREVIEW_BUSY"
           )
         }
-        self.activeImageGallery = nil
-      }
-      guard self.activePreview == nil else {
-        throw Exception(
-          name: "AttachmentPreviewBusy",
-          description: "Another attachment preview is already open.",
-          code: "ERR_ATTACHMENT_PREVIEW_BUSY"
-        )
-      }
-      guard !values.isEmpty else {
-        throw Exception(
-          name: "AttachmentPreviewMissingFile",
-          description: "There are no images available to preview.",
-          code: "ERR_ATTACHMENT_PREVIEW_MISSING_FILE"
-        )
-      }
-      let resolved = try values.map { value -> (PulpoPreviewItem, UIImage?) in
-        guard let uri = value.uri else {
-          return (PulpoPreviewItem(id: value.id, url: nil, title: value.title), nil)
+        if let activeGallery = self.activeImageGallery {
+          let controllerVisible = activeGallery.viewController.presentingViewController != nil
+            || activeGallery.viewController.viewIfLoaded?.window != nil
+          if controllerVisible {
+            throw Exception(
+              name: "AttachmentPreviewBusy",
+              description: "Another attachment preview is still closing.",
+              code: "ERR_ATTACHMENT_PREVIEW_BUSY"
+            )
+          }
+          self.activeImageGallery = nil
         }
-        guard uri.isFileURL, FileManager.default.fileExists(atPath: uri.path) else {
+        guard self.activePreview == nil else {
+          throw Exception(
+            name: "AttachmentPreviewBusy",
+            description: "Another attachment preview is already open.",
+            code: "ERR_ATTACHMENT_PREVIEW_BUSY"
+          )
+        }
+        guard !values.isEmpty else {
           throw Exception(
             name: "AttachmentPreviewMissingFile",
-            description: "An image is no longer available.",
+            description: "There are no images available to preview.",
             code: "ERR_ATTACHMENT_PREVIEW_MISSING_FILE"
           )
         }
-        let item = PulpoPreviewItem(
-          id: value.id,
-          url: value.previewOnly ? nil : uri,
-          title: value.title
-        )
-        guard let image = UIImage(contentsOfFile: uri.path) else {
-          throw Exception(
-            name: "AttachmentPreviewUnsupported",
-            description: "iOS cannot preview this image type.",
-            code: "ERR_ATTACHMENT_PREVIEW_UNSUPPORTED"
-          )
-        }
-        return (item, image)
-      }
-      let items = resolved.map(\.0)
-      let images = resolved.map(\.1)
-      var sourceNativeIds = values.map(\.sourceNativeId)
-      if sourceNativeIds.indices.contains(initialIndex), sourceNativeIds[initialIndex] == nil {
-        sourceNativeIds[initialIndex] = sourceFrame?.sourceNativeId
-      }
-      guard
-        let presenter = self.appContext?.utilities?.currentViewController(),
-        let window = presenter.viewIfLoaded?.window
-      else {
-        throw Exception(
-          name: "AttachmentPreviewUnavailable",
-          description: "The image preview could not be presented.",
-          code: "ERR_ATTACHMENT_PREVIEW_UNAVAILABLE"
-        )
+        self.isPresentingPreview = true
       }
 
-      let coordinator = PulpoImageGalleryCoordinator(
-        items: items,
-        images: images,
-        sourceNativeIds: sourceNativeIds,
-        initialIndex: initialIndex,
-        sourceWindow: window
-      )
-      coordinator.onDismiss = { [weak self, weak coordinator] in
-        guard let self, self.activeImageGallery === coordinator else { return }
-        self.activeImageGallery = nil
+      let safeInitialIndex = min(max(0, initialIndex), max(0, values.count - 1))
+      do {
+        let prepared = try await Task.detached(priority: .userInitiated) { () throws -> ([PulpoPreviewItem], [URL?], [CGSize?], UIImage?) in
+          var items: [PulpoPreviewItem] = []
+          var urls: [URL?] = []
+          var sizes: [CGSize?] = []
+          var initialImage: UIImage?
+          items.reserveCapacity(values.count)
+          urls.reserveCapacity(values.count)
+          sizes.reserveCapacity(values.count)
+
+          for (index, value) in values.enumerated() {
+            guard let uri = value.uri else {
+              items.append(PulpoPreviewItem(id: value.id, url: nil, title: value.title))
+              urls.append(nil)
+              sizes.append(nil)
+              continue
+            }
+            guard uri.isFileURL, FileManager.default.fileExists(atPath: uri.path) else {
+              throw Exception(
+                name: "AttachmentPreviewMissingFile",
+                description: "An image is no longer available.",
+                code: "ERR_ATTACHMENT_PREVIEW_MISSING_FILE"
+              )
+            }
+            let item = PulpoPreviewItem(
+              id: value.id,
+              url: value.previewOnly ? nil : uri,
+              title: value.title
+            )
+            if index == safeInitialIndex {
+              guard let decoded = decodeImageForDisplay(at: uri) else {
+                throw Exception(
+                  name: "AttachmentPreviewUnsupported",
+                  description: "iOS cannot preview this image type.",
+                  code: "ERR_ATTACHMENT_PREVIEW_UNSUPPORTED"
+                )
+              }
+              initialImage = decoded
+              sizes.append(decoded.size)
+            } else {
+              guard let headerSize = imageHeaderSize(at: uri) else {
+                throw Exception(
+                  name: "AttachmentPreviewUnsupported",
+                  description: "iOS cannot preview this image type.",
+                  code: "ERR_ATTACHMENT_PREVIEW_UNSUPPORTED"
+                )
+              }
+              sizes.append(headerSize == .zero ? nil : headerSize)
+            }
+            items.append(item)
+            urls.append(uri)
+          }
+          return (items, urls, sizes, initialImage)
+        }.value
+
+        try await MainActor.run {
+          self.isPresentingPreview = false
+          var sourceNativeIds = values.map(\.sourceNativeId)
+          if sourceNativeIds.indices.contains(safeInitialIndex), sourceNativeIds[safeInitialIndex] == nil {
+            sourceNativeIds[safeInitialIndex] = sourceFrame?.sourceNativeId
+          }
+          guard
+            let presenter = self.appContext?.utilities?.currentViewController(),
+            let window = presenter.viewIfLoaded?.window
+          else {
+            throw Exception(
+              name: "AttachmentPreviewUnavailable",
+              description: "The image preview could not be presented.",
+              code: "ERR_ATTACHMENT_PREVIEW_UNAVAILABLE"
+            )
+          }
+
+          let coordinator = PulpoImageGalleryCoordinator(
+            items: prepared.0,
+            imageURLs: prepared.1,
+            initialImage: prepared.3,
+            imageSizes: prepared.2,
+            sourceNativeIds: sourceNativeIds,
+            initialIndex: safeInitialIndex,
+            sourceWindow: window
+          )
+          coordinator.onDismiss = { [weak self, weak coordinator] in
+            guard let self, self.activeImageGallery === coordinator else { return }
+            self.activeImageGallery = nil
+          }
+          self.activeImageGallery = coordinator
+          presenter.present(coordinator.viewController, animated: true)
+        }
+      } catch {
+        await MainActor.run { self.isPresentingPreview = false }
+        throw error
       }
-      self.activeImageGallery = coordinator
-      presenter.present(coordinator.viewController, animated: true)
     }
-    .runOnQueue(.main)
 
     AsyncFunction("updatePreviewImage") { (
       id: String,
       uri: URL,
       previewOnly: Bool
-    ) -> Bool in
-      guard
-        uri.isFileURL,
-        FileManager.default.fileExists(atPath: uri.path),
-        let image = UIImage(contentsOfFile: uri.path)
-      else {
-        return false
+    ) async -> Bool in
+      let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+        guard uri.isFileURL, FileManager.default.fileExists(atPath: uri.path) else {
+          return nil
+        }
+        return decodeImageForDisplay(at: uri)
+      }.value
+      guard let image else { return false }
+      return await MainActor.run {
+        guard let gallery = self.activeImageGallery else { return false }
+        return gallery.updateImage(id: id, url: uri, image: image, previewOnly: previewOnly)
       }
-      guard let gallery = self.activeImageGallery else { return false }
-      return gallery.updateImage(id: id, url: uri, image: image, previewOnly: previewOnly)
     }
-    .runOnQueue(.main)
 
-    AsyncFunction("animateImageTransition") { (
+    AsyncFunction("animateImageTransition") { [self] (
       uri: URL,
       fromFrame: PulpoImageTransitionFrame,
       toFrame: PulpoImageTransitionFrame,
       opening: Bool,
       promise: Promise
     ) in
-      guard self.activeImageTransition == nil else {
+      guard self.activeImageTransition == nil, !self.isStartingImageTransition else {
         promise.reject(Exception(
           name: "AttachmentImageTransitionBusy",
           description: "Another image transition is already running.",
@@ -758,7 +910,7 @@ public final class PulpoAttachmentPreviewModule: Module {
         ))
         return
       }
-      guard uri.isFileURL, let image = UIImage(contentsOfFile: uri.path) else {
+      guard uri.isFileURL else {
         promise.reject(Exception(
           name: "AttachmentImageTransitionMissingImage",
           description: "The transition image is no longer available.",
@@ -770,9 +922,7 @@ public final class PulpoAttachmentPreviewModule: Module {
         fromFrame.width > 0,
         fromFrame.height > 0,
         toFrame.width > 0,
-        toFrame.height > 0,
-        let presenter = self.appContext?.utilities?.currentViewController(),
-        let window = presenter.viewIfLoaded?.window
+        toFrame.height > 0
       else {
         promise.reject(Exception(
           name: "AttachmentImageTransitionUnavailable",
@@ -782,44 +932,79 @@ public final class PulpoAttachmentPreviewModule: Module {
         return
       }
 
-      let overlay = UIView(frame: window.bounds)
-      overlay.backgroundColor = .clear
-      overlay.isUserInteractionEnabled = false
-      overlay.accessibilityElementsHidden = true
+      self.isStartingImageTransition = true
+      DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let image = decodeImageForDisplay(at: uri)
+        DispatchQueue.main.async { [weak self] in
+          guard let self else {
+            promise.reject(Exception(
+              name: "AttachmentImageTransitionUnavailable",
+              description: "The image transition could not be presented.",
+              code: "ERR_ATTACHMENT_IMAGE_TRANSITION_UNAVAILABLE"
+            ))
+            return
+          }
+          self.isStartingImageTransition = false
+          guard let image else {
+            promise.reject(Exception(
+              name: "AttachmentImageTransitionMissingImage",
+              description: "The transition image is no longer available.",
+              code: "ERR_ATTACHMENT_IMAGE_TRANSITION_MISSING_IMAGE"
+            ))
+            return
+          }
+          guard
+            let presenter = self.appContext?.utilities?.currentViewController(),
+            let window = presenter.viewIfLoaded?.window
+          else {
+            promise.reject(Exception(
+              name: "AttachmentImageTransitionUnavailable",
+              description: "The image transition could not be presented.",
+              code: "ERR_ATTACHMENT_IMAGE_TRANSITION_UNAVAILABLE"
+            ))
+            return
+          }
 
-      let backdrop = UIView(frame: overlay.bounds)
-      backdrop.backgroundColor = .black
-      backdrop.alpha = opening ? 0 : 1
-      overlay.addSubview(backdrop)
+          let overlay = UIView(frame: window.bounds)
+          overlay.backgroundColor = .clear
+          overlay.isUserInteractionEnabled = false
+          overlay.accessibilityElementsHidden = true
 
-      let imageView = UIImageView(image: image)
-      imageView.contentMode = .scaleAspectFill
-      imageView.clipsToBounds = true
-      imageView.frame = opening ? fromFrame.rect : toFrame.rect
-      imageView.layer.cornerCurve = .continuous
-      imageView.layer.cornerRadius = CGFloat(opening ? fromFrame.cornerRadius : toFrame.cornerRadius)
-      overlay.addSubview(imageView)
-      window.addSubview(overlay)
+          let backdrop = UIView(frame: overlay.bounds)
+          backdrop.backgroundColor = .black
+          backdrop.alpha = opening ? 0 : 1
+          overlay.addSubview(backdrop)
 
-      let animator = UIViewPropertyAnimator(duration: 0.42, dampingRatio: 0.88) {
-        backdrop.alpha = opening ? 1 : 0
-        imageView.frame = opening ? toFrame.rect : fromFrame.rect
-        imageView.layer.cornerRadius = CGFloat(opening ? toFrame.cornerRadius : fromFrame.cornerRadius)
+          let imageView = UIImageView(image: image)
+          imageView.contentMode = .scaleAspectFill
+          imageView.clipsToBounds = true
+          imageView.frame = opening ? fromFrame.rect : toFrame.rect
+          imageView.layer.cornerCurve = .continuous
+          imageView.layer.cornerRadius = CGFloat(opening ? fromFrame.cornerRadius : toFrame.cornerRadius)
+          overlay.addSubview(imageView)
+          window.addSubview(overlay)
+
+          let animator = UIViewPropertyAnimator(duration: 0.42, dampingRatio: 0.88) {
+            backdrop.alpha = opening ? 1 : 0
+            imageView.frame = opening ? toFrame.rect : fromFrame.rect
+            imageView.layer.cornerRadius = CGFloat(opening ? toFrame.cornerRadius : fromFrame.cornerRadius)
+          }
+          self.activeImageTransition = animator
+          self.activeImageTransitionOverlay = overlay
+          animator.addCompletion { [weak self, weak overlay] _ in
+            overlay?.removeFromSuperview()
+            self?.activeImageTransition = nil
+            self?.activeImageTransitionOverlay = nil
+            promise.resolve()
+          }
+          animator.startAnimation()
+        }
       }
-      self.activeImageTransition = animator
-      self.activeImageTransitionOverlay = overlay
-      animator.addCompletion { [weak self, weak overlay] _ in
-        overlay?.removeFromSuperview()
-        self?.activeImageTransition = nil
-        self?.activeImageTransitionOverlay = nil
-        promise.resolve()
-      }
-      animator.startAnimation()
     }
     .runOnQueue(.main)
 
     AsyncFunction("previewFile") { (uri: URL, title: String) in
-      guard activePreview == nil, activeImageGallery == nil else {
+      guard activePreview == nil, activeImageGallery == nil, !isPresentingPreview else {
         throw Exception(
           name: "AttachmentPreviewBusy",
           description: "Another attachment preview is already open.",
@@ -861,14 +1046,7 @@ public final class PulpoAttachmentPreviewModule: Module {
     }
     .runOnQueue(.main)
 
-    AsyncFunction("previewWebDocument") { (uri: URL, title: String, contentSecurityPolicy: String) in
-      guard activePreview == nil, activeImageGallery == nil else {
-        throw Exception(
-          name: "AttachmentPreviewBusy",
-          description: "Another attachment preview is already open.",
-          code: "ERR_ATTACHMENT_PREVIEW_BUSY"
-        )
-      }
+    AsyncFunction("previewWebDocument") { [self] (uri: URL, title: String, contentSecurityPolicy: String) async throws in
       // Untrusted pages must never run with a real origin, whatever the caller passes.
       guard
         contentSecurityPolicy.hasPrefix("sandbox "),
@@ -881,44 +1059,67 @@ public final class PulpoAttachmentPreviewModule: Module {
           code: "ERR_ATTACHMENT_PREVIEW_UNAVAILABLE"
         )
       }
-      guard uri.isFileURL, FileManager.default.fileExists(atPath: uri.path) else {
-        throw Exception(
-          name: "AttachmentPreviewMissingFile",
-          description: "The attachment file is no longer available.",
-          code: "ERR_ATTACHMENT_PREVIEW_MISSING_FILE"
-        )
-      }
-      let size = (try? uri.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-      guard size <= maxWebPreviewBytes, let document = try? Data(contentsOf: uri) else {
-        throw Exception(
-          name: "AttachmentPreviewUnsupported",
-          description: "This page is too large to run as a preview.",
-          code: "ERR_ATTACHMENT_PREVIEW_UNSUPPORTED"
-        )
-      }
-      guard let presenter = appContext?.utilities?.currentViewController() else {
-        throw Exception(
-          name: "AttachmentPreviewUnavailable",
-          description: "The attachment preview could not be presented.",
-          code: "ERR_ATTACHMENT_PREVIEW_UNAVAILABLE"
-        )
+
+      try await MainActor.run {
+        guard self.activePreview == nil, self.activeImageGallery == nil, !self.isPresentingPreview else {
+          throw Exception(
+            name: "AttachmentPreviewBusy",
+            description: "Another attachment preview is already open.",
+            code: "ERR_ATTACHMENT_PREVIEW_BUSY"
+          )
+        }
+        self.isPresentingPreview = true
       }
 
-      let controller = PulpoWebPreviewViewController(
-        document: document,
-        fileURL: uri,
-        title: title,
-        contentSecurityPolicy: contentSecurityPolicy
-      )
-      controller.onDismiss = { [weak self, weak controller] in
-        guard let self, self.activePreview === controller else { return }
-        self.activePreview = nil
+      do {
+        let document = try await Task.detached(priority: .userInitiated) { () throws -> Data in
+          guard uri.isFileURL, FileManager.default.fileExists(atPath: uri.path) else {
+            throw Exception(
+              name: "AttachmentPreviewMissingFile",
+              description: "The attachment file is no longer available.",
+              code: "ERR_ATTACHMENT_PREVIEW_MISSING_FILE"
+            )
+          }
+          let size = (try? uri.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+          guard size <= maxWebPreviewBytes, let data = try? Data(contentsOf: uri), data.count <= maxWebPreviewBytes else {
+            throw Exception(
+              name: "AttachmentPreviewUnsupported",
+              description: "This page is too large to run as a preview.",
+              code: "ERR_ATTACHMENT_PREVIEW_UNSUPPORTED"
+            )
+          }
+          return data
+        }.value
+
+        try await MainActor.run {
+          self.isPresentingPreview = false
+          guard let presenter = self.appContext?.utilities?.currentViewController() else {
+            throw Exception(
+              name: "AttachmentPreviewUnavailable",
+              description: "The attachment preview could not be presented.",
+              code: "ERR_ATTACHMENT_PREVIEW_UNAVAILABLE"
+            )
+          }
+
+          let controller = PulpoWebPreviewViewController(
+            document: document,
+            fileURL: uri,
+            title: title,
+            contentSecurityPolicy: contentSecurityPolicy
+          )
+          controller.onDismiss = { [weak self, weak controller] in
+            guard let self, self.activePreview === controller else { return }
+            self.activePreview = nil
+          }
+          self.activePreview = controller
+          let navigationController = UINavigationController(rootViewController: controller)
+          navigationController.modalPresentationStyle = .fullScreen
+          presenter.present(navigationController, animated: true)
+        }
+      } catch {
+        await MainActor.run { self.isPresentingPreview = false }
+        throw error
       }
-      activePreview = controller
-      let navigationController = UINavigationController(rootViewController: controller)
-      navigationController.modalPresentationStyle = .fullScreen
-      presenter.present(navigationController, animated: true)
     }
-    .runOnQueue(.main)
   }
 }

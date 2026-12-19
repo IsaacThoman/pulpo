@@ -26,7 +26,7 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('image result viewer', () => {
-  it('opens the chosen image, browses the visible order, and restores focus on Escape', () => {
+  it('opens the chosen image, browses the visible order, and restores focus on Escape', async () => {
     const onQuery = vi.fn()
     render(<Results data={data} location={{ ...homeLocation, category: 'images', query: 'octopus' }}
       preferences={{ ...loadPreferences(), newTab: true, domains: { 'hidden.example.com': 'hide' } }} setDomain={vi.fn()} onQuery={onQuery} />)
@@ -35,7 +35,7 @@ describe('image result viewer', () => {
     expect(screen.queryByText('Photographed on a reef.')).toBeNull()
     opener.focus()
     fireEvent.click(opener)
-    const dialog = screen.getByRole('dialog', { name: 'Image preview' })
+    const dialog = await screen.findByRole('dialog', { name: 'Image preview' })
     const overlay = within(dialog)
     expect(overlay.getByRole('img', { name: 'Reef octopus' }).getAttribute('referrerpolicy')).toBe('no-referrer')
     expect(overlay.getByText('1 of 2')).toBeDefined()
@@ -68,20 +68,20 @@ describe('image result viewer', () => {
     expect(onQuery).not.toHaveBeenCalled()
   })
 
-  it('keeps ordinary source links and handles an invalid preview URL', () => {
+  it('keeps ordinary source links and handles an invalid preview URL', async () => {
     render(<Results data={{ ...data, results: [{ ...data.results[0], imageUrl: 'javascript:alert(1)' }] }}
       location={{ ...homeLocation, category: 'images', query: 'octopus' }} preferences={loadPreferences()}
       setDomain={vi.fn()} onQuery={vi.fn()} />)
     expect(screen.getByRole('link', { name: 'Reef octopus' }).getAttribute('href')).toBe(data.results[0].url)
     fireEvent.click(screen.getByRole('button', { name: 'Preview image: Reef octopus' }))
-    const overlay = within(screen.getByRole('dialog'))
+    const overlay = within(await screen.findByRole('dialog'))
     expect(overlay.getByText('Image unavailable')).toBeDefined()
     expect(overlay.queryByRole('img')).toBeNull()
     expect(overlay.queryByRole('link', { name: 'Open image' })).toBeNull()
     expect(overlay.getByRole('link', { name: 'Visit site' }).hasAttribute('target')).toBe(false)
   })
 
-  it('loads the small preview in the grid and falls back to it if the large preview fails', () => {
+  it('loads the small preview in the grid and falls back to it if the large preview fails', async () => {
     const imageUrl = data.results[0].imageUrl
     const thumbnailUrl = 'https://cdn.example.com/preview.jpg'
     render(<Results data={{ ...data, results: [{ ...data.results[0], thumbnailUrl, imageDimensions: { width: 960, height: 640 } }] }}
@@ -91,7 +91,7 @@ describe('image result viewer', () => {
     const trigger = screen.getByRole('button', { name: 'Preview image: Reef octopus' })
     expect(trigger.querySelector('img')?.src).toBe(thumbnailUrl)
     fireEvent.click(trigger)
-    const overlay = within(screen.getByRole('dialog'))
+    const overlay = within(await screen.findByRole('dialog'))
     expect(overlay.getByText(/960 × 640/)).toBeDefined()
     const large = overlay.getByRole('img', { name: 'Reef octopus' })
     expect(large.getAttribute('src')).toBe(imageUrl)
@@ -102,7 +102,7 @@ describe('image result viewer', () => {
     expect(overlay.getByText('Image unavailable')).toBeDefined()
   })
 
-  it('shows the reported license, creator, attribution, and original source only for the current licensed image', () => {
+  it('shows the reported license, creator, attribution, and original source only for the current licensed image', async () => {
     const attribution = '“Reef octopus” by Reef Lab is licensed under CC BY-SA 4.0.'
     const imageLicense = {
       code: 'by-sa', version: '4.0', url: 'https://creativecommons.org/licenses/by-sa/4.0/',
@@ -112,7 +112,7 @@ describe('image result viewer', () => {
       location={{ ...homeLocation, category: 'images', query: 'octopus' }} preferences={{ ...loadPreferences(), newTab: true }}
       setDomain={vi.fn()} onQuery={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Preview image: Reef octopus' }))
-    const dialog = screen.getByRole('dialog')
+    const dialog = await screen.findByRole('dialog')
     const overlay = within(dialog)
     const details = within(overlay.getByRole('group', { name: 'Image reuse details' }))
     expect(details.getByText('Reported license')).toBeDefined()
@@ -127,13 +127,13 @@ describe('image result viewer', () => {
     expect(overlay.getByRole('link', { name: 'Visit site' }).getAttribute('href')).toBe(data.results[1].url)
   })
 
-  it('keeps reported license text without promoting unsafe creator or license links', () => {
+  it('keeps reported license text without promoting unsafe creator or license links', async () => {
     const imageLicense = { code: 'cc0', version: '1.0', url: 'javascript:alert(1)', creator: 'Reef Lab', creatorUrl: 'data:text/html,bad' }
     render(<Results data={{ ...data, results: [{ ...data.results[0], imageLicense }] }}
       location={{ ...homeLocation, category: 'images', query: 'octopus' }} preferences={loadPreferences()}
       setDomain={vi.fn()} onQuery={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Preview image: Reef octopus' }))
-    const details = within(screen.getByRole('group', { name: 'Image reuse details' }))
+    const details = within(await screen.findByRole('group', { name: 'Image reuse details' }))
     expect(details.getByText(/CC0 1\.0 · By Reef Lab/)).toBeDefined()
     expect(details.queryByRole('link')).toBeNull()
   })
@@ -149,7 +149,7 @@ describe('image result viewer', () => {
         location={{ ...homeLocation, category: 'images', query: 'octopus' }} preferences={loadPreferences()}
         setDomain={vi.fn()} onQuery={vi.fn()} />)
       fireEvent.click(screen.getByRole('button', { name: 'Preview image: Reef octopus' }))
-      const details = within(screen.getByRole('group', { name: 'Image reuse details' }))
+      const details = within(await screen.findByRole('group', { name: 'Image reuse details' }))
       fireEvent.click(details.getByText('Attribution'))
       expect(writeText).not.toHaveBeenCalled()
       const copy = details.getByRole('button', { name: 'Copy attribution' })

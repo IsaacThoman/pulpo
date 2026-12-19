@@ -46,7 +46,10 @@ export function findOnPath(executable: string, pathValue: string | undefined, pl
 
 function windowsPath(env: NodeJS.ProcessEnv): string | undefined {
   // Windows environment names are case-insensitive; Node keeps whatever case the parent used.
-  return Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1]
+  for (const key in env) {
+    if (key.toLowerCase() === 'path') return env[key]
+  }
+  return undefined
 }
 
 /** The user's own shell: their login shell on macOS/Linux; PowerShell 7 when installed on Windows, else Windows PowerShell. */

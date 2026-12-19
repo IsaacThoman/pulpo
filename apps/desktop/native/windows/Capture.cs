@@ -6,6 +6,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Automation;
 
@@ -68,7 +69,14 @@ namespace Pulpo.Control
                 // Recomputed from the rounded size, so a point maps back to exactly the pixel it was read from.
                 double actualScale = (double)width / frame.Width;
                 string path = Path.Combine(imageDir, "window-" + hwnd.ToInt64() + "-" + DateTime.UtcNow.Ticks + "-" + Interlocked.Increment(ref counter) + ".jpg");
-                using (Bitmap scaled = Scaled(picture, width, height)) SaveJpeg(scaled, path);
+                if (width == picture.Width && height == picture.Height)
+                {
+                    SaveJpeg(picture, path);
+                }
+                else
+                {
+                    using (Bitmap scaled = Scaled(picture, width, height)) SaveJpeg(scaled, path);
+                }
 
                 WindowState state = new WindowState();
                 state.Scale = actualScale;
@@ -213,17 +221,41 @@ namespace Pulpo.Control
         /// <summary>Whether PrintWindow drew nothing: every sampled pixel is the same colour.</summary>
         static bool IsBlank(Bitmap bitmap)
         {
-            int first = bitmap.GetPixel(0, 0).ToArgb();
-            int stepX = Math.Max(1, bitmap.Width / 24);
-            int stepY = Math.Max(1, bitmap.Height / 24);
-            for (int y = 0; y < bitmap.Height; y += stepY)
+            int w = bitmap.Width;
+            int h = bitmap.Height;
+            if (w <= 0 || h <= 0) return true;
+            BitmapData data = bitmap.LockBits(
+                new Rectangle(0, 0, w, h),
+                ImageLockMode.ReadOnly,
+                PixelFormat.Format32bppArgb);
+            try
             {
-                for (int x = 0; x < bitmap.Width; x += stepX)
+                int rowBytes = w * 4;
+                byte[] rowBuf = new byte[rowBytes];
+                long baseAddress = data.Scan0.ToInt64();
+                long stride = data.Stride;
+                int stepX = Math.Max(1, w / 24);
+                int stepY = Math.Max(1, h / 24);
+                Marshal.Copy(data.Scan0, rowBuf, 0, rowBytes);
+                byte b0 = rowBuf[0], g0 = rowBuf[1], r0 = rowBuf[2], a0 = rowBuf[3];
+                for (int y = 0; y < h; y += stepY)
                 {
-                    if (bitmap.GetPixel(x, y).ToArgb() != first) return false;
+                    if (y > 0) Marshal.Copy(new IntPtr(baseAddress + y * stride), rowBuf, 0, rowBytes);
+                    for (int x = 0; x < w; x += stepX)
+                    {
+                        int offset = x * 4;
+                        if (rowBuf[offset] != b0 || rowBuf[offset + 1] != g0 || rowBuf[offset + 2] != r0 || rowBuf[offset + 3] != a0)
+                        {
+                            return false;
+                        }
+                    }
                 }
+                return true;
             }
-            return true;
+            finally
+            {
+                bitmap.UnlockBits(data);
+            }
         }
 
         static Bitmap Crop(Bitmap source, int x, int y, int width, int height)

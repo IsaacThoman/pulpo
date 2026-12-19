@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import * as k8s from '@kubernetes/client-node'
 import { BOUNDED_RUNTIME, storageSettings, workspacePodSlots } from './storage.js'
 import { CapacityReservationError, CapacityTracker, WorkspaceCapacityError } from './capacity.js'
+import { BodyTooLargeError, deleteExpiredLeases, extractOperationState, readBoundedBody, touchLeaseLastUsed, trackActiveOperation } from './controller-helpers.js'
 import { isStaleStartingPod, isTerminalPod, isUnleasedOrphanPod, podMatchesSpec, WORKSPACE_SPEC_HASH_ANNOTATION, workspaceSpecHash, type WorkspaceSpec } from './workspace-spec.js'
 import { parseEgressProxyUrl, podEgressProxy, workspaceEgressSettings } from './egress.js'
 import { effectiveWarmTargets, instanceIdHash, normalizeInstanceId, WORKSPACE_INSTANCE_ANNOTATION, WORKSPACE_INSTANCE_HASH_LABEL, WORKSPACE_INSTANCE_HEADER, type WarmRequest } from './tenancy.js'
@@ -46,6 +47,7 @@ type Lease = {
   specHash: string
   createdAt: number
   lastUsedAt: number
+  lastPatchedAt: number
   idleMs: number
   hardMs: number
 }
@@ -74,13 +76,13 @@ let podCreationTail: Promise<void> = Promise.resolve()
 let useControllerWarmRequest = defaultWarmCapacity > 0
 
 function json(response: ServerResponse, status: number, value: unknown): void { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(value)) }
-async function body(request: IncomingMessage): Promise<Buffer> { const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk)); return Buffer.concat(chunks) }
+async function body(request: IncomingMessage): Promise<Buffer> { return readBoundedBody(request) }
 function podName(): string { return `pulpo-workspace-${randomUUID().slice(0, 8)}` }
 function podInstanceId(pod: k8s.V1Pod): string { return pod.metadata?.annotations?.[WORKSPACE_INSTANCE_ANNOTATION] ?? 'default' }
 function activeForInstance(instanceId: string): number { return [...leases.values()].filter((lease) => lease.instanceId === instanceId).length }
 function currentWarmTargets() { return effectiveWarmTargets([...(useControllerWarmRequest ? [controllerWarmRequest] : []), ...warmRequests.values()]) }
 function desiredSpec(instanceId: string): WorkspaceSpec { return warmRequests.get(instanceId)?.spec ?? defaultSpec }
-function matchesSpec(pod: k8s.V1Pod, spec: WorkspaceSpec): boolean { return podMatchesSpec(pod, spec, runtimeClassName) && podEgressProxy(pod) === egressProxyUrl }
+function matchesSpec(pod: k8s.V1Pod, spec: WorkspaceSpec, specHash?: string): boolean { return podMatchesSpec(pod, spec, runtimeClassName, specHash) && podEgressProxy(pod) === egressProxyUrl }
 function configuredWarmCapacity(instanceId: string): number { return currentWarmTargets().get(workspaceSpecHash(desiredSpec(instanceId)))?.capacity ?? 0 }
 
 async function withWarmClaimLock<T>(operation: () => Promise<T>): Promise<T> {
@@ -135,9 +137,9 @@ function isPodReady(pod: k8s.V1Pod | undefined): pod is k8s.V1Pod & { metadata: 
   )
 }
 
-async function findReadyWarmPod(spec: WorkspaceSpec): Promise<k8s.V1Pod | undefined> {
+async function findReadyWarmPod(spec: WorkspaceSpec, specHash = workspaceSpecHash(spec)): Promise<k8s.V1Pod | undefined> {
   const pods = (await core.listNamespacedPod({ namespace, labelSelector: 'app.kubernetes.io/name=pulpo-workspace,pulpo.dev/state=warm' })).items
-  return pods.find((candidate) => matchesSpec(candidate, spec) && isPodReady(candidate))
+  return pods.find((candidate) => matchesSpec(candidate, spec, specHash) && isPodReady(candidate))
 }
 
 async function waitForPodReady(name: string, deadline: number): Promise<k8s.V1Pod> {
@@ -162,6 +164,9 @@ async function reconcileOnce(): Promise<void> {
   for (const pod of pods) {
     const leaseId = pod.metadata?.labels?.['pulpo.dev/lease-id']; const annotations = pod.metadata?.annotations
     if (!leaseId || leases.has(leaseId) || !pod.metadata?.name || pod.metadata.deletionTimestamp) continue
+    const rawLastUsedAt = annotations?.['pulpo.dev/last-used-at']
+    const parsedLastUsedAt = rawLastUsedAt !== undefined ? Number(rawLastUsedAt) : Number.NaN
+    const lastUsedAt = Number.isFinite(parsedLastUsedAt) ? parsedLastUsedAt : Date.now()
     leases.set(leaseId, {
       id: leaseId,
       instanceId: podInstanceId(pod),
@@ -170,16 +175,18 @@ async function reconcileOnce(): Promise<void> {
       daemonToken: annotations?.['pulpo.dev/daemon-token'] ?? '',
       specHash: annotations?.[WORKSPACE_SPEC_HASH_ANNOTATION] ?? '',
       createdAt: Number(annotations?.['pulpo.dev/created-at'] ?? Date.now()),
-      lastUsedAt: Number(annotations?.['pulpo.dev/last-used-at'] ?? Date.now()),
+      lastUsedAt,
+      lastPatchedAt: Number.isFinite(parsedLastUsedAt) ? parsedLastUsedAt : 0,
       idleMs: Number(annotations?.['pulpo.dev/idle-ms'] ?? 3_600_000),
       hardMs: Number(annotations?.['pulpo.dev/hard-ms'] ?? 28_800_000),
     })
   }
   const now = Date.now()
   const terminalPods = new Set(pods.flatMap((pod) => pod.metadata?.name && isTerminalPod(pod) ? [pod.metadata.name] : []))
-  for (const lease of leases.values()) if (terminalPods.has(lease.podName) || now - lease.lastUsedAt > lease.idleMs || now - lease.createdAt > lease.hardMs) {
-    await core.deleteNamespacedPod({ namespace, name: lease.podName }).catch(() => undefined); leases.delete(lease.id); activeOperations.delete(lease.id)
-  }
+  const expiredLeases = [...leases.values()].filter(
+    (lease) => terminalPods.has(lease.podName) || now - lease.lastUsedAt > lease.idleMs || now - lease.createdAt > lease.hardMs,
+  )
+  await deleteExpiredLeases(expiredLeases, leases, activeOperations, (name) => core.deleteNamespacedPod({ namespace, name }))
   const staleStarting = pods.filter((pod) => isStaleStartingPod(pod, now))
   await Promise.all(staleStarting.flatMap((pod) => pod.metadata?.name ? [core.deleteNamespacedPod({ namespace, name: pod.metadata.name }).catch(() => undefined)] : []))
 
@@ -187,7 +194,7 @@ async function reconcileOnce(): Promise<void> {
   const allWarm = pods.filter((pod) => pod.metadata?.labels?.['pulpo.dev/state'] === 'warm')
   const retained = new Set<string>()
   for (const target of targets.values()) {
-    const compatible = allWarm.filter((pod) => matchesSpec(pod, target.spec))
+    const compatible = allWarm.filter((pod) => matchesSpec(pod, target.spec, target.specHash))
     const keep = compatible.slice(0, target.capacity)
     for (const pod of keep) if (pod.metadata?.name) retained.add(pod.metadata.name)
     for (let count = keep.length; count < target.capacity; count += 1) {
@@ -211,12 +218,13 @@ async function reconcile(): Promise<void> {
 async function claimPod(pod: k8s.V1Pod, instanceId: string, input: ClaimInput, spec: WorkspaceSpec): Promise<Lease> {
   if (!isPodReady(pod)) throw new Error('Workspace failed to become ready')
   const id = randomUUID()
+  const specHash = workspaceSpecHash(spec)
   const createdAt = Date.now(); const idleMs = (input.idleTimeoutSeconds ?? 1800) * 1000; const hardMs = (input.hardTimeoutSeconds ?? 14400) * 1000
   await core.patchNamespacedPod({ namespace, name: pod.metadata.name, body: { metadata: {
     labels: { 'pulpo.dev/state': 'claimed', 'pulpo.dev/lease-id': id, [WORKSPACE_INSTANCE_HASH_LABEL]: instanceIdHash(instanceId) },
     annotations: {
       [WORKSPACE_INSTANCE_ANNOTATION]: instanceId,
-      [WORKSPACE_SPEC_HASH_ANNOTATION]: workspaceSpecHash(spec),
+      [WORKSPACE_SPEC_HASH_ANNOTATION]: specHash,
       'pulpo.dev/created-at': String(createdAt),
       'pulpo.dev/last-used-at': String(createdAt),
       'pulpo.dev/idle-ms': String(idleMs),
@@ -230,9 +238,10 @@ async function claimPod(pod: k8s.V1Pod, instanceId: string, input: ClaimInput, s
     podName: pod.metadata.name,
     podIp: pod.status.podIP,
     daemonToken: pod.metadata.annotations?.['pulpo.dev/daemon-token'] ?? '',
-    specHash: workspaceSpecHash(spec),
+    specHash,
     createdAt,
     lastUsedAt: createdAt,
+    lastPatchedAt: createdAt,
     idleMs,
     hardMs,
   }
@@ -291,8 +300,9 @@ async function claim(instanceId: string, input: ClaimInput): Promise<Lease> {
 }
 
 async function proxy(lease: Lease, request: IncomingMessage, pathname: string, search = ''): Promise<Response> {
-  lease.lastUsedAt = Date.now()
-  void core.patchNamespacedPod({ namespace, name: lease.podName, body: { metadata: { annotations: { 'pulpo.dev/last-used-at': String(lease.lastUsedAt) } } } }, k8s.setHeaderOptions('Content-Type', k8s.PatchStrategy.MergePatch)).catch(() => undefined)
+  if (touchLeaseLastUsed(lease)) {
+    void core.patchNamespacedPod({ namespace, name: lease.podName, body: { metadata: { annotations: { 'pulpo.dev/last-used-at': String(lease.lastUsedAt) } } } }, k8s.setHeaderOptions('Content-Type', k8s.PatchStrategy.MergePatch)).catch(() => undefined)
+  }
   const hasBody = !['GET', 'HEAD'].includes(request.method ?? 'GET')
   const init = {
     method: request.method,
@@ -306,14 +316,7 @@ async function proxy(lease: Lease, request: IncomingMessage, pathname: string, s
   }
   const upstream = await fetch(`http://${lease.podIp}:8787${pathname}${search}`, init as unknown as RequestInit)
   if (/^\/v1\/operations(?:\/[^/]+(?:\/cancel)?)?$/.test(pathname) && upstream.ok) {
-    const operation = await upstream.clone().json().catch(() => null) as { id?: string; status?: string } | null
-    if (operation?.id) {
-      const running = activeOperations.get(lease.id) ?? new Set<string>()
-      if (operation.status === 'running') running.add(operation.id)
-      else running.delete(operation.id)
-      if (running.size) activeOperations.set(lease.id, running)
-      else activeOperations.delete(lease.id)
-    }
+    trackActiveOperation(activeOperations, lease.id, await extractOperationState(upstream))
   }
   return upstream
 }
@@ -321,9 +324,10 @@ async function proxy(lease: Lease, request: IncomingMessage, pathname: string, s
 async function workspaceInventory(instanceId: string) {
   const pods = (await core.listNamespacedPod({ namespace, labelSelector: 'app.kubernetes.io/name=pulpo-workspace' })).items
   const spec = desiredSpec(instanceId)
+  const specHash = workspaceSpecHash(spec)
   return pods.filter((pod) => {
     const state = pod.metadata?.labels?.['pulpo.dev/state']
-    return state === 'warm' ? matchesSpec(pod, spec) : podInstanceId(pod) === instanceId
+    return state === 'warm' ? matchesSpec(pod, spec, specHash) : podInstanceId(pod) === instanceId
   }).map((pod) => {
     const labels = pod.metadata?.labels ?? {}
     const annotations = pod.metadata?.annotations ?? {}
@@ -370,7 +374,13 @@ async function workspaceInventory(instanceId: string) {
 
 const handler = async (request: IncomingMessage, response: ServerResponse) => {
   try {
-    if (request.url === '/healthz') { await reconcile(); return json(response, 200, { status: 'ok', warmCapacity: [...currentWarmTargets().values()].reduce((total, target) => total + target.capacity, 0), active: leases.size }) }
+    if (request.url === '/healthz') {
+      return json(response, 200, {
+        status: 'ok',
+        warmCapacity: [...currentWarmTargets().values()].reduce((total, target) => total + target.capacity, 0),
+        active: leases.size,
+      })
+    }
     if (request.headers.authorization !== `Bearer ${authToken}`) return json(response, 401, { error: 'unauthorized' })
     let instanceId: string
     try { instanceId = normalizeInstanceId(request.headers[WORKSPACE_INSTANCE_HEADER] ?? 'default') } catch (error) {
@@ -433,6 +443,7 @@ const handler = async (request: IncomingMessage, response: ServerResponse) => {
     await pipeline(Readable.fromWeb(upstream.body as unknown as import('node:stream/web').ReadableStream), response)
   } catch (error) {
     if (response.headersSent) response.destroy(error instanceof Error ? error : new Error(String(error)))
+    else if (error instanceof BodyTooLargeError) json(response, 413, { error: error.message, code: 'payload_too_large' })
     else if (error instanceof WorkspaceCapacityError) json(response, 503, { error: error.message, code: error.code, scope: error.scope })
     else if (error instanceof CapacityReservationError) json(response, 409, { error: error.message, code: error.code })
     else json(response, 503, { error: error instanceof Error ? error.message : String(error) })

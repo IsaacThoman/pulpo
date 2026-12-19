@@ -1,18 +1,38 @@
 import type { DataRetentionTag } from '@pulpo/contracts'
 import { StyleSheet } from 'react-native'
+import type { LucideIcon } from 'lucide-react-native'
+import Circle from 'lucide-react-native/icons/circle'
+import Shield from 'lucide-react-native/icons/shield'
+import ShieldAlert from 'lucide-react-native/icons/shield-alert'
+import ShieldCheck from 'lucide-react-native/icons/shield-check'
 import { AppPressable } from '../platform/AppPressable'
 import { showAlert } from '../platform/materialActions'
-import { Circle, type LucideIcon } from 'lucide-react-native'
-import * as LucideIcons from 'lucide-react-native/icons'
 import { lucideComponentName } from './data-retention-badge'
 
 type BadgeTag = Pick<DataRetentionTag, 'name' | 'description' | 'icon' | 'color'>
 
-const icons = LucideIcons as unknown as Record<string, LucideIcon | undefined>
+// Default retention icons render synchronously without evaluating the full lucide icon map at startup.
+const DEFAULT_ICONS: Record<string, LucideIcon> = {
+  circle: Circle,
+  shield: Shield,
+  'shield-check': ShieldCheck,
+  'shield-alert': ShieldAlert,
+}
+
+let allIcons: Record<string, LucideIcon | undefined> | null = null
+
+function resolveBadgeIcon(name: string): LucideIcon {
+  const preset = DEFAULT_ICONS[name]
+  if (preset) return preset
+  if (!allIcons) {
+    allIcons = require('lucide-react-native/icons') as unknown as Record<string, LucideIcon | undefined>
+  }
+  return allIcons[lucideComponentName(name)] ?? Circle
+}
 
 /** Native counterpart to web's hover badge; touch has no hover, so a tap shows the description. */
 export function DataRetentionBadge({ tag }: { tag: BadgeTag }) {
-  const Icon = icons[lucideComponentName(tag.icon)] ?? Circle
+  const Icon = resolveBadgeIcon(tag.icon)
   return (
     <AppPressable
       accessibilityRole="button"

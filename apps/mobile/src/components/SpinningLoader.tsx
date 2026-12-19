@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from 'react'
 import Reanimated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated'
-import { Loader2, type LucideProps } from 'lucide-react-native'
+import type { LucideProps } from 'lucide-react-native'
+import Loader2 from 'lucide-react-native/icons/loader-circle'
 
 export const SPINNER_REVOLUTION_MS = 1000
 export const PULSE_CYCLE_MS = 2000

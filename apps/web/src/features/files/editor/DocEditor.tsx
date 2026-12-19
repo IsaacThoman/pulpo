@@ -1,6 +1,10 @@
-import { useEffect, useRef, type ReactNode } from 'react'
-import { createEditorExtensions, formattingState, runFormatCommand, type FormatCommand } from '@pulpo/client-core/doc-editor'
-import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react'
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { createEditorExtensions, formattingState, runFormatCommand, sameFormattingState, type FormatCommand } from '@pulpo/client-core/doc-editor'
+import { parseBlockSuggestion, SUGGESTION_BLOCK_ATTR, suggestionFromMark } from '@pulpo/client-core/doc-schema'
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { EditorContent, Extension, useEditor, useEditorState, type Editor } from '@tiptap/react'
 import {
   Bold,
   Code,
@@ -68,7 +72,11 @@ const TOGGLE_COMMANDS = new Set<FormatCommand>([
 ])
 
 function DocToolbar({ editor }: { editor: Editor }) {
-  const state = useEditorState({ editor, selector: ({ editor: current }) => formattingState(current) })
+  const state = useEditorState({
+    editor,
+    selector: ({ editor: current }) => formattingState(current),
+    equalityFn: (left, right) => right !== null && sameFormattingState(left, right),
+  })
   const run = (command: FormatCommand) => runFormatCommand(editor, command)
   const setLink = () => {
     const href = window.prompt(ui("Link URL"), state.linkHref ?? 'https://')
@@ -130,11 +138,57 @@ function DictateButton({ dictation, editable }: { dictation: DocDictation; edita
   )
 }
 
-/** CSS for the hunk being looked at; marks and blocks carry its id, so one rule covers every piece. */
-function activeHunkStyle(id: string): string {
-  const selector = `.pulpo-doc-editor [data-suggestion-id="${id.replace(/[^\w-]/g, '')}"]`
-  return `${selector} { outline: 1.5px solid var(--pulpo-suggestion-focus); outline-offset: 1px; border-radius: 2px; }`
+const activeSuggestionPluginKey = new PluginKey<{ id: string | null; decorations: DecorationSet }>('activeSuggestionHighlight')
+
+function buildActiveSuggestionDecorations(doc: ProseMirrorNode, activeId: string | null): DecorationSet {
+  if (!activeId) return DecorationSet.empty
+  const decorations: Decoration[] = []
+  doc.descendants((node, pos) => {
+    const blockRef = parseBlockSuggestion(node.attrs[SUGGESTION_BLOCK_ATTR])
+    if (blockRef?.id === activeId) {
+      decorations.push(Decoration.node(pos, pos + node.nodeSize, { 'data-active-suggestion': '' }))
+    }
+    if (node.isInline) {
+      for (let i = 0; i < node.marks.length; i += 1) {
+        const ref = suggestionFromMark(node.marks[i]!)
+        if (ref?.id === activeId) {
+          decorations.push(Decoration.inline(pos, pos + node.nodeSize, { 'data-active-suggestion': '' }))
+          break
+        }
+      }
+    }
+  })
+  return decorations.length ? DecorationSet.create(doc, decorations) : DecorationSet.empty
 }
+
+/** Highlights the focused/hovered suggestion hunk via ProseMirror decorations (no dynamic `<style>` injection). */
+const ActiveSuggestionHighlight = Extension.create({
+  name: 'activeSuggestionHighlight',
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: activeSuggestionPluginKey,
+      state: {
+        init: () => ({ id: null as string | null, decorations: DecorationSet.empty }),
+        apply(tr, prev, _oldState, newState) {
+          const nextId = tr.getMeta(activeSuggestionPluginKey) as string | null | undefined
+          if (nextId !== undefined) {
+            if (nextId === prev.id && !tr.docChanged) return prev
+            return { id: nextId, decorations: buildActiveSuggestionDecorations(newState.doc, nextId) }
+          }
+          if (tr.docChanged && prev.id) {
+            return { id: prev.id, decorations: buildActiveSuggestionDecorations(newState.doc, prev.id) }
+          }
+          return prev
+        },
+      },
+      props: {
+        decorations(state) {
+          return activeSuggestionPluginKey.getState(state)?.decorations ?? DecorationSet.empty
+        },
+      },
+    })]
+  },
+})
 
 function DocEditorView({ editor, editable, dictationEnabled, width, toolbarSlot, onSuggestionsResolved }: {
   editor: Editor
@@ -150,6 +204,19 @@ function DocEditorView({ editor, editable, dictationEnabled, width, toolbarSlot,
   const header = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const active = review.active
+  const activeId = active?.id ?? null
+
+  useLayoutEffect(() => {
+    if (editor.isDestroyed) return
+    const current = activeSuggestionPluginKey.getState(editor.state)?.id ?? null
+    if (current === activeId) return
+    editor.view.dispatch(
+      editor.state.tr
+        .setMeta(activeSuggestionPluginKey, activeId)
+        .setMeta('addToHistory', false),
+    )
+  }, [activeId, editor])
+
   const step = (direction: 1 | -1) => {
     const target = review.go(direction)
     if (target) revealSuggestion(editor.view, target, header.current)
@@ -181,9 +248,11 @@ function DocEditorView({ editor, editable, dictationEnabled, width, toolbarSlot,
         width === 'narrow' && 'max-w-5xl',
       )}>
         {/* Its own stacking context, so the suggestion card stays under the sticky toolbar. */}
-        <div ref={content} className="relative isolate">
+        <div
+          ref={content}
+          className="relative isolate [&_.pulpo-doc-editor_[data-active-suggestion]]:rounded-[2px] [&_.pulpo-doc-editor_[data-active-suggestion]]:outline-[1.5px] [&_.pulpo-doc-editor_[data-active-suggestion]]:outline-solid [&_.pulpo-doc-editor_[data-active-suggestion]]:outline-[var(--pulpo-suggestion-focus)] [&_.pulpo-doc-editor_[data-active-suggestion]]:outline-offset-[1px]"
+        >
           <EditorContent editor={editor} />
-          {active && <style>{activeHunkStyle(active.id)}</style>}
           {active && (
             <SuggestionCard
               key={active.id}
@@ -225,6 +294,7 @@ export function DocEditor({ session, editable, dictation = false, width = 'narro
         placeholder: ui("Start writing…"),
       }),
       SuggestionReviewKeys,
+      ActiveSuggestionHighlight,
       DictationKeys,
     ],
     editable,

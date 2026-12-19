@@ -17,6 +17,10 @@ export function orderedPair(left: string, right: string): [string, string] {
   return left < right ? [left, right] : [right, left]
 }
 
+export function escapeLikePattern(query: string): string {
+  return `%${query.replace(/[\\%_]/g, '\\$&')}%`
+}
+
 export function friendRequestAction(
   existing: Pick<typeof friendships.$inferSelect, 'status' | 'requestedByUserId'> | undefined,
   requesterUserId: string,
@@ -345,9 +349,10 @@ export async function registerFriendRoutes(app: FastifyInstance): Promise<void> 
       when ${friendships.status} = 'pending' then 2
       else 3
     end`
+    const likePattern = escapeLikePattern(query)
     const matchCondition = or(
-      sql<boolean>`strpos(${normalizedUsername}, ${query}) > 0`,
-      sql<boolean>`strpos(${normalizedName}, ${query}) > 0`,
+      sql<boolean>`${normalizedUsername} like ${likePattern} escape '\\'`,
+      sql<boolean>`${normalizedName} like ${likePattern} escape '\\'`,
       sql<boolean>`${normalizedUsername} % ${query}`,
       sql<boolean>`${normalizedName} % ${query}`,
     )

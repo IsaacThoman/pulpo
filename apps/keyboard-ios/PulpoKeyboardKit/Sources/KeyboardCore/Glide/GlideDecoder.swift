@@ -249,31 +249,77 @@ public final class GlideDecoder {
     var scored: [String: Double] = [:]
     var template: [KeyPoint] = []
     template.reserveCapacity(32)
+    let contextScorer = model.scorer(for: context)
+    let n = samples.count
+    let radiusSquared = passageRadius * passageRadius
+    var previousRow = [Double](repeating: .infinity, count: n)
+    var row = [Double](repeating: .infinity, count: n)
+    var previousShape = [Double](repeating: .infinity, count: 32)
+    var shapeRow = [Double](repeating: .infinity, count: 32)
 
-    func consider(text: String, id: Int?, key: some Collection<UInt8>) {
-      template.removeAll(keepingCapacity: true)
-      var previousByte: UInt8 = 0
-      for byte in key where byte != previousByte {
-        guard let center = geometry.center(byte) else { return }
-        template.append(center)
-        previousByte = byte
-      }
+    func evaluateTemplate(text: String?, id: Int?, lookupLexiconID: Bool = false) {
       guard template.count >= 2 else { return }
       let travel = overshoot > 0 ? Self.extendLastLetter(&template, to: last, limit: overshoot, sigma: endOvershootSigma) : 0
-      let languageScore = languageWeight * model.logProbability(of: text, id: id, in: context)
+      var templateLength = 0.0
+      for index in 1..<template.count { templateLength += template[index - 1].distance(to: template[index]) }
+      let ratio = gestureLength / max(templateLength, 0.6)
+      if ratio < 0.5 { return }
+      if templateLength > 1.5, ratio > 2.4 { return }
+      if templateLength <= 1.5, gestureLength > templateLength + 3.5 { return }
+
+      // Every interior letter must be passed, in order.
+      if template.count > 2 {
+        var cursor = 0
+        for letter in 1..<(template.count - 1) {
+          let center = template[letter]
+          while cursor < n, samples[cursor].distanceSquared(to: center) > radiusSquared { cursor += 1 }
+          if cursor == n { return }
+        }
+      }
+
+      let resolvedText: String
+      if let text {
+        resolvedText = text
+      } else if let id {
+        let display = lexicon.display(id)
+        guard !model.personal.isBlocked(display) else { return }
+        resolvedText = display
+      } else {
+        return
+      }
+      let resolvedID = lookupLexiconID ? lexicon.id(of: resolvedText) : id
+      let languageScore = languageWeight * contextScorer.logProbability(of: resolvedText, id: resolvedID)
       // Spatial penalties, including the overshoot cost, are nonnegative apart
       // from the bounded timing credit. The current top results provide a safe
       // score bound before the more expensive path-shape alignment.
       let cutoff = scored.count >= limit ? scored.values.min()! : -.infinity
-      guard let spatial = spatialScore(samples: samples, gestureLength: gestureLength, template: template, corners: corners,
-                                       letterCost: cues?.letterCost, letterCredit: cues?.letterCredit ?? 0,
-                                       pauses: cues?.pauses ?? [], varianceScale: cues?.varianceScale ?? 1,
-                                       minimumScore: cutoff - languageScore + travel) else { return }
+      guard let spatial = spatialScoreAfterFilter(
+        samples: samples, gestureLength: gestureLength, template: template, templateLength: templateLength,
+        corners: corners, letterCost: cues?.letterCost, letterCredit: cues?.letterCredit ?? 0,
+        pauses: cues?.pauses ?? [], varianceScale: cues?.varianceScale ?? 1,
+        minimumScore: cutoff - languageScore + travel,
+        previousRow: &previousRow, row: &row, previousShape: &previousShape, shapeRow: &shapeRow
+      ) else { return }
       let score = spatial - travel + languageScore
-      if score > scored[text] ?? -.infinity { scored[text] = score }
+      if score > scored[resolvedText] ?? -.infinity { scored[resolvedText] = score }
       if scored.count > limit, let worst = scored.min(by: {
         $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key
       }) { scored.removeValue(forKey: worst.key) }
+    }
+
+    func buildTemplate(forLexiconID id: Int) -> Bool {
+      let length = lexicon.keyLength(id)
+      template.removeAll(keepingCapacity: true)
+      var previousByte: UInt8 = 0
+      for pos in 0..<length {
+        let byte = lexicon.keyByte(id, pos)
+        if byte != previousByte {
+          guard let center = geometry.center(byte) else { return false }
+          template.append(center)
+          previousByte = byte
+        }
+      }
+      return true
     }
 
     // Merge the frequency-ordered endpoint buckets instead of exhausting the
@@ -299,10 +345,8 @@ public final class GlideDecoder {
     while examined < maximumCandidates, let next = frontier.pop() {
       examined += 1
       let id = lexicon.glideWord(at: next.position)
-      let display = lexicon.display(id)
-      if !model.personal.isBlocked(display) {
-        let length = lexicon.keyLength(id)
-        consider(text: display, id: id, key: (0..<length).lazy.map { self.lexicon.keyByte(id, $0) })
+      if buildTemplate(forLexiconID: id) {
+        evaluateTemplate(text: nil, id: id)
       }
       enqueue(position: next.position + 1, end: next.end, penalty: next.penalty)
     }
@@ -311,8 +355,9 @@ public final class GlideDecoder {
     if contextSeedLimit > 0, context.history != nil {
       for (word, _) in model.predictions(in: context, limit: contextSeedLimit) {
         guard let id = lexicon.id(of: word), lexicon.flags(id).contains(.glide) else { continue }
-        let length = lexicon.keyLength(id)
-        consider(text: word, id: id, key: (0..<length).lazy.map { self.lexicon.keyByte(id, $0) })
+        if buildTemplate(forLexiconID: id) {
+          evaluateTemplate(text: word, id: id)
+        }
       }
     }
     for entry in model.personal.knownEntries {
@@ -321,7 +366,15 @@ public final class GlideDecoder {
       let key = entry.key.utf8
       guard key.count >= 2, let head = key.first, let tail = key.last, starts.contains(head), ends.contains(tail),
             key.allSatisfy({ $0 >= 97 && $0 <= 122 }) else { continue }
-      consider(text: word, id: lexicon.id(of: word), key: key)
+      template.removeAll(keepingCapacity: true)
+      var previousByte: UInt8 = 0
+      var valid = true
+      for byte in key where byte != previousByte {
+        guard let center = geometry.center(byte) else { valid = false; break }
+        template.append(center)
+        previousByte = byte
+      }
+      if valid { evaluateTemplate(text: word, id: nil, lookupLexiconID: true) }
     }
     return scored.map { GlideCandidate(text: $0.key, score: $0.value) }
       .sorted { $0.score != $1.score ? $0.score > $1.score : $0.text < $1.text }
@@ -376,7 +429,37 @@ public final class GlideDecoder {
     if templateLength > 1.5, ratio > 2.4 { return nil }
     if templateLength <= 1.5, gestureLength > templateLength + 3.5 { return nil }
 
+    let n = samples.count
+    let radiusSquared = passageRadius * passageRadius
+    if template.count > 2 {
+      var cursor = 0
+      for letter in 1..<(template.count - 1) {
+        let center = template[letter]
+        while cursor < n, samples[cursor].distanceSquared(to: center) > radiusSquared { cursor += 1 }
+        if cursor == n { return nil }
+      }
+    }
+
+    var previousRow = [Double](repeating: .infinity, count: n)
+    var row = [Double](repeating: .infinity, count: n)
+    var previousShape = [Double](repeating: .infinity, count: max(1, template.count - 1))
+    var shapeRow = previousShape
+    return spatialScoreAfterFilter(
+      samples: samples, gestureLength: gestureLength, template: template, templateLength: templateLength,
+      corners: corners, letterCost: letterCost, letterCredit: letterCredit, pauses: pauses,
+      varianceScale: varianceScale, minimumScore: minimumScore,
+      previousRow: &previousRow, row: &row, previousShape: &previousShape, shapeRow: &shapeRow
+    )
+  }
+
+  private func spatialScoreAfterFilter(
+    samples: [KeyPoint], gestureLength: Double, template: [KeyPoint], templateLength: Double,
+    corners: [KeyPoint], letterCost: [Double]?, letterCredit: Double, pauses: [KeyPoint],
+    varianceScale: Double, minimumScore: Double,
+    previousRow: inout [Double], row: inout [Double], previousShape: inout [Double], shapeRow: inout [Double]
+  ) -> Double? {
     let k = template.count
+    let n = samples.count
     let alignmentScale = 2 * alignmentSigma * alignmentSigma * varianceScale * pow(Double(k) / 5, alignmentLengthExponent)
     // Interior letter speed costs are nonnegative inside the alignment. The
     // per-letter credit comes off afterwards, so the early bounds allow for it.
@@ -392,26 +475,17 @@ public final class GlideDecoder {
     // Endpoint hits are part of every valid monotonic alignment. Their penalty
     // alone can safely reject candidates before scanning the interior samples.
     let endpointError = samples[0].distanceSquared(to: template[0])
-      + samples[samples.count - 1].distanceSquared(to: template[k - 1])
+      + samples[n - 1].distanceSquared(to: template[k - 1])
     if endpointError / alignmentScale + lengthScore > bound { return nil }
-
-    // Every interior letter must be passed, in order.
-    let n = samples.count
-    let radiusSquared = passageRadius * passageRadius
-    var cursor = 0
-    if template.count > 2 {
-      for letter in 1..<(template.count - 1) {
-        let center = template[letter]
-        while cursor < n, samples[cursor].distanceSquared(to: center) > radiusSquared { cursor += 1 }
-        if cursor == n { return nil }
-      }
-    }
 
     // Monotonic alignment of letters to swipe samples: first letter at the start,
     // last letter at the end, interior letters wherever they fit best in order.
-    var previousRow = [Double](repeating: .infinity, count: n)
-    var row = [Double](repeating: .infinity, count: n)
+    if previousRow.count < n {
+      previousRow = [Double](repeating: .infinity, count: n)
+      row = [Double](repeating: .infinity, count: n)
+    }
     previousRow[0] = samples[0].distanceSquared(to: template[0])
+    for j in 1..<n { previousRow[j] = .infinity }
     for letter in 1..<k {
       let center = template[letter]
       var runningMinimum = Double.infinity
@@ -454,9 +528,13 @@ public final class GlideDecoder {
     // word explain a loop by jumping backwards and forwards along its template.
     // This monotonic alignment has the same O(samples * letters) work as the
     // nearest-segment search, but preserves the direction of the gesture.
-    var previousShape = [Double](repeating: .infinity, count: k - 1)
-    var shapeRow = previousShape
+    let segments = k - 1
+    if previousShape.count < segments {
+      previousShape = [Double](repeating: .infinity, count: segments)
+      shapeRow = [Double](repeating: .infinity, count: segments)
+    }
     previousShape[0] = 0
+    for i in 1..<segments { previousShape[i] = .infinity }
     for sample in samples {
       var runningMinimum = Double.infinity
       for index in 1..<k {

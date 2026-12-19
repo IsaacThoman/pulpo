@@ -3,6 +3,7 @@ import { extension } from './extension-api'
 import { defaultOrigin, destinationUrl, hostPattern, parseOrigin } from './instance'
 import { readSettings } from './storage'
 
+const SYNC_FRESH_MS = 60_000
 const query = document.querySelector<HTMLInputElement>('#query')!
 const originInput = document.querySelector<HTMLInputElement>('#origin')!
 const searchTemplate = document.querySelector<HTMLInputElement>('#search-template')!
@@ -62,7 +63,8 @@ document.querySelector('#search-form')!.addEventListener('submit', event => {
   event.preventDefault()
   const text = query.value.trim()
   if (!text) return
-  void readSettings().then(({ origin, bangs }) => extension.tabs.create({ url: destinationUrl(origin, text, bangs) }))
+  const load = settings ? Promise.resolve(settings) : readSettings()
+  void load.then(({ origin, bangs }) => extension.tabs.create({ url: destinationUrl(origin, text, bangs) }))
     .catch(() => { syncStatus.textContent = 'Could not open a search tab' })
 })
 
@@ -98,7 +100,17 @@ document.querySelector('#origin-form')!.addEventListener('submit', event => {
   }).finally(() => { button.disabled = false })
 })
 
+function isFreshSync(snapshot: Awaited<ReturnType<typeof readSettings>>) {
+  if (!snapshot.accountId || snapshot.updatedAt <= 0) return false
+  const age = Date.now() - snapshot.updatedAt
+  return age >= 0 && age < SYNC_FRESH_MS
+}
+
 let pendingSync = reloadSettings().then(() => {
   originInput.value = settings.origin
+  if (isFreshSync(settings)) {
+    syncStatus.textContent = 'Account preferences synced'
+    return
+  }
   return sync()
 })

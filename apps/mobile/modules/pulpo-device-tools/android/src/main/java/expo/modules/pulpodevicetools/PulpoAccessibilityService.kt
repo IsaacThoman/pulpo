@@ -15,6 +15,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -27,6 +29,17 @@ import kotlin.math.roundToInt
  * It does nothing passively in the background; tools call into [connected] on demand.
  */
 class PulpoAccessibilityService : AccessibilityService() {
+  private val screenshotExecutorLock = Any()
+  private var screenshotExecutor: ExecutorService? = null
+  private var destroyed = false
+
+  private fun getScreenshotExecutor(): ExecutorService? = synchronized(screenshotExecutorLock) {
+    if (destroyed) return null
+    screenshotExecutor ?: Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "pulpo-screenshot").apply { isDaemon = true }
+    }.also { screenshotExecutor = it }
+  }
+
   override fun onServiceConnected() {
     super.onServiceConnected()
     connected = this
@@ -47,6 +60,11 @@ class PulpoAccessibilityService : AccessibilityService() {
 
   override fun onDestroy() {
     if (connected === this) connected = null
+    synchronized(screenshotExecutorLock) {
+      destroyed = true
+      screenshotExecutor?.shutdownNow()
+      screenshotExecutor = null
+    }
     super.onDestroy()
   }
 
@@ -85,13 +103,14 @@ class PulpoAccessibilityService : AccessibilityService() {
    */
   fun captureScreenshot(maxEdge: Int = 1080): CapturedScreenshot? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+    val executor = getScreenshotExecutor() ?: return null
     val latch = CountDownLatch(1)
     val resultRef = AtomicReference<CapturedScreenshot?>(null)
 
     try {
       takeScreenshot(
         Display.DEFAULT_DISPLAY,
-        mainExecutor,
+        executor,
         object : TakeScreenshotCallback {
           override fun onSuccess(screenshot: ScreenshotResult) {
             try {

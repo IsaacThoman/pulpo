@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { MobileModel } from '../../types'
-import { CODEX_LAB_ID, findDisplayModel, mapModel, modelSubtitle, reconcileComposerModelId, redirectTargetModelIds, resolveDisplayModel } from './modelIdentity'
+import { CODEX_LAB_ID, buildDisplayModelMap, findDisplayModel, mapModel, modelSubtitle, reconcileComposerModelId, redirectTargetModelIds, resolveDisplayModel } from './modelIdentity'
 
 describe('modelSubtitle', () => {
   it('shows the lab and inference provider when they differ', () => {
@@ -57,6 +57,17 @@ describe('mobile model identity', () => {
 
     expect(resolveDisplayModel([], 'removed-model', unavailable)).toEqual({ id: 'removed-model', name: 'removed-model' })
     expect(unavailable).toHaveBeenCalledWith('removed-model')
+  })
+
+  it('resolves exact matches before redirect owners in O(1) via buildDisplayModelMap', () => {
+    const parent = { id: 'gpt-5.6-luna', redirectTargetModelIds: ['gpt-5.6-luna-fast', 'gpt-5.6-luna-alias'] }
+    const direct = { id: 'gpt-5.6-luna-fast' }
+    const map = buildDisplayModelMap([parent, direct])
+    const unavailable = (id: string) => ({ id })
+
+    expect(resolveDisplayModel([], direct.id, unavailable, map)).toBe(direct)
+    expect(resolveDisplayModel([], 'gpt-5.6-luna-alias', unavailable, map)).toBe(parent)
+    expect(resolveDisplayModel([], 'unknown', unavailable, map)).toEqual({ id: 'unknown' })
   })
 
   it('extracts and deduplicates redirect targets from server presets', () => {

@@ -4,8 +4,8 @@ import type { ToolImagePreview as Preview } from '@pulpo/contracts'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ download: vi.fn(), cached: vi.fn(), platform: { OS: 'ios' } }))
-vi.mock('../features/chat/api', () => ({ downloadAttachmentThumbnail: mocks.download, cachedAttachmentThumbnailUri: mocks.cached }))
+const mocks = vi.hoisted(() => ({ download: vi.fn(), cached: vi.fn(), evict: vi.fn(), platform: { OS: 'ios' } }))
+vi.mock('../features/chat/api', () => ({ downloadAttachmentThumbnail: mocks.download, cachedAttachmentThumbnailUri: mocks.cached, evictCachedAttachmentThumbnail: mocks.evict }))
 vi.mock('react-native', () => ({
   Platform: mocks.platform,
   View: ({ children, style }: { children?: React.ReactNode; style?: { height?: number } }) => createElement('div', { 'data-height': style?.height }, children),
@@ -26,6 +26,7 @@ afterEach(async () => {
   container?.remove()
   mocks.download.mockReset()
   mocks.cached.mockReset()
+  mocks.evict.mockReset()
   mocks.platform.OS = 'ios'
 })
 async function render(expanded: boolean, metadata: Preview | undefined = preview) {
@@ -97,5 +98,16 @@ describe('mobile tool image preview', () => {
     await act(async () => container.querySelector('img')!.dispatchEvent(new Event('error')))
     expect(container.textContent).toBe('Image preview unavailable')
     expect(container.querySelector('img')).toBeNull()
+  })
+
+  it('evicts a stale cached thumbnail URI and re-downloads once on image load error', async () => {
+    mocks.cached.mockReturnValueOnce('file:///evicted-thumbnail.webp').mockReturnValueOnce('file:///evicted-thumbnail.webp').mockReturnValue(undefined)
+    mocks.download.mockResolvedValue({ uri: 'file:///fresh-thumbnail.webp' })
+    await render(true)
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('file:///evicted-thumbnail.webp')
+    await act(async () => container.querySelector('img')!.dispatchEvent(new Event('error')))
+    expect(mocks.evict).toHaveBeenCalledWith(preview.attachmentId)
+    expect(mocks.download).toHaveBeenCalledWith(preview.attachmentId)
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('file:///fresh-thumbnail.webp')
   })
 })

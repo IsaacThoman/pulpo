@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { FILE_TREE_MAX_DEPTH, type FileNode, type FileSystemRole, type SidebarFolder, type SidebarState, type UpdateSidebarItem } from '@pulpo/contracts'
 import { db } from '../database/client.js'
 import { chats, fileNodes } from '../database/schema.js'
@@ -12,7 +12,6 @@ import { ensureSystemFolders } from '../files/system-folders.js'
 import {
   availableName,
   destinationDepth,
-  listFolder,
   moveFileNodes,
   mutateFileTree,
   toFileNode,
@@ -118,7 +117,14 @@ export async function createSidebarFolder(userId: string, input: { id?: string; 
  */
 export async function sidebarFolderItems(userId: string, id: string, filesEnabled: boolean): Promise<FileNode[]> {
   await requireFolder(userId, id)
-  const children = (await listFolder(userId, id)).children.filter((node) => node.kind !== 'chat' && !node.pinned)
+  const rows = await db.select().from(fileNodes).where(and(
+    eq(fileNodes.ownerUserId, userId),
+    eq(fileNodes.parentId, id),
+    isNull(fileNodes.trashedAt),
+    eq(fileNodes.status, 'ready'),
+    eq(fileNodes.pinned, false),
+  )).orderBy(desc(sql`${fileNodes.kind} = 'folder'`), asc(sql`lower(${fileNodes.name})`))
+  const children = await toFileNodes(db, userId, rows)
   return filesEnabled ? children : children.filter(shownWithoutFiles)
 }
 

@@ -141,10 +141,8 @@ public final class PersonalDictionary {
     if !bytes.contains(92) {
       guard let separator = bytes.firstIndex(of: 31) else { return nil }
       let next = bytes.index(after: separator)
-      guard !bytes[next...].contains(31),
-            let history = String(bytes: bytes[..<separator], encoding: .utf8),
-            let target = String(bytes: bytes[next...], encoding: .utf8) else { return nil }
-      return (history, target)
+      guard !bytes[next...].contains(31) else { return nil }
+      return (String(decoding: bytes[..<separator], as: UTF8.self), String(decoding: bytes[next...], as: UTF8.self))
     }
     var fields: [[UInt8]] = [[]]
     var escaped = false
@@ -183,24 +181,122 @@ public final class PersonalDictionary {
     return model.snapshot
   }
 
+  private static func splitPairHistory(_ key: String) -> String? {
+    let bytes = key.utf8
+    if !bytes.contains(92) {
+      guard let separator = bytes.firstIndex(of: 31) else { return nil }
+      return String(decoding: bytes[..<separator], as: UTF8.self)
+    }
+    return splitPair(key, encoding: 4)?.history
+  }
+
   static func applying(_ operations: [LearningMutation], to snapshot: Snapshot) throws -> Snapshot {
-    let model = PersonalDictionary(url: nil)
-    _ = model.adopt(.dictionary(snapshot))
+    var words = snapshot.words
+    var pairs: [String: Int]
+    if snapshot.pairEncoding == 4 || snapshot.pairs.isEmpty {
+      pairs = snapshot.pairs
+    } else {
+      pairs = try canonicalPairs(snapshot.pairs, encoding: snapshot.pairEncoding)
+    }
+    var blocked = Set(snapshot.blocked)
+    var blockedKeys = Set(snapshot.blocked.map(TextNormalizer.key))
+    var totalCount = 0
+    for entry in words.values { totalCount += entry.count }
+
+    var touchedHistories: Set<String> = []
+    for operation in operations {
+      if case let .learn(_, previous?, _, _) = operation, !previous.isEmpty {
+        touchedHistories.insert(previous.lowercased())
+      }
+    }
+    var historyTotals: [String: Int] = [:]
+    if !touchedHistories.isEmpty && !pairs.isEmpty {
+      historyTotals.reserveCapacity(touchedHistories.count)
+      for (pair, count) in pairs {
+        if let history = splitPairHistory(pair), touchedHistories.contains(history) {
+          historyTotals[history, default: 0] += count
+        }
+      }
+    }
+
+    func pruneSnapshot() {
+      let now = Date().timeIntervalSince1970
+      let wordLimit = maximumWords * 9 / 10
+      if words.count > wordLimit {
+        let ranked = words.map { (word: $0.key, entry: $0.value, score: score($0.value, now: now)) }
+          .sorted { $0.score != $1.score ? $0.score > $1.score : $0.word < $1.word }
+        for evicted in ranked[wordLimit...] {
+          words.removeValue(forKey: evicted.word)
+          totalCount -= evicted.entry.count
+        }
+      }
+      let pairLimit = maximumPairs * 9 / 10
+      if pairs.count > pairLimit {
+        let ranked = pairs.map { pair in
+          let order: String
+          if pair.key.utf8.contains(92) {
+            let parts = splitPair(pair.key, encoding: 4)!
+            order = parts.history + "\u{1F}" + parts.target
+          } else { order = pair.key }
+          return (key: pair.key, value: pair.value, order: order)
+        }.sorted {
+          if $0.value != $1.value { return $0.value > $1.value }
+          return $0.order != $1.order ? $0.order < $1.order : $0.key < $1.key
+        }
+        for entry in ranked[pairLimit...] {
+          pairs.removeValue(forKey: entry.key)
+          if !touchedHistories.isEmpty, let history = splitPairHistory(entry.key), touchedHistories.contains(history) {
+            historyTotals[history, default: 0] -= entry.value
+          }
+        }
+      }
+    }
+
+    func learnInSnapshot(_ word: String, after previous: String?, pinned: Bool, time: Double) {
+      if var entry = words[word] {
+        entry.count += 1
+        entry.lastUsed = time
+        entry.pinned = entry.pinned || pinned
+        words[word] = entry
+      } else {
+        words[word] = Word(count: 1, lastUsed: time, pinned: pinned)
+      }
+      totalCount += 1
+      if !blockedKeys.isEmpty {
+        let learnedKey = TextNormalizer.key(word)
+        if blockedKeys.remove(learnedKey) != nil {
+          blocked = blocked.filter { TextNormalizer.key($0) != learnedKey }
+        }
+      }
+      if let previous, !previous.isEmpty {
+        let history = previous.lowercased()
+        pairs[pairKey(history, word), default: 0] += 1
+        historyTotals[history, default: 0] += 1
+      }
+      if words.count > maximumWords || pairs.count > maximumPairs { pruneSnapshot() }
+    }
+
     for operation in operations {
       switch operation {
       case let .learn(word, previous, pinned, time):
-        guard model.totalCount < Int.max, model.count(of: word) < Int.max else { throw LearningPersistenceResult.capacity }
+        guard totalCount < Int.max, (words[word]?.count ?? 0) < Int.max else { throw LearningPersistenceResult.capacity }
         if let previous, !previous.isEmpty {
-          guard model.pairCount(previous, word) < Int.max, model.historyCount(previous) < Int.max else { throw LearningPersistenceResult.capacity }
+          let history = previous.lowercased()
+          let key = pairKey(history, word)
+          guard (pairs[key] ?? 0) < Int.max, (historyTotals[history] ?? 0) < Int.max else { throw LearningPersistenceResult.capacity }
         }
-        model.learnLocally(word, after: previous, pinned: pinned, time: time)
+        learnInSnapshot(word, after: previous, pinned: pinned, time: time)
       case let .pin(word, time):
-        guard model.words[word] != nil || model.totalCount < Int.max else { throw LearningPersistenceResult.capacity }
-        model.pinLocally(word, time: time)
+        guard words[word] != nil || totalCount < Int.max else { throw LearningPersistenceResult.capacity }
+        if words[word] == nil {
+          learnInSnapshot(word, after: nil, pinned: true, time: time)
+        } else {
+          words[word]?.pinned = true
+        }
       default: break
       }
     }
-    return model.snapshot
+    return Snapshot(pairEncoding: 4, words: words, pairs: pairs, blocked: Array(blocked).sorted())
   }
 
   static func forgetting(_ word: String, in snapshot: Snapshot) -> Snapshot {
@@ -437,6 +533,14 @@ public final class PersonalDictionary {
     historyTotals[previous.lowercased()] ?? 0
   }
 
+  func successorTable(forLowercased history: String) -> [String: Int]? {
+    successors[history]
+  }
+
+  func historyCount(forLowercased history: String) -> Int {
+    historyTotals[history] ?? 0
+  }
+
   /// Most frequent first. Equal counts are ordered by word, so predictions do not
   /// depend on the process's dictionary hashing order.
   public func successors(of previous: String) -> [(word: String, count: Int)] {
@@ -471,8 +575,13 @@ public final class PersonalDictionary {
     knownEntries.map(\.text)
   }
 
+  private static func precedesByKey(_ lhs: KnownWord, _ rhs: KnownWord) -> Bool {
+    if lhs.key.utf8.elementsEqual(rhs.key.utf8) { return lhs.text < rhs.text }
+    return lhs.key.utf8.lexicographicallyPrecedes(rhs.key.utf8)
+  }
+
   /// Normalized forms are indexed when learned, rather than decomposed thousands
-  /// of times on every keystroke. The cache is invalidated by vocabulary changes.
+  /// of times on every keystroke. Sorted by `(key, text)` for O(log N) prefix search.
   var knownEntries: [KnownWord] {
     if let knownCache { return knownCache }
     var entries: [KnownWord] = []
@@ -485,7 +594,7 @@ public final class PersonalDictionary {
     for (key, forms) in transientByKey {
       for word in forms where seen.insert(word).inserted { entries.append(KnownWord(text: word, key: key)) }
     }
-    entries.sort { $0.text < $1.text }
+    entries.sort(by: Self.precedesByKey)
     knownCache = entries
     return entries
   }
@@ -494,9 +603,34 @@ public final class PersonalDictionary {
   /// valid literals until `isKnown`; callers may still offer them as completions.
   var usedEntries: [KnownWord] {
     if let usedCache { return usedCache }
-    let entries = byKey.flatMap { key, forms in forms.map { KnownWord(text: $0, key: key) } }.sorted { $0.text < $1.text }
+    var entries: [KnownWord] = []
+    entries.reserveCapacity(words.count)
+    for (key, forms) in byKey {
+      for form in forms { entries.append(KnownWord(text: form, key: key)) }
+    }
+    entries.sort(by: Self.precedesByKey)
     usedCache = entries
     return entries
+  }
+
+  /// Binary search over key-sorted entries for keys sharing `prefix`.
+  static func entries(withKeyPrefix prefix: String, in entries: [KnownWord]) -> ArraySlice<KnownWord> {
+    let prefixUTF8 = prefix.utf8
+    guard !entries.isEmpty, !prefixUTF8.isEmpty else { return entries[0..<0] }
+    var low = 0, high = entries.count
+    while low < high {
+      let mid = low + (high - low) / 2
+      if entries[mid].key.utf8.lexicographicallyPrecedes(prefixUTF8) {
+        low = mid + 1
+      } else {
+        high = mid
+      }
+    }
+    var end = low
+    while end < entries.count, entries[end].key.utf8.starts(with: prefixUTF8) {
+      end += 1
+    }
+    return entries[low..<end]
   }
 
   public func setTransientWords(_ list: [String]) {

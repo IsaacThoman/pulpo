@@ -1,6 +1,6 @@
-interface StreamSubscriber {
-  disconnect(): void
-}
+type StreamSubscriber =
+  | { disconnect(): void }
+  | { unsubscribe(): void | Promise<void> }
 
 interface StreamReply {
   readonly writableEnded: boolean
@@ -12,7 +12,11 @@ export function createStreamCloser(subscriber: StreamSubscriber, reply: StreamRe
   return () => {
     if (closed) return
     closed = true
-    subscriber.disconnect()
+    if ('unsubscribe' in subscriber) {
+      void Promise.resolve(subscriber.unsubscribe()).catch(() => undefined)
+    } else {
+      subscriber.disconnect()
+    }
     if (!reply.writableEnded) reply.end()
   }
 }

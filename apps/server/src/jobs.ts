@@ -1,4 +1,4 @@
-import { Queue } from 'bullmq'
+import { Queue, type JobsOptions } from 'bullmq'
 import { getConfig } from './config.js'
 
 export interface GenerationJob {
@@ -44,11 +44,61 @@ export const codexLoginQueue = new Queue<CodexLoginJob>('codex-login', {
   defaultJobOptions: { attempts: 1, removeOnComplete: 1_000, removeOnFail: 5_000 },
 })
 
-export const maintenanceQueue = new Queue<MaintenanceJob>('maintenance', {
+const lightMaintenanceQueue = new Queue<MaintenanceJob>('maintenance', {
   connection,
   defaultJobOptions: {
     removeOnComplete: 1_000,
     removeOnFail: 5_000,
+  },
+})
+
+/** Dedicated lane for long-running backup, restore, export, and account-deletion jobs. */
+export const heavyMaintenanceQueue = new Queue<MaintenanceJob>('maintenance-heavy', {
+  connection,
+  defaultJobOptions: {
+    removeOnComplete: 1_000,
+    removeOnFail: 5_000,
+  },
+})
+
+export const HEAVY_MAINTENANCE_JOB_TYPES = new Set<MaintenanceJob['type']>([
+  'backup',
+  'restore',
+  'export',
+  'delete-account',
+])
+
+const HEAVY_MAINTENANCE_JOB_ID_PREFIXES = ['backup-', 'restore-', 'export-', 'delete-account-'] as const
+
+export function isHeavyMaintenanceJobType(type: MaintenanceJob['type']): boolean {
+  return HEAVY_MAINTENANCE_JOB_TYPES.has(type)
+}
+
+export function enqueueMaintenanceJob(
+  name: string,
+  data: MaintenanceJob,
+  opts?: JobsOptions,
+) {
+  const target = isHeavyMaintenanceJobType(data.type) ? heavyMaintenanceQueue : lightMaintenanceQueue
+  return target.add(name, data, opts)
+}
+
+export const maintenanceQueue: Queue<MaintenanceJob> = new Proxy(lightMaintenanceQueue, {
+  get(target, prop) {
+    if (prop === 'add') {
+      return (name: string, data: MaintenanceJob, opts?: JobsOptions) => enqueueMaintenanceJob(name, data, opts)
+    }
+    if (prop === 'getJob') {
+      return async (jobId: string) => {
+        if (HEAVY_MAINTENANCE_JOB_ID_PREFIXES.some((prefix) => jobId.startsWith(prefix))) {
+          const heavy = await heavyMaintenanceQueue.getJob(jobId)
+          if (heavy) return heavy
+        }
+        return target.getJob(jobId)
+      }
+    }
+    const value = Reflect.get(target, prop, target)
+    return typeof value === 'function' ? value.bind(target) : value
   },
 })
 

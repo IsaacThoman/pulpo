@@ -4,28 +4,29 @@ import { budgetReservationFunders, budgetReservations, poolInvitations, poolMemb
 import { bumpAccountRevisions, publishScopedStateChanges } from '../friends/sync.js'
 
 export type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+export type PoolExecutor = typeof db | Transaction
 
-export async function activePoolMembership(tx: Transaction, userId: string) {
+export async function activePoolMembership(tx: PoolExecutor, userId: string) {
   const [row] = await tx.select({ member: poolMembers, pool: pools }).from(poolMembers)
     .innerJoin(pools, eq(pools.id, poolMembers.poolId))
     .where(and(eq(poolMembers.userId, userId), isNull(poolMembers.leftAt), isNull(pools.closedAt))).limit(1)
   return row ?? null
 }
 
-export async function activePoolMembers(tx: Transaction, poolId: string) {
+export async function activePoolMembers(tx: PoolExecutor, poolId: string) {
   return tx.select({ member: poolMembers, user: users }).from(poolMembers)
     .innerJoin(users, eq(users.id, poolMembers.userId))
     .where(and(eq(poolMembers.poolId, poolId), isNull(poolMembers.leftAt)))
 }
 
-export async function poolBalanceMicros(tx: Transaction, poolId: string): Promise<number> {
+export async function poolBalanceMicros(tx: PoolExecutor, poolId: string): Promise<number> {
   const [row] = await tx.select({ total: sql<number>`coalesce(sum(${users.balanceMicros}), 0)::bigint` })
     .from(poolMembers).innerJoin(users, eq(users.id, poolMembers.userId))
     .where(and(eq(poolMembers.poolId, poolId), isNull(poolMembers.leftAt)))
   return Number(row?.total ?? 0)
 }
 
-export async function poolPeerIds(tx: Transaction, userId: string): Promise<string[]> {
+export async function poolPeerIds(tx: PoolExecutor, userId: string): Promise<string[]> {
   const membership = await activePoolMembership(tx, userId)
   if (!membership) return []
   return (await activePoolMembers(tx, membership.pool.id)).map((row) => row.user.id).filter((id) => id !== userId)
@@ -43,7 +44,7 @@ export async function dissolveSingletonPool(tx: Transaction, poolId: string, opt
   return [...new Set(members.map((row) => row.user.id).concat(pending.map((row) => row.inviteeUserId)))]
 }
 
-export async function pendingFundingByUser(tx: Transaction, userIds: string[]): Promise<Map<string, number>> {
+export async function pendingFundingByUser(tx: PoolExecutor, userIds: string[]): Promise<Map<string, number>> {
   if (!userIds.length) return new Map()
   const rows = await tx.select({
     userId: budgetReservationFunders.userId,

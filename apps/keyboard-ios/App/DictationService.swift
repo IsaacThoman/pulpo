@@ -298,15 +298,26 @@ final class DictationService {
   }
 }
 
-/// Writes microphone buffers to an AAC file and tracks recent levels. Called from the
-/// audio thread, so state is behind a lock.
+/// Writes microphone buffers to an AAC file off the real-time audio tap thread
+/// and tracks recent levels.
 nonisolated final class Capture: @unchecked Sendable {
   private let lock = NSLock()
-  private var file: AVAudioFile?
-  private var url: URL?
+  private let writeQueue = DispatchQueue(label: "com.isaacthoman.pulpo.dictation.write", qos: .userInitiated)
+  private var isRecording = false
+  private var generation: UInt64 = 0
   private var recent: [Float] = []
 
+  // Accessed strictly on `writeQueue`.
+  private var file: AVAudioFile?
+  private var url: URL?
+  private var monoFormat: AVAudioFormat?
+  private var writeBuffer: AVAudioPCMBuffer?
+  private var writeGeneration: UInt64 = 0
+
   func begin(url: URL, format: AVAudioFormat) throws {
+    guard let monoFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false) else {
+      throw CocoaError(.featureUnsupported)
+    }
     try? FileManager.default.removeItem(at: url)
     let settings: [String: Any] = [
       AVFormatIDKey: kAudioFormatMPEG4AAC,
@@ -315,50 +326,73 @@ nonisolated final class Capture: @unchecked Sendable {
       AVEncoderBitRateKey: 48_000,
     ]
     let created = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
-    lock.withLock {
+    let currentGeneration: UInt64 = lock.withLock {
+      recent = []
+      isRecording = true
+      generation &+= 1
+      return generation
+    }
+    writeQueue.sync {
       file = created
       self.url = url
-      recent = []
+      self.monoFormat = monoFormat
+      writeBuffer = nil
+      writeGeneration = currentGeneration
     }
   }
 
   func append(_ buffer: AVAudioPCMBuffer) {
-    let level = Self.level(of: buffer)
-    lock.withLock {
+    let count = Int(buffer.frameLength)
+    guard count > 0, let channel = buffer.floatChannelData?[0] else { return }
+    var sum: Float = 0
+    for index in 0..<count {
+      let sample = channel[index]
+      sum += sample * sample
+    }
+    let level = DictationLevels.normalized(rms: (sum / Float(count)).squareRoot())
+    let (active, gen): (Bool, UInt64) = lock.withLock {
       recent.append(level)
       if recent.count > DictationBridge.levelCount { recent.removeFirst(recent.count - DictationBridge.levelCount) }
-      guard let file else { return }
-      let mono = buffer.format.channelCount == 1 ? buffer : Self.firstChannel(of: buffer)
-      try? file.write(from: mono)
+      return (isRecording, generation)
+    }
+    guard active else { return }
+    // Copy channel 0 out of CoreAudio's reusable buffer before returning from the tap.
+    let samples = Array(UnsafeBufferPointer(start: channel, count: count))
+    writeQueue.async { [self] in
+      guard writeGeneration == gen, let file, let monoFormat else { return }
+      let frameCount = AVAudioFrameCount(count)
+      let pcm: AVAudioPCMBuffer
+      if let existing = writeBuffer, existing.frameCapacity >= frameCount {
+        pcm = existing
+      } else if let created = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: frameCount) {
+        writeBuffer = created
+        pcm = created
+      } else {
+        return
+      }
+      pcm.frameLength = frameCount
+      guard let target = pcm.floatChannelData?[0] else { return }
+      samples.withUnsafeBufferPointer { source in
+        if let base = source.baseAddress { target.update(from: base, count: count) }
+      }
+      try? file.write(from: pcm)
     }
   }
 
   var levels: [Float] { lock.withLock { recent } }
 
-  /// Closes the file and returns its location.
+  /// Drains pending writes, closes the file, and returns its location.
   func finish() -> URL? {
     lock.withLock {
+      isRecording = false
+      generation &+= 1
+    }
+    return writeQueue.sync {
       let finished = file == nil ? nil : url
       file = nil
       url = nil
+      writeBuffer = nil
       return finished
     }
-  }
-
-  static func level(of buffer: AVAudioPCMBuffer) -> Float {
-    guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
-    var sum: Float = 0
-    for index in 0..<Int(buffer.frameLength) { sum += samples[index] * samples[index] }
-    // The Pulpo app's meter curve, so both waveforms move alike.
-    return DictationLevels.normalized(rms: (sum / Float(buffer.frameLength)).squareRoot())
-  }
-
-  static func firstChannel(of buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
-    guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: buffer.format.sampleRate, channels: 1, interleaved: false),
-          let mono = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameLength),
-          let source = buffer.floatChannelData?[0], let target = mono.floatChannelData?[0] else { return buffer }
-    mono.frameLength = buffer.frameLength
-    target.update(from: source, count: Int(buffer.frameLength))
-    return mono
   }
 }

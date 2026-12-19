@@ -95,13 +95,21 @@ enum Windows {
 
 enum Apps {
   /// Regular apps that own at least one ordinary window, frontmost app first, then in the order of
-  /// their front windows; windows front to back.
-  static func list(_ context: RequestContext) -> [JSON] {
+  /// their front windows; windows front to back. When `filterPid` is given, only that process is
+  /// inspected.
+  static func list(_ context: RequestContext, pid filterPid: pid_t? = nil) -> [JSON] {
     let state = State.shared
+    if let filterPid, state.isExcluded(filterPid) { return [] }
     let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
     var regular: [pid_t: NSRunningApplication] = [:]
-    for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && !app.isTerminated && !state.isExcluded(app.processIdentifier) {
-      regular[app.processIdentifier] = app
+    if let filterPid {
+      guard let app = NSRunningApplication(processIdentifier: filterPid),
+            app.activationPolicy == .regular, !app.isTerminated else { return [] }
+      regular[filterPid] = app
+    } else {
+      for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && !app.isTerminated && !state.isExcluded(app.processIdentifier) {
+        regular[app.processIdentifier] = app
+      }
     }
 
     var order: [pid_t] = []
@@ -118,11 +126,13 @@ enum Apps {
     var apps: [JSON] = []
     for pid in order {
       guard let app = regular[pid], let windows = candidates[pid] else { continue }
+      // Skip cross-process AX IPC when every window is already on screen and titled.
+      let needsAX = !windows.allSatisfy { $0.onScreen && !$0.title.isEmpty }
       // A short timeout: one hung app must not stall the whole list.
-      let axWindows = context.expired ? [] : Windows.axWindows(pid, timeout: 0.5)
+      let axWindows = (!needsAX || context.expired) ? [] : Windows.axWindows(pid, timeout: 0.5)
       var listed: [JSON] = []
       for window in windows {
-        let ax = Windows.axWindow(for: window, among: axWindows)
+        let ax = needsAX ? Windows.axWindow(for: window, among: axWindows) : nil
         // The window server also keeps windows that are not windows to a person (offscreen buffers,
         // windows an app keeps ready but never shows). Those on screen are real; an offscreen one
         // counts only when the app's AX tree names it (a minimized or hidden window). Windows on

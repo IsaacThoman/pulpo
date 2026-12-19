@@ -80,31 +80,58 @@ private final class FileExportCoordinator: NSObject, UIDocumentPickerDelegate {
 
 /// Lets the user pick where in Files (iCloud Drive, On My iPhone, …) a copy of the file goes.
 /// The copy carries `name`, since cached files may be stored under another one.
-func exportFile(_ uri: URL, name: String, presenter: UIViewController?, promise: Promise) {
-  do { try requireLocalFile(uri) } catch { promise.reject(error); return }
-  guard let presenter else {
-    promise.reject(savingError("FileExportUnavailable", "The save sheet couldn’t be shown.", "ERR_FILE_EXPORT_UNAVAILABLE"))
-    return
-  }
-  var exported = uri
-  var staging: URL?
-  let fileName = (name as NSString).lastPathComponent
-  if !fileName.isEmpty, fileName != uri.lastPathComponent {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pulpo-export-\(UUID().uuidString)", isDirectory: true)
-    do {
-      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      let destination = directory.appendingPathComponent(fileName)
-      try FileManager.default.copyItem(at: uri, to: destination)
-      exported = destination
-      staging = directory
-    } catch {
-      try? FileManager.default.removeItem(at: directory)
+func exportFile(
+  _ uri: URL,
+  name: String,
+  presenter: @escaping @MainActor @Sendable () -> UIViewController?,
+  promise: Promise
+) {
+  DispatchQueue.global(qos: .userInitiated).async {
+    do { try requireLocalFile(uri) } catch { promise.reject(error); return }
+    var exported = uri
+    var staging: URL?
+    let fileName = (name as NSString).lastPathComponent
+    if !fileName.isEmpty, fileName != uri.lastPathComponent {
+      let fileManager = FileManager.default
+      let directory = fileManager.temporaryDirectory.appendingPathComponent("pulpo-export-\(UUID().uuidString)", isDirectory: true)
+      do {
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent(fileName)
+        do {
+          try fileManager.linkItem(at: uri, to: destination)
+        } catch {
+          try fileManager.copyItem(at: uri, to: destination)
+        }
+        exported = destination
+        staging = directory
+      } catch {
+        try? fileManager.removeItem(at: directory)
+      }
+    }
+    let finalExported = exported
+    let finalStaging = staging
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated {
+        guard let controller = presenter() else {
+          if let finalStaging {
+            DispatchQueue.global(qos: .utility).async {
+              try? FileManager.default.removeItem(at: finalStaging)
+            }
+          }
+          promise.reject(savingError("FileExportUnavailable", "The save sheet couldn’t be shown.", "ERR_FILE_EXPORT_UNAVAILABLE"))
+          return
+        }
+        let coordinator = FileExportCoordinator(promise: promise) {
+          if let finalStaging {
+            DispatchQueue.global(qos: .utility).async {
+              try? FileManager.default.removeItem(at: finalStaging)
+            }
+          }
+        }
+        let picker = UIDocumentPickerViewController(forExporting: [finalExported], asCopy: true)
+        picker.delegate = coordinator
+        controller.present(picker, animated: true)
+      }
     }
   }
-  let coordinator = FileExportCoordinator(promise: promise) {
-    if let staging { try? FileManager.default.removeItem(at: staging) }
-  }
-  let picker = UIDocumentPickerViewController(forExporting: [exported], asCopy: true)
-  picker.delegate = coordinator
-  presenter.present(picker, animated: true)
 }

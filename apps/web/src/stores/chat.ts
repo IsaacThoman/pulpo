@@ -27,8 +27,16 @@ import {
 import type { Attachment, Chat, Message, QueuedMessage } from '@/lib/types'
 import { apiRequest, ApiError, isNetworkError } from '@/lib/api'
 import { enqueueMutation } from '@/lib/local-first/outbox'
-import { localAccountKey, flushDeferredStreamingPersistence, flushQueryPersistence, registerStreamingPersistenceGuard } from '@/lib/local-first/database'
-import { chatById, markNonSummaryChats } from '@/lib/chat-index'
+import {
+  evictCachedChatToDisk,
+  flushDeferredStreamingPersistence,
+  flushQueryPersistence,
+  localAccountKey,
+  onQueryPersistenceFlushed,
+  registerLocalChatLimitReader,
+  registerStreamingPersistenceGuard,
+} from '@/lib/local-first/database'
+import { chatById, markNonSummaryChats, messageById, replaceChatInList, replaceMessageInList } from '@/lib/chat-index'
 import { queryClient } from '@/lib/query-client'
 import { chatOptionsFor, resolveGeneration, useModelConfig } from '@/stores/modelConfig'
 import { useSettings } from '@/stores/settings'
@@ -606,7 +614,33 @@ const branchSelectionIntents = new BranchSelectionIntents()
 const branchHistories = new BranchHistoryCache()
 // Query identity scopes these windows to the account/session and releases them on deletion/logout.
 queryClient.getQueryCache().subscribe(event => {
-  if (event.type === 'removed') branchHistories.delete(event.query)
+  if (event.type !== 'removed') return
+  branchHistories.delete(event.query)
+  if (event.query.queryKey[0] !== 'chat' || typeof event.query.queryKey[2] !== 'string') return
+  const removedChatId = event.query.queryKey[2]
+  const data = event.query.state.data as ServerChat | undefined
+  const state = useChat.getState()
+  const activeStreaming = new Set(state.streamingIds)
+  const candidateIds = new Set<string>()
+  for (const response of data?.responses ?? []) {
+    if (!activeStreaming.has(response.id) && !pendingOptimisticResponses.has(response.id)) {
+      candidateIds.add(response.id)
+    }
+  }
+  for (const [responseId, chatId] of Object.entries(state.responseChatIds)) {
+    if (chatId === removedChatId && !activeStreaming.has(responseId) && !pendingOptimisticResponses.has(responseId)) {
+      candidateIds.add(responseId)
+    }
+  }
+  for (const responseId of candidateIds) {
+    const existing = accumulatedResponseSnapshots.get(responseId)
+    if (existing && !isInFlightStatus(existing.status)) {
+      accumulatedResponseSnapshots.delete(responseId)
+    }
+    if (responseId in state.responseSequences && Object.isExtensible(state.responseSequences)) {
+      delete state.responseSequences[responseId]
+    }
+  }
 })
 
 function mergePendingOptimisticResponses(row: ServerChat): ServerChat {
@@ -854,7 +888,9 @@ function cacheOptimisticBranch(input: {
 }
 
 const MAX_COMPLETED_RESPONSE_SNAPSHOTS = 24
+const MAX_COMPLETED_RESPONSE_SNAPSHOT_BYTES = 8 * 1024 * 1024
 const MAX_RETAINED_CHAT_MESSAGES = 6
+const MAX_IN_MEMORY_CHAT_QUERIES = 8
 
 const pendingResponseEvents = new Map<string, {
   chatId: string
@@ -862,10 +898,34 @@ const pendingResponseEvents = new Map<string, {
   timer: number
 }>()
 const accumulatedResponseSnapshots = new Map<string, ResponseSnapshot>()
+const snapshotByteEstimates = new WeakMap<ResponseSnapshot, number>()
 const visitedChatOrder: string[] = []
 
 function isInFlightStatus(status: ResponseSnapshot['status']): boolean {
   return status === 'queued' || status === 'in_progress'
+}
+
+function estimateUtf16Bytes(value: unknown): number {
+  if (typeof value === 'string') return value.length * 2
+  if (value === null || value === undefined || typeof value !== 'object') return 8
+  if (Array.isArray(value)) {
+    let total = value.length * 8
+    for (let i = 0; i < value.length; i += 1) total += estimateUtf16Bytes(value[i])
+    return total
+  }
+  let total = 32
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    total += key.length * 2 + estimateUtf16Bytes(entry)
+  }
+  return total
+}
+
+function responseSnapshotBytes(snapshot: ResponseSnapshot): number {
+  const cached = snapshotByteEstimates.get(snapshot)
+  if (cached !== undefined) return cached
+  const bytes = estimateUtf16Bytes(snapshot)
+  snapshotByteEstimates.set(snapshot, bytes)
+  return bytes
 }
 
 function recordVisitedChat(chatId: string | null | undefined): void {
@@ -873,8 +933,8 @@ function recordVisitedChat(chatId: string | null | undefined): void {
   const index = visitedChatOrder.indexOf(chatId)
   if (index >= 0) visitedChatOrder.splice(index, 1)
   visitedChatOrder.push(chatId)
-  if (visitedChatOrder.length > MAX_RETAINED_CHAT_MESSAGES * 4) {
-    visitedChatOrder.splice(0, visitedChatOrder.length - MAX_RETAINED_CHAT_MESSAGES * 2)
+  if (visitedChatOrder.length > MAX_IN_MEMORY_CHAT_QUERIES * 4) {
+    visitedChatOrder.splice(0, visitedChatOrder.length - MAX_IN_MEMORY_CHAT_QUERIES * 2)
   }
 }
 
@@ -907,17 +967,46 @@ function pruneInactiveChatMessages(
   ))
 }
 
+function evictInactiveChatQueries(): void {
+  const state = useChat.getState()
+  const keepIds = new Set<string>(visitedChatOrder.slice(-MAX_IN_MEMORY_CHAT_QUERIES))
+  if (state.activeChatId) keepIds.add(state.activeChatId)
+  if (state.activeTemporaryChatId) keepIds.add(state.activeTemporaryChatId)
+  for (const responseId of state.streamingIds) {
+    const chatId = state.responseChatIds[responseId]
+    if (chatId) keepIds.add(chatId)
+  }
+  for (const pending of pendingOptimisticResponses.values()) {
+    keepIds.add(pending.chatId)
+  }
+  for (const chat of state.chats) {
+    if (chat.temporary || chat.provisional) keepIds.add(chat.id)
+  }
+  const chatQueries = queryClient.getQueryCache().findAll({ queryKey: ['chat'] })
+  for (const query of chatQueries) {
+    const queryKey = query.queryKey
+    if (queryKey[0] !== 'chat' || typeof queryKey[2] !== 'string') continue
+    if (keepIds.has(queryKey[2])) continue
+    if (query.getObserversCount() > 0 || query.state.fetchStatus === 'fetching') continue
+    evictCachedChatToDisk?.(query.queryHash, queryKey, query.state.dataUpdatedAt)
+  }
+}
+
 function trimCompletedResponseSnapshots(): void {
   let completedCount = 0
+  let completedBytes = 0
   for (const snapshot of accumulatedResponseSnapshots.values()) {
-    if (!isInFlightStatus(snapshot.status)) completedCount++
+    if (isInFlightStatus(snapshot.status)) continue
+    completedCount++
+    completedBytes += responseSnapshotBytes(snapshot)
   }
-  if (completedCount <= MAX_COMPLETED_RESPONSE_SNAPSHOTS) return
+  if (completedCount <= MAX_COMPLETED_RESPONSE_SNAPSHOTS && completedBytes <= MAX_COMPLETED_RESPONSE_SNAPSHOT_BYTES) return
   for (const [responseId, snapshot] of accumulatedResponseSnapshots) {
-    if (completedCount <= MAX_COMPLETED_RESPONSE_SNAPSHOTS) break
+    if (completedCount <= MAX_COMPLETED_RESPONSE_SNAPSHOTS && completedBytes <= MAX_COMPLETED_RESPONSE_SNAPSHOT_BYTES) break
     if (isInFlightStatus(snapshot.status)) continue
     accumulatedResponseSnapshots.delete(responseId)
     completedCount--
+    completedBytes -= responseSnapshotBytes(snapshot)
   }
 }
 
@@ -1113,12 +1202,16 @@ function saveChatFileScope(
   { current, revert }: { current: (chat: Chat) => boolean; revert: Partial<Pick<Chat, 'fileScopeIds' | 'fileScopeAccess' | 'fileChangeMode' | 'filesBrowseAllowed'>> },
 ): void {
   void enqueueChatMutation(id, async () => {
-    if (useChat.getState().chats.find((chat) => chat.id === id)?.provisional) return
+    if (chatById(useChat.getState().chats, id)?.provisional) return
     await optimisticRequest('PATCH', `/api/chats/${id}`, patch)
   }).catch(() => {
-    useChat.setState((state) => ({
-      chats: markNonSummaryChats(state.chats.map((chat) => chat.id === id && current(chat) ? { ...chat, ...revert } : chat)),
-    }))
+    useChat.setState((state) => {
+      const target = chatById(state.chats, id)
+      if (!target || !current(target)) return state
+      return {
+        chats: replaceChatInList(state.chats, id, { ...target, ...revert }, { nonSummary: true }),
+      }
+    })
     void queryClient.invalidateQueries({ queryKey: chatsKey() })
     void queryClient.invalidateQueries({ queryKey: chatKey(id) })
   })
@@ -1262,13 +1355,18 @@ export const useChat = create<ChatState>()((set, get) => ({
     let nextStreamingLength = 0
     set((state) => {
       hadStreaming = state.streamingIds.length > 0
-      const responseSequences = { ...state.responseSequences }
+      let responseSequences = state.responseSequences
       for (const response of row.responses ?? []) {
-        rememberResponseSnapshot(hydratedResponseSnapshot(response))
-        responseSequences[response.id] = Math.max(
-          responseSequences[response.id] ?? 0,
-          response.snapshot.sequence,
-        )
+        if (isInFlightStatus(response.status)) {
+          rememberResponseSnapshot(hydratedResponseSnapshot(response))
+        }
+        const seq = response.snapshot.sequence
+        if ((responseSequences[response.id] ?? 0) < seq) {
+          if (responseSequences === state.responseSequences) {
+            responseSequences = { ...state.responseSequences }
+          }
+          responseSequences[response.id] = seq
+        }
       }
       const durableResponseIds = new Set(
         Object.entries(state.responseChatIds)
@@ -1282,10 +1380,6 @@ export const useChat = create<ChatState>()((set, get) => ({
       const chat = current
         ? { ...fromDetail, pinned: current.pinned, folderId: current.folderId, inFilesRoot: current.inFilesRoot, sortOrder: current.sortOrder }
         : fromDetail
-      const rawChats = current ? state.chats.map((item) => item.id === row.id ? chat : item) : [chat, ...state.chats]
-      const streamingIds = reconcileStreamingResponseIds(rawChats, state.streamingIds, row)
-      const responseChatIds = reindexDetailedChatResponses(state.responseChatIds, chat, row)
-      nextStreamingLength = streamingIds.length
       const summaryChanged = !current
         || current.title !== chat.title
         || current.pinned !== chat.pinned
@@ -1294,7 +1388,14 @@ export const useChat = create<ChatState>()((set, get) => ({
         || current.sortOrder !== chat.sortOrder
         || current.temporary !== chat.temporary
         || current.expiresAt !== chat.expiresAt
+        || current.expired !== chat.expired
         || current.updatedAt !== chat.updatedAt
+      const rawChats = current
+        ? replaceChatInList(state.chats, row.id, chat, { nonSummary: !summaryChanged })
+        : [chat, ...state.chats]
+      const streamingIds = reconcileStreamingResponseIds(rawChats, state.streamingIds, row)
+      const responseChatIds = reindexDetailedChatResponses(state.responseChatIds, chat, row)
+      nextStreamingLength = streamingIds.length
       const prunedChats = pruneInactiveChatMessages(rawChats, state.activeChatId, state.activeTemporaryChatId, streamingIds, responseChatIds)
       const chats = summaryChanged ? prunedChats : markNonSummaryChats(prunedChats)
       return {
@@ -1305,6 +1406,7 @@ export const useChat = create<ChatState>()((set, get) => ({
         responseChatIds,
       }
     })
+    evictInactiveChatQueries()
     if (hadStreaming && nextStreamingLength === 0) flushDeferredStreamingPersistence()
   },
 
@@ -1319,36 +1421,51 @@ export const useChat = create<ChatState>()((set, get) => ({
     if (!affectedChat) return false
     let nextSequence = currentSequence
     for (const event of freshEvents) nextSequence = Math.max(nextSequence, event.sequence)
-    set((state) => ({
-      responseSequences: { ...state.responseSequences, [responseId]: nextSequence },
-      chats: markNonSummaryChats(state.chats.map((chat) => chat.id !== affectedChat.id ? chat : {
-            ...chat,
-            messages: chat.messages.map((message) => {
-              if (message.id !== responseId) return message
-              const base: ResponseSnapshot = {
-                responseId,
-                status: message.done ? 'completed' : 'in_progress',
-                requestReceivedAt: message.requestReceivedAt,
-                firstReplyTextAt: message.firstReplyTextAt,
-                sequence: currentSequence,
-                output: message.outputItems ?? [],
-                usage: null,
-                error: null,
-                updatedAt: new Date(message.timestamp).toISOString(),
-              }
-              const projected = freshEvents.reduce(applyEventToSnapshot, base)
-              return {
-                ...message,
-                requestReceivedAt: projected.requestReceivedAt,
-                firstReplyTextAt: projected.firstReplyTextAt,
-                initialResponseDurationMs: initialResponseDurationMs(projected),
-                content: outputText(projected.output),
-                reasoning: reasoningText(projected.output),
-                outputItems: projected.output,
-              }
-            }),
-          })),
-    }))
+    set((state) => {
+      const targetChat = chatById(state.chats, affectedChat.id)
+      if (!targetChat) return state
+      const targetMessage = messageById(targetChat.messages, responseId)
+      let nextResponseSequences = state.responseSequences
+      if (Object.isExtensible(state.responseSequences)) {
+        state.responseSequences[responseId] = nextSequence
+      } else {
+        nextResponseSequences = { ...state.responseSequences, [responseId]: nextSequence }
+      }
+      if (!targetMessage) {
+        return nextResponseSequences === state.responseSequences ? state : { responseSequences: nextResponseSequences }
+      }
+      const base: ResponseSnapshot = {
+        responseId,
+        status: targetMessage.done ? 'completed' : 'in_progress',
+        requestReceivedAt: targetMessage.requestReceivedAt,
+        firstReplyTextAt: targetMessage.firstReplyTextAt,
+        sequence: currentSequence,
+        output: targetMessage.outputItems ?? [],
+        usage: null,
+        error: null,
+        updatedAt: new Date(targetMessage.timestamp).toISOString(),
+      }
+      const projected = freshEvents.reduce(applyEventToSnapshot, base)
+      const nextMessage: Message = {
+        ...targetMessage,
+        requestReceivedAt: projected.requestReceivedAt,
+        firstReplyTextAt: projected.firstReplyTextAt,
+        initialResponseDurationMs: initialResponseDurationMs(projected),
+        content: outputText(projected.output),
+        reasoning: reasoningText(projected.output),
+        outputItems: projected.output,
+      }
+      const nextMessages = replaceMessageInList(targetChat.messages, responseId, nextMessage)
+      const nextChats = replaceChatInList(
+        state.chats,
+        affectedChat.id,
+        { ...targetChat, messages: nextMessages },
+        { nonSummary: true },
+      )
+      return nextResponseSequences === state.responseSequences
+        ? { chats: nextChats }
+        : { responseSequences: nextResponseSequences, chats: nextChats }
+    })
     for (const event of freshEvents) persistResponseEvent(affectedChat.id, event)
     return true
   },
@@ -1365,35 +1482,47 @@ export const useChat = create<ChatState>()((set, get) => ({
     if (affectedChatId) persistResponseSnapshot(affectedChatId, snapshot)
     set((state) => {
       const inFlight = ['queued', 'in_progress'].includes(snapshot.status)
-      return {
-        responseSequences: { ...state.responseSequences, [snapshot.responseId]: snapshot.sequence },
-        streamingIds: inFlight
-          ? addStreamingId(state.streamingIds, snapshot.responseId)
-          : removeStreamingId(state.streamingIds, snapshot.responseId),
-        chats: markNonSummaryChats(state.chats.map((chat) => chat.id !== affectedChatId ? chat : ({
-          ...chat,
-          messages: chat.messages.map((message) => {
-            if (message.id !== snapshot.responseId) return message
-            return {
-              ...message,
-              requestReceivedAt: snapshot.requestReceivedAt,
-              firstReplyTextAt: snapshot.firstReplyTextAt,
-              initialResponseDurationMs: initialResponseDurationMs(snapshot, !inFlight ? snapshot.updatedAt : undefined),
-              content: snapshot.output.length ? outputText(snapshot.output) : message.content,
-              reasoning: snapshot.output.length ? reasoningText(snapshot.output) : message.reasoning,
-              done: !inFlight,
-              tokensIn: snapshot.usage?.inputTokens,
-              tokensOut: snapshot.usage?.outputTokens,
-              latencyMs: !inFlight
-                ? Math.max(0, Date.parse(snapshot.updatedAt) - message.timestamp)
-                : message.latencyMs,
-              error: (snapshot.error as { message?: string } | null)?.message,
-              outputItems: snapshot.output,
-              attachments: attachmentsFromOutput(snapshot.output, new Map()),
-            }
-          }),
-        }))),
+      let nextResponseSequences = state.responseSequences
+      if (Object.isExtensible(state.responseSequences)) {
+        state.responseSequences[snapshot.responseId] = snapshot.sequence
+      } else {
+        nextResponseSequences = { ...state.responseSequences, [snapshot.responseId]: snapshot.sequence }
       }
+      const streamingIds = inFlight
+        ? addStreamingId(state.streamingIds, snapshot.responseId)
+        : removeStreamingId(state.streamingIds, snapshot.responseId)
+      const targetChat = affectedChatId ? chatById(state.chats, affectedChatId) : undefined
+      const targetMessage = targetChat ? messageById(targetChat.messages, snapshot.responseId) : undefined
+      const nextChats = targetChat && targetMessage
+        ? replaceChatInList(
+            state.chats,
+            targetChat.id,
+            {
+              ...targetChat,
+              messages: replaceMessageInList(targetChat.messages, snapshot.responseId, {
+                ...targetMessage,
+                requestReceivedAt: snapshot.requestReceivedAt,
+                firstReplyTextAt: snapshot.firstReplyTextAt,
+                initialResponseDurationMs: initialResponseDurationMs(snapshot, !inFlight ? snapshot.updatedAt : undefined),
+                content: snapshot.output.length ? outputText(snapshot.output) : targetMessage.content,
+                reasoning: snapshot.output.length ? reasoningText(snapshot.output) : targetMessage.reasoning,
+                done: !inFlight,
+                tokensIn: snapshot.usage?.inputTokens,
+                tokensOut: snapshot.usage?.outputTokens,
+                latencyMs: !inFlight
+                  ? Math.max(0, Date.parse(snapshot.updatedAt) - targetMessage.timestamp)
+                  : targetMessage.latencyMs,
+                error: (snapshot.error as { message?: string } | null)?.message,
+                outputItems: snapshot.output,
+                attachments: attachmentsFromOutput(snapshot.output, new Map()),
+              }),
+            },
+            { nonSummary: true },
+          )
+        : state.chats
+      return nextResponseSequences === state.responseSequences
+        ? { streamingIds, chats: nextChats }
+        : { responseSequences: nextResponseSequences, streamingIds, chats: nextChats }
     })
     if (terminal && affectedChatId) {
       const detail = queryClient.getQueryData<ServerChat>(chatKey(affectedChatId))
@@ -1422,6 +1551,7 @@ export const useChat = create<ChatState>()((set, get) => ({
         ? { activeChatId }
         : { activeChatId, chats: markNonSummaryChats(pruned) }
     })
+    evictInactiveChatQueries()
   },
   setAdminAccessRequiredChat: (adminAccessRequiredChatId) => set({ adminAccessRequiredChatId }),
   setComposerModel: (composerModelId) => set({ composerModelId }),
@@ -1462,7 +1592,7 @@ export const useChat = create<ChatState>()((set, get) => ({
   abandonTemporaryChat: (requestedId) => {
     const id = requestedId ?? get().activeTemporaryChatId
     if (!id) return
-    const chat = get().chats.find((item) => item.id === id)
+    const chat = chatById(get().chats, id)
     if (!chat?.temporary) {
       set((state) => ({
         activeTemporaryChatId: state.activeTemporaryChatId === id ? null : state.activeTemporaryChatId,
@@ -1507,7 +1637,7 @@ export const useChat = create<ChatState>()((set, get) => ({
   })),
 
   setChatAutoExpiration: (id, enabled) => {
-    const chat = get().chats.find((item) => item.id === id)
+    const chat = chatById(get().chats, id)
     if (!chat || chat.temporary) return
     const previous = chat.expiresAt
     const expiresAt = enabled ? automaticExpirationDeadline() : null
@@ -1602,7 +1732,12 @@ export const useChat = create<ChatState>()((set, get) => ({
     if (!chat) return
     // The server drops the modes of removed items too.
     const fileScopeAccess = scopedFileAccess(fileScopeIds, chat.fileScopeAccess ?? {})
-    set((state) => ({ chats: markNonSummaryChats(state.chats.map((item) => item.id === id ? { ...item, fileScopeIds, fileScopeAccess } : item)) }))
+    set((state) => {
+      const target = chatById(state.chats, id)
+      return target
+        ? { chats: replaceChatInList(state.chats, id, { ...target, fileScopeIds, fileScopeAccess }, { nonSummary: true }) }
+        : state
+    })
     saveChatFileScope(id, { fileScopeIds }, {
       current: (item) => item.fileScopeIds === fileScopeIds,
       revert: { fileScopeIds: chat.fileScopeIds, fileScopeAccess: chat.fileScopeAccess },
@@ -1613,7 +1748,12 @@ export const useChat = create<ChatState>()((set, get) => ({
     if (!chat) return
     // The chat's mode replaces any an older client set per item.
     const fileScopeAccess = {}
-    set((state) => ({ chats: markNonSummaryChats(state.chats.map((item) => item.id === id ? { ...item, fileChangeMode, fileScopeAccess } : item)) }))
+    set((state) => {
+      const target = chatById(state.chats, id)
+      return target
+        ? { chats: replaceChatInList(state.chats, id, { ...target, fileChangeMode, fileScopeAccess }, { nonSummary: true }) }
+        : state
+    })
     saveChatFileScope(id, { fileChangeMode }, {
       current: (item) => item.fileChangeMode === fileChangeMode && item.fileScopeAccess === fileScopeAccess,
       revert: { fileChangeMode: chat.fileChangeMode, fileScopeAccess: chat.fileScopeAccess },
@@ -1622,7 +1762,12 @@ export const useChat = create<ChatState>()((set, get) => ({
   revokeChatFilesBrowse: (id) => {
     const chat = chatById(get().chats, id)
     if (!chat?.filesBrowseAllowed) return
-    set((state) => ({ chats: markNonSummaryChats(state.chats.map((item) => item.id === id ? { ...item, filesBrowseAllowed: false } : item)) }))
+    set((state) => {
+      const target = chatById(state.chats, id)
+      return target
+        ? { chats: replaceChatInList(state.chats, id, { ...target, filesBrowseAllowed: false }, { nonSummary: true }) }
+        : state
+    })
     saveChatFileScope(id, { filesBrowseAllowed: false }, {
       current: (item) => item.filesBrowseAllowed === false,
       revert: { filesBrowseAllowed: true },
@@ -1632,7 +1777,7 @@ export const useChat = create<ChatState>()((set, get) => ({
     await optimisticRequest('POST', `/api/responses/${responseId}/files-permission`, { itemId, decision })
   },
   togglePin: (id) => {
-    const chat = get().chats.find((item) => item.id === id)
+    const chat = chatById(get().chats, id)
     if (!chat) return
     const nextPinned = !chat.pinned
     const others = get().chats.filter((item) => item.id !== id)
@@ -1650,7 +1795,7 @@ export const useChat = create<ChatState>()((set, get) => ({
     void optimisticRequest('PATCH', `/api/chats/${id}`, nextPinned ? { pinned: true, sortOrder } : { pinned: false, folderId: chat.folderId })
   },
   moveToFolder: (id, folderId, position) => {
-    if (get().chats.find((chat) => chat.id === id)?.pinned) {
+    if (chatById(get().chats, id)?.pinned) {
       // Pinned chats keep their pinned position; the folder applies once they are unpinned.
       set((state) => ({ summaryVersion: state.summaryVersion + 1, chats: state.chats.map((chat) => chat.id === id ? { ...chat, folderId, inFilesRoot: false } : chat) }))
       return settled([optimisticRequest('PATCH', `/api/chats/${id}`, { folderId })])
@@ -1658,7 +1803,7 @@ export const useChat = create<ChatState>()((set, get) => ({
     return placeInChatList(id, folderId, position)
   },
   unpinChat: (id, folderId, position) => {
-    if (!get().chats.find((chat) => chat.id === id)?.pinned) return Promise.resolve()
+    if (!chatById(get().chats, id)?.pinned) return Promise.resolve()
     return placeInChatList(id, folderId, position, { pinned: false })
   },
   reorderFolderChats: (folderId, fromId, toId, edge) => {
@@ -1701,7 +1846,7 @@ export const useChat = create<ChatState>()((set, get) => ({
       pendingSubmissionId: responseId,
     }
     set((state) => {
-      const existing = state.chats.find((chat) => chat.id === id)
+      const existing = chatById(state.chats, id)
       const titleSource = referencePreviewText(input.content) || (input.attachments[0]?.name ?? 'Message')
       const title = titleSource.length > 42 ? `${titleSource.slice(0, 42)}…` : titleSource
       const updated: Chat = existing
@@ -1746,7 +1891,7 @@ export const useChat = create<ChatState>()((set, get) => ({
   stagePendingQueuedMessage: (input) => {
     const timestamp = input.createdAt ?? Date.now()
     const now = new Date(timestamp).toISOString()
-    const currentQueue = get().chats.find((chat) => chat.id === input.chatId)?.queuedMessages ?? []
+    const currentQueue = chatById(get().chats, input.chatId)?.queuedMessages ?? []
     const queuedMessage: QueuedMessage = {
       id: input.responseId,
       chatId: input.chatId,
@@ -1769,28 +1914,43 @@ export const useChat = create<ChatState>()((set, get) => ({
       pendingSubmissionId: input.responseId,
     }
     pendingOptimisticQueuedMessages.set(queuedMessage.id, queuedMessage)
-    set((state) => ({
-      chats: state.chats.map((chat) => chat.id !== input.chatId ? chat : {
-        ...chat,
-        updatedAt: timestamp,
-        queuedMessages: (chat.queuedMessages ?? []).some((message) => message.id === queuedMessage.id)
-          ? (chat.queuedMessages ?? []).map((message) => message.id === queuedMessage.id ? queuedMessage : message)
-          : [...(chat.queuedMessages ?? []), queuedMessage],
-      }),
-    }))
+    set((state) => {
+      const target = chatById(state.chats, input.chatId)
+      if (!target) return state
+      const queuedMessages = (target.queuedMessages ?? []).some((message) => message.id === queuedMessage.id)
+        ? (target.queuedMessages ?? []).map((message) => message.id === queuedMessage.id ? queuedMessage : message)
+        : [...(target.queuedMessages ?? []), queuedMessage]
+      return {
+        chats: replaceChatInList(
+          state.chats,
+          input.chatId,
+          { ...target, updatedAt: timestamp, queuedMessages },
+          { nonSummary: true },
+        ),
+      }
+    })
   },
 
   removePendingMessage: (chatId, responseId) => {
     pendingOptimisticQueuedMessages.delete(responseId)
-    set((state) => ({
-      chats: state.chats.map((chat) => chat.id !== chatId ? chat : {
-        ...chat,
-        messages: chat.messages.filter((message) => message.id !== `${responseId}:input`),
-        queuedMessages: (chat.queuedMessages ?? []).filter((message) => (
-          message.id !== responseId && message.pendingSubmissionId !== responseId
-        )),
-      }),
-    }))
+    set((state) => {
+      const target = chatById(state.chats, chatId)
+      if (!target) return state
+      return {
+        chats: replaceChatInList(
+          state.chats,
+          chatId,
+          {
+            ...target,
+            messages: target.messages.filter((message) => message.id !== `${responseId}:input`),
+            queuedMessages: (target.queuedMessages ?? []).filter((message) => (
+              message.id !== responseId && message.pendingSubmissionId !== responseId
+            )),
+          },
+          { nonSummary: true },
+        ),
+      }
+    })
   },
 
   sendMessage: (chatId, content, modelId, attachments = [], temporary = false, autoExpire = false, staged) => {
@@ -1802,7 +1962,7 @@ export const useChat = create<ChatState>()((set, get) => ({
     const timestamp = Date.now()
     const newChatExpiresAt = !chatId && !temporary && autoExpire ? automaticExpirationDeadline(timestamp) : null
     const cachedChat = queryClient.getQueryData<ServerChat>(chatKey(id))
-    const currentChat = get().chats.find((chat) => chat.id === id)
+    const currentChat = chatById(get().chats, id)
     if (currentChat?.temporary && currentChat.expired) return id
     const parentResponseId = cachedChat?.activeBranchLeafId ?? cachedChat?.activeResponseId ?? null
     const generation = resolveGeneration(
@@ -1829,7 +1989,7 @@ export const useChat = create<ChatState>()((set, get) => ({
       agentMode,
     }
     set((state) => {
-      const existing = state.chats.find((chat) => chat.id === id)
+      const existing = chatById(state.chats, id)
       const titleSource = referencePreviewText(content) || (attachments[0]?.name ?? 'Image')
       const title = titleSource.length > 42 ? `${titleSource.slice(0, 42)}…` : titleSource
       const updated: Chat = existing
@@ -1920,9 +2080,13 @@ export const useChat = create<ChatState>()((set, get) => ({
       const result = await enqueueChatMutation(id, () => optimisticRequest('POST', path, body, {
         queueOffline: !(temporary || currentChat?.temporary),
       })) as { response?: ResponseSnapshot } | undefined
-      set((state) => ({
-        chats: state.chats.map((chat) => chat.id === id ? { ...chat, provisional: false } : chat),
-      }))
+      set((state) => {
+        const target = chatById(state.chats, id)
+        if (!target || target.provisional === false) return state
+        return {
+          chats: replaceChatInList(state.chats, id, { ...target, provisional: false }, { nonSummary: true }),
+        }
+      })
       const serverId = result?.response?.responseId
       if (serverId && serverId !== responseId) {
         relinkComputerResponse(responseId, serverId)
@@ -1934,21 +2098,29 @@ export const useChat = create<ChatState>()((set, get) => ({
             responseSequences[serverId] = Math.max(responseSequences[serverId] ?? 0, responseSequences[responseId] ?? 0)
             delete responseSequences[responseId]
           }
+          const target = chatById(state.chats, id)
           return {
             streamingIds: replaceStreamingId(state.streamingIds, responseId, serverId),
             responseSequences,
-            responseChatIds: Object.fromEntries(Object.entries(state.responseChatIds).map(([id, chatId]) => [
-              id === responseId ? serverId : id,
+            responseChatIds: Object.fromEntries(Object.entries(state.responseChatIds).map(([entryId, chatId]) => [
+              entryId === responseId ? serverId : entryId,
               chatId,
             ])),
-            chats: state.chats.map((chat) => chat.id !== id ? chat : {
-              ...chat,
-              messages: chat.messages.map((message) => {
-                if (message.id === responseId) return { ...message, id: serverId }
-                if (message.id === clientUserId) return { ...message, id: serverUserId }
-                return message
-              }),
-            }),
+            chats: target
+              ? replaceChatInList(
+                  state.chats,
+                  id,
+                  {
+                    ...target,
+                    messages: target.messages.map((message) => {
+                      if (message.id === responseId) return { ...message, id: serverId }
+                      if (message.id === clientUserId) return { ...message, id: serverUserId }
+                      return message
+                    }),
+                  },
+                  { nonSummary: true },
+                )
+              : state.chats,
           }
         })
         queryClient.setQueryData<ServerChat>(chatKey(id), (chat) => {
@@ -1982,17 +2154,28 @@ export const useChat = create<ChatState>()((set, get) => ({
         ? 'This temporary chat has expired and cannot be recovered.'
         : computerSendErrorMessage(error) ?? (error instanceof Error ? error.message : 'Unable to generate a response')
       const failedAt = new Date().toISOString()
-      set((state) => ({
-        streamingIds: removeStreamingId(state.streamingIds, responseId),
-        chats: markNonSummaryChats(state.chats.map((chat) => chat.id !== id ? chat : {
-          ...chat,
-          messages: chat.messages.map((message) => message.id !== responseId ? message : {
-            ...message,
-            done: true,
-            error: errorMessage,
-          }),
-        })),
-      }))
+      set((state) => {
+        const target = chatById(state.chats, id)
+        const targetMessage = target ? messageById(target.messages, responseId) : undefined
+        return {
+          streamingIds: removeStreamingId(state.streamingIds, responseId),
+          chats: target && targetMessage
+            ? replaceChatInList(
+                state.chats,
+                id,
+                {
+                  ...target,
+                  messages: replaceMessageInList(target.messages, responseId, {
+                    ...targetMessage,
+                    done: true,
+                    error: errorMessage,
+                  }),
+                },
+                { nonSummary: true },
+              )
+            : state.chats,
+        }
+      })
       if (get().streamingIds.length === 0) flushDeferredStreamingPersistence()
       queryClient.setQueryData<ServerChat>(chatKey(id), (chat) => {
         if (!chat?.responses) return chat
@@ -2031,7 +2214,7 @@ export const useChat = create<ChatState>()((set, get) => ({
       input = { ...input, computer: undefined }
     }
     const now = new Date().toISOString()
-    const currentQueue = get().chats.find((chat) => chat.id === chatId)?.queuedMessages ?? []
+    const currentQueue = chatById(get().chats, chatId)?.queuedMessages ?? []
     const staged = stagedQueueId
       ? currentQueue.find((message) => message.id === stagedQueueId || message.pendingSubmissionId === stagedQueueId)
       : undefined
@@ -2055,14 +2238,14 @@ export const useChat = create<ChatState>()((set, get) => ({
       updatedAt: now,
     }
     pendingOptimisticQueuedMessages.set(optimistic.id, optimistic)
-    set((state) => ({
-      chats: state.chats.map((chat) => chat.id !== chatId ? chat : {
-        ...chat,
-        queuedMessages: (chat.queuedMessages ?? []).some((message) => message.id === optimistic.id)
-          ? (chat.queuedMessages ?? []).map((message) => message.id === optimistic.id ? optimistic : message)
-          : [...(chat.queuedMessages ?? []), optimistic],
-      }),
-    }))
+    set((state) => {
+      const target = chatById(state.chats, chatId)
+      if (!target) return state
+      const queuedMessages = (target.queuedMessages ?? []).some((message) => message.id === optimistic.id)
+        ? (target.queuedMessages ?? []).map((message) => message.id === optimistic.id ? optimistic : message)
+        : [...(target.queuedMessages ?? []), optimistic]
+      return { chats: replaceChatInList(state.chats, chatId, { ...target, queuedMessages }, { nonSummary: true }) }
+    })
     try {
       const result = await apiRequest<{ queuedMessage: QueuedMessage | null }>(`/api/chats/${chatId}/queued-messages`, {
         method: 'POST', body: input,
@@ -2070,60 +2253,66 @@ export const useChat = create<ChatState>()((set, get) => ({
       // Without a queued message the server started the reply at once; observing the chat links it.
       if (input.computer && result.queuedMessage) linkComputerSessionToQueued(input.computer.sessionId, result.queuedMessage.id)
       pendingOptimisticQueuedMessages.delete(optimistic.id)
-      set((state) => ({
-        chats: state.chats.map((chat) => chat.id !== chatId ? chat : {
-          ...chat,
-          queuedMessages: (chat.queuedMessages ?? []).flatMap((message) => {
-            if (message.id !== optimistic.id) return [message]
-            return result.queuedMessage ? [result.queuedMessage] : []
-          }),
-        }),
-      }))
+      set((state) => {
+        const target = chatById(state.chats, chatId)
+        if (!target) return state
+        const queuedMessages = (target.queuedMessages ?? []).flatMap((message) => {
+          if (message.id !== optimistic.id) return [message]
+          return result.queuedMessage ? [result.queuedMessage] : []
+        })
+        return { chats: replaceChatInList(state.chats, chatId, { ...target, queuedMessages }, { nonSummary: true }) }
+      })
       await queryClient.invalidateQueries({ queryKey: chatKey(chatId) })
       await queryClient.invalidateQueries({ queryKey: chatsKey() })
     } catch (error) {
       endComputerSession(input.computer?.sessionId)
       pendingOptimisticQueuedMessages.delete(optimistic.id)
-      set((state) => ({
-        chats: state.chats.map((chat) => chat.id !== chatId ? chat : {
-          ...chat,
-          queuedMessages: (chat.queuedMessages ?? []).filter((message) => message.id !== optimistic.id),
-        }),
-      }))
+      set((state) => {
+        const target = chatById(state.chats, chatId)
+        if (!target) return state
+        return {
+          chats: replaceChatInList(
+            state.chats,
+            chatId,
+            { ...target, queuedMessages: (target.queuedMessages ?? []).filter((message) => message.id !== optimistic.id) },
+            { nonSummary: true },
+          ),
+        }
+      })
       throw withComputerSendError(error)
     }
   },
 
   updateQueuedMessage: async (chatId, messageId, input, messageAttachments = []) => {
     if (input.action === 'save_edit') input = { ...input, timeZone: deviceTimeZone() }
-    const previous = get().chats.find((chat) => chat.id === chatId)?.queuedMessages ?? []
+    const previous = chatById(get().chats, chatId)?.queuedMessages ?? []
     const updatedAt = new Date().toISOString()
-    set((state) => ({
-      chats: state.chats.map((chat) => chat.id !== chatId ? chat : {
-        ...chat,
-        queuedMessages: (chat.queuedMessages ?? []).map((message) => {
-          if (message.id !== messageId) return message
-          if (input.action === 'begin_edit') return { ...message, status: 'editing' as const, error: null, updatedAt }
-          if (input.action === 'cancel_edit') return { ...message, status: 'pending' as const, error: null, updatedAt }
-          return {
-            ...message,
-            content: input.input,
-            modelId: input.modelId,
-            presetSelections: input.presetSelections,
-            agentMode: input.agentMode,
-            attachments: messageAttachments.map((attachment) => ({
-              id: attachment.id,
-              name: attachment.name,
-              mimeType: attachment.mimeType,
-              sizeBytes: attachment.size,
-            })),
-            status: 'pending' as const,
-            error: null,
-            updatedAt,
-          }
-        }),
-      }),
-    }))
+    set((state) => {
+      const target = chatById(state.chats, chatId)
+      if (!target) return state
+      const queuedMessages = (target.queuedMessages ?? []).map((message) => {
+        if (message.id !== messageId) return message
+        if (input.action === 'begin_edit') return { ...message, status: 'editing' as const, error: null, updatedAt }
+        if (input.action === 'cancel_edit') return { ...message, status: 'pending' as const, error: null, updatedAt }
+        return {
+          ...message,
+          content: input.input,
+          modelId: input.modelId,
+          presetSelections: input.presetSelections,
+          agentMode: input.agentMode,
+          attachments: messageAttachments.map((attachment) => ({
+            id: attachment.id,
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            sizeBytes: attachment.size,
+          })),
+          status: 'pending' as const,
+          error: null,
+          updatedAt,
+        }
+      })
+      return { chats: replaceChatInList(state.chats, chatId, { ...target, queuedMessages }, { nonSummary: true }) }
+    })
     try {
       const result = await apiRequest<{ queuedMessage: QueuedMessage | null }>(`/api/chats/${chatId}/queued-messages/${messageId}`, {
         method: 'PATCH', body: input,
@@ -2133,27 +2322,29 @@ export const useChat = create<ChatState>()((set, get) => ({
         endComputerQueued(messageId, input.computer?.sessionId)
         if (input.computer) linkComputerSessionToQueued(input.computer.sessionId, result.queuedMessage?.id ?? messageId)
       }
-      set((state) => ({
-        chats: state.chats.map((chat) => chat.id !== chatId ? chat : {
-          ...chat,
-          queuedMessages: (chat.queuedMessages ?? []).flatMap((message) => {
-            if (message.id !== messageId) return [message]
-            return result.queuedMessage ? [result.queuedMessage] : []
-          }),
-        }),
-      }))
+      set((state) => {
+        const target = chatById(state.chats, chatId)
+        if (!target) return state
+        const queuedMessages = (target.queuedMessages ?? []).flatMap((message) => {
+          if (message.id !== messageId) return [message]
+          return result.queuedMessage ? [result.queuedMessage] : []
+        })
+        return { chats: replaceChatInList(state.chats, chatId, { ...target, queuedMessages }, { nonSummary: true }) }
+      })
       await queryClient.invalidateQueries({ queryKey: chatKey(chatId) })
     } catch (error) {
       if (input.action === 'save_edit') endComputerSession(input.computer?.sessionId)
-      set((state) => ({
-        chats: state.chats.map((chat) => chat.id !== chatId ? chat : { ...chat, queuedMessages: previous }),
-      }))
+      set((state) => {
+        const target = chatById(state.chats, chatId)
+        if (!target) return state
+        return { chats: replaceChatInList(state.chats, chatId, { ...target, queuedMessages: previous }, { nonSummary: true }) }
+      })
       throw withComputerSendError(error)
     }
   },
 
   reorderQueuedMessage: async (chatId, messageId, targetMessageId, edge) => {
-    const previous = get().chats.find((chat) => chat.id === chatId)?.queuedMessages ?? []
+    const previous = chatById(get().chats, chatId)?.queuedMessages ?? []
     const currentIds = previous.map((message) => message.id)
     const reorderedIds = reorderList(currentIds, messageId, targetMessageId, edge)
     if (reorderedIds === currentIds) return
@@ -2162,45 +2353,56 @@ export const useChat = create<ChatState>()((set, get) => ({
       const message = byId.get(id)
       return message ? [{ ...message, position }] : []
     })
-    set((state) => ({
-      chats: state.chats.map((chat) => chat.id !== chatId ? chat : { ...chat, queuedMessages: optimistic }),
-    }))
+    set((state) => {
+      const target = chatById(state.chats, chatId)
+      if (!target) return state
+      return { chats: replaceChatInList(state.chats, chatId, { ...target, queuedMessages: optimistic }, { nonSummary: true }) }
+    })
     try {
       const result = await apiRequest<{ queuedMessages: QueuedMessage[] }>(
         `/api/chats/${chatId}/queued-messages/${messageId}/reorder`,
         { method: 'PATCH', body: { targetMessageId, edge } },
       )
-      set((state) => ({
-        chats: state.chats.map((chat) => chat.id !== chatId ? chat : {
-          ...chat,
-          queuedMessages: result.queuedMessages,
-        }),
-      }))
+      set((state) => {
+        const target = chatById(state.chats, chatId)
+        if (!target) return state
+        return { chats: replaceChatInList(state.chats, chatId, { ...target, queuedMessages: result.queuedMessages }, { nonSummary: true }) }
+      })
       await queryClient.invalidateQueries({ queryKey: chatKey(chatId) })
     } catch (error) {
-      set((state) => ({
-        chats: state.chats.map((chat) => chat.id !== chatId ? chat : { ...chat, queuedMessages: previous }),
-      }))
+      set((state) => {
+        const target = chatById(state.chats, chatId)
+        if (!target) return state
+        return { chats: replaceChatInList(state.chats, chatId, { ...target, queuedMessages: previous }, { nonSummary: true }) }
+      })
       throw error
     }
   },
 
   deleteQueuedMessage: async (chatId, messageId) => {
-    const previous = get().chats.find((chat) => chat.id === chatId)?.queuedMessages ?? []
-    set((state) => ({
-      chats: state.chats.map((chat) => chat.id !== chatId ? chat : {
-        ...chat,
-        queuedMessages: (chat.queuedMessages ?? []).filter((message) => message.id !== messageId),
-      }),
-    }))
+    const previous = chatById(get().chats, chatId)?.queuedMessages ?? []
+    set((state) => {
+      const target = chatById(state.chats, chatId)
+      if (!target) return state
+      return {
+        chats: replaceChatInList(
+          state.chats,
+          chatId,
+          { ...target, queuedMessages: (target.queuedMessages ?? []).filter((message) => message.id !== messageId) },
+          { nonSummary: true },
+        ),
+      }
+    })
     try {
       await apiRequest(`/api/chats/${chatId}/queued-messages/${messageId}`, { method: 'DELETE' })
       endComputerQueued(messageId)
       await queryClient.invalidateQueries({ queryKey: chatKey(chatId) })
     } catch (error) {
-      set((state) => ({
-        chats: state.chats.map((chat) => chat.id !== chatId ? chat : { ...chat, queuedMessages: previous }),
-      }))
+      set((state) => {
+        const target = chatById(state.chats, chatId)
+        if (!target) return state
+        return { chats: replaceChatInList(state.chats, chatId, { ...target, queuedMessages: previous }, { nonSummary: true }) }
+      })
       throw error
     }
   },
@@ -2360,7 +2562,7 @@ export const useChat = create<ChatState>()((set, get) => ({
         ? startChat ? {
           chat: {
             ...startChat, clientId: chatId, modelId, title: truncateChatTitle(referencePreviewText(content) || editedAttachments[0]?.name || '') || 'Image',
-            fileChangeMode: get().chats.find((chat) => chat.id === chatId)?.fileChangeMode ?? useSettings.getState().agentFileChangeMode,
+            fileChangeMode: chatById(get().chats, chatId)?.fileChangeMode ?? useSettings.getState().agentFileChangeMode,
           },
           response: responseBody,
         } : responseBody
@@ -2380,7 +2582,11 @@ export const useChat = create<ChatState>()((set, get) => ({
         }))
         const detail = queryClient.getQueryData<ServerChat>(chatKey(chatId))
         if (detail) get().setDetailedChat(detail)
-        set((state) => ({ chats: state.chats.map((chat) => chat.id === chatId ? { ...chat, provisional: false } : chat) }))
+        set((state) => {
+          const target = chatById(state.chats, chatId)
+          if (!target || target.provisional === false) return state
+          return { chats: replaceChatInList(state.chats, chatId, { ...target, provisional: false }, { nonSummary: true }) }
+        })
         void queryClient.invalidateQueries({ queryKey: chatsKey() })
       }
       branchSelectionIntents.clear(chatId, selectionVersion)
@@ -2492,15 +2698,24 @@ export const useChat = create<ChatState>()((set, get) => ({
       const affectedChatId = state.responseChatIds[responseId]
       const nextStreamingIds = removeStreamingId(state.streamingIds, responseId)
       streamingCleared = state.streamingIds.length > 0 && nextStreamingIds.length === 0
+      const targetChat = affectedChatId ? chatById(state.chats, affectedChatId) : undefined
+      const targetMessage = targetChat ? messageById(targetChat.messages, responseId) : undefined
       return {
         streamingIds: nextStreamingIds,
-        chats: markNonSummaryChats(state.chats.map((chat) => chat.id !== affectedChatId ? chat : ({
-          ...chat,
-          messages: chat.messages.map((message) => message.id !== responseId ? message : {
-            ...message,
-            done: true,
-          }),
-        }))),
+        chats: targetChat && targetMessage
+          ? replaceChatInList(
+              state.chats,
+              targetChat.id,
+              {
+                ...targetChat,
+                messages: replaceMessageInList(targetChat.messages, responseId, {
+                  ...targetMessage,
+                  done: true,
+                }),
+              },
+              { nonSummary: true },
+            )
+          : state.chats,
       }
     })
     if (streamingCleared) flushDeferredStreamingPersistence()
@@ -2516,4 +2731,6 @@ export const useChat = create<ChatState>()((set, get) => ({
   },
 }))
 
-registerStreamingPersistenceGuard(() => useChat.getState().streamingIds.length > 0)
+registerStreamingPersistenceGuard?.(() => useChat.getState().streamingIds.length > 0)
+registerLocalChatLimitReader?.(() => useSettings.getState().localChatLimit)
+onQueryPersistenceFlushed?.(evictInactiveChatQueries)

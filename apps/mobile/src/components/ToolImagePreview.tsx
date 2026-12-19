@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Image, Platform, Text, View, type ColorValue } from 'react-native'
 import type { ToolImagePreview as Preview } from '@pulpo/contracts'
-import { cachedAttachmentThumbnailUri, downloadAttachmentThumbnail } from '../features/chat/api'
+import { cachedAttachmentThumbnailUri, downloadAttachmentThumbnail, evictCachedAttachmentThumbnail } from '../features/chat/api'
 
 export function ToolImagePreview({ preview, expanded, mutedColor }: {
   preview?: Preview
@@ -14,9 +14,16 @@ export function ToolImagePreview({ preview, expanded, mutedColor }: {
 function Thumbnail({ preview, mutedColor }: { preview: Preview; mutedColor: ColorValue }) {
   const [uri, setUri] = useState(() => cachedAttachmentThumbnailUri(preview.attachmentId))
   const [failed, setFailed] = useState(false)
+  const [retryCount, setRetryCount] = useState(0)
+  const fromCacheRef = useRef(Boolean(uri))
   useEffect(() => {
     const cached = cachedAttachmentThumbnailUri(preview.attachmentId)
-    if (cached) { setUri(cached); return }
+    if (cached) {
+      fromCacheRef.current = true
+      setUri(cached)
+      return
+    }
+    fromCacheRef.current = false
     let cancelled = false
     void downloadAttachmentThumbnail(preview.attachmentId).then((file) => {
       if (!cancelled) setUri(file.uri)
@@ -24,7 +31,7 @@ function Thumbnail({ preview, mutedColor }: { preview: Preview; mutedColor: Colo
       if (!cancelled) setFailed(true)
     })
     return () => { cancelled = true }
-  }, [preview.attachmentId])
+  }, [preview.attachmentId, retryCount])
 
   if (failed) return <Text accessibilityRole="text" style={{ color: mutedColor, fontSize: 12 }}>Image preview unavailable</Text>
   return (
@@ -34,7 +41,16 @@ function Thumbnail({ preview, mutedColor }: { preview: Preview; mutedColor: Colo
         accessibilityLabel={preview.name}
         source={{ uri }}
         resizeMode="contain"
-        onError={() => setFailed(true)}
+        onError={() => {
+          if (fromCacheRef.current) {
+            fromCacheRef.current = false
+            evictCachedAttachmentThumbnail(preview.attachmentId)
+            setUri(undefined)
+            setRetryCount((count) => count + 1)
+            return
+          }
+          setFailed(true)
+        }}
         style={{ width: '100%', height: 192 }}
       /> : <ActivityIndicator accessibilityLabel="Loading image preview" color={mutedColor} />}
     </View>

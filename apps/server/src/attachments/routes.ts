@@ -2,7 +2,7 @@ import { ThumbnailCache } from './thumbnail-cache.js'
 import { attachmentRateLimit, withAttachmentCapacity } from './capacity.js'
 import { shelfAttachmentIsLive } from '../shelf/routes.js'
 import { composerAttachmentIsLive } from '../composer/service.js'
-import { and, eq, isNull, or } from 'drizzle-orm'
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { Readable } from 'node:stream'
 import { z } from 'zod'
@@ -243,17 +243,22 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
       if (attachment.origin !== 'user') {
         throw new AppError(409, 'attachment_in_use', 'Generated attachments cannot be removed this way')
       }
-      const responseRows = await tx.select({ input: responses.input }).from(responses).where(and(
-        eq(responses.userId, user.id),
-        isNull(responses.deletedAt),
-      ))
-      const queueRows = await tx.select({ attachmentIds: queuedMessages.attachmentIds }).from(queuedMessages).where(
-        eq(queuedMessages.userId, user.id),
-      )
-      const referenced = attachmentReferenceIsLive(
+      const [responseRows, queueRows] = await Promise.all([
+        tx.select({ input: responses.input }).from(responses).where(and(
+          eq(responses.userId, user.id),
+          attachment.chatId != null && attachment.shelvedAt == null ? eq(responses.chatId, attachment.chatId) : undefined,
+          isNull(responses.deletedAt),
+          sql`${responses.input} like '%' || ${id} || '%'`,
+        )).limit(20),
+        tx.select({ id: queuedMessages.id }).from(queuedMessages).where(and(
+          eq(queuedMessages.userId, user.id),
+          sql`${queuedMessages.attachmentIds} ? ${id}`,
+        )).limit(1),
+      ])
+      const referenced = queueRows.length > 0 || attachmentReferenceIsLive(
         id,
         responseRows.map((row) => row.input),
-        queueRows.map((row) => row.attachmentIds),
+        [],
       )
       if (referenced || await composerAttachmentIsLive(user.id, id, tx) || await shelfAttachmentIsLive(user.id, id, tx)) throw new AppError(409, 'attachment_in_use', 'Attachment is still used by a message')
       await getBlobStore().delete(attachment.objectKey)

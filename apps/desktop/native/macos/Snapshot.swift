@@ -56,7 +56,7 @@ enum Snapshot {
     let width = max(1, Int((bounds.width * factor).rounded()))
     let height = max(1, Int((bounds.height * factor).rounded()))
 
-    let captured = try capture(target.window, context: context)
+    let captured = try capture(target.window, width: width, height: height, context: context)
     let image = try draw(captured, width: width, height: height)
     let url = imageDir.appendingPathComponent(nextFileName(target.window.id))
     try writeJPEG(image, to: url)
@@ -122,10 +122,10 @@ enum Snapshot {
   // MARK: Capture
 
   /// The window alone, whatever covers it, without its shadow or the pointer.
-  private static func capture(_ window: CGWindow, context: RequestContext) throws -> CGImage {
+  private static func capture(_ window: CGWindow, width: Int, height: Int, context: RequestContext) throws -> CGImage {
     if #available(macOS 14.0, *) {
       do {
-        return try captureWithScreenCaptureKit(window, context: context)
+        return try captureWithScreenCaptureKit(window, width: width, height: height, context: context)
       } catch let error as ControlError where error.code == "permission_denied" {
         throw error
       } catch {
@@ -141,23 +141,22 @@ enum Snapshot {
   }
 
   @available(macOS 14.0, *)
-  private static func captureWithScreenCaptureKit(_ window: CGWindow, context: RequestContext) throws -> CGImage {
+  private static func captureWithScreenCaptureKit(_ window: CGWindow, width: Int, height: Int, context: RequestContext) throws -> CGImage {
     final class Box: @unchecked Sendable { var result: Result<CGImage, Error> = .failure(ControlError.failed("The window could not be captured in time.")) }
     let box = Box()
     let done = DispatchSemaphore(value: 0)
     let id = window.id
-    let backingScale = onMain { Screens.backingScale(for: window.bounds) }
     Task.detached {
       do {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
         guard let scWindow = content.windows.first(where: { $0.windowID == id }) else {
           throw ControlError.notFound("The window is gone.")
         }
         let filter = SCContentFilter(desktopIndependentWindow: scWindow)
         let configuration = SCStreamConfiguration()
-        // Capture at the display's full resolution; `draw` scales it down to the image size.
-        configuration.width = max(1, Int((scWindow.frame.width * backingScale).rounded()))
-        configuration.height = max(1, Int((scWindow.frame.height * backingScale).rounded()))
+        // Scale on the GPU directly to the target snapshot dimensions instead of capturing full Retina and CPU-downscaling.
+        configuration.width = width
+        configuration.height = height
         configuration.showsCursor = false
         configuration.ignoreShadowsSingleWindow = true
         configuration.captureResolution = .best
@@ -201,7 +200,7 @@ enum Snapshot {
     ) else { throw ControlError.failed("The picture could not be drawn.") }
     context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
     context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-    context.interpolationQuality = .high
+    context.interpolationQuality = (image.width == width && image.height == height) ? .none : .high
     context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
     guard let result = context.makeImage() else { throw ControlError.failed("The picture could not be drawn.") }
     return result

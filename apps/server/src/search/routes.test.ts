@@ -798,7 +798,7 @@ describe('Search timing', () => {
     ] }))
     const response = await places({ query: 'coffee', location: 'Boston' })
     expect(response.statusCode).toBe(200)
-    expect(timing(response.headers['server-timing'])).toEqual(['settings;dur=N', 'reserve;dur=N', 'settle;dur=N', 'brave;dur=N;desc="success"', 'total;dur=N'])
+    expect(timing(response.headers['server-timing'])).toEqual(['settings;dur=N', 'reserve;dur=N', 'brave;dur=N;desc="success"', 'total;dur=N'])
     expect(await recorded()).toMatchObject({
       kind: 'places', category: 'places', outcome: 'success', provider: 'brave', resultCount: 1, fallback: false,
       queryLength: 6, filters: ['location'], attempts: [{ provider: 'brave', outcome: 'success', resultCount: 1 }],
@@ -1572,5 +1572,121 @@ describe('Search performance overhaul & progressive SSE stream', () => {
     expect(parseSse(failed.body)).toEqual([
       { type: 'error', status: 502, code: 'search_failed', message: 'Search is temporarily unavailable. Try again.' },
     ])
+  })
+
+  it('coalesces concurrent cold-miss streamed queries and isolates per-user budget errors', async () => {
+    mocks.reserve.mockReset().mockResolvedValue('kagi-hold')
+    let releaseUpstream!: (res: Response) => void
+    mocks.fetch.mockImplementationOnce(() => new Promise(resolve => { releaseUpstream = resolve }))
+
+    const [firstPromise, secondPromise] = [
+      queryStream({ query: 'coalesced stream query', providers: ['kagi'] }),
+      queryStream({ query: 'coalesced stream query', providers: ['kagi'] }),
+    ]
+    await vi.waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(1))
+    releaseUpstream(Response.json({ data: { search: [
+      { url: 'https://example.com/shared', title: 'Shared Stream Hit', snippet: 'Shared snippet body for stream coalescing.' },
+    ] } }))
+
+    const [first, second] = await Promise.all([firstPromise, secondPromise])
+    expect(first.statusCode).toBe(200)
+    expect(second.statusCode).toBe(200)
+    expect(mocks.fetch).toHaveBeenCalledTimes(1)
+    expect(mocks.reserve).toHaveBeenCalledTimes(1)
+    for (const res of [first, second]) {
+      expect(parseSse(res.body)[0]).toMatchObject({
+        type: 'results',
+        data: { results: [expect.objectContaining({ title: 'Shared Stream Hit' })] },
+      })
+    }
+
+    // Per-user budget error isolation: user-1 hitting 402 does not deny user-2 on the same cache key.
+    let rejectFirstReserve!: (err: Error) => void
+    mocks.reserve.mockReset()
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirstReserve = reject }))
+      .mockResolvedValueOnce('user-2-hold')
+    mocks.fetch.mockReset().mockResolvedValueOnce(Response.json({ data: { search: [
+      { url: 'https://example.com/isolated', title: 'User 2 Succeeded', snippet: 'Budget isolation preserved.' },
+    ] } }))
+
+    mocks.userId = 'user-1'
+    const brokePromise = queryStream({ query: 'budget isolated stream', providers: ['kagi'] })
+    await vi.waitFor(() => expect(mocks.reserve).toHaveBeenCalledTimes(1))
+    mocks.userId = 'user-2'
+    const fundedPromise = queryStream({ query: 'budget isolated stream', providers: ['kagi'] })
+    rejectFirstReserve(new AppError(402, 'insufficient_balance', 'Insufficient balance'))
+
+    const [broke, funded] = await Promise.all([brokePromise, fundedPromise])
+    expect(parseSse(broke.body)).toEqual([
+      { type: 'error', status: 402, code: 'insufficient_balance', message: 'Insufficient balance' },
+    ])
+    expect(parseSse(funded.body)[0]).toMatchObject({
+      type: 'results',
+      data: { results: [expect.objectContaining({ title: 'User 2 Succeeded' })] },
+    })
+  })
+
+  it('triggers single-flight SWR background refresh without billing when /query/stream hits a stale cache entry', async () => {
+    const entries = new Map<string, string>()
+    mocks.redis.status = 'ready'
+    mocks.redis.get.mockImplementation(async key => entries.get(key) ?? null)
+    mocks.redis.set.mockImplementation(async (key, value) => { entries.set(key, value) })
+
+    // Prime Redis directly with a stale web entry (older than freshTtlSeconds=900s, younger than staleTtlSeconds=3600s).
+    mocks.reserve.mockReset().mockResolvedValue('kagi-hold')
+    mocks.fetch.mockResolvedValueOnce(Response.json({ data: { search: [
+      { url: 'https://example.com/old', title: 'Stale Stream Entry', snippet: 'Old body text from cache.' },
+    ] } }))
+    expect((await query({ query: 'swr stream refresh', providers: ['kagi'] })).statusCode).toBe(200)
+    await vi.waitFor(() => expect(entries.size).toBeGreaterThan(0))
+    const serpKey = [...entries.keys()].find(k => k.startsWith('search:serp:v1:'))!
+    const stored = JSON.parse(entries.get(serpKey)!) as { fetchedAt: number; data: unknown }
+    // Rewrite fetchedAt to 20 minutes ago (stale) and restart app so in-memory cache reads from Redis.
+    entries.set(serpKey, JSON.stringify({ ...stored, fetchedAt: Date.now() - 20 * 60 * 1000 }))
+    await app.close()
+    app = Fastify()
+    app.setErrorHandler((error, _request, reply) => {
+      if (error instanceof AppError) return reply.code(error.statusCode).send({ error: { code: error.code } })
+      return reply.code(400).send({ error: { code: 'validation_error' } })
+    })
+    await app.register(rateLimit, {
+      global: false,
+      errorResponseBuilder: (_request, context) => new AppError(context.statusCode, 'rate_limit_exceeded', 'Rate limit exceeded'),
+    })
+    app.addHook('onRequest', async request => {
+      request.user = mocks.authenticated ? { id: mocks.userId, name: 'Test Searcher', email: 'test@example.com' } as FastifyRequest['user'] : null
+    })
+    registerSearchRoutes(app)
+
+    let resolveRefresh!: (res: Response) => void
+    mocks.reserve.mockReset()
+    mocks.fetch.mockReset().mockImplementationOnce(() => new Promise(resolve => { resolveRefresh = resolve }))
+
+    // Two concurrent stale hits serve stale immediately and coalesce into ONE unbilled background refresh.
+    const [hit1, hit2] = await Promise.all([
+      queryStream({ query: 'swr stream refresh', providers: ['kagi'] }),
+      queryStream({ query: 'swr stream refresh', providers: ['kagi'] }),
+    ])
+    expect(parseSse(hit1.body)[0]).toMatchObject({
+      type: 'results', final: true,
+      data: { cached: true, results: [expect.objectContaining({ title: 'Stale Stream Entry' })] },
+    })
+    expect(parseSse(hit2.body)[0]).toMatchObject({
+      type: 'results', final: true,
+      data: { cached: true, results: [expect.objectContaining({ title: 'Stale Stream Entry' })] },
+    })
+    await vi.waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(1))
+    expect(mocks.reserve).not.toHaveBeenCalled()
+
+    resolveRefresh(Response.json({ data: { search: [
+      { url: 'https://example.com/fresh', title: 'Fresh SWR Entry', snippet: 'Updated snippet after SWR.' },
+    ] } }))
+    await vi.waitFor(async () => {
+      const refreshed = await queryStream({ query: 'swr stream refresh', providers: ['kagi'] })
+      expect(parseSse(refreshed.body)[0]).toMatchObject({
+        type: 'results',
+        data: { cached: true, results: [expect.objectContaining({ title: 'Fresh SWR Entry' })] },
+      })
+    })
   })
 })

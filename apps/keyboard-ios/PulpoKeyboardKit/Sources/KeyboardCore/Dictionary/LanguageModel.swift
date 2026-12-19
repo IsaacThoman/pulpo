@@ -89,15 +89,90 @@ public final class LanguageModel {
     return max(Self.floor, log(probability))
   }
 
+  /// Precomputed per-context tables so scoring thousands of candidates avoids
+  /// linear successor scans, lock acquisition, and repeated lowercasing.
+  struct ContextScorer {
+    private let lexicon: Lexicon
+    private let personal: PersonalDictionary
+    private let bigram: Lexicon.BigramContext?
+    private let trigram: Lexicon.TrigramContext?
+    private let personalWeight: Double
+    private let personalTotal: Double
+    private let personalSuccessors: [String: Int]?
+    private let personalHistoryTotal: Double
+
+    init(model: LanguageModel, context: LanguageContext) {
+      lexicon = model.lexicon
+      personal = model.personal
+      bigram = context.history.flatMap { model.lexicon.bigramContext(for: $0) }
+      trigram = context.trigram.map { model.lexicon.trigramContext(for: $0) }
+      let weight = model.personalWeight
+      personalWeight = weight
+      personalTotal = Double(max(model.personal.totalCount, 1))
+      if weight > 0, let history = model.personalHistory(context) {
+        let lowered = history.lowercased()
+        let count = model.personal.historyCount(forLowercased: lowered)
+        if count > 0 {
+          personalSuccessors = model.personal.successorTable(forLowercased: lowered)
+          personalHistoryTotal = Double(count)
+        } else {
+          personalSuccessors = nil
+          personalHistoryTotal = 0
+        }
+      } else {
+        personalSuccessors = nil
+        personalHistoryTotal = 0
+      }
+    }
+
+    @inline(__always) func logProbability(of word: String, id: Int?, normalizingOmissions: Bool = true) -> Double {
+      var probability = 0.0
+      if let id {
+        let logP = bigram?.logProbability(of: id, lexicon: lexicon, normalizingOmissions: normalizingOmissions)
+          ?? lexicon.unigramLogProbability(id)
+        probability = exp(logP)
+      }
+      if let trigram {
+        var conditional = 0.0
+        if let id {
+          if let listed = trigram.successors[id] {
+            conditional = listed
+          } else if normalizingOmissions {
+            conditional = min(probability * trigram.omissionFactor, trigram.weakestExp)
+          }
+        }
+        probability = (1 - trigram.weight) * probability + trigram.weight * conditional
+      }
+      if personalWeight > 0 {
+        var personalProbability = 0.0
+        let count = Double(personal.count(of: word))
+        if count > 0 { personalProbability = count / personalTotal }
+        if let personalSuccessors, let pairInt = personalSuccessors[word], pairInt > 0 {
+          personalProbability = 0.7 * Double(pairInt) / personalHistoryTotal + 0.3 * personalProbability
+        }
+        probability = (1 - personalWeight) * probability + personalWeight * personalProbability
+      }
+      if probability <= 0 {
+        return personal.isKnown(word) ? -13 : LanguageModel.floor
+      }
+      return max(LanguageModel.floor, log(probability))
+    }
+  }
+
+  func scorer(for context: LanguageContext) -> ContextScorer {
+    ContextScorer(model: self, context: context)
+  }
+
   /// Likely next words, best first. Words flagged as never-suggest are skipped.
   public func predictions(in context: LanguageContext, limit: Int) -> [(word: String, logProbability: Double)] {
     var scored: [String: Double] = [:]
     guard limit > 0 else { return [] }
+    let contextScorer = scorer(for: context)
     func add(_ id: Int) {
       guard !lexicon.flags(id).contains(.neverSuggest) else { return }
       let word = lexicon.display(id)
       guard !personal.isBlocked(word) else { return }
-      scored[word] = max(scored[word] ?? -.infinity, logProbability(of: word, id: id, in: context))
+      scored[word] = max(scored[word] ?? -.infinity, contextScorer.logProbability(of: word, id: id))
     }
     if let trigram = context.trigram {
       for position in lexicon.trigramSuccessors(of: trigram) { add(lexicon.trigramSuccessor(at: position).id) }
@@ -114,7 +189,7 @@ public final class LanguageModel {
         let id = lexicon.id(of: word)
         // Older personal dictionaries learned the pronoun as "i".
         if let id, lexicon.display(id) == word, lexicon.flags(id).contains(.neverSuggest) { continue }
-        scored[word] = max(scored[word] ?? -.infinity, logProbability(of: word, id: id, in: context))
+        scored[word] = max(scored[word] ?? -.infinity, contextScorer.logProbability(of: word, id: id))
       }
     }
     // Unknown names and sparse histories should still offer usable next words.

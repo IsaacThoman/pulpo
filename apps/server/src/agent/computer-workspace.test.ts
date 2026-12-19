@@ -117,6 +117,23 @@ describe('ComputerWorkspace.ensureLease', () => {
     expect(notice).toContain(JSON.stringify(paths.attachment('same.txt', 'c')))
   })
 
+  it('caches the pre-staging contextNotice across multi-turn calls until staging overwrites it', async () => {
+    const paths = computerWorkspacePaths(mac)
+    manifest.loadWorkspaceAttachments.mockResolvedValue([
+      { path: paths.attachment('a.txt', 'a'), objectKey: 'k-a', mimeType: 'text/plain', checksum: null, sizeBytes: 1 },
+    ])
+    serve({ 'file.missing': () => ({ missing: [] }) })
+    const { instance } = workspace()
+
+    const first = await instance.contextNotice()
+    const second = await instance.contextNotice()
+    expect(first).toBe(second)
+    expect(manifest.loadWorkspaceAttachments).toHaveBeenCalledTimes(1)
+
+    await instance.ensureLease()
+    expect(manifest.loadWorkspaceAttachments).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps going when the computer refuses one attachment, and says which', async () => {
     manifest.loadWorkspaceAttachments.mockImplementation(async (_reply, given) => [
       { path: given.attachment('a.txt', 'a'), objectKey: 'k-a', mimeType: 'text/plain', checksum: null, sizeBytes: 1 },

@@ -18,7 +18,7 @@ import { versionIfFile } from './changes'
 import { assertSessionActive, ComputerError } from './errors'
 import type { ComputerAccount } from './grants'
 import { realFolder, resolveForChange, resolveInFolder } from './paths'
-import { createLineMatcher, isSkippedFolder, looksBinary, SEARCH_MAX_FILE_BYTES, SEARCH_MAX_FILES, SEARCH_TIME_BUDGET_MS } from './search'
+import { createLineMatcher, isSkippedFolder, searchableText, SEARCH_MAX_FILES, SEARCH_TIME_BUDGET_MS } from './search'
 import { downloadFile, temporarySibling, transferUrl, uploadFile, writeInline } from './transfers'
 
 /**
@@ -34,6 +34,8 @@ import { downloadFile, temporarySibling, transferUrl, uploadFile, writeInline } 
 const READ_MAX_BYTES = 1024 * 1024
 /** A listing that walks this long stops and says it is incomplete: the main process must stay responsive. */
 const LIST_TIME_BUDGET_MS = 20_000
+/** Maximum concurrent `stat` calls when listing one directory's children. */
+const STAT_CONCURRENCY = 16
 
 export interface FolderSession {
   sessionId: string
@@ -96,12 +98,25 @@ export class FolderService {
         const code = (error as NodeJS.ErrnoException).code
         if (code !== 'ENOENT' && code !== 'EACCES' && code !== 'EPERM') throw error
       }
-      for (const entry of entries) {
-        // Symlinks are never followed when walking, wherever they point.
-        if (entry.isSymbolicLink() || (!entry.isFile() && !entry.isDirectory())) continue
-        const entryPath = path.join(absolute, entry.name)
-        const metadata = await stat(entryPath).catch(() => null)
-        if (!metadata) continue
+      const eligible = entries.filter((entry) => !entry.isSymbolicLink() && (entry.isFile() || entry.isDirectory()))
+      const stated: Array<{ entry: import('node:fs').Dirent; entryPath: string; metadata: import('node:fs').Stats | null }> = new Array(eligible.length)
+      let nextIndex = 0
+      const worker = async () => {
+        for (;;) {
+          const index = nextIndex
+          nextIndex += 1
+          if (index >= eligible.length) return
+          const entry = eligible[index]!
+          const entryPath = path.join(absolute, entry.name)
+          const metadata = await stat(entryPath).catch(() => null)
+          stated[index] = { entry, entryPath, metadata }
+        }
+      }
+      const workers = Math.min(STAT_CONCURRENCY, eligible.length)
+      if (workers > 0) await Promise.all(Array.from({ length: workers }, worker))
+      for (const item of stated) {
+        if (!item.metadata) continue
+        const { entry, entryPath, metadata } = item
         nodes.set(entry.name, {
           name: entry.name,
           relative: childPath(relative, entry.name),
@@ -211,14 +226,14 @@ export class FolderService {
     const deadline = Date.now() + SEARCH_TIME_BUDGET_MS
     const searchFile = async (node: Node) => {
       visited += 1
-      let bytes: Buffer
+      let text: string | null
       try {
         const file = this.source(session, node)
-        if ((await stat(file)).size > SEARCH_MAX_FILE_BYTES) return
-        bytes = await readFile(file)
+        const knownSize = node.pending ? node.pending.sizeBytes : node.sizeBytes
+        text = await searchableText(file, knownSize)
       } catch { return }
-      if (looksBinary(bytes)) return
-      for (const found of match(bytes.toString('utf8'), params.limit - matches.length + 1)) {
+      if (text === null) return
+      for (const found of match(text, params.limit - matches.length + 1)) {
         if (matches.length >= params.limit) { truncated = true; return }
         matches.push({ path: node.relative, line: found.line, text: found.text })
       }

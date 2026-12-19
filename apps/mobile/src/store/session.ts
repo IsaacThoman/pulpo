@@ -137,12 +137,20 @@ function sessionStatus(user: User): 'authenticated' | 'pending' {
 }
 
 async function rememberActiveNamespace(namespace: string): Promise<void> {
-  const known = new Set(await getValue<string[]>(GLOBAL_NAMESPACE, 'knownNamespaces') ?? [])
-  known.add(namespace)
-  await Promise.all([
-    setValue(GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY, namespace),
-    setValue(GLOBAL_NAMESPACE, 'knownNamespaces', [...known]),
+  const batch = await readKvBatch([
+    [GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY],
+    [GLOBAL_NAMESPACE, 'knownNamespaces'],
   ])
+  const currentActive = kvFromBatch<string>(batch, GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY)
+  const existingKnown = kvFromBatch<string[]>(batch, GLOBAL_NAMESPACE, 'knownNamespaces') ?? []
+  const writes: Promise<void>[] = []
+  if (currentActive !== namespace) {
+    writes.push(setValue(GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY, namespace))
+  }
+  if (!existingKnown.includes(namespace)) {
+    writes.push(setValue(GLOBAL_NAMESPACE, 'knownNamespaces', [...existingKnown, namespace]))
+  }
+  if (writes.length) await Promise.all(writes)
 }
 
 async function persistAccount(instanceUrl: string, user: User): Promise<void> {
@@ -373,14 +381,22 @@ export const useSessionStore = create<SessionState>((set, get) => {
           // Until the server answers (or while offline), the instance offers what it did last time,
           // e.g. Files, whose folders and documents seen before still open.
           const remembered = kvFromBatch<MobileConfig>(detailBatch, GLOBAL_NAMESPACE, configKey(instanceUrl))
+          if (remembered && !get().config) hydratedConfig = remembered
           set({
             user: cached.user,
             status: sessionStatus(cached.user),
             error: null,
             ...(remembered && !get().config ? { config: remembered } : {}),
           })
-          void rememberActiveNamespace(cached.namespace)
-          void rememberSignedInAccount(instanceUrl, cached.user.id)
+          if (preferredNamespace !== cached.namespace) {
+            void setValue(GLOBAL_NAMESPACE, ACTIVE_SESSION_NAMESPACE_KEY, cached.namespace)
+          }
+          if (!knownNamespaces.includes(cached.namespace)) {
+            void setValue(GLOBAL_NAMESPACE, 'knownNamespaces', [...knownNamespaces, cached.namespace])
+          }
+          if (!signedInIds.includes(cached.user.id)) {
+            void rememberSignedInAccount(instanceUrl, cached.user.id)
+          }
         }
 
         const refreshFromServer = async () => {
@@ -616,9 +632,17 @@ function deviceMetadata() {
   return { platform: Platform.OS === 'ios' ? 'ios' as const : Platform.OS === 'android' ? 'android' as const : 'unknown' as const }
 }
 
+let hydratedConfig: MobileConfig | null = null
+
 // The instance's configuration is kept as last read (see `hydrate`).
 useSessionStore.subscribe((state, previous) => {
-  if (state.config && state.config !== previous.config) void setValue(GLOBAL_NAMESPACE, configKey(state.instanceUrl), state.config).catch(() => undefined)
+  if (state.config && state.config !== previous.config) {
+    if (state.config === hydratedConfig) {
+      hydratedConfig = null
+      return
+    }
+    void setValue(GLOBAL_NAMESPACE, configKey(state.instanceUrl), state.config).catch(() => undefined)
+  }
 })
 
 // Synchronous native bridge: account transitions cannot race a queued React effect.

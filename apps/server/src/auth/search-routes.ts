@@ -5,11 +5,12 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { getConfig } from '../config.js'
 import { db } from '../database/client.js'
-import { applicationSettings, searchAuthCodes, sessions, userPreferences, users } from '../database/schema.js'
+import { searchAuthCodes, sessions, userPreferences, users } from '../database/schema.js'
 import { resolveClientIp } from '../lib/client-ip.js'
 import { hashToken, randomToken } from '../lib/crypto.js'
 import { AppError, forbidden, notFound, unauthorized } from '../lib/errors.js'
 import { patchAccountPreferences } from '../settings/account-preferences.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { parseInstanceColorThemes } from '../settings/instance-color-themes.js'
 import { getBlobStore } from '../storage/index.js'
 import { invalidateSearchPreferences } from '../search/bootstrap.js'
@@ -187,9 +188,8 @@ export function registerSearchAuthRoutes(app: FastifyInstance) {
     const theme = z.enum(['system', 'light', 'dark']).catch('system').parse(preferences?.theme)
     const colorTheme = colorThemeIdSchema.catch(DEFAULT_COLOR_THEME_ID).parse(preferences?.colorTheme)
     if (colorTheme.startsWith(INSTANCE_COLOR_THEME_PREFIX)) {
-      const [setting] = await db.select({ value: applicationSettings.value }).from(applicationSettings)
-        .where(eq(applicationSettings.key, INSTANCE_COLOR_THEMES_SETTING_KEY)).limit(1)
-      const selected = parseInstanceColorThemes(setting?.value).find(item => INSTANCE_COLOR_THEME_PREFIX + item.id === colorTheme)
+      const setting = await getApplicationSetting(INSTANCE_COLOR_THEMES_SETTING_KEY)
+      const selected = parseInstanceColorThemes(setting).find(item => INSTANCE_COLOR_THEME_PREFIX + item.id === colorTheme)
       return { theme, colorTheme, instanceTheme: selected }
     }
     const selected = customThemesSchema.catch([]).parse(preferences?.customThemes).find(item => item.id === colorTheme)

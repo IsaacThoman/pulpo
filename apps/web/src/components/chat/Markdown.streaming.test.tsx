@@ -113,4 +113,33 @@ describe('Markdown streaming interactions', () => {
     expect(document.activeElement).toBe(link)
     expect(link.getAttribute('href')).toBe('https://example.com')
   })
+
+  it('keeps completed blocks memoized while streaming even when reference link definitions are present', () => {
+    vi.useFakeTimers()
+    const base = 'See [docs][ref]\n\n[ref]: https://example.com\n\nSecond completed block.\n\nTail'
+    const view = render(<Markdown content={base} streaming />)
+    expect(view.getByRole('link', { name: 'docs' }).getAttribute('href')).toBe('https://example.com')
+    parseMarkdown.mockClear()
+
+    view.rerender(<Markdown content={`${base} growing`} streaming />)
+    act(() => { vi.advanceTimersByTime(50) })
+    // Only the trailing block reparses; earlier blocks (including the ref-link block) stay memoized.
+    expect(parseMarkdown).toHaveBeenCalledTimes(1)
+    expect(parseMarkdown).toHaveBeenCalledWith('Tail growing')
+  })
+
+  it('adapts streaming render cadence for large trailing blocks', () => {
+    vi.useFakeTimers()
+    const largeTail = `**Heading** ${'word '.repeat(3_600)}` // > 16 KB trailing block -> 100ms cadence
+    const view = render(<Markdown content={largeTail} streaming />)
+    expect(parseMarkdown).toHaveBeenCalledTimes(1)
+    parseMarkdown.mockClear()
+
+    view.rerender(<Markdown content={`${largeTail} more`} streaming />)
+    act(() => { vi.advanceTimersByTime(60) })
+    expect(parseMarkdown).not.toHaveBeenCalled()
+
+    act(() => { vi.advanceTimersByTime(50) })
+    expect(parseMarkdown).toHaveBeenCalledTimes(1)
+  })
 })

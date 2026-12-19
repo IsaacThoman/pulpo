@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SPEECH_REQUEST_MAX_INPUT_LENGTH, speechRequestSchema } from '@pulpo/contracts'
-import { SpeechPlayback, nextSpeechRate, speechBytes, speechChunks, speechClock, speechRateLabel, speechText, speechTimeLabel, speechTitle, type SpeechAudio } from './speech.js'
+import { SpeechPlayback, hasSpeechText, nextSpeechRate, speechBytes, speechChunks, speechClock, speechRateLabel, speechText, speechTimeLabel, speechTitle, type SpeechAudio } from './speech.js'
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 
@@ -13,6 +13,65 @@ describe('speech text', () => {
   it('does not read HTML or code-only messages', () => {
     expect(speechText('```\ncode\n```')).toBe('')
     expect(speechText('<script>hidden()</script>')).toBe('')
+  })
+  it('matches Boolean(speechText(s)) in hasSpeechText across markdown constructs', () => {
+    const cases = [
+      '',
+      '   \n\t\r\n  ',
+      'Hello world',
+      '# Heading\n\nParagraph text.',
+      '## ',
+      '### ###',
+      '# \n    indented code',
+      '```\ncode\n```',
+      '```ts\nconst x = 1\n```\n\n~~~py\ny = 2\n~~~',
+      '```ts\nunclosed code block\nstill code',
+      '    indented code\n    second line',
+      '```js\nsecret()\n```\n\nNow speakable prose.',
+      '`inline code`',
+      '`   `',
+      '`https://example.com`',
+      '```inline```',
+      '<script>hidden()</script>',
+      '<div>block html</div>',
+      '<!-- comment\n\nstill comment\n-->',
+      '<div>\n\nVisible paragraph\n\n</div>',
+      '<span>hello</span>',
+      '<span></span>',
+      '![alt](https://example.com/a.png)',
+      '![alt][img]\n\n[img]: https://example.com/a.png',
+      '[![img](https://example.com/a.png)](https://example.com)',
+      'https://example.com/path?x=1',
+      'HTTP://EXAMPLE.COM',
+      '**https://example.com**',
+      '**http**://example.com',
+      'Check https://example.com today',
+      'See [docs](https://example.com)',
+      '[Click here](https://example.com)',
+      '[https://example.com](https://example.com)',
+      '[](https://example.com)',
+      '[ref]: https://example.com\n  "Title"',
+      '[ref]:\nhttps://example.com\n"Title"',
+      '| A | B |\n|---|---|\n| 1 | 2 |',
+      '| | |\n|---|---|\n| | |',
+      '| |\n|---|\n| |',
+      '> Quoted text',
+      '> ',
+      '> ```js\n> const x = 1\n> ```',
+      '>     indented code inside quote',
+      '- List item',
+      '- ',
+      '1. ',
+      '- \n  ```js\n  code\n  ```',
+      '- ---',
+      '---',
+      '***\n\n___',
+      '\\*',
+      '😀',
+    ]
+    for (const sample of cases) {
+      expect(hasSpeechText(sample), `sample: ${JSON.stringify(sample)}`).toBe(Boolean(speechText(sample)))
+    }
   })
   it('keeps Unicode intact and respects character and conservative token limits', () => {
     const input = 'Hello 👋 世界. '.repeat(20).trim()

@@ -41,7 +41,10 @@ export const RELAY_UNAVAILABLE = 'pulpo files only works while the bash command 
 interface Operation extends ComputerOperation {
   sessionId: string
   completedAt?: number
+  outputTruncated?: boolean
 }
+
+const EMPTY_RELAYS: readonly HeldRelay[] = []
 
 /** `longPolled`: only servers that relay `pulpo files` long-poll, so it tells whether anyone will answer. */
 interface LiveOperation { outputRevision: number; servedRevision: number; longPolled: boolean; wake: Set<() => void>; child?: ChildProcess }
@@ -122,9 +125,20 @@ export class Operations {
     this.now = options.now ?? Date.now
   }
 
-  private wake(key: string): void { for (const check of [...this.live.get(key)?.wake ?? []]) check() }
+  private wake(key: string): void {
+    const waiters = this.live.get(key)?.wake
+    if (!waiters || waiters.size === 0) return
+    for (const check of waiters) check()
+  }
 
-  private pendingRelay(key: string): HeldRelay[] { return [...this.relayRequests.values()].filter((request) => request.key === key) }
+  private pendingRelay(key: string): readonly HeldRelay[] {
+    if (this.relayRequests.size === 0) return EMPTY_RELAYS
+    const pending: HeldRelay[] = []
+    for (const request of this.relayRequests.values()) {
+      if (request.key === key) pending.push(request)
+    }
+    return pending
+  }
 
   /** Held requests fail once their command stops, and long-polls return at once. */
   private stopped(key: string): void {
@@ -134,9 +148,9 @@ export class Operations {
 
   private view(key: string, operation: Operation): ComputerOperation {
     const state = this.live.get(key); if (state) state.servedRevision = state.outputRevision
-    const { id, status, output, exitCode, error, details } = operation
+    const { id, status, output, outputTruncated, exitCode, error, details } = operation
     return {
-      id, status, output: outputForAnswer(output), exitCode, ...(error !== undefined ? { error } : {}), ...(details ? { details } : {}),
+      id, status, output: outputTruncated ? output : outputForAnswer(output), exitCode, ...(error !== undefined ? { error } : {}), ...(details ? { details } : {}),
       ...(this.relayEnabled ? { relay: { version: 1, pending: this.pendingRelay(key).map(({ id: requestId, command, args }) => ({ id: requestId, command, args })) } } : {}),
     }
   }
@@ -349,7 +363,11 @@ export class Operations {
       } else throw new Error(`Unknown operation type: ${String(type)}`)
       if (type === 'bash' || type === 'list' || type === 'find' || type === 'grep') {
         const saved = await saveLargeOutput(this.options.savedOutputDir, operation.id, operation.output, outputComplete)
-        if (saved) operation.details = { ...operation.details, ...saved }
+        if (saved) {
+          operation.details = { ...operation.details, ...saved }
+          operation.output = outputForAnswer(operation.output)
+          operation.outputTruncated = true
+        }
       }
       if (!cancelled()) operation.status = 'completed'
     } catch (error) {

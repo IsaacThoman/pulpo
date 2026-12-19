@@ -1,14 +1,44 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { WINDOWS_SHELL_ARGS } from '../platform'
-import type { ControlHelperCommand } from '../../../../../packages/workspace-daemon/src/control/helper'
+import {
+  ControlHelper as BaseControlHelper,
+  ControlHelperError,
+  type ControlHelperCommand,
+  type ControlHelperOptions,
+} from '../../../../../packages/workspace-daemon/src/control/helper'
+import type { ControlMethod, ControlParams, ControlResult } from './protocol'
 
 /**
  * The native helper as the main process uses it. The client that starts it and asks it one thing at
  * a time is shared with the workspace daemon (packages/workspace-daemon/src/control/helper.ts);
  * where this system's helper is, is the desktop app's own business.
  */
-export { ControlHelper, ControlHelperError, type ControlHelperCommand, type ControlHelperOptions } from '../../../../../packages/workspace-daemon/src/control/helper'
+export { ControlHelperError, type ControlHelperCommand, type ControlHelperOptions }
+
+export class ControlHelper {
+  private readonly inner: BaseControlHelper
+
+  constructor(options: ControlHelperOptions) {
+    this.inner = new BaseControlHelper(options)
+  }
+
+  call<M extends Exclude<ControlMethod, 'configure'>>(
+    method: M,
+    params: ControlParams<M>,
+    options?: { timeoutMs?: number; stillWanted?: () => boolean },
+  ): Promise<ControlResult<M>> {
+    return this.inner.call(method, params as never, options)
+  }
+
+  get started(): boolean {
+    return this.inner.started
+  }
+
+  stop(): void {
+    this.inner.stop()
+  }
+}
 
 /**
  * Where this system's helper is, or null when there is none: macOS runs the binary built by

@@ -23,6 +23,7 @@ import { getConfig } from '../config.js'
 import { newId } from '../lib/ids.js'
 import { isCancellationRequested, createResponseEventPublisher, publishSnapshot } from './events.js'
 import { getActivePricing, releaseBudget, resizeBudgetReservation, retainBudgetReservation, settleBudget, type ActivePricing } from '../accounting/service.js'
+import { lineageFromLeaf } from '../messages/branching.js'
 import { toSnapshot } from './service.js'
 import { parseResponseUsage } from './usage.js'
 import { getBlobStore } from '../storage/index.js'
@@ -413,6 +414,7 @@ async function publishCompactionUpdate(
   const emittedAt = new Date().toISOString()
   const publicItem = sanitizeOutputForClient([item])[0]
   await publishResponseEvent({ responseId: response.id, sequence: next, type: 'pulpo.compaction.updated', payload: publicItem, emittedAt })
+  await publishResponseEvent.flush?.()
   const updatedAt = new Date(emittedAt)
   const nextOutput = [...leadingItems, item]
   await db.update(responses).set({
@@ -447,6 +449,7 @@ async function responseLineage(
   if (!response.parentResponseId) return { history: [], priorUserMessagesCompaction: false }
   const rows = await db.execute<{
     id: string
+    parent_response_id: string | null
     compaction_strategy: string | null
     maybe_checkpoint: boolean
     maybe_user_messages_compaction: boolean
@@ -463,14 +466,12 @@ async function responseLineage(
         case
           when r.compaction_strategy is not null then (r.compaction_strategy in ('user_messages', 'agent_user_messages'))
           else (r.output like '%"pulpo_compaction"%' and r.output like '%"user_messages"%' and r.output like '%"completed"%')
-        end as maybe_user_messages_compaction,
-        1 as depth,
-        array[r.id] as path
+        end as maybe_user_messages_compaction
       from responses r
       where r.id = ${response.parentResponseId}::uuid
         and r.chat_id = ${response.chatId}::uuid
         and r.deleted_at is null
-      union all
+      union
       select
         p.id,
         p.parent_response_id,
@@ -482,20 +483,19 @@ async function responseLineage(
         case
           when p.compaction_strategy is not null then (p.compaction_strategy in ('user_messages', 'agent_user_messages'))
           else (p.output like '%"pulpo_compaction"%' and p.output like '%"user_messages"%' and p.output like '%"completed"%')
-        end as maybe_user_messages_compaction,
-        l.depth + 1,
-        l.path || p.id
+        end as maybe_user_messages_compaction
       from lineage l
       join responses p on p.id = l.parent_response_id
       where p.chat_id = ${response.chatId}::uuid
         and p.deleted_at is null
-        and not (p.id = any(l.path))
     )
-    select id, compaction_strategy, maybe_checkpoint, maybe_user_messages_compaction
+    select id, parent_response_id, compaction_strategy, maybe_checkpoint, maybe_user_messages_compaction
     from lineage
-    order by depth desc
   `)
-  const meta = [...rows]
+  const meta = lineageFromLeaf(
+    [...rows].map((row) => ({ ...row, parentResponseId: row.parent_response_id, input: [] })),
+    response.parentResponseId,
+  )
   if (!meta.length) return { history: [], priorUserMessagesCompaction: false }
 
   const loadRange = async (startIdx: number): Promise<Array<typeof responses.$inferSelect>> => {
@@ -635,6 +635,7 @@ async function publishGenerationRecall(
     sequence += 1
     const emittedAt = new Date().toISOString()
     await publishResponseEvent({ responseId: response.id, sequence, type: 'pulpo.recall.completed', payload: recallItem, emittedAt })
+    await publishResponseEvent.flush?.()
     const checkpoint = preResponseCompactionItem(response.output)
     await db.update(responses).set({
       status: 'in_progress',
@@ -738,7 +739,6 @@ async function processCodexGenerationAttempt(
   const messageId = `msg_${responseId}`
   let text = ''
   let reasoning = ''
-  let lastSnapshot = 0
   const output = () => [
     ...contextItems,
     ...(reasoning ? [{ id: `reasoning_${responseId}`, type: 'reasoning', summary: [{ type: 'summary_text', text: reasoning }] }] : []),
@@ -764,6 +764,7 @@ async function processCodexGenerationAttempt(
       signal: controller.signal,
     })
     let finalMessage: AssistantMessage | undefined
+    let lastSnapshot = Date.now()
     for await (const event of stream) {
       if (event.type === 'text_delta') {
         text += event.delta
@@ -783,6 +784,7 @@ async function processCodexGenerationAttempt(
         throw isContextOverflow(event.error, piModel.contextWindow) ? new ContextOverflowError(message) : new Error(message)
       }
       if (Date.now() - lastSnapshot >= snapshotIntervalMs) {
+        await publishResponseEvent.flush?.()
         const snapshotOutput = output()
         const updatedAt = new Date()
         await db.update(responses).set({ output: snapshotOutput, lastSequence: sequence, updatedAt }).where(eq(responses.id, responseId))
@@ -806,6 +808,7 @@ async function processCodexGenerationAttempt(
       const value = item as Record<string, unknown>
       return value.type === 'message' ? { ...value, status: 'completed' } : item
     })
+    await publishResponseEvent.flush?.({ terminal: true })
     await persistItems(responseId, terminalOutput)
     const completedAt = new Date()
     const finalStatus: typeof responses.$inferSelect.status = finalMessage.stopReason === 'length' ? 'incomplete' : 'completed'
@@ -845,6 +848,7 @@ async function processCodexGenerationAttempt(
     return { status: finalStatus, output: terminalOutput, usage, openaiResponseId: finalMessage.responseId ?? null }
   } catch (error) {
     if (controller.signal.aborted || await isCancellationRequested(responseId)) {
+      await publishResponseEvent.flush?.({ terminal: true }).catch(() => undefined)
       const completedAt = new Date()
       const cancelledOutput = output()
       const [cancelledRow] = await db.update(responses).set({
@@ -935,21 +939,45 @@ async function processGenerationAttempt(
         let localSequence = record.response.lastSequence
         let recoveredOutput = record.response.output as unknown[]
         let recoveredUsage = record.response.usage
-        for await (const rawEvent of resumed) {
-          const upstream = rawEvent as unknown as UpstreamEvent
-          localSequence += 1
-          const event: ResponseEvent = { responseId, sequence: localSequence, type: upstream.type, payload: upstream, emittedAt: new Date().toISOString() }
-          await publishResponseEvent(event)
-          const upstreamResponse = upstream.response as { output?: unknown[]; usage?: unknown } | undefined
-          recoveredOutput = upstreamResponse?.output ? [...contextItems, ...upstreamResponse.output] : accumulateEventOutput(recoveredOutput, event)
-          recoveredUsage = upstreamResponse?.usage ? normalizeUsage(upstreamResponse.usage) : recoveredUsage
-          await db.update(responses).set({
-            output: recoveredOutput,
-            usage: recoveredUsage,
-            lastSequence: localSequence,
-            upstreamSequence: Number(upstream.sequence_number ?? record.response.upstreamSequence),
-            updatedAt: new Date(),
-          }).where(eq(responses.id, responseId))
+        let recoveredUpstreamSequence = record.response.upstreamSequence
+        let lastRecoverySnapshotAt = Date.now()
+        let recoveryDirty = false
+        try {
+          for await (const rawEvent of resumed) {
+            const upstream = rawEvent as unknown as UpstreamEvent
+            localSequence += 1
+            const event: ResponseEvent = { responseId, sequence: localSequence, type: upstream.type, payload: upstream, emittedAt: new Date().toISOString() }
+            await publishResponseEvent(event)
+            const upstreamResponse = upstream.response as { output?: unknown[]; usage?: unknown } | undefined
+            recoveredOutput = upstreamResponse?.output ? [...contextItems, ...upstreamResponse.output] : accumulateEventOutput(recoveredOutput, event)
+            recoveredUsage = upstreamResponse?.usage ? normalizeUsage(upstreamResponse.usage) : recoveredUsage
+            recoveredUpstreamSequence = Number(upstream.sequence_number ?? recoveredUpstreamSequence)
+            recoveryDirty = true
+            const snapshotDue = Date.now() - lastRecoverySnapshotAt >= config.RESPONSE_SNAPSHOT_INTERVAL_MS
+            if (snapshotDue || upstream.type === 'response.output_item.done') {
+              await publishResponseEvent.flush?.()
+              await db.update(responses).set({
+                output: recoveredOutput,
+                usage: recoveredUsage,
+                lastSequence: localSequence,
+                upstreamSequence: recoveredUpstreamSequence,
+                updatedAt: new Date(),
+              }).where(eq(responses.id, responseId))
+              lastRecoverySnapshotAt = Date.now()
+              recoveryDirty = false
+            }
+          }
+        } finally {
+          if (recoveryDirty) {
+            await publishResponseEvent.flush?.().catch(() => undefined)
+            await db.update(responses).set({
+              output: recoveredOutput,
+              usage: recoveredUsage,
+              lastSequence: localSequence,
+              upstreamSequence: recoveredUpstreamSequence,
+              updatedAt: new Date(),
+            }).where(eq(responses.id, responseId)).catch(() => undefined)
+          }
         }
       } catch {
         // Retrieval polling below is the authoritative fallback when stream resumption is unavailable.
@@ -976,6 +1004,7 @@ async function processGenerationAttempt(
           ? browserChatOutputError(output)
           : undefined
         if (outputError) status = 'failed'
+        await publishResponseEvent.flush?.({ terminal: true }).catch(() => undefined)
         await persistItems(responseId, output)
         const completedAt = new Date()
         await db.update(responses).set({
@@ -1100,7 +1129,8 @@ async function processGenerationAttempt(
   let terminalStatus: typeof responses.$inferSelect.status = 'completed'
   let incompleteDetails: { reason?: string } | null = null
   let terminalError: { message: string; code?: string } | null = null
-  let lastSnapshotAt = 0
+  let lastSnapshotAt = Date.now()
+  let latestUpstreamSequence = record.response.upstreamSequence
   let lastTelemetryAt = 0
   let pendingEventCount = 0
   const flushTelemetry = async (force = false) => {
@@ -1171,6 +1201,7 @@ async function processGenerationAttempt(
       throw new Error('Generation cancelled')
     }
     const stream = await createUpstreamStream(client, upstreamPayload, { signal: controller.signal, headers: cacheOptions.headers }, responseId)
+    lastSnapshotAt = Date.now()
     let lastCancelCheckAt = Date.now()
     for await (const rawEvent of stream) {
       const nowMs = Date.now()
@@ -1225,18 +1256,20 @@ async function processGenerationAttempt(
         terminalStatus = 'completed'
       }
       await publishResponseEvent(event)
+      latestUpstreamSequence = Number(upstream.sequence_number ?? latestUpstreamSequence)
       pendingEventCount += 1
       const snapshotDue = Date.now() - lastSnapshotAt >= config.RESPONSE_SNAPSHOT_INTERVAL_MS
-      const itemBoundary = upstream.type.endsWith('.done') || upstream.type === 'response.completed'
+      const itemBoundary = upstream.type === 'response.output_item.done'
       await flushTelemetry(snapshotDue || itemBoundary)
       if (snapshotDue || itemBoundary) {
+        await publishResponseEvent.flush?.()
         lastSnapshotAt = Date.now()
         const updatedAt = new Date()
         await db.update(responses).set({
           output,
           usage,
           lastSequence: sequence,
-          upstreamSequence: Number(upstream.sequence_number ?? record.response.upstreamSequence),
+          upstreamSequence: latestUpstreamSequence,
           updatedAt,
         }).where(eq(responses.id, responseId))
         await publishSnapshot(buildSnapshotFromState({
@@ -1264,6 +1297,7 @@ async function processGenerationAttempt(
       const outputError = browserChatOutputError(output)
       if (outputError) throw new Error(outputError)
     }
+    await publishResponseEvent.flush?.({ terminal: true })
     await persistItems(responseId, output)
     const completedAt = new Date()
     const [terminalRow] = await db.update(responses).set({
@@ -1273,6 +1307,7 @@ async function processGenerationAttempt(
       error: null,
       incompleteDetails,
       lastSequence: sequence,
+      upstreamSequence: latestUpstreamSequence,
       completedAt,
       updatedAt: completedAt,
       searchVector: responseSearchVectorSql(record.response.input, output),
@@ -1316,6 +1351,7 @@ async function processGenerationAttempt(
       }).where(eq(generationAttempts.id, attemptId))
     }
     await flushTelemetry(true).catch(() => undefined)
+    await publishResponseEvent.flush?.({ terminal: true }).catch(() => undefined)
     const cancelled = await isCancellationRequested(responseId)
     const completedAt = new Date()
     const errorBody = { message: safeErrorMessage(error), ...upstreamErrorFields(error) }

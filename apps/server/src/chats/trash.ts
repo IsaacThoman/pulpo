@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, lte, sql, type SQL, type SQLWrapper } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, lte, sql, type SQL, type SQLWrapper } from 'drizzle-orm'
 import { DEFAULT_TRASH_RETENTION, MIN_FILE_TRASH_RETENTION_MS, TRASH_RETENTION_VALUES, type TrashRetention } from '@pulpo/contracts'
 import { db } from '../database/client.js'
 import { applicationSettings, attachments, chats, queuedMessages, responses, userPreferences, users } from '../database/schema.js'
@@ -59,6 +59,19 @@ export function filePurgeAtFor(trashedAt: Date, retention: TrashRetention, unifi
 export function legacyFileTrashKeptSql(trashedAt: SQLWrapper, now: Date): SQL {
   const since = sql`(select (${applicationSettings.value} #>> '{}')::timestamptz from ${applicationSettings} where ${applicationSettings.key} = ${UNIFIED_TRASH_SINCE_KEY})`
   return sql`coalesce(${trashedAt} < ${since} and ${trashedAt} + ${sql.raw(`interval '${LEGACY_FILE_TRASH_RETENTION_MS} milliseconds'`)} > ${now.toISOString()}::timestamptz, false)`
+}
+
+/**
+ * SQL for how long an account keeps trashed chats, given its preferences JSON: an interval,
+ * or null when they are kept indefinitely. Matches `purgeAtFor`.
+ */
+export function chatTrashRetentionSql(preferences: SQLWrapper): SQL {
+  const interval = (retention: TrashRetention) => {
+    const duration = retentionMs[retention]
+    return duration === null ? sql`null::interval` : sql.raw(`interval '${duration} milliseconds'`)
+  }
+  const cases = trashRetentionValues.map((retention) => sql`when ${retention} then ${interval(retention)}`)
+  return sql`(case (${preferences})->>'trashRetention' ${sql.join(cases, sql` `)} else ${interval(DEFAULT_TRASH_RETENTION)} end)`
 }
 
 /**
@@ -132,31 +145,30 @@ export async function markChatsForPurge(chatIds: string[], userId?: string): Pro
   return marked.length
 }
 
+const EXPIRED_CHAT_PURGE_BATCH_LIMIT = 500
+
 export async function markExpiredChatsForPurge(now = new Date(), userId?: string): Promise<number> {
+  const retention = chatTrashRetentionSql(userPreferences.values)
   const deletedRows = await db.select({
     id: chats.id,
-    userId: chats.userId,
-    deletedAt: chats.deletedAt,
-    preferences: userPreferences.values,
   }).from(chats)
     .leftJoin(userPreferences, eq(userPreferences.userId, chats.userId))
     .where(and(
       isNotNull(chats.deletedAt),
       isNull(chats.purgeStartedAt),
+      sql`${chats.deletedAt} + ${retention} <= ${now.toISOString()}::timestamptz`,
       userId ? eq(chats.userId, userId) : undefined,
     ))
-  const expired = deletedRows.filter((row) => {
-    if (!row.deletedAt) return false
-    const deadline = purgeAtFor(row.deletedAt, parseTrashRetention((row.preferences as Record<string, unknown> | null)?.trashRetention))
-    return deadline !== null && deadline <= now
-  }).map((row) => row.id)
+    .orderBy(asc(chats.deletedAt), asc(chats.id))
+    .limit(EXPIRED_CHAT_PURGE_BATCH_LIMIT)
+  const expired = deletedRows.map((row) => row.id)
 
   const temporaryRows = await db.select({ id: chats.id }).from(chats).where(and(
     eq(chats.temporary, true),
     lte(chats.expiresAt, now),
     isNull(chats.purgeStartedAt),
     userId ? eq(chats.userId, userId) : undefined,
-  ))
+  )).orderBy(asc(chats.expiresAt), asc(chats.id)).limit(EXPIRED_CHAT_PURGE_BATCH_LIMIT)
   const normalCount = await markChatsForPurge(expired, userId)
   if (!temporaryRows.length) return normalCount
   const markedTemporary = await db.update(chats).set({

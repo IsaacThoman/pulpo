@@ -7,10 +7,15 @@ interface ExtensionEvent<Args extends unknown[]> {
 interface StorageArea {
   get(keys: string | string[] | null): Promise<Record<string, unknown>>
   set(items: Record<string, unknown>): Promise<void>
+  remove?(keys: string | string[]): Promise<void>
 }
 
 interface ExtensionApi {
-  storage: { local: StorageArea; sync?: StorageArea }
+  storage: {
+    local: StorageArea
+    sync?: StorageArea
+    onChanged?: ExtensionEvent<[changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string]>
+  }
   permissions: {
     contains(permissions: { origins: string[] }): Promise<boolean>
     request(permissions: { origins: string[] }): Promise<boolean>

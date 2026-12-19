@@ -145,7 +145,28 @@ export function toPublicBranchActivation(
   }
 }
 
-export function toPublicChat(chat: ChatRow) {
+export type PublicChatSource = Pick<
+  ChatRow,
+  | 'id'
+  | 'title'
+  | 'modelId'
+  | 'pinned'
+  | 'folderId'
+  | 'inFilesRoot'
+  | 'sortOrder'
+  | 'temporary'
+  | 'fileScopeIds'
+  | 'fileScopeAccess'
+  | 'fileChangeMode'
+  | 'filesBrowseAllowed'
+  | 'activeResponseId'
+  | 'activeBranchLeafId'
+  | 'expiresAt'
+  | 'createdAt'
+  | 'updatedAt'
+>
+
+export function toPublicChat(chat: PublicChatSource) {
   return {
     id: chat.id,
     title: chat.title,

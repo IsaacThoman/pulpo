@@ -1,9 +1,10 @@
-import { useCallback } from 'react'
+import { lazy, Suspense, useCallback } from 'react'
 import { activeModelWarning, dismissModelWarning } from '@pulpo/client-core'
 import { findCatalogModel } from '@/lib/catalog-model'
 import { useCatalog } from '@/stores/catalog'
 import { useSettings } from '@/stores/settings'
-import { ModelWarningNotice } from './ModelWarningNotice'
+
+const ModelWarningNotice = lazy(() => import('./ModelWarningNotice').then((module) => ({ default: module.ModelWarningNotice })))
 
 /** Admin-configured notice for the selected model, dismissible per account. */
 export function ModelWarningBanner({ modelId, onSelectModel }: { modelId: string; onSelectModel?: (modelId: string) => void }) {
@@ -23,7 +24,9 @@ export function ModelWarningBanner({ modelId, onSelectModel }: { modelId: string
   }
   return (
     <div className="px-3 pt-3">
-      <ModelWarningNotice message={message} onDismiss={dismiss} onSelectModel={onSelectModel} isModelAvailable={isModelAvailable} />
+      <Suspense fallback={null}>
+        <ModelWarningNotice message={message} onDismiss={dismiss} onSelectModel={onSelectModel} isModelAvailable={isModelAvailable} />
+      </Suspense>
     </div>
   )
 }

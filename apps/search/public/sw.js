@@ -1,7 +1,9 @@
 const cachePrefix = 'pulpo-search-shell-'
-const cacheName = cachePrefix + 'v2'
+const cacheName = cachePrefix + 'v3'
 const origin = self.location.origin
 const assetPath = /^\/assets\/[\w.-]+-[\w-]{8,}\.(?:js|css|woff2?)$/
+const precacheFontPath = /^\/assets\/inter-latin-wght-normal-[\w-]{8,}\.woff2?$/
+const shellEntryAssetPath = /^\/assets\/(?:index|vendor-react)-[\w-]{8,}\.(?:js|css)$/
 
 function staticAsset(value) {
   const url = new URL(value, origin)
@@ -27,7 +29,7 @@ async function precache() {
     const css = await response.clone().text()
     for (const match of css.matchAll(/url\(["']?(\/assets\/[^)'"]+)["']?\)/g)) {
       const asset = staticAsset(match[1])
-      if (asset && /\.woff2?$/.test(asset)) fonts.add(asset)
+      if (asset && precacheFontPath.test(new URL(asset).pathname)) fonts.add(asset)
     }
   }
   const fontAssets = await Promise.all(Array.from(fonts, async url => [url, await fetchShellAsset(url)]))
@@ -65,14 +67,23 @@ async function revalidateShell() {
   if (!shell.headers.get('content-type')?.includes('text/html')) return
   const html = await shell.clone().text()
   const cache = await caches.open(cacheName)
-  const entryAssets = Array.from(new Set(Array.from(html.matchAll(/\b(?:src|href)="(\/assets\/[^"]+)"/g),
-    match => staticAsset(match[1])).filter(Boolean)))
-  await Promise.all(entryAssets.map(async asset => {
+  const entryAssets = new Set(Array.from(html.matchAll(/\b(?:src|href)="(\/assets\/[^"]+)"/g),
+    match => staticAsset(match[1])).filter(Boolean))
+  await Promise.all(Array.from(entryAssets, async asset => {
     if (await cache.match(asset)) return
     const response = await fetchShellAsset(asset)
     await cache.put(asset, response)
   }))
   await cache.put('/', shell)
+  if (entryAssets.size) {
+    const keys = await cache.keys()
+    await Promise.all(keys
+      .filter(request => {
+        const url = new URL(request.url)
+        return url.origin === origin && shellEntryAssetPath.test(url.pathname) && !entryAssets.has(url.href)
+      })
+      .map(request => cache.delete(request)))
+  }
 }
 
 async function navigate(request, url, waitUntil) {
@@ -96,20 +107,20 @@ async function navigate(request, url, waitUntil) {
   }
 }
 
+async function fetchAndCacheAsset(request, waitUntil) {
+  const cached = await caches.match(request, { cacheName }).catch(() => undefined)
+  if (cached) return cached
+  const response = await fetch(request, { redirect: 'error' })
+  const type = response.headers.get('content-type') ?? ''
+  if (response.status === 200 && !type.includes('text/html')) {
+    const copy = response.clone()
+    waitUntil(caches.open(cacheName).then(cache => cache.put(request, copy)).catch(() => undefined))
+  }
+  return response
+}
+
 function serveAsset(event) {
-  const request = event.request
-  const cached = caches.match(request, { cacheName }).catch(() => undefined)
-  const fresh = fetch(request, { redirect: 'error' }).then(response => {
-    const type = response.headers.get('content-type') ?? ''
-    const cacheable = response.status === 200 && !type.includes('text/html')
-    return { response, copy: cacheable ? response.clone() : undefined }
-  })
-  event.waitUntil(fresh.then(async ({ copy }) => {
-    if (!copy) return
-    const cache = await caches.open(cacheName)
-    await cache.put(request, copy)
-  }).catch(() => undefined))
-  event.respondWith(cached.then(response => response ?? fresh.then(result => result.response)))
+  event.respondWith(fetchAndCacheAsset(event.request, promise => event.waitUntil(promise)))
 }
 
 self.addEventListener('fetch', event => {

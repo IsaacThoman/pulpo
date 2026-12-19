@@ -1,10 +1,11 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Markdown } from './Markdown'
+import { loadSyntaxHighlight } from './markdown-blocks'
 import { loadKatex } from './markdown-katex'
 
 beforeAll(async () => {
-  await loadKatex()
+  await Promise.all([loadKatex(), loadSyntaxHighlight()])
 })
 
 describe('Markdown responsive containment', () => {

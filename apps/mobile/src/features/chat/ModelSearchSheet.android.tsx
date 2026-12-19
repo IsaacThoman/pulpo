@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import { Image, SectionList, StyleSheet, Text, View } from 'react-native'
 import { useMaterialColors } from '@expo/ui/jetpack-compose'
 import { AppPressable, SCROLL_PRESS_DELAY } from '../../platform/AppPressable'
@@ -40,24 +40,34 @@ const ModelRow = memo(function ModelRow<T extends SearchableModel>({ model, sele
   </View>
 }) as <T extends SearchableModel>(props: ModelRowProps<T>) => React.JSX.Element
 
+const modelKeyExtractor = (model: SearchableModel) => model.id
+
 export function ModelSearchSheet<T extends SearchableModel>({ models, selectedId, favoriteIds, providerOrder, onSelect, onToggleFavorite, onClose }: ModelSearchSheetProps<T>) {
   const theme = useAppTheme()
   const [query, setQuery] = useState('')
   const sections = useMemo(() => searchModelSections(models, providerOrder, query).map((section) => ({ ...section, data: section.models })), [models, providerOrder, query])
   const favorites = useMemo(() => new Set(favoriteIds), [favoriteIds])
+  const renderSectionHeader = useCallback(
+    ({ section }: { section: { label: string } }) => <Text accessibilityRole="header" style={[styles.header, { color: theme.secondary }]}>{section.label}</Text>,
+    [theme.secondary],
+  )
+  const renderItem = useCallback(
+    ({ item }: { item: T }) => <ModelRow model={item} selected={item.id === selectedId} favorite={favorites.has(item.id)} onSelect={onSelect} onToggleFavorite={onToggleFavorite} />,
+    [favorites, onSelect, onToggleFavorite, selectedId],
+  )
   return <MaterialDialog visible fullScreen="compact" title="Models" onClose={onClose}>
     <MaterialField label="Search models" icon="magnifyingglass" value={query} onChangeText={setQuery} autoFocus autoCapitalize="none" autoCorrect={false} returnKeyType="search"
       trailingAction={query ? { label: 'Clear search', icon: 'xmark', onPress: () => setQuery('') } : undefined} />
     <SectionList
       sections={sections}
-      keyExtractor={(model) => model.id}
+      keyExtractor={modelKeyExtractor}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
       stickySectionHeadersEnabled={false}
       initialNumToRender={16}
       style={styles.list}
-      renderSectionHeader={({ section }) => <Text accessibilityRole="header" style={[styles.header, { color: theme.secondary }]}>{section.label}</Text>}
-      renderItem={({ item }) => <ModelRow model={item} selected={item.id === selectedId} favorite={favorites.has(item.id)} onSelect={onSelect} onToggleFavorite={onToggleFavorite} />}
+      renderSectionHeader={renderSectionHeader}
+      renderItem={renderItem}
       ListEmptyComponent={<Text style={[styles.empty, { color: theme.secondary }]}>{query.trim() ? `No models match “${query.trim()}”` : 'No models available'}</Text>}
     />
   </MaterialDialog>

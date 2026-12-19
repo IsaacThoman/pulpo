@@ -35,23 +35,39 @@ export async function registerPoolRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/pools/me', async (request) => {
     const user = requireUser(request)
-    const membership = await db.transaction((tx) => activePoolMembership(tx, user.id))
-    const incoming = await db.select().from(poolInvitations).where(and(
-      eq(poolInvitations.inviteeUserId, user.id), eq(poolInvitations.status, 'pending'),
-    ))
-    const outgoing = membership ? await db.select().from(poolInvitations).where(and(
-      eq(poolInvitations.poolId, membership.pool.id), eq(poolInvitations.status, 'pending'),
-    )) : []
+    const [membership, incoming] = await Promise.all([
+      activePoolMembership(db, user.id),
+      db.select().from(poolInvitations).where(and(
+        eq(poolInvitations.inviteeUserId, user.id), eq(poolInvitations.status, 'pending'),
+      )),
+    ])
+    const [outgoing, members] = membership
+      ? await Promise.all([
+        db.select().from(poolInvitations).where(and(
+          eq(poolInvitations.poolId, membership.pool.id), eq(poolInvitations.status, 'pending'),
+        )),
+        activePoolMembers(db, membership.pool.id),
+      ])
+      : [[], []]
     const allInvitations = [...incoming, ...outgoing]
     const profileIds = [...new Set(allInvitations.flatMap((row) => [row.inviterUserId, row.inviteeUserId]))]
-    const profiles = profileIds.length ? await db.select().from(users).where(inArray(users.id, profileIds)) : []
+    const invitationPoolIds = [...new Set(allInvitations.map((row) => row.poolId))]
+    const memberIds = members.map((row) => row.user.id)
+    const [profiles, countRows, reserved, sharedUsage] = await Promise.all([
+      profileIds.length ? db.select().from(users).where(inArray(users.id, profileIds)) : Promise.resolve([]),
+      invitationPoolIds.length
+        ? db.select({
+          poolId: poolMembers.poolId,
+          value: sql<number>`count(*)::int`,
+        }).from(poolMembers)
+          .where(and(inArray(poolMembers.poolId, invitationPoolIds), isNull(poolMembers.leftAt)))
+          .groupBy(poolMembers.poolId)
+        : Promise.resolve([]),
+      membership ? pendingFundingByUser(db, memberIds) : Promise.resolve(new Map<string, number>()),
+      membership ? poolSharedUsageSummary(db, user.id, memberIds) : Promise.resolve(null),
+    ])
     const byId = new Map(profiles.map((row) => [row.id, row]))
-    const memberCounts = new Map<string, number>()
-    for (const poolId of new Set(allInvitations.map((row) => row.poolId))) {
-      const [count] = await db.select({ value: sql<number>`count(*)::int` }).from(poolMembers)
-        .where(and(eq(poolMembers.poolId, poolId), isNull(poolMembers.leftAt)))
-      memberCounts.set(poolId, Number(count?.value ?? 0))
-    }
+    const memberCounts = new Map(countRows.map((row) => [row.poolId, Number(row.value)]))
     const invitation = (row: typeof poolInvitations.$inferSelect) => ({
       id: row.id, poolId: row.poolId,
       inviter: publicFriendProfile(byId.get(row.inviterUserId)!),
@@ -60,9 +76,6 @@ export async function registerPoolRoutes(app: FastifyInstance): Promise<void> {
       createdAt: row.createdAt.toISOString(),
     })
     if (!membership) return { accountBalanceMicros: user.balanceMicros, pool: null, incomingInvitations: incoming.map(invitation) }
-    const members = await db.transaction((tx) => activePoolMembers(tx, membership.pool.id))
-    const reserved = await db.transaction((tx) => pendingFundingByUser(tx, members.map((row) => row.user.id)))
-    const sharedUsage = await db.transaction((tx) => poolSharedUsageSummary(tx, user.id, members.map((row) => row.user.id)))
     return {
       accountBalanceMicros: user.balanceMicros,
       pool: {
@@ -155,7 +168,7 @@ export async function registerPoolRoutes(app: FastifyInstance): Promise<void> {
     const { id } = z.object({ id: z.uuid() }).parse(request.params)
     const [invite] = await db.select().from(poolInvitations).where(and(eq(poolInvitations.id, id), eq(poolInvitations.status, 'pending'))).limit(1)
     if (!invite) throw notFound('Pool invitation')
-    const membership = await db.transaction((tx) => activePoolMembership(tx, user.id))
+    const membership = await activePoolMembership(db, user.id)
     if (!membership || membership.pool.id !== invite.poolId || membership.pool.ownerUserId !== user.id) throw new AppError(403, 'pool_owner_required', 'Only the Pool owner can cancel invitations')
     const dissolved = await db.transaction(async (tx) => {
       await tx.update(poolInvitations).set({ status: 'canceled', respondedAt: new Date(), updatedAt: new Date() }).where(eq(poolInvitations.id, id))

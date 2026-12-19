@@ -28,13 +28,13 @@ export default defineConfig({
               priority: 30,
             },
             {
-              name: 'vendor-radix',
-              test: /[\\/]node_modules[\\/]@radix-ui[\\/]/,
-              priority: 20,
+              name: 'vendor-realtime',
+              test: /[\\/]node_modules[\\/](?:socket\.io-client|engine\.io-client)[\\/]/,
+              priority: 15,
             },
             {
-              name: 'vendor-data',
-              test: /[\\/]node_modules[\\/](?:@tanstack|dexie|socket\.io-client|engine\.io-client|zustand)[\\/]/,
+              name: 'vendor-query-idb',
+              test: /[\\/]node_modules[\\/](?:@tanstack|dexie)[\\/]/,
               priority: 15,
             },
           ],

@@ -1,7 +1,7 @@
-import { memo, useCallback, useRef, useEffect, useLayoutEffect, useState, type ComponentProps } from 'react'
+import { memo, useCallback, useMemo, useRef, useEffect, useLayoutEffect, useState, type ComponentProps } from 'react'
 import { Virtuoso, type ListProps, type VirtuosoHandle } from 'react-virtuoso'
 import { useChat } from '@/stores/chat'
-import { chatById } from '@/lib/chat-index'
+import { chatById, messageById, stableMessageIds } from '@/lib/chat-index'
 import type { Message } from '@/lib/types'
 import { HISTORY_PREFETCH_MESSAGES } from '@/lib/chat-history'
 import { useChatHistory } from '@/features/chat/use-chat-history'
@@ -11,18 +11,11 @@ import { MessageItem } from './MessageItem'
 
 const EMPTY_MESSAGES: Message[] = []
 type MessageListProps = Omit<ComponentProps<typeof MessageItem>, 'message' | 'streaming'> & { viewport?: HTMLDivElement }
-const indexes = new WeakMap<Message[], Map<string, Message>>()
-const idsByChat = new Map<string, { messages: Message[]; ids: string[] }>()
-function messageIndex(messages: Message[]) {
-  let index = indexes.get(messages)
-  if (!index) { index = new Map(messages.map(message => [message.id, message])); indexes.set(messages, index) }
-  return index
-}
-function messageIds(chatId: string, messages: Message[]) {
+const idsByChat = new Map<string, { messages: readonly Message[]; ids: string[] }>()
+function messageIds(chatId: string, messages: readonly Message[]) {
   const previous = idsByChat.get(chatId)
   if (previous?.messages === messages) return previous.ids
-  const same = previous && previous.ids.length === messages.length && messages.every((message, i) => message.id === previous.ids[i])
-  const ids = same ? previous.ids : messages.map(message => message.id)
+  const ids = stableMessageIds(messages, previous)
   idsByChat.set(chatId, { messages, ids })
   // This index is only an identity optimization; don't retain visited histories indefinitely.
   if (idsByChat.size > 8) idsByChat.delete(idsByChat.keys().next().value!)
@@ -30,7 +23,7 @@ function messageIds(chatId: string, messages: Message[]) {
 }
 
 const MessageRow = memo(function MessageRow({ id, ...props }: Omit<MessageListProps, 'viewport'> & { id: string }) {
-  const message = useChat(state => messageIndex(chatById(state.chats, props.chat.id)?.messages ?? EMPTY_MESSAGES).get(id))
+  const message = useChat(state => messageById(chatById(state.chats, props.chat.id)?.messages ?? EMPTY_MESSAGES, id))
   return message ? <MessageItem {...props} message={message} streaming={message.role === 'assistant' && !message.done} /> : null
 })
 
@@ -50,27 +43,31 @@ function HistoryList({ context, style, ...props }: ListProps & { context?: Histo
 const historyComponents = { Header: HistoryHeader, List: HistoryList }
 
 function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: HTMLDivElement }) {
-  const ids = useChat(state => messageIds(props.chat.id, chatById(state.chats, props.chat.id)?.messages ?? EMPTY_MESSAGES))
-  useEffect(() => () => { idsByChat.delete(props.chat.id) }, [props.chat.id])
+  const { chat, onRegenerate, onEditUserMessage, composerEditActive, onOpenChat } = props
+  const ids = useChat(state => messageIds(chat.id, chatById(state.chats, chat.id)?.messages ?? EMPTY_MESSAGES))
+  useEffect(() => () => { idsByChat.delete(chat.id) }, [chat.id])
   // Keep unsaved inline edits when virtual rows unmount; release them when the chat closes.
-  const editState = useRef({ chatId: props.chat.id, drafts: new Map<string, string>() })
-  if (editState.current.chatId !== props.chat.id) editState.current = { chatId: props.chat.id, drafts: new Map() }
+  const editState = useRef({ chatId: chat.id, drafts: new Map<string, string>() })
+  if (editState.current.chatId !== chat.id) editState.current = { chatId: chat.id, drafts: new Map() }
   const list = useRef<VirtuosoHandle>(null)
   const stickToBottom = useRef(true)
-  const lineage = useRef({ chatId: props.chat.id, end: ids.at(-1), version: 0 })
-  if (lineage.current.chatId !== props.chat.id || lineage.current.end !== ids.at(-1)) {
-    if (lineage.current.chatId !== props.chat.id || (lineage.current.end && !ids.includes(lineage.current.end))) {
+  const lineage = useRef({ chatId: chat.id, end: ids.at(-1), version: 0 })
+  if (lineage.current.chatId !== chat.id || lineage.current.end !== ids.at(-1)) {
+    if (lineage.current.chatId !== chat.id || (lineage.current.end && !ids.includes(lineage.current.end))) {
       lineage.current.version++
       stickToBottom.current = true
     }
-    lineage.current.chatId = props.chat.id
+    lineage.current.chatId = chat.id
     lineage.current.end = ids.at(-1)
   }
   const [readyVersion, setReadyVersion] = useState<number | null>(null)
   const ready = readyVersion === lineage.current.version
-  const historyState = useChatHistory(props.chat.id, ready)
+  const historyState = useChatHistory(chat.id, ready)
   const { history, loading, error, load } = historyState
-  const context = { ...historyState, ready }
+  const context = useMemo<HistoryContext>(
+    () => ({ history, loading, error, load, ready }),
+    [history, loading, error, load, ready],
+  )
   const bottomFrame = useRef<number | null>(null)
   // Follow changing estimates during opening too. Waiting for ready here can leave the
   // newest row outside the viewport forever, since seeing that row is what marks it ready.
@@ -92,7 +89,7 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
     if (lineage.current.version > 0 && hasMessages) {
       list.current?.scrollToIndex({ index: 'LAST', align: 'end' })
     }
-  }, [props.chat.id, hasMessages, lineage.current.version])
+  }, [chat.id, hasMessages, lineage.current.version])
   useEffect(() => {
     const content = viewport.querySelector<HTMLElement>('[data-virtuoso-scroller]')
     if (!content) return
@@ -120,13 +117,20 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
       }
     }
     const captureAnchor = () => {
-      if (resizing || content.getBoundingClientRect().width !== width) return
+      if (resizing || stickToBottom.current) return
       const top = viewport.getBoundingClientRect().top
-      const row = [...content.querySelectorAll<HTMLElement>('[data-message-id]')]
-        .find(row => row.getBoundingClientRect().bottom > top + 48)
-      if (row) anchor = { id: row.dataset.messageId!, offset: row.getBoundingClientRect().top - top }
+      const messageRows = content.querySelectorAll<HTMLElement>('[data-message-id]')
+      for (let i = 0; i < messageRows.length; i += 1) {
+        const row = messageRows[i]!
+        const rect = row.getBoundingClientRect()
+        if (rect.bottom > top + 48) {
+          anchor = { id: row.dataset.messageId!, offset: rect.top - top }
+          return
+        }
+      }
     }
     const scheduleCaptureAnchor = () => {
+      if (stickToBottom.current) return
       if (anchorTimer !== undefined) clearTimeout(anchorTimer)
       anchorTimer = setTimeout(() => {
         anchorTimer = undefined
@@ -157,8 +161,10 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
     // Scroll events cannot distinguish reading from the virtualizer's delayed index/height
     // corrections. Release bottom following on reader input, before those corrections run.
     const stopFollowing = () => {
+      const wasSticking = stickToBottom.current
       stickToBottom.current = false
       previousTop = viewport.scrollTop
+      if (wasSticking) captureAnchor()
     }
     const onWheel = (event: WheelEvent) => {
       if (event.deltaY < 0) stopFollowing()
@@ -186,10 +192,15 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
     viewport.addEventListener('touchstart', onTouchStart, { passive: true })
     viewport.addEventListener('touchmove', onTouchMove, { passive: true })
     scrollArea?.addEventListener('pointerdown', onPointerDown, { capture: true })
-    const observer = new ResizeObserver(() => {
+    const observer = new ResizeObserver((entries) => {
       markInitialBottom()
-      const nextWidth = content.getBoundingClientRect().width
-      const nextHeight = viewport.clientHeight
+      let nextWidth = width
+      let nextHeight = viewportHeight
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!
+        if (entry.target === content) nextWidth = entry.contentRect.width
+        else if (entry.target === viewport) nextHeight = entry.contentRect.height
+      }
       if (nextWidth === width) {
         if (nextHeight !== viewportHeight && stickToBottom.current) viewport.scrollTop = viewport.scrollHeight
         viewportHeight = nextHeight
@@ -218,7 +229,6 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
     observer.observe(viewport)
     // Row measurements can settle the bottom without resizing the scroller or scrolling.
     rows = new ResizeObserver(markInitialBottom)
-    captureAnchor()
     confirmBottom.current = markInitialBottom
     markInitialBottom()
     if (!initialBottomObserved) {
@@ -249,6 +259,20 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
     if (!ready) return
     if (startIndex - firstIndex < HISTORY_PREFETCH_MESSAGES && history?.hasMore && !loading && !error) void load()
   }, [ready, firstIndex, history?.hasMore, loading, error, load])
+  const lastId = ids.at(-1)
+  const itemContent = useCallback((_index: number, id: string) => (
+    <div className={id === lastId ? 'pb-[53px]' : 'pb-7'} data-message-id={id}>
+      <MessageRow
+        chat={chat}
+        onRegenerate={onRegenerate}
+        onEditUserMessage={onEditUserMessage}
+        composerEditActive={composerEditActive}
+        onOpenChat={onOpenChat}
+        editDrafts={editState.current.drafts}
+        id={id}
+      />
+    </div>
+  ), [lastId, chat, onRegenerate, onEditUserMessage, composerEditActive, onOpenChat])
   if (!ids.length) return null
   // Resolve the end again after a prepend; measure the initial row before estimating other heights.
   return <Virtuoso
@@ -266,7 +290,7 @@ function VirtualMessages({ viewport, ...props }: MessageListProps & { viewport: 
     endReached={endReached}
     components={historyComponents}
     context={context}
-    itemContent={(_index, id) => <div className={id === ids.at(-1) ? "pb-[53px]" : "pb-7"} data-message-id={id}><MessageRow {...props} editDrafts={editState.current.drafts} id={id} /></div>}
+    itemContent={itemContent}
   />
 }
 

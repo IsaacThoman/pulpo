@@ -189,8 +189,8 @@ export class AppControl {
     return new ComputerError('not_allowed', `macOS has not allowed Pulpo to do this yet (${detail.replace(/\.$/, '')}). The user must turn Pulpo on under System Settings > Privacy & Security > Accessibility and > Screen & System Audio Recording, then ask again. Tell them so; do not retry until they say it is done.`)
   }
 
-  private async running(): Promise<ControlApp[]> {
-    const { apps } = await this.ask(() => this.options.helper.call('apps', {}))
+  private async running(pid?: number): Promise<ControlApp[]> {
+    const { apps } = await this.ask(() => this.options.helper.call('apps', pid !== undefined ? { pid } : {}))
     return (Array.isArray(apps) ? apps : []).filter((app) => app && typeof app.id === 'string' && typeof app.name === 'string' && !appNeverAllowed(app.id) && Array.isArray(app.windows))
   }
 
@@ -312,7 +312,7 @@ export class AppControl {
       if (!allowedStill()) throw takenBack()
       note = limited(typeof done?.note === 'string' ? done.note : undefined, 800)
       await this.wait(action.type === 'type' ? SETTLE_TYPING_MS : SETTLE_MS)
-      const now = (await this.running()).find((candidate) => candidate.pid === app.pid)
+      const now = (await this.running(app.pid)).find((candidate) => candidate.pid === app.pid)
       if (!now?.windows.length) {
         state.shown.delete(appKey)
         throw new ComputerError('not_found', `${note ?? 'That was done'}, and ${app.name} has no window open any more.`)

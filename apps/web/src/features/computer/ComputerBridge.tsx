@@ -37,10 +37,28 @@ export function ComputerBridge() {
 
   useEffect(() => {
     if (!api || !socket) return
+    let heartbeat: number | null = null
     const announce = () => {
       socket.emit('computer.host', { sessionIds: activeComputerSessionIds().slice(-MAX_ANNOUNCED) })
     }
     const announceActive = () => { if (activeComputerSessionIds().length) announce() }
+    const syncHeartbeat = () => {
+      const hasActive = activeComputerSessionIds().length > 0
+      if (hasActive && heartbeat === null) {
+        heartbeat = window.setInterval(() => {
+          // Sessions restored after a reload expire in the desktop app; stop announcing those.
+          if (hasRestoredComputerSessions()) void api.sessions().then(pruneRestoredComputerSessions, () => undefined)
+          announceActive()
+        }, COMPUTER_HOST_HEARTBEAT_MS)
+      } else if (!hasActive && heartbeat !== null) {
+        window.clearInterval(heartbeat)
+        heartbeat = null
+      }
+    }
+    const onSessionsChanged = () => {
+      syncHeartbeat()
+      announce()
+    }
     const serve = (raw: unknown) => {
       const parsed = computerRequestSchema.safeParse(raw)
       if (!parsed.success) return
@@ -52,18 +70,14 @@ export function ComputerBridge() {
     }
     socket.on('connect', announceActive)
     socket.on('computer.request', serve)
-    const unsubscribe = subscribeComputerSessions(announce)
-    const heartbeat = window.setInterval(() => {
-      // Sessions restored after a reload expire in the desktop app; stop announcing those.
-      if (hasRestoredComputerSessions()) void api.sessions().then(pruneRestoredComputerSessions, () => undefined)
-      announceActive()
-    }, COMPUTER_HOST_HEARTBEAT_MS)
+    const unsubscribe = subscribeComputerSessions(onSessionsChanged)
+    syncHeartbeat()
     if (socket.connected) announceActive()
     return () => {
       socket.off('connect', announceActive)
       socket.off('computer.request', serve)
       unsubscribe()
-      window.clearInterval(heartbeat)
+      if (heartbeat !== null) window.clearInterval(heartbeat)
     }
   }, [api, socket])
 

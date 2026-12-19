@@ -308,6 +308,8 @@ function ScreenArea({ phase, width, height, picture, reconnecting, controlling, 
     if (!region) return null
     return screenPoint(clientX, clientY, pictureBox(region.getBoundingClientRect(), screen), screen)
   }
+  const pointAtRef = useRef(pointAt)
+  pointAtRef.current = pointAt
 
   // Moves while no button is down are sent a few times a second, and the last one always goes.
   const hover = (point: { x: number; y: number }) => {
@@ -339,7 +341,7 @@ function ScreenArea({ phase, width, height, picture, reconnecting, controlling, 
     if (!region || !controlling) return
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
-      const point = pointAt(event.clientX, event.clientY)
+      const point = pointAtRef.current(event.clientX, event.clientY)
       if (!point) return
       const unit = notchSize(event.deltaMode)
       const y = wheelNotches(wheelRef.current.y, event.deltaY, unit)
@@ -349,7 +351,7 @@ function ScreenArea({ phase, width, height, picture, reconnecting, controlling, 
     }
     region.addEventListener('wheel', onWheel, { passive: false })
     return () => region.removeEventListener('wheel', onWheel)
-  })
+  }, [controlling, regionRef, send])
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!controlling) return

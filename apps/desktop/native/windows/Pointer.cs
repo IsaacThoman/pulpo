@@ -42,7 +42,7 @@ namespace Pulpo.Control
         // The animation's state, shared with the overlay's thread under `sync`.
         static bool visible;
         static bool shown;
-        static bool timerOn;
+        static uint timerInterval;
         static double currentX, currentY, fromX, fromY, toX, toY;
         static DateTime glideStart;
         static bool gliding;
@@ -54,6 +54,10 @@ namespace Pulpo.Control
         // What was drawn last, so an idle frame costs nothing.
         static double drawnX = double.NaN, drawnY, drawnScale, drawnPulse;
         static byte drawnAlpha;
+        // Cached static arrow bitmap (pulse < 0) per DPI scale, owned by the overlay thread.
+        static Bitmap cachedArrow;
+        static double cachedArrowScale = double.NaN;
+        static int cachedArrowSize;
 
         /// <summary>Glides from where it was (from the real cursor when it was hidden) to the point and returns once there.</summary>
         public static void GlideTo(int x, int y)
@@ -116,7 +120,16 @@ namespace Pulpo.Control
         /// <summary>A keyboard action: the pointer stays where it is, but does not fade yet.</summary>
         public static void Touch()
         {
-            lock (sync) { if (visible) lastAction = DateTime.UtcNow; }
+            bool notify = false;
+            lock (sync)
+            {
+                if (visible)
+                {
+                    lastAction = DateTime.UtcNow;
+                    notify = true;
+                }
+            }
+            if (notify && hwnd != IntPtr.Zero) Native.PostMessage(hwnd, WM_UPDATE, IntPtr.Zero, IntPtr.Zero);
         }
 
         /// <summary>Hides it at once: the reply is over.</summary>
@@ -233,6 +246,7 @@ namespace Pulpo.Control
                         Native.DestroyWindow(window);
                         return IntPtr.Zero;
                     case Native.WM_DESTROY:
+                        if (cachedArrow != null) { cachedArrow.Dispose(); cachedArrow = null; cachedArrowScale = double.NaN; }
                         Native.PostQuitMessage(0);
                         return IntPtr.Zero;
                 }
@@ -248,14 +262,15 @@ namespace Pulpo.Control
         /// <summary>One frame of the animation, on the overlay's thread.</summary>
         static void Tick()
         {
-            double x, y, pulse = -1;
+            double x, y, pulse = -1, idle = 0;
             byte alpha = 255;
-            bool show;
+            bool show, animating;
             ManualResetEvent reached = null;
             lock (sync)
             {
                 DateTime now = DateTime.UtcNow;
-                if (visible && (now - lastAction).TotalMilliseconds > IdleMs + FadeMs) visible = false;
+                idle = (now - lastAction).TotalMilliseconds;
+                if (visible && idle > IdleMs + FadeMs) visible = false;
                 show = visible && !capturing;
                 if (gliding)
                 {
@@ -271,8 +286,8 @@ namespace Pulpo.Control
                     pulse = (now - pulseStart).TotalMilliseconds / PulseMs;
                     if (pulse >= 1) { pulsing = false; pulse = -1; }
                 }
-                double idle = (now - lastAction).TotalMilliseconds;
                 if (idle > IdleMs) alpha = (byte)Math.Max(0, Math.Min(255, 255 * (1 - (idle - IdleMs) / FadeMs)));
+                animating = gliding || pulsing || idle >= IdleMs;
                 x = currentX;
                 y = currentY;
             }
@@ -280,12 +295,25 @@ namespace Pulpo.Control
             if (!show)
             {
                 if (shown) { Native.ShowWindow(hwnd, Native.SW_HIDE); shown = false; }
-                if (timerOn) { Native.KillTimer(hwnd, new IntPtr(1)); timerOn = false; }
+                if (timerInterval != 0) { Native.KillTimer(hwnd, new IntPtr(1)); timerInterval = 0; }
                 drawnX = double.NaN;
                 if (reached != null) reached.Set();
                 return;
             }
-            if (!timerOn) { Native.SetTimer(hwnd, new IntPtr(1), FrameMs, IntPtr.Zero); timerOn = true; }
+            if (animating)
+            {
+                if (timerInterval != FrameMs)
+                {
+                    Native.SetTimer(hwnd, new IntPtr(1), FrameMs, IntPtr.Zero);
+                    timerInterval = FrameMs;
+                }
+            }
+            else
+            {
+                uint remaining = (uint)Math.Max(FrameMs, Math.Ceiling(IdleMs - idle));
+                Native.SetTimer(hwnd, new IntPtr(1), remaining, IntPtr.Zero);
+                timerInterval = remaining;
+            }
 
             double scale = Dpi.ScaleAt((int)Math.Round(x), (int)Math.Round(y));
             if (x != drawnX || y != drawnY || scale != drawnScale || pulse != drawnPulse || alpha != drawnAlpha)
@@ -305,7 +333,26 @@ namespace Pulpo.Control
         static void Draw(double x, double y, double scale, double pulse, byte alpha)
         {
             int size = (int)Math.Ceiling(Edge * scale);
-            using (Bitmap bitmap = Render(size, scale, pulse))
+            Bitmap bitmap;
+            bool disposeBitmap;
+            if (pulse < 0)
+            {
+                if (cachedArrow == null || cachedArrowScale != scale || cachedArrowSize != size)
+                {
+                    if (cachedArrow != null) cachedArrow.Dispose();
+                    cachedArrow = Render(size, scale, -1);
+                    cachedArrowScale = scale;
+                    cachedArrowSize = size;
+                }
+                bitmap = cachedArrow;
+                disposeBitmap = false;
+            }
+            else
+            {
+                bitmap = Render(size, scale, pulse);
+                disposeBitmap = true;
+            }
+            try
             {
                 IntPtr screen = Native.GetDC(IntPtr.Zero);
                 IntPtr memory = Native.CreateCompatibleDC(screen);
@@ -330,6 +377,10 @@ namespace Pulpo.Control
                     Native.DeleteDC(memory);
                     Native.ReleaseDC(IntPtr.Zero, screen);
                 }
+            }
+            finally
+            {
+                if (disposeBitmap) bitmap.Dispose();
             }
         }
 

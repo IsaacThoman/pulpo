@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { requireAdmin } from '../auth/service.js'
@@ -12,27 +12,28 @@ import {
   billingOrders,
   billingSubscriptions,
   billingWebhookEvents,
+  budgetReservations,
+  dailyUsagePeriods,
+  fiveHourUsagePeriods,
   models,
   users,
+  weeklyUsagePeriods,
 } from '../database/schema.js'
 import { maintenanceQueue } from '../jobs.js'
 import { AppError } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { publishStateChange } from '../responses/events.js'
-import { parseAuthSettings, parseBillingSettings, SIGNUP_PROMO_BUDGET_PERIODS, signupPromoSettingsSchema, usageTiersSchema } from '../settings/application-settings.js'
+import { parseAuthSettings, parseBillingSettings, SIGNUP_PROMO_BUDGET_PERIODS, signupPromoSettingsSchema, usageTiersSchema, type BillingSettings } from '../settings/application-settings.js'
 import { invalidateApplicationSetting } from '../settings/cache.js'
 import { loadSignupPromoSettings, loadSignupPromoUsage, SIGNUP_PROMO_SETTINGS_KEY } from './signup-promo.js'
 import { getBillingEntitlements, loadBillingEntitlements } from './entitlements.js'
-import { loadDailySpend } from './usage-tiers.js'
+import { resolveUsageTier } from './usage-tiers.js'
 import { planForPriceId, stripeMode } from './stripe.js'
-import { APP_STORE_COMMISSION_BASIS_POINTS, APP_STORE_PLAN_PRICE_CENTS, BILLING_PLANS, isPaidPlan, PLAN_MONTHLY_PRICE_CENTS } from './plans.js'
+import { APP_STORE_COMMISSION_BASIS_POINTS, APP_STORE_PLAN_PRICE_CENTS, BILLING_PLANS, FIVE_HOURS_MS, fiveHourEnd, isPaidPlan, PLAN_MONTHLY_PRICE_CENTS, resolvePlanEntitlement, utcDayStart, utcWeekStart } from './plans.js'
 import { acceptedAppStoreEnvironments, appStorePlanForProduct, getAppStoreGateway } from './app-store.js'
 import { revokeSandboxSubscriptions } from './app-store-sync.js'
 import { CUSTOM_LIMIT_PERIODS, CUSTOM_LIMIT_TARGETS, customLimitResetAt, loadCustomLimitUserUsage, sharedCustomLimitMicros, type CustomLimit } from './custom-limits.js'
-import { refreshStorageLimit } from './storage-entitlements.js'
-import { mapWithConcurrency } from '../lib/concurrency.js'
-
-const BILLING_USERS_CONCURRENCY = 8
+import { refreshStorageLimit, storageDefaultForPlan } from './storage-entitlements.js'
 
 const settingsPatchSchema = z.object({
   eightWeeklyLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -141,6 +142,147 @@ export function subscriberTotals(rows: Array<{ plan: string; provider: string; c
       : PLAN_MONTHLY_PRICE_CENTS[row.plan])
   }
   return totals
+}
+
+export interface AdminBillingUsersSnapshot {
+  now: Date
+  settings: BillingSettings
+  users: Array<{ id: string; role: string }>
+  accounts: Array<{
+    userId: string
+    planOverride: string | null
+    weeklyLimitOverrideMicros: number | null
+    fiveHourLimitOverrideMicros: number | null
+    dailyLimitOverrideMicros: number | null
+    storageLimitOverrideBytes: number | null
+    holdAt: Date | null
+    holdClearedAt: Date | null
+    holdReason: string | null
+    holdReference: string | null
+    appStoreSandboxAllowed: boolean
+  }>
+  subscriptions: Array<{
+    userId: string
+    plan: string
+    paidPlan: string | null
+    status: string
+    paidThrough: Date | null
+  }>
+  weeklyPeriods: Array<{ userId: string; spentMicros: number }>
+  fiveHourPeriods: Array<{ userId: string; periodStart: Date; spentMicros: number }>
+  pendingFiveHourReservations: Array<{ userId: string; fiveHourPeriodStart: Date | null; fiveHourReservedMicros: number }>
+  dailyPeriods: Array<{ userId: string; spentMicros: number }>
+  payments: Array<{ userId: string; paidCents: number; firstPaidAt: Date | null }>
+}
+
+/** Compute per-user billing summaries in O(N) memory from set-based bulk queries. */
+export function buildAdminBillingUserSummaries(snapshot: AdminBillingUsersSnapshot) {
+  const { now, settings } = snapshot
+  const accountsByUser = new Map(snapshot.accounts.map((row) => [row.userId, row]))
+  const subsByUser = new Map<string, AdminBillingUsersSnapshot['subscriptions']>()
+  for (const sub of snapshot.subscriptions) {
+    const list = subsByUser.get(sub.userId)
+    if (list) list.push(sub)
+    else subsByUser.set(sub.userId, [sub])
+  }
+  const weeklySpentByUser = new Map(snapshot.weeklyPeriods.map((row) => [row.userId, row.spentMicros]))
+  const latestFiveHourByUser = new Map<string, { periodStart: Date; spentMicros: number }>()
+  for (const row of snapshot.fiveHourPeriods) {
+    const existing = latestFiveHourByUser.get(row.userId)
+    if (!existing || row.periodStart.getTime() > existing.periodStart.getTime()) {
+      latestFiveHourByUser.set(row.userId, { periodStart: row.periodStart, spentMicros: row.spentMicros })
+    }
+  }
+  const latestPendingFiveHourStartByUser = new Map<string, Date>()
+  const pendingFiveHourByUserAndStart = new Map<string, Map<number, number>>()
+  for (const row of snapshot.pendingFiveHourReservations) {
+    if (!row.fiveHourPeriodStart) continue
+    const startMs = row.fiveHourPeriodStart.getTime()
+    const currentLatest = latestPendingFiveHourStartByUser.get(row.userId)
+    if (!currentLatest || startMs > currentLatest.getTime()) {
+      latestPendingFiveHourStartByUser.set(row.userId, row.fiveHourPeriodStart)
+    }
+    let perStart = pendingFiveHourByUserAndStart.get(row.userId)
+    if (!perStart) {
+      perStart = new Map()
+      pendingFiveHourByUserAndStart.set(row.userId, perStart)
+    }
+    perStart.set(startMs, (perStart.get(startMs) ?? 0) + row.fiveHourReservedMicros)
+  }
+  const dailySpentByUser = new Map(snapshot.dailyPeriods.map((row) => [row.userId, row.spentMicros]))
+  const paymentsByUser = new Map(snapshot.payments.map((row) => [row.userId, row]))
+
+  return snapshot.users.map(({ id, role }) => {
+    const account = accountsByUser.get(id)
+    const { subscriptionPlan, plan, planOverridden } = resolvePlanEntitlement(subsByUser.get(id) ?? [], account?.planOverride, now)
+    const defaultWeeklyLimit = plan === 'eight'
+      ? settings.eightWeeklyLimitMicros
+      : plan === 'fat'
+        ? settings.fatWeeklyLimitMicros
+        : 0
+    const weeklyLimitMicros = account?.weeklyLimitOverrideMicros ?? defaultWeeklyLimit
+    const weeklySpentMicros = weeklySpentByUser.get(id) ?? 0
+    const defaultFiveHourLimit = plan === 'eight'
+      ? settings.eightFiveHourLimitMicros
+      : plan === 'fat'
+        ? settings.fatFiveHourLimitMicros
+        : 0
+    const fiveHourLimitMicros = account?.fiveHourLimitOverrideMicros ?? defaultFiveHourLimit
+    const activeFiveHourPeriod = latestFiveHourByUser.get(id)
+    const activePendingFiveHourStart = latestPendingFiveHourStartByUser.get(id)
+    const fiveHourPeriodStart = activePendingFiveHourStart
+      && (!activeFiveHourPeriod || activePendingFiveHourStart.getTime() > activeFiveHourPeriod.periodStart.getTime())
+      ? activePendingFiveHourStart
+      : activeFiveHourPeriod?.periodStart ?? null
+    const fiveHourSpentMicros = activeFiveHourPeriod && fiveHourPeriodStart?.getTime() === activeFiveHourPeriod.periodStart.getTime()
+      ? activeFiveHourPeriod.spentMicros
+      : 0
+    const fiveHourPendingMicros = fiveHourPeriodStart
+      ? pendingFiveHourByUserAndStart.get(id)?.get(fiveHourPeriodStart.getTime()) ?? 0
+      : 0
+    const fiveHourRemainingMicros = Math.max(0, fiveHourLimitMicros - fiveHourSpentMicros - fiveHourPendingMicros)
+    const fiveHourResetAt = fiveHourPeriodStart ? fiveHourEnd(fiveHourPeriodStart).toISOString() : null
+    const storageLimitBytes = account?.storageLimitOverrideBytes ?? storageDefaultForPlan(settings, plan)
+    const payment = paymentsByUser.get(id)
+    const progress = resolveUsageTier({
+      tiers: settings.usageTiers,
+      paidCents: Number(payment?.paidCents ?? 0),
+      firstPaidAt: payment?.firstPaidAt ?? null,
+      now,
+    })
+    const dailyOverride = account?.dailyLimitOverrideMicros ?? null
+    const dailyLimitMicros = role === 'admin'
+      ? null
+      : dailyOverride ?? Math.max(settings.usageTiers[progress.tier]!.dailyLimitMicros, weeklyLimitMicros)
+    const onHold = Boolean(account?.holdAt && !account.holdClearedAt)
+    return {
+      userId: id,
+      subscriptionPlan,
+      plan,
+      planOverridden,
+      weeklyLimitMicros,
+      weeklySpentMicros,
+      weeklyRemainingMicros: Math.max(0, weeklyLimitMicros - weeklySpentMicros),
+      weeklyLimitOverridden: account?.weeklyLimitOverrideMicros !== null && account?.weeklyLimitOverrideMicros !== undefined,
+      fiveHourLimitMicros,
+      fiveHourSpentMicros,
+      fiveHourRemainingMicros,
+      fiveHourResetAt,
+      fiveHourLimitOverridden: account?.fiveHourLimitOverrideMicros !== null && account?.fiveHourLimitOverrideMicros !== undefined,
+      storageLimitBytes,
+      storageLimitOverridden: account?.storageLimitOverrideBytes !== null && account?.storageLimitOverrideBytes !== undefined,
+      usageTier: progress.tier,
+      dailyLimitMicros,
+      dailySpentMicros: dailySpentByUser.get(id) ?? 0,
+      dailyLimitOverridden: dailyOverride !== null,
+      hold: onHold && account ? {
+        holdAt: account.holdAt,
+        holdReason: account.holdReason,
+        holdReference: account.holdReference,
+      } : null,
+      appStoreSandboxAllowed: Boolean(account?.appStoreSandboxAllowed),
+    }
+  })
 }
 
 async function notifyBillingChange(userId: string): Promise<void> {
@@ -352,50 +494,85 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
 
   app.get('/api/admin/billing/users', async (request) => {
     requireAdmin(request)
-    const [rows, holdRows] = await Promise.all([
+    const now = new Date()
+    const weekStart = utcWeekStart(now)
+    const dayStart = utcDayStart(now)
+    const fiveHourCutoff = new Date(now.getTime() - FIVE_HOURS_MS)
+    const [
+      userRows,
+      accountRows,
+      settings,
+      subscriptionRows,
+      weeklyRows,
+      fiveHourRows,
+      pendingFiveHourRows,
+      dailyRows,
+      paymentRows,
+    ] = await Promise.all([
       db.select({ id: users.id, role: users.role }).from(users),
       db.select({
         userId: billingAccounts.userId,
+        planOverride: billingAccounts.planOverride,
+        weeklyLimitOverrideMicros: billingAccounts.weeklyLimitOverrideMicros,
+        fiveHourLimitOverrideMicros: billingAccounts.fiveHourLimitOverrideMicros,
+        dailyLimitOverrideMicros: billingAccounts.dailyLimitOverrideMicros,
+        storageLimitOverrideBytes: billingAccounts.storageLimitOverrideBytes,
         holdAt: billingAccounts.holdAt,
+        holdClearedAt: billingAccounts.holdClearedAt,
         holdReason: billingAccounts.holdReason,
         holdReference: billingAccounts.holdReference,
-      }).from(billingAccounts).where(isNotNull(billingAccounts.holdAt)),
+        appStoreSandboxAllowed: billingAccounts.appStoreSandboxAllowed,
+      }).from(billingAccounts),
+      billingSettings(),
+      db.select({
+        userId: billingSubscriptions.userId,
+        plan: billingSubscriptions.plan,
+        paidPlan: billingSubscriptions.paidPlan,
+        status: billingSubscriptions.status,
+        paidThrough: billingSubscriptions.paidThrough,
+      }).from(billingSubscriptions),
+      db.select({
+        userId: weeklyUsagePeriods.userId,
+        spentMicros: weeklyUsagePeriods.spentMicros,
+      }).from(weeklyUsagePeriods).where(eq(weeklyUsagePeriods.periodStart, weekStart)),
+      db.select({
+        userId: fiveHourUsagePeriods.userId,
+        periodStart: fiveHourUsagePeriods.periodStart,
+        spentMicros: fiveHourUsagePeriods.spentMicros,
+      }).from(fiveHourUsagePeriods).where(gt(fiveHourUsagePeriods.periodStart, fiveHourCutoff)),
+      db.select({
+        userId: budgetReservations.userId,
+        fiveHourPeriodStart: budgetReservations.fiveHourPeriodStart,
+        fiveHourReservedMicros: budgetReservations.fiveHourReservedMicros,
+      }).from(budgetReservations).where(and(
+        eq(budgetReservations.status, 'pending'),
+        gt(budgetReservations.fiveHourPeriodStart, fiveHourCutoff),
+      )),
+      db.select({
+        userId: dailyUsagePeriods.userId,
+        spentMicros: dailyUsagePeriods.spentMicros,
+      }).from(dailyUsagePeriods).where(eq(dailyUsagePeriods.periodStart, dayStart)),
+      db.select({
+        userId: billingOrders.userId,
+        paidCents: sql<number>`coalesce(sum(greatest(${billingOrders.netAmountCents} - ${billingOrders.refundedAmountCents}, 0)), 0)::bigint`,
+        firstPaidAt: sql<Date | null>`min(${billingOrders.paidAt}) filter (where ${billingOrders.netAmountCents} > ${billingOrders.refundedAmountCents})`
+          .mapWith(billingOrders.paidAt),
+      }).from(billingOrders).where(and(
+        isNotNull(billingOrders.paidAt),
+        inArray(billingOrders.status, ['paid', 'refunded']),
+      )).groupBy(billingOrders.userId),
     ])
-    const sandboxRows = await db.select({ userId: billingAccounts.userId }).from(billingAccounts)
-      .where(eq(billingAccounts.appStoreSandboxAllowed, true))
-    const sandboxAllowed = new Set(sandboxRows.map((row) => row.userId))
-    const holds = new Map(holdRows.map(({ userId, ...hold }) => [userId, hold]))
-    // Entitlements run a transaction per user; bound concurrency so a large
-    // instance cannot exhaust the connection pool from one admin page load.
-    const data = await mapWithConcurrency(rows, BILLING_USERS_CONCURRENCY, async ({ id, role }) => {
-      const { entitlements, daily } = await db.transaction(async (tx) => {
-        const entitlements = await loadBillingEntitlements(tx, id)
-        return { entitlements, daily: await loadDailySpend(tx, { userId: id, role, weeklyLimitMicros: entitlements.weeklyLimitMicros }) }
-      })
-      const account = holds.get(id)
-      return {
-        userId: id,
-        subscriptionPlan: entitlements.subscriptionPlan,
-        plan: entitlements.plan,
-        planOverridden: entitlements.planOverridden,
-        weeklyLimitMicros: entitlements.weeklyLimitMicros,
-        weeklySpentMicros: entitlements.weeklySpentMicros,
-        weeklyRemainingMicros: Math.max(0, entitlements.weeklyLimitMicros - entitlements.weeklySpentMicros),
-        weeklyLimitOverridden: entitlements.weeklyLimitOverridden,
-        fiveHourLimitMicros: entitlements.fiveHourLimitMicros,
-        fiveHourSpentMicros: entitlements.fiveHourSpentMicros,
-        fiveHourRemainingMicros: entitlements.fiveHourRemainingMicros,
-        fiveHourResetAt: entitlements.fiveHourResetAt?.toISOString() ?? null,
-        fiveHourLimitOverridden: entitlements.fiveHourLimitOverridden,
-        storageLimitBytes: entitlements.storageLimitBytes,
-        storageLimitOverridden: entitlements.storageLimitOverridden,
-        usageTier: daily?.tier ?? 0,
-        dailyLimitMicros: daily?.limitMicros ?? null,
-        dailySpentMicros: daily?.spentMicros ?? 0,
-        dailyLimitOverridden: daily?.limitOverridden ?? false,
-        hold: entitlements.onHold ? account ?? null : null,
-        appStoreSandboxAllowed: sandboxAllowed.has(id),
-      }
+    const data = buildAdminBillingUserSummaries({
+      now,
+      settings,
+      users: userRows,
+      accounts: accountRows,
+      subscriptions: subscriptionRows,
+      weeklyPeriods: weeklyRows,
+      fiveHourPeriods: fiveHourRows,
+      pendingFiveHourReservations: pendingFiveHourRows,
+      dailyPeriods: dailyRows,
+      payments: paymentRows,
     })
     // Whether this server accepts App Store sandbox purchases, which the per-account flag gates.
     return { data, appStoreSandbox: acceptedAppStoreEnvironments().includes('sandbox') }

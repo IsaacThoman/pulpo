@@ -61,9 +61,23 @@ const MATRIX_DELIMITERS: Record<string, number> = { pmatrix: 0.8, bmatrix: 0.6, 
 
 interface Argument { source: string; end: number }
 
+function isSpaceCode(code: number): boolean {
+  if (code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11) return true
+  if (code < 0x80) return false
+  return code === 0xa0
+    || code === 0x1680
+    || (code >= 0x2000 && code <= 0x200a)
+    || code === 0x2028
+    || code === 0x2029
+    || code === 0x202f
+    || code === 0x205f
+    || code === 0x3000
+    || code === 0xfeff
+}
+
 function skipSpaces(tex: string, index: number): number {
   let cursor = index
-  while (cursor < tex.length && /\s/.test(tex[cursor]!)) cursor += 1
+  while (cursor < tex.length && isSpaceCode(tex.charCodeAt(cursor))) cursor += 1
   return cursor
 }
 
@@ -80,8 +94,14 @@ function closingBrace(tex: string, open: number): number {
 }
 
 function readCommandName(tex: string, slash: number): string {
-  const name = /^[A-Za-z]+/.exec(tex.slice(slash + 1, slash + 40))?.[0]
-  return name ?? tex[slash + 1] ?? ''
+  let end = slash + 1
+  const limit = Math.min(tex.length, slash + 41)
+  while (end < limit) {
+    const code = tex.charCodeAt(end)
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) end += 1
+    else break
+  }
+  return end > slash + 1 ? tex.slice(slash + 1, end) : (tex[slash + 1] ?? '')
 }
 
 /** One argument: a braced group's contents, a command, or a single character. */
@@ -109,17 +129,22 @@ function readOptional(tex: string, index: number): Argument | null {
 
 function textWidth(text: string): number {
   let width = 0
-  for (const character of text) width += /\s/.test(character) ? 0.25 : /[A-Z0-9]/.test(character) ? 0.62 : 0.5
+  for (let i = 0; i < text.length;) {
+    const code = text.codePointAt(i)!
+    if (isSpaceCode(code)) width += 0.25
+    else if ((code >= 65 && code <= 90) || (code >= 48 && code <= 57)) width += 0.62
+    else width += 0.5
+    i += code > 0xffff ? 2 : 1
+  }
   return width
 }
 
-function characterWidth(character: string): number {
+function characterWidth(character: string, code: number): number {
+  if (code >= 97 && code <= 122) return 0.55
+  if (code >= 65 && code <= 90) return 0.75
+  if (code >= 48 && code <= 57) return 0.5
   const known = CHARACTER_WIDTHS[character]
-  if (known !== undefined) return known
-  if (/[a-z]/.test(character)) return 0.55
-  if (/[A-Z]/.test(character)) return 0.75
-  if (/[0-9]/.test(character)) return 0.5
-  return 0.75
+  return known !== undefined ? known : 0.75
 }
 
 function splitOutside(body: string, separator: string): string[] {
@@ -213,39 +238,37 @@ function commandWidth(tex: string, slash: number): { width: number; end: number 
 
 function measure(tex: string): number {
   let width = 0
-  let script: { marker: string; width: number } | null = null
+  let script: { marker: number; width: number } | null = null
   let index = 0
   while (index < tex.length) {
-    const character = tex[index]!
-    if (/\s/.test(character)) {
+    const code = tex.charCodeAt(index)
+    if (isSpaceCode(code)) {
       index += 1
       continue
     }
-    if (character === '^' || character === '_') {
+    if (code === 94 /* '^' */ || code === 95 /* '_' */) {
       const argument = readArgument(tex, index + 1)
       const scriptWidth = measure(argument.source) * SCRIPT_SCALE
       // A subscript and a superscript on the same base stack rather than sit side by side.
-      if (script && script.marker !== character) {
+      if (script && script.marker !== code) {
         width += Math.max(0, scriptWidth - script.width)
         script = null
       } else {
         width += scriptWidth
-        script = { marker: character, width: scriptWidth }
+        script = { marker: code, width: scriptWidth }
       }
       index = argument.end
       continue
     }
     script = null
-    if (character === '{') {
-      const group = readArgument(tex, index)
-      width += measure(group.source)
-      index = group.end
-    } else if (character === '\\') {
+    if (code === 123 /* '{' */ || code === 125 /* '}' */) {
+      index += 1
+    } else if (code === 92 /* '\\' */) {
       const command = commandWidth(tex, index)
       width += command.width
       index = Math.max(command.end, index + 1)
     } else {
-      width += characterWidth(character)
+      width += characterWidth(tex[index]!, code)
       index += 1
     }
   }

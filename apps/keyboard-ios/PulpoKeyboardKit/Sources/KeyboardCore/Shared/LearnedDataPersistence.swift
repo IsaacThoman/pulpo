@@ -222,28 +222,35 @@ private final class LearningCoordinator: @unchecked Sendable {
   private let standalone: URL?
   private let standaloneKind: LearningKind?
   private let allowsAdmission: Bool
+  private static let proactiveSaveThreshold = 192
   private var dataVersion: Int64?
   private var authorityID: String?
   private let mutex: NSLock
   private let schedulerLock = NSLock()
   private var scheduled = false
   private var again = false
+  private var proactiveWorkItem: DispatchWorkItem?
   private let queue = DispatchQueue(label: "com.isaacthoman.pulpo.keyboard.learning", qos: .utility)
   private var sql: LearningSQL?
   private var identity: PersonalDictionary.FileStamp?
+  private var lockProtected = false
   private var slot: Int?
   private var slotFD: Int32 = -1
   private let incarnation = UUID().uuidString
   private var sequence: Int64 = 0
   private var records: [Record] = []
   private var acknowledgements: [Int64: LearningKind] = [:]
+  private var ineligibleAcknowledgements: Set<Int64> = []
   private var cache: [LearningKind: Stored] = [:]
 
   private init(_ domain: LearningDomain, standalone: URL?, kind: LearningKind?, allowsAdmission: Bool) {
     self.domain = domain; self.standalone = standalone; standaloneKind = kind; self.allowsAdmission = allowsAdmission
     mutex = Self.transactionLocks[Int(domain.database.path.hashValue.magnitude % UInt(Self.transactionLocks.count))]
   }
-  deinit { if slotFD >= 0 { close(slotFD) } }
+  deinit {
+    proactiveWorkItem?.cancel()
+    if slotFD >= 0 { close(slotFD) }
+  }
 
   private func protectedFile(_ url: URL, exclusive: Bool = false) throws -> Int32 {
     let fd = open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW | (exclusive ? O_EXCL : 0), S_IRUSR | S_IWUSR)
@@ -272,20 +279,35 @@ private final class LearningCoordinator: @unchecked Sendable {
     }
     throw LearningPersistenceResult.capacity
   }
-  private func global<T>(_ body: (LearningSQL) throws -> T) throws -> T {
+  private func openLock() throws -> Int32 {
+    if lockProtected {
+      let fd = open(domain.lock.path, O_RDWR | O_NOFOLLOW)
+      if fd >= 0 { return fd }
+      if errno != ENOENT { throw LearningPersistenceResult.io }
+      lockProtected = false
+    }
     try FileManager.default.createDirectory(at: domain.database.deletingLastPathComponent(), withIntermediateDirectories: true)
     let fd = try protectedFile(domain.lock)
+    lockProtected = true
+    return fd
+  }
+  private func global<T>(_ body: (LearningSQL) throws -> T) throws -> T {
+    try global { db, _ in try body(db) }
+  }
+  private func global<T>(_ body: (LearningSQL, Bool) throws -> T) throws -> T {
+    let fd = try openLock()
     defer { close(fd) }
     guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
       throw errno == EWOULDBLOCK || errno == EAGAIN ? LearningPersistenceResult.busy : .io
     }
     let database = try openDatabase()
     let version = try database.rows("PRAGMA data_version")[0][0].integer
-    if dataVersion != version {
+    let versionChanged = dataVersion != version
+    if versionChanged {
       try validateRegistrar(database)
       dataVersion = version
     }
-    return try body(database)
+    return try body(database, versionChanged)
   }
   private func legacy(_ url: URL?, kind: LearningKind) throws -> LearningPayload {
     guard let url else { return .empty(kind) }
@@ -343,30 +365,38 @@ private final class LearningCoordinator: @unchecked Sendable {
       guard outcome == .ok else { throw outcome }
     }
     let meta = try connection.rows("SELECT version,identity FROM meta WHERE id=1")
-    guard meta.count == 1, meta[0][0].integer == 2, UUID(uuidString: meta[0][1].string ?? "") != nil else { throw LearningPersistenceResult.invalid }
-    for kind in [LearningKind.dictionary, .touch] { _ = try stored(kind, connection, useCache: false) }
-    authorityID = meta[0][1].string
+    guard meta.count == 1, meta[0][0].integer == 2, let id = meta[0][1].string, UUID(uuidString: id) != nil else { throw LearningPersistenceResult.invalid }
+    let previousAuthority = authorityID
+    authorityID = id
+    do {
+      try validateRegistrar(connection)
+    } catch {
+      authorityID = previousAuthority
+      cache = [:]
+      throw error
+    }
     self.sql = connection; identity = PersonalDictionary.FileStamp(url: domain.database)
+    dataVersion = try connection.rows("PRAGMA data_version")[0][0].integer
     return connection
   }
 
   /// An error after a real COMMIT is resolved from durable identities under the
   /// same global lock. A still-uncertain admission is never eligible for replay.
   private func transaction(_ db: LearningSQL, body: () throws -> Void, confirm: () throws -> Bool) -> LearningPersistenceResult {
-    do { try db.exec("BEGIN IMMEDIATE") } catch { return failure(error) }
+    do { try db.execute("BEGIN IMMEDIATE") } catch { return failure(error) }
     do { try body() } catch {
-      try? db.exec("ROLLBACK")
+      try? db.execute("ROLLBACK")
       return sqlite3_get_autocommit(db.handle) == 0 ? .uncertain : failure(error)
     }
-    do { try db.exec("COMMIT"); return .ok } catch {
-      if sqlite3_get_autocommit(db.handle) == 0 { try? db.exec("ROLLBACK") }
+    do { try db.execute("COMMIT"); return .ok } catch {
+      if sqlite3_get_autocommit(db.handle) == 0 { try? db.execute("ROLLBACK") }
       guard sqlite3_get_autocommit(db.handle) != 0 else { return .uncertain }
       do {
-        try db.exec("BEGIN IMMEDIATE")
+        try db.execute("BEGIN IMMEDIATE")
         let committed = try confirm()
-        try db.exec("ROLLBACK")
+        try db.execute("ROLLBACK")
         return committed ? .ok : failure(error)
-      } catch { try? db.exec("ROLLBACK"); return .uncertain }
+      } catch { try? db.execute("ROLLBACK"); return .uncertain }
     }
   }
   private func failure(_ error: Error) -> LearningPersistenceResult {
@@ -430,24 +460,51 @@ private final class LearningCoordinator: @unchecked Sendable {
     return try db.rows("SELECT kind,epoch,status FROM tokens WHERE slot=? AND incarnation=? AND sequence=?", [.int(Int64(slot)), .text(incarnation), .int(sequence)]).first
   }
   private func synchronize(_ db: LearningSQL) throws {
-    var survivors: [Record] = []
-    for record in records {
-      if !record.eligible {
-        if let slot { try db.execute("DELETE FROM tokens WHERE slot=? AND incarnation=? AND sequence=?", [.int(Int64(slot)), .text(incarnation), .int(record.sequence)]) }
-        // Failed/uncertain admission was never taught and can never become valid.
-        acknowledgements[record.sequence] = record.kind
-        continue
+    guard !records.isEmpty || !acknowledgements.isEmpty else { return }
+    if !records.isEmpty {
+      var tokenMap: [Int64: (kind: Int64, epoch: String, status: Int64)] = [:]
+      if let slot {
+        let rows = try db.rows("SELECT sequence,kind,epoch,status FROM tokens WHERE slot=? AND incarnation=?", [.int(Int64(slot)), .text(incarnation)])
+        tokenMap.reserveCapacity(rows.count)
+        for row in rows {
+          guard let sequence = row[0].integer, let kind = row[1].integer,
+                let epoch = row[2].string, let status = row[3].integer else { continue }
+          tokenMap[sequence] = (kind, epoch, status)
+        }
       }
-      guard let row = try token(record.sequence, db), row[0].integer == Int64(record.kind.rawValue),
-            row[1].string == record.epoch, let status = row[2].integer else { throw LearningPersistenceResult.invalid }
-      if status == 0 {
-        guard try stored(record.kind, db).epoch == record.epoch else { throw LearningPersistenceResult.invalid }
-        survivors.append(record)
-      } else { acknowledgements[record.sequence] = record.kind }
+      var storedEpochs: [LearningKind: String] = [:]
+      var survivors: [Record] = []
+      survivors.reserveCapacity(records.count)
+      for record in records {
+        if !record.eligible {
+          // Failed/uncertain admission was never taught and can never become valid.
+          acknowledgements[record.sequence] = record.kind
+          ineligibleAcknowledgements.insert(record.sequence)
+          continue
+        }
+        guard let row = tokenMap[record.sequence], row.kind == Int64(record.kind.rawValue),
+              row.epoch == record.epoch else { throw LearningPersistenceResult.invalid }
+        if row.status == 0 {
+          let currentEpoch: String
+          if let cached = storedEpochs[record.kind] {
+            currentEpoch = cached
+          } else {
+            currentEpoch = try stored(record.kind, db).epoch
+            storedEpochs[record.kind] = currentEpoch
+          }
+          guard currentEpoch == record.epoch else { throw LearningPersistenceResult.invalid }
+          survivors.append(record)
+        } else {
+          acknowledgements[record.sequence] = record.kind
+        }
+      }
+      records = survivors
     }
-    records = survivors
     if let slot {
-      for sequence in acknowledgements.keys {
+      if !acknowledgements.isEmpty {
+        try db.execute("DELETE FROM tokens WHERE slot=? AND incarnation=? AND status!=0", [.int(Int64(slot)), .text(incarnation)])
+      }
+      for sequence in ineligibleAcknowledgements {
         try db.execute("DELETE FROM tokens WHERE slot=? AND incarnation=? AND sequence=?", [.int(Int64(slot)), .text(incarnation), .int(sequence)])
       }
     }
@@ -455,7 +512,10 @@ private final class LearningCoordinator: @unchecked Sendable {
   private func acknowledgementsDeleted(_ db: LearningSQL) throws -> Bool {
     try acknowledgements.keys.allSatisfy { try token($0, db) == nil }
   }
-  private func finishAcknowledgements() { acknowledgements = [:] }
+  private func finishAcknowledgements() {
+    acknowledgements = [:]
+    ineligibleAcknowledgements = []
+  }
   private func own(_ session: LearningSession) -> [Record] { records.filter { $0.owner == session.owner && $0.eligible } }
   private func projection(_ session: LearningSession, stored: Stored, force: Bool = false) throws -> LearningPayload? {
     let pending = own(session)
@@ -471,8 +531,13 @@ private final class LearningCoordinator: @unchecked Sendable {
     guard mutation.valid(for: session.kind) else { return .init(result: .invalid) }
     guard allowsAdmission else { return .init(result: .capacity) }
     guard mutex.try() else { return .init(result: .busy) }
-    defer { mutex.unlock() }
+    var shouldScheduleProactive = false
+    defer {
+      mutex.unlock()
+      if shouldScheduleProactive { scheduleProactiveSave() }
+    }
     if localCount(session.kind) >= 256 {
+      cancelProactiveSave()
       let result = commitLocked()
       guard result == .ok else { return .init(result: result) }
       let maintenance = observeLocked(session: session, updateView: false)
@@ -506,6 +571,7 @@ private final class LearningCoordinator: @unchecked Sendable {
         return result
       }
       if result == .ok, let value { mark(session, value) }
+      if result == .ok, localCount(session.kind) >= Self.proactiveSaveThreshold { shouldScheduleProactive = true }
       if result == .uncertain && !reserved { return .init(result: .uncertain) }
       return .init(result: result, payload: result == .ok ? before : nil)
     } catch { return .init(result: failure(error)) }
@@ -519,7 +585,13 @@ private final class LearningCoordinator: @unchecked Sendable {
   private func observeLocked(session: LearningSession, updateView: Bool = true) -> LearningOutcome {
     do {
       var value: Stored?; var payload: LearningPayload?
-      let result = try global { db in
+      let result = try global { db, versionChanged in
+        if records.isEmpty && acknowledgements.isEmpty && !versionChanged {
+          let current = try stored(session.kind, db)
+          value = current
+          if updateView { payload = try projection(session, stored: current) }
+          return LearningPersistenceResult.ok
+        }
         let outcome = transaction(db, body: {
           try synchronize(db)
           value = try stored(session.kind, db)
@@ -557,8 +629,8 @@ private final class LearningCoordinator: @unchecked Sendable {
             let next = try base.payload.applying(operations.map(\.mutation))
             written[kind] = try put(next, kind: kind, epoch: base.epoch, revision: base.revision, change: UUID().uuidString, db: db)
           }
-          for record in applied {
-            try db.execute("UPDATE tokens SET status=1 WHERE slot=? AND incarnation=? AND sequence=? AND status=0", [.int(Int64(slot!)), .text(incarnation), .int(record.sequence)])
+          if !applied.isEmpty, let slot {
+            try db.execute("UPDATE tokens SET status=1 WHERE slot=? AND incarnation=? AND status=0", [.int(Int64(slot)), .text(incarnation)])
           }
         }, confirm: {
           try acknowledgementsDeleted(db) && applied.allSatisfy { try token($0.sequence, db)?[2].integer == 1 }
@@ -575,6 +647,7 @@ private final class LearningCoordinator: @unchecked Sendable {
     } catch { return failure(error) }
   }
   func save(session: LearningSession) -> LearningOutcome {
+    cancelProactiveSave()
     guard mutex.try() else { return .init(result: .busy) }
     defer { mutex.unlock() }
     let result = commitLocked()
@@ -587,6 +660,7 @@ private final class LearningCoordinator: @unchecked Sendable {
   }
   func forget(_ word: String, session: LearningSession) -> LearningOutcome {
     guard LearningMutation.pin(word, 0).valid(for: .dictionary) else { return .init(result: .invalid) }
+    cancelProactiveSave()
     guard mutex.try() else { return .init(result: .busy) }
     defer { mutex.unlock() }
     do {
@@ -614,6 +688,7 @@ private final class LearningCoordinator: @unchecked Sendable {
     } catch { return .init(result: failure(error)) }
   }
   func clear(kinds: [LearningKind]) -> LearningOutcome {
+    cancelProactiveSave()
     guard mutex.try() else { return .init(result: .busy) }
     defer { mutex.unlock() }
     do {
@@ -660,13 +735,38 @@ private final class LearningCoordinator: @unchecked Sendable {
     // Ineligible reservations remain here until their uncertainty is resolved.
     return records.contains { $0.owner == owner }
   }
+  private func cancelProactiveSave() {
+    schedulerLock.lock()
+    proactiveWorkItem?.cancel()
+    proactiveWorkItem = nil
+    schedulerLock.unlock()
+  }
+  private func scheduleProactiveSave() {
+    schedulerLock.lock()
+    proactiveWorkItem?.cancel()
+    let item = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.schedulerLock.lock()
+      self.proactiveWorkItem = nil
+      self.schedulerLock.unlock()
+      self.scheduleSave()
+    }
+    proactiveWorkItem = item
+    schedulerLock.unlock()
+    queue.asyncAfter(deadline: .now() + .milliseconds(250), execute: item)
+  }
   func scheduleSave() {
     schedulerLock.lock()
+    proactiveWorkItem?.cancel()
+    proactiveWorkItem = nil
     if scheduled { again = true; schedulerLock.unlock(); return }
     scheduled = true; schedulerLock.unlock()
     let finished = DispatchSemaphore(value: 0)
     queue.async { [self] in
-      if mutex.try() { _ = commitLocked(); mutex.unlock() }
+      if mutex.try() {
+        if !records.isEmpty || !acknowledgements.isEmpty { _ = commitLocked() }
+        mutex.unlock()
+      }
       schedulerLock.lock()
       let retry = again; again = false; scheduled = false
       schedulerLock.unlock()
@@ -687,6 +787,7 @@ private final class LearningSQL {
   static let maximumBytes = 8 * 1024 * 1024
   let handle: OpaquePointer
   private var closed = false
+  private var statements: [String: OpaquePointer] = [:]
   enum Value {
     case int(Int64), text(String), data(Data), null
     var integer: Int64? { if case let .int(value) = self { value } else { nil } }
@@ -718,9 +819,16 @@ private final class LearningSQL {
       guard try rows("PRAGMA page_size")[0][0].integer == 4096,
             try rows("PRAGMA page_count")[0][0].integer! <= 16384 else { throw LearningPersistenceResult.capacity }
       guard chmod(url.path, S_IRUSR | S_IWUSR) == 0 else { throw LearningPersistenceResult.io }
-    } catch { sqlite3_close(db); throw error }
+    } catch { dispose(); throw error }
   }
-  func dispose() { if !closed { sqlite3_close_v2(handle); closed = true } }
+  func dispose() {
+    if !closed {
+      for statement in statements.values { sqlite3_finalize(statement) }
+      statements.removeAll()
+      sqlite3_close_v2(handle)
+      closed = true
+    }
+  }
   deinit { dispose() }
   private func check(_ code: Int32) throws {
     guard code == SQLITE_OK || code == SQLITE_ROW || code == SQLITE_DONE else {
@@ -732,13 +840,22 @@ private final class LearningSQL {
       }
     }
   }
-  func exec(_ text: String) throws { try check(sqlite3_exec(handle, text, nil, nil, nil)) }
-  func execute(_ text: String, _ bindings: [Value] = []) throws { _ = try rows(text, bindings) }
-  func rows(_ text: String, _ bindings: [Value] = []) throws -> [[Value]] {
+  private func prepared(_ text: String) throws -> OpaquePointer {
+    if let cached = statements[text] { return cached }
     var statement: OpaquePointer?
     try check(sqlite3_prepare_v2(handle, text, -1, &statement, nil))
     guard let statement else { throw LearningPersistenceResult.invalid }
-    defer { sqlite3_finalize(statement) }
+    statements[text] = statement
+    return statement
+  }
+  func exec(_ text: String) throws { try check(sqlite3_exec(handle, text, nil, nil, nil)) }
+  func execute(_ text: String, _ bindings: [Value] = []) throws { _ = try rows(text, bindings) }
+  func rows(_ text: String, _ bindings: [Value] = []) throws -> [[Value]] {
+    let statement = try prepared(text)
+    defer {
+      sqlite3_reset(statement)
+      sqlite3_clear_bindings(statement)
+    }
     let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     for (index, value) in bindings.enumerated() {
       let slot = Int32(index + 1)

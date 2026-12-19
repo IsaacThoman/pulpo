@@ -7,7 +7,7 @@ import { loadComposerDraft, saveComposerDraft } from './composer-drafts'
 import { useComposerSyncPreference } from '@/stores/composer-sync-preference'
 
 vi.hoisted(() => { Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }) })
-const fixture = vi.hoisted(() => ({ userId: 'one', api: vi.fn(async () => { throw new Error('offline') }) }))
+const fixture = vi.hoisted(() => ({ userId: 'one', api: vi.fn<() => Promise<unknown>>(async () => { throw new Error('offline') }) }))
 vi.mock('@/stores/auth', () => ({ useAuth: { getState: () => ({ user: { id: fixture.userId } }) } }))
 vi.mock('@/lib/api', () => ({ apiRequest: fixture.api, authenticatedFetch: vi.fn() }))
 vi.mock('@/lib/runtime', () => ({ runtimeAccountKey: (id: string) => id, runtimeInstanceUrl: () => '', isDesktopRuntime: () => false }))
@@ -40,4 +40,21 @@ it('never sends an old account shelf using a newly selected account session', as
   expect(fixture.api).not.toHaveBeenCalled()
   const other = webShelf('two'); await other.hydrate()
   expect(other.getSnapshot()).toEqual([])
+})
+
+it('coalesces concurrent and rapid back-to-back idle syncs into a single network request', async () => {
+  fixture.api.mockResolvedValue({ drafts: [], revision: 1 })
+  const shelf = webShelf('one')
+  await Promise.all([shelf.sync(), shelf.sync(), shelf.sync()])
+  expect(fixture.api).toHaveBeenCalledTimes(1)
+
+  // Immediate idle follow-up within the coalescing window reuses the recent sync.
+  await shelf.sync()
+  expect(fixture.api).toHaveBeenCalledTimes(1)
+
+  // A new local shelve operation sets pending ops and bypasses the idle cooldown.
+  fixture.api.mockClear()
+  await shelf.shelve('queued item', [])
+  await shelf.sync()
+  expect(fixture.api).toHaveBeenCalledWith('/api/shelved-drafts', expect.objectContaining({ method: 'POST' }))
 })

@@ -30,7 +30,7 @@ vi.mock('../redis.js', () => ({
   createRedis: () => ({ quit: vi.fn() }),
 }))
 
-import { registerApiKeyRoutes } from './routes.js'
+import { registerApiKeyRoutes, resetApiKeyAuthCachesForTests, verifyApiKeySecret } from './routes.js'
 
 type Handler = (request: FastifyRequest) => Promise<unknown>
 
@@ -80,5 +80,32 @@ describe('API key status route', () => {
     const handler = await patchHandler()
 
     await expect(handler(request(true))).rejects.toMatchObject({ statusCode: 404, code: 'not_found' })
+  })
+})
+
+describe('API key deterministic secret proof cache', () => {
+  beforeEach(() => {
+    resetApiKeyAuthCachesForTests()
+  })
+
+  it('verifies Argon2id once per secretHash, skips repeat Argon2id work, rejects wrong secrets, and misses on rotation', async () => {
+    const argonVerify = vi.fn(async (hash: string, secret: string) => hash === `hash:${secret}`)
+
+    expect(await verifyApiKeySecret('hash:sk-pulpo-abc.secret1', 'sk-pulpo-abc.secret1', argonVerify)).toBe(true)
+    expect(argonVerify).toHaveBeenCalledTimes(1)
+
+    // Repeat verification with matching hash + secret uses cached HMAC proof without Argon2id.
+    expect(await verifyApiKeySecret('hash:sk-pulpo-abc.secret1', 'sk-pulpo-abc.secret1', argonVerify)).toBe(true)
+    expect(argonVerify).toHaveBeenCalledTimes(1)
+
+    // Wrong secret against cached hash fails in constant time without re-running Argon2id.
+    expect(await verifyApiKeySecret('hash:sk-pulpo-abc.secret1', 'sk-pulpo-abc.wrong', argonVerify)).toBe(false)
+    expect(argonVerify).toHaveBeenCalledTimes(1)
+
+    // Rotated secretHash from Postgres misses the cache and re-runs Argon2id.
+    expect(await verifyApiKeySecret('hash:sk-pulpo-abc.secret2', 'sk-pulpo-abc.secret1', argonVerify)).toBe(false)
+    expect(argonVerify).toHaveBeenCalledTimes(2)
+    expect(await verifyApiKeySecret('hash:sk-pulpo-abc.secret2', 'sk-pulpo-abc.secret2', argonVerify)).toBe(true)
+    expect(argonVerify).toHaveBeenCalledTimes(3)
   })
 })

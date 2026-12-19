@@ -1,14 +1,12 @@
 import { audioTranscriptionMimeType, MAX_AUDIO_TRANSCRIPTION_BYTES } from '@pulpo/contracts'
 import { diagnosticFetch } from '../logging/diagnostic-fetch.js'
-import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { requireUser } from '../auth/service.js'
 import { getConfig } from '../config.js'
-import { db } from '../database/client.js'
-import { applicationSettings } from '../database/schema.js'
 import { decryptSecret } from '../lib/crypto.js'
 import { AppError } from '../lib/errors.js'
 import { dictationProviderConfigured, parseDictationSettings } from '../settings/application-settings.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { GroqTranscriptionError, transcribeWithGroq } from './groq.js'
 import { getWhisperConnection, transcribeWithWhisper, WhisperTranscriptionError } from './whisper.js'
 import type { DictationTranscript } from './transcript.js'
@@ -21,9 +19,7 @@ export async function registerDictationRoutes(app: FastifyInstance): Promise<voi
     config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
   }, async (request) => {
     const user = requireUser(request)
-    const [row] = await db.select({ value: applicationSettings.value }).from(applicationSettings)
-      .where(eq(applicationSettings.key, 'dictation')).limit(1)
-    const settings = parseDictationSettings(row?.value)
+    const settings = parseDictationSettings(await getApplicationSetting('dictation'))
     const config = getConfig()
     const whisper = getWhisperConnection(config)
     const { provider } = settings

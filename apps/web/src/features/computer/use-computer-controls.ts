@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { isComputerFolderMode, type ComputerAccess, type ComputerFolder } from '@pulpo/contracts'
 import type { AgentComputerControls } from '@/components/chat/AgentMenu'
 import { adminChatAccessActive, subscribeAdminChatGrant } from '@/features/admin-chat/access'
@@ -30,6 +30,8 @@ export function useComputerControls({ chatId, onEnable }: {
   const userId = useAuth((state) => state.user?.id)
   const owner = api && computerAccess && !adminAccess && userId ? runtimeAccountKey(userId) : null
   const choice = useComputerChoice(owner, chatId)
+  const onEnableRef = useRef(onEnable)
+  onEnableRef.current = onEnable
   // Folders the user allowed before can be chosen again without the folder dialog.
   const [allowedFolders, setAllowedFolders] = useState<ComputerFolder[]>([])
   const refreshAllowedFolders = useCallback(() => {
@@ -40,26 +42,26 @@ export function useComputerControls({ chatId, onEnable }: {
 
   // An action waits on a native dialog, and the choice may change meanwhile, so each one starts
   // from the choice as it stands when it is applied rather than as it was when the menu rendered.
-  const change = (apply: (current: ComputerChoice) => ComputerChoice) => {
+  const change = useCallback((apply: (current: ComputerChoice) => ComputerChoice) => {
     if (owner) chooseComputer(owner, chatId, apply(computerChoice(owner, chatId)))
-  }
+  }, [chatId, owner])
   /**
    * A dialog that comes back empty was either cancelled, which needs no words, or never shown
    * because the app could not tell who is signed in. Only the app knows which, so it is asked.
    */
-  const explainIfUnavailable = async () => {
+  const explainIfUnavailable = useCallback(async () => {
     let available = true
     try { available = (await api?.status())?.signedIn !== false } catch { available = false }
     if (!available) useFileToasts.getState().show({ message: ui("Can't use this computer right now. Check your connection and try again."), tone: 'error' })
-  }
-  const pickFolder = async (): Promise<ComputerFolder | null> => {
+  }, [api])
+  const pickFolder = useCallback(async (): Promise<ComputerFolder | null> => {
     let folder: ComputerFolder | null = null
     try { folder = await api?.chooseFolder() ?? null } catch { /* told below */ }
     if (folder) refreshAllowedFolders()
     else await explainIfUnavailable()
     return folder
-  }
-  const selectAccess = async (access: ComputerAccess) => {
+  }, [api, explainIfUnavailable, refreshAllowedFolders])
+  const selectAccess = useCallback(async (access: ComputerAccess) => {
     if (!api || !owner) return
     if (access === 'full') {
       let allowed = false
@@ -72,21 +74,25 @@ export function useComputerControls({ chatId, onEnable }: {
       if (!folder) return
       change(() => ({ enabled: true, access, folder }))
     }
-    onEnable?.()
-  }
+    onEnableRef.current?.()
+  }, [api, change, chatId, explainIfUnavailable, owner, pickFolder])
 
-  const controls: AgentComputerControls | undefined = owner ? {
+  const recentFolders = useMemo(
+    () => allowedFolders.filter((folder) => folder.path !== choice.folder?.path).slice(0, RECENT_FOLDERS),
+    [allowedFolders, choice.folder?.path],
+  )
+  const controls: AgentComputerControls | undefined = useMemo(() => (owner ? {
     active: choice.enabled,
     access: choice.access,
     folder: choice.folder,
-    recentFolders: allowedFolders.filter((folder) => folder.path !== choice.folder?.path).slice(0, RECENT_FOLDERS),
+    recentFolders,
     // The access and folder stay for the next time This computer is turned on.
     onOff: () => change((current) => ({ ...current, enabled: false })),
     onAccess: (access) => { void selectAccess(access) },
     onChooseFolder: () => { void pickFolder().then((folder) => { if (folder) change((current) => ({ ...current, folder })) }) },
     // Only full access works without a folder.
     onFolder: (folder) => change((current) => folder || current.access === 'full' ? { ...current, folder } : current),
-  } : undefined
+  } : undefined), [change, choice.access, choice.enabled, choice.folder, owner, pickFolder, recentFolders, selectAccess])
 
   return {
     controls,

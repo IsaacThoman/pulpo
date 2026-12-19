@@ -196,23 +196,21 @@ import { createNativeStackNavigator, type NativeStackNavigationProp, type Native
 import { useQueryClient } from '@tanstack/react-query';
 import { findCostLimitItem, workspaceContinueWithoutAgentAvailableAtMs, type CostLimitItem, type DataRetentionTag, type FilesPermissionDecision, type FilesPermissionItem, type PhoneConfirmationDecision, type PhoneConfirmationItem } from '@pulpo/contracts';
 import { DataRetentionBadge } from '../components/DataRetentionBadge';
-import {
-  Brain,
-  FolderCheck,
-  FolderClock,
-  FolderSearch,
-  FolderX,
-  Ghost,
-  History,
-  Hourglass,
-  Minimize2,
-  Monitor,
-  Pause,
-  Server,
-  StepForward,
-  Wrench,
-  XCircle,
-} from 'lucide-react-native';
+import Brain from 'lucide-react-native/icons/brain';
+import XCircle from 'lucide-react-native/icons/circle-x';
+import FolderCheck from 'lucide-react-native/icons/folder-check';
+import FolderClock from 'lucide-react-native/icons/folder-clock';
+import FolderSearch from 'lucide-react-native/icons/folder-search';
+import FolderX from 'lucide-react-native/icons/folder-x';
+import Ghost from 'lucide-react-native/icons/ghost';
+import Hourglass from 'lucide-react-native/icons/hourglass';
+import Minimize2 from 'lucide-react-native/icons/minimize-2';
+import Monitor from 'lucide-react-native/icons/monitor';
+import Pause from 'lucide-react-native/icons/pause';
+import History from 'lucide-react-native/icons/rotate-ccw-clock';
+import Server from 'lucide-react-native/icons/server';
+import StepForward from 'lucide-react-native/icons/step-forward';
+import Wrench from 'lucide-react-native/icons/wrench';
 import { Gesture, GestureDetector, PointerType, State as GestureState } from 'react-native-gesture-handler';
 import {
   KeyboardChatScrollView,
@@ -251,7 +249,7 @@ import {
 import { MoveToFolderSheet } from './src/components/MoveToFolderSheet';
 import type { ActivityStep, PrototypeMessage, PrototypeModel, ResponseBranch } from './src/domain';
 import { chatRemovalBehavior } from './src/chatRemoval';
-import { modelSubtitle, reconcileComposerModelId, resolveDisplayModel } from './src/modelIdentity';
+import { buildDisplayModelMap, modelSubtitle, reconcileComposerModelId, resolveDisplayModel } from './src/modelIdentity';
 import { useSessionStore } from '../store/session';
 import type { ServerChat } from '../types';
 import { apiRequest, ApiError } from '../api/client';
@@ -269,7 +267,7 @@ import { useShareLinkInbox } from '../features/chat/shareLinks';
 import { drawerPanDecision, modalDrawerTranslation } from '../features/chat/drawerGesture';
 import { LAST_LOCATION_RESTORE_DEADLINE_MS, forgetLastLocation, lastLocationScreen, rememberLastLocation, takeLastLocation, type LastLocation } from '../features/chat/lastLocation';
 import { useSubpageBack } from '../platform/useSubpageBack';
-import { activateBranch as activateServerBranch, answerFilesPermission, continuePastCostLimit, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, cachedAttachmentThumbnailUri, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, stopResponse, uploadAttachment } from '../features/chat/api';
+import { activateBranch as activateServerBranch, answerFilesPermission, continuePastCostLimit, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, cachedAttachmentThumbnailUri, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, evictCachedAttachmentThumbnail, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, stopResponse, uploadAttachment } from '../features/chat/api';
 import { attachmentUploadErrorMessage } from '../features/chat/attachmentUploadError';
 import { subscribeToResponse, useRealtimeStore } from '../providers/realtimeStore';
 import { shouldShowConnectionBanner } from '../providers/realtimeConnection';
@@ -2643,16 +2641,21 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         borderTopRightRadius: 0,
         borderBottomLeftRadius: 0,
         borderBottomRightRadius: 0,
+        shadowOpacity: 0,
         transform: [{ translateX: 0 }, { scale: 1 }],
       };
     }
+    const drawerOpen = slideX.value !== 0;
     const progress = openOffset > 0 ? slideX.value / openOffset : 0;
-    const drawerCornerRadius = compactDrawerCorners
-      ? interpolate(progress, [0, 1], [0, 38])
-      : 38;
+    const drawerCornerRadius = !drawerOpen
+      ? 0
+      : compactDrawerCorners
+        ? interpolate(progress, [0, 1], [0, 38])
+        : 38;
     return {
       borderTopLeftRadius: drawerCornerRadius,
       borderBottomLeftRadius: drawerCornerRadius,
+      shadowOpacity: drawerOpen ? 0.5 : 0,
       transform: [
         { translateX: slideX.value },
         { scale: reduceMotion ? 1 : interpolate(progress, [0, 1], [1, 0.965]) },
@@ -4245,26 +4248,33 @@ function MessageContextMenu({
   const { canDelete, canReport, canSpeak, deleteLabel, readable, runAction, speak, speaking, speechKey, speechLabel } = menu;
   const [selecting, setSelecting] = useState(false);
   useEffect(() => () => { if (speechPlayback.getSnapshot().key === speechKey) speechPlayback.stop(); }, [speechKey, message.text]);
-  const previewText = readable.length > 1_000
-    ? `${readable.slice(0, 999)}…`
-    : readable;
+  const streaming = message.status === 'streaming' || message.status === 'queued';
+  // Avoid updating hidden iOS context-menu preview text on every 10 Hz streaming tick.
+  const previewText = streaming
+    ? ''
+    : readable.length > 1_000
+      ? `${readable.slice(0, 999)}…`
+      : readable;
+  const preview = useMemo(() => Platform.OS !== 'ios' ? undefined : (
+    <View style={[styles.messageContextPreview, message.role === 'user' && styles.messageContextPreviewUser]}>
+      <View style={styles.messageContextPreviewIdentity}>
+        {message.role === 'assistant' ? <ModelMark model={model} size={23} /> : null}
+        <Text numberOfLines={1} style={[styles.messageContextPreviewRole, styles.messageContextPreviewIdentityName]}>
+          {message.role === 'user' ? 'YOU' : model.name}
+        </Text>
+      </View>
+      <Text numberOfLines={12} style={[styles.messageText, styles.messageContextPreviewMarkdown]}>
+        {previewText || (streaming ? 'Streaming response…' : '')}
+      </Text>
+    </View>
+  ), [message.role, model, previewText, streaming, styles]);
 
   return (
     <NativeObjectContextMenu
       fillWidth={message.role === 'assistant'}
       androidActions={Platform.OS === 'android' && !inert ? androidContextMenuActions(message, androidMessageActions(message, menu, onSelectText ?? (() => setSelecting(true)))) : undefined}
       style={message.role === 'user' ? styles.userMessageContextHost : styles.assistantMessageContextHost}
-      preview={(
-        <View style={[styles.messageContextPreview, message.role === 'user' && styles.messageContextPreviewUser]}>
-          <View style={styles.messageContextPreviewIdentity}>
-            {message.role === 'assistant' ? <ModelMark model={model} size={23} /> : null}
-            <Text numberOfLines={1} style={[styles.messageContextPreviewRole, styles.messageContextPreviewIdentityName]}>
-              {message.role === 'user' ? 'YOU' : model.name}
-            </Text>
-          </View>
-          <Text numberOfLines={12} style={[styles.messageText, styles.messageContextPreviewMarkdown]}>{previewText}</Text>
-        </View>
-      )}
+      preview={preview}
       items={(
         <>
           <SwiftUIControlGroup>
@@ -4572,10 +4582,13 @@ function ResolvedAttachmentImage({ attachment, onResolved, sourceNativeId, varia
   const { styles, COLORS } = useChatStyles();
   const inlineUri = variant === 'preview' || (attachment.state && attachment.state !== 'ready') ? attachment.uri : undefined;
   const thumbnailId = 'serverId' in attachment && typeof attachment.serverId === 'string' ? attachment.serverId : attachment.id;
-  const thumbnailVariant = variant === 'message' || variant === 'composer';
+  // Reuse the deduplicated WebP thumbnail for iOS context-menu previews too; full-res downloads run on tap/share/save.
+  const thumbnailVariant = variant === 'message' || variant === 'composer' || variant === 'preview';
   // A row scrolled back into view shows a thumbnail this session already resolved without a placeholder.
   const [uri, setUri] = useState(() => inlineUri ?? (thumbnailVariant ? cachedAttachmentThumbnailUri(thumbnailId) : undefined));
   const [failed, setFailed] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const fromCacheRef = useRef(Boolean(!inlineUri && uri));
   const [previewSize, setPreviewSize] = useState(() => fitAttachmentPreviewSize(0, 0));
   const style = variant === 'preview'
     ? [styles.attachmentContextImagePreview, previewSize]
@@ -4583,6 +4596,7 @@ function ResolvedAttachmentImage({ attachment, onResolved, sourceNativeId, varia
 
   useEffect(() => {
     const known = inlineUri ?? (thumbnailVariant ? cachedAttachmentThumbnailUri(thumbnailId) : undefined);
+    fromCacheRef.current = Boolean(!inlineUri && known);
     setUri(known);
     setFailed(false);
     if (variant === 'preview') setPreviewSize(fitAttachmentPreviewSize(0, 0));
@@ -4597,7 +4611,7 @@ function ResolvedAttachmentImage({ attachment, onResolved, sourceNativeId, varia
       if (!cancelled) setFailed(true);
     });
     return () => { cancelled = true; };
-  }, [attachment.id, attachment.name, inlineUri, thumbnailId, thumbnailVariant, variant]);
+  }, [attachment.id, attachment.name, inlineUri, retryCount, thumbnailId, thumbnailVariant, variant]);
 
   useEffect(() => {
     if (variant !== 'preview' || !uri) return;
@@ -4612,6 +4626,16 @@ function ResolvedAttachmentImage({ attachment, onResolved, sourceNativeId, varia
     <Image
       accessibilityLabel={attachment.name}
       nativeID={sourceNativeId}
+      onError={() => {
+        if (thumbnailVariant && fromCacheRef.current) {
+          fromCacheRef.current = false;
+          evictCachedAttachmentThumbnail(thumbnailId);
+          setUri(undefined);
+          setRetryCount((count) => count + 1);
+          return;
+        }
+        setFailed(true);
+      }}
       onLoad={(event) => {
         const { width, height } = event.nativeEvent.source;
         onResolved?.({ height, uri, width });
@@ -5227,7 +5251,37 @@ const KNOWN_OUTPUT_ITEM_TYPES = new Set([
   'pulpo_computer_changes',
 ]);
 
-const EMPTY_FORMATTED_OUTPUT: ReadonlyArray<{ key: string; title: string; details: string }> = [];
+const EMPTY_EXTRA_OUTPUT: ReadonlyArray<Record<string, unknown>> = [];
+
+const ExtraOutputRow = memo(function ExtraOutputRow({ item }: { item: Record<string, unknown> }) {
+  const { styles, COLORS } = useChatStyles();
+  const [open, setOpen] = useState(false);
+  const title = outputItemTitle(item);
+  const details = useMemo(() => (open ? JSON.stringify(item, null, 2).slice(0, 4000) : null), [item, open]);
+  return (
+    <View style={styles.otherOutput}>
+      <AppPressable
+        accessibilityLabel={title}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((value) => !value)}
+        style={styles.workToolTrigger}
+        unstable_pressDelay={SCROLL_PRESS_DELAY}
+      >
+        <Icon name="doc.text.magnifyingglass" size={13} color={COLORS.muted} />
+        <Text numberOfLines={1} style={styles.workRowTitle}>{title}</Text>
+        <Icon name={open ? 'chevron.down' : 'chevron.right'} size={10} color={COLORS.dim} weight="semibold" />
+      </AppPressable>
+      {open && details ? (
+        <UprightScrollRelay>
+          <ScrollView nestedScrollEnabled style={styles.workDetailScroller}>
+            <Text selectable style={styles.workDetail}>{details}</Text>
+          </ScrollView>
+        </UprightScrollRelay>
+      ) : null}
+    </View>
+  );
+});
 
 function otherOutputItems(outputItems?: unknown[]): Array<Record<string, unknown>> {
   return (outputItems ?? []).filter((item): item is Record<string, unknown> => {
@@ -5250,10 +5304,10 @@ const getUnavailableModel = createUnavailableModelCache<Model>((unavailableModel
   agentEnabled: false,
 }));
 
-function responseModel(message: Message, models: Model[], fallback: Model): Model {
+function responseModel(message: Message, models: Model[], fallback: Model, modelsById?: ReadonlyMap<string, Model>): Model {
   const modelId = message.modelId ?? message.chatModelId;
   if (!modelId) return fallback;
-  return resolveDisplayModel(models, modelId, getUnavailableModel);
+  return resolveDisplayModel(models, modelId, getUnavailableModel, modelsById);
 }
 
 function BranchControls({ branches, activeIndex, onActivate, disabled = false }: {
@@ -5380,15 +5434,10 @@ const MessageRow = memo(function MessageRow({
   const [streamingFallbackDurationMs, setStreamingFallbackDurationMs] = useState<number>();
   const streaming = message.status === 'streaming' || message.status === 'queued';
   const responseStartedAt = useMemo(() => message.requestReceivedAt ? Date.parse(message.requestReceivedAt) : message.createdAt ?? Date.now(), [message.createdAt, message.requestReceivedAt]);
-  const formattedExtraOutput = useMemo(() => {
-    if (!showReasoning || !message.outputItems?.length) return EMPTY_FORMATTED_OUTPUT;
+  const extraOutput = useMemo(() => {
+    if (!showReasoning || !message.outputItems?.length) return EMPTY_EXTRA_OUTPUT;
     const extras = otherOutputItems(message.outputItems);
-    if (!extras.length) return EMPTY_FORMATTED_OUTPUT;
-    return extras.map((item, index) => ({
-      key: `${String(item.type)}:${index}`,
-      title: outputItemTitle(item),
-      details: JSON.stringify(item, null, 2).slice(0, 4000),
-    }));
+    return extras.length ? extras : EMPTY_EXTRA_OUTPUT;
   }, [message.outputItems, showReasoning]);
   // A reply's Files changes are reviewed under it once it finished (see FileChangesCard).
   const filesNamespace = useFilesNamespace();
@@ -5595,11 +5644,8 @@ const MessageRow = memo(function MessageRow({
               </MessageContextMenu>
             ) : streaming ? <ResponsePendingIndicator /> : null}
             {screenChatId && screenActivityIndex < 0 ? <OpenScreenButton chatId={screenChatId} /> : null}
-            {formattedExtraOutput.map((item) => (
-              <View key={item.key} style={styles.otherOutput}>
-                <View style={styles.workRow}><Icon name="doc.text.magnifyingglass" size={13} color={COLORS.muted} /><Text style={styles.workRowTitle}>{item.title}</Text></View>
-                <Text selectable style={styles.workDetail}>{item.details}</Text>
-              </View>
+            {extraOutput.map((item, index) => (
+              <ExtraOutputRow key={`${String(item.type)}:${index}`} item={item} />
             ))}
             {message.attachments && message.attachments.length > 0 && (
               <SentAttachmentWindow attachments={message.attachments} assistant>{(visible) => <>
@@ -5709,6 +5755,16 @@ const AndroidModelMenu = memo(function AndroidModelMenu({ model, models, onSelec
       return { id: candidate.id, label: candidate.label, image: labModel ? labModel.labIcon ?? labModel.icon : undefined, icon: labModel ? undefined : 'star', selected: candidate.id === section, keepOpen: true, onPress: () => { setSection(candidate.id); Haptics.selectionAsync(); } };
     }) },
   }], [models, section, sections, setSection]);
+  const handleSearchSelect = useCallback((option: Model) => {
+    setSearching(false);
+    onSelectModel(option);
+  }, [onSelectModel]);
+  const handleSearchToggleFavorite = useCallback((option: Model) => {
+    const isFavorite = usePreferencesStore.getState().favoriteModelIds.includes(option.id);
+    void Haptics.performAndroidHapticsAsync(isFavorite ? Haptics.AndroidHaptics.Toggle_Off : Haptics.AndroidHaptics.Toggle_On);
+    toggleFavoriteModel(option.id);
+  }, [toggleFavoriteModel]);
+  const handleSearchClose = useCallback(() => setSearching(false), []);
   if (!models.length) {
     const status: MaterialAction = catalogStatus === 'error'
       ? { id: 'retry', label: 'Retry', detail: 'Couldn’t load models', icon: 'arrow.clockwise', onPress: () => { void refetchModelCatalog(queryClient); } }
@@ -5724,12 +5780,9 @@ const AndroidModelMenu = memo(function AndroidModelMenu({ model, models, onSelec
       selectedId={model.id}
       favoriteIds={favoriteIds}
       providerOrder={providerOrder}
-      onSelect={(option) => { setSearching(false); onSelectModel(option); }}
-      onToggleFavorite={(option) => {
-        void Haptics.performAndroidHapticsAsync(favoriteIds.includes(option.id) ? Haptics.AndroidHaptics.Toggle_Off : Haptics.AndroidHaptics.Toggle_On);
-        toggleFavoriteModel(option.id);
-      }}
-      onClose={() => setSearching(false)}
+      onSelect={handleSearchSelect}
+      onToggleFavorite={handleSearchToggleFavorite}
+      onClose={handleSearchClose}
     /> : null}
   </>;
 });
@@ -5956,12 +6009,12 @@ function SpeechSaveButton({ ready }: { ready: boolean }) {
 
 // Drag or tap the track to seek. The lighter band is generated audio, the furthest a seek can
 // reach while later chunks are still generating. Accessibility adjust actions skip 10 seconds.
-function SpeechScrubTrack({ progress }: { progress: SpeechProgress | null }) {
+function SpeechScrubTrack({ progress, onSeek }: { progress: SpeechProgress | null; onSeek: () => void }) {
   const { styles } = useChatStyles();
   const [drag, setDrag] = useState<number | null>(null);
   const width = useRef(0);
-  const latest = useRef({ progress, drag });
-  latest.current = { progress, drag };
+  const latest = useRef({ progress, drag, onSeek });
+  latest.current = { progress, drag, onSeek };
   const total = progress?.total ?? 0;
   const enabled = total > 0;
   const gesture = useMemo(() => {
@@ -5973,7 +6026,13 @@ function SpeechScrubTrack({ progress }: { progress: SpeechProgress | null }) {
     return Gesture.Pan().runOnJS(true).minDistance(0).enabled(enabled)
       .onBegin((event) => setDrag(at(event.x)))
       .onUpdate((event) => setDrag(at(event.x)))
-      .onEnd(() => { const target = latest.current.drag; if (target !== null) speechPlayback.seekTo(target); })
+      .onEnd(() => {
+        const target = latest.current.drag;
+        if (target !== null) {
+          speechPlayback.seekTo(target);
+          latest.current.onSeek();
+        }
+      })
       .onFinalize(() => setDrag(null));
   }, [enabled]);
   const elapsed = drag ?? progress?.elapsed ?? 0;
@@ -5987,7 +6046,10 @@ function SpeechScrubTrack({ progress }: { progress: SpeechProgress | null }) {
         accessibilityLabel="Reading position"
         accessibilityValue={{ text: speechTimeLabel(progress && { ...progress, elapsed }) }}
         accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-        onAccessibilityAction={({ nativeEvent }) => speechPlayback.seekBy(nativeEvent.actionName === 'increment' ? SPEECH_SEEK_SECONDS : -SPEECH_SEEK_SECONDS)}
+        onAccessibilityAction={({ nativeEvent }) => {
+          speechPlayback.seekBy(nativeEvent.actionName === 'increment' ? SPEECH_SEEK_SECONDS : -SPEECH_SEEK_SECONDS);
+          onSeek();
+        }}
         onLayout={({ nativeEvent: { layout } }) => { width.current = layout.width; }}
         style={styles.speechPlayerScrub}
       >
@@ -6001,21 +6063,70 @@ function SpeechScrubTrack({ progress }: { progress: SpeechProgress | null }) {
   );
 }
 
+function sameSpeechProgress(left: SpeechProgress | null, right: SpeechProgress | null): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return left.elapsed === right.elapsed
+    && left.total === right.total
+    && left.estimated === right.estimated
+    && left.buffered === right.buffered
+    && left.fraction === right.fraction;
+}
+
 // Read-aloud controls docked at the top of the composer. They stay after a message ends so it
 // can be replayed or rewound from its generated audio, until closed or another read starts.
 function SpeechPlayerBar() {
   const { styles } = useChatStyles();
   const state = useSyncExternalStore(speechPlayback.subscribe, speechPlayback.getSnapshot);
   const visible = state.key !== null && !state.key.startsWith('preview:');
+  const shouldPoll = visible && !state.paused && state.phase !== 'ended';
   const [progress, setProgress] = useState<SpeechProgress | null>(null);
-  // Audio time is not part of the playback store; poll while visible and refresh on every state change.
+  const seekRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshProgress = useCallback(() => {
+    const next = speechPlayback.progress();
+    setProgress((current) => sameSpeechProgress(current, next) ? current : next);
+  }, []);
+  const handleSeekRefresh = useCallback(() => {
+    refreshProgress();
+    if (seekRefreshTimer.current) clearTimeout(seekRefreshTimer.current);
+    // In-place audio seeks can resolve asynchronously while paused.
+    seekRefreshTimer.current = setTimeout(() => {
+      seekRefreshTimer.current = null;
+      refreshProgress();
+    }, 60);
+  }, [refreshProgress]);
+  useEffect(() => () => {
+    if (seekRefreshTimer.current) clearTimeout(seekRefreshTimer.current);
+  }, []);
+  // Audio time is not part of the playback store; poll only while actively playing in the foreground,
+  // and refresh once on state changes or returning to active.
   useEffect(() => {
     if (!visible) { setProgress(null); return; }
-    const refresh = () => setProgress(speechPlayback.progress());
-    refresh();
-    const timer = setInterval(refresh, 250);
-    return () => clearInterval(timer);
-  }, [visible, state]);
+    refreshProgress();
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const start = () => {
+      if (timer || !shouldPoll || AppState.currentState !== 'active') return;
+      timer = setInterval(refreshProgress, 250);
+    };
+    const stop = () => {
+      if (!timer) return;
+      clearInterval(timer);
+      timer = null;
+    };
+    start();
+    const subscription = AppState.addEventListener('change', (appState) => {
+      if (appState === 'active') {
+        refreshProgress();
+        start();
+      } else {
+        stop();
+      }
+    });
+    return () => {
+      stop();
+      subscription.remove();
+    };
+  }, [refreshProgress, shouldPoll, state, visible]);
   // On narrow phones the status shares its line with the time; it is left out rather than cut off.
   const [widths, setWidths] = useState({ meta: 0, status: 0, time: 0 });
   const measure = (key: keyof typeof widths) => ({ nativeEvent: { layout } }: { nativeEvent: { layout: { width: number } } }) => {
@@ -6030,16 +6141,16 @@ function SpeechPlayerBar() {
   const statusFits = !widths.meta || widths.status + 6 + widths.time <= widths.meta;
   return (
     <View accessibilityLabel="Read aloud controls" style={styles.speechPlayer}>
-      <SpeechPlayerButton label={`Back ${SPEECH_SEEK_SECONDS} seconds`} icon="gobackward.10" disabled={loading} onPress={() => speechPlayback.seekBy(-SPEECH_SEEK_SECONDS)} />
+      <SpeechPlayerButton label={`Back ${SPEECH_SEEK_SECONDS} seconds`} icon="gobackward.10" disabled={loading} onPress={() => { speechPlayback.seekBy(-SPEECH_SEEK_SECONDS); handleSeekRefresh(); }} />
       <SpeechPlayerButton label={ended ? 'Replay' : state.paused ? 'Resume reading' : 'Pause reading'} icon={ended || state.paused ? 'play.fill' : 'pause.fill'} onPress={speechPlayback.togglePause} />
-      <SpeechPlayerButton label={`Forward ${SPEECH_SEEK_SECONDS} seconds`} icon="goforward.10" disabled={loading || ended} onPress={() => speechPlayback.seekBy(SPEECH_SEEK_SECONDS)} />
+      <SpeechPlayerButton label={`Forward ${SPEECH_SEEK_SECONDS} seconds`} icon="goforward.10" disabled={loading || ended} onPress={() => { speechPlayback.seekBy(SPEECH_SEEK_SECONDS); handleSeekRefresh(); }} />
       <View style={styles.speechPlayerInfo}>
         <View onLayout={measure('meta')} style={styles.speechPlayerMeta}>
           <Text accessibilityElementsHidden importantForAccessibility="no-hide-descendants" numberOfLines={1} onLayout={measure('status')} style={[styles.speechPlayerStatus, styles.speechPlayerStatusMeasure]}>{status}</Text>
           {statusFits ? <Text numberOfLines={1} style={styles.speechPlayerStatus}>{status}</Text> : <View />}
           <Text accessibilityLabel={statusFits ? undefined : `${status}, ${time}`} onLayout={measure('time')} style={styles.speechPlayerTime}>{time}</Text>
         </View>
-        <SpeechScrubTrack progress={progress} />
+        <SpeechScrubTrack progress={progress} onSeek={handleSeekRefresh} />
       </View>
       <AppPressable
         accessibilityLabel={`Playback speed ${speechRateLabel(state.rate)}`}
@@ -6696,7 +6807,8 @@ const ChatView = memo(function ChatView({
   // The transcript subscribes to the messages themselves; the screen only to what it shows of them,
   // so a streaming reply re-renders its own row rather than the header and composer.
   const messageCount = usePrototypeStore((state) => selectChatMessages(state, chatId).length);
-  const latestMessageId = usePrototypeStore((state) => selectChatMessages(state, chatId).at(-1)?.id);
+  const latestMessageId = usePrototypeStore((state) => hasTranscriptPositionObserver() ? selectChatMessages(state, chatId).at(-1)?.id : undefined);
+  const modelsById = useMemo(() => buildDisplayModelMap(models), [models]);
   const remoteAssistantStatus = usePrototypeStore((state) => selectedAssistantStatus(selectChatMessages(state, chatId)));
   const queuedMessages = usePrototypeStore((state) => selectChatQueuedMessages(state, chatId) ?? EMPTY_MOBILE_QUEUE);
   const chatLoaded = usePrototypeStore((state) => selectChatDetailLoaded(state, chatId));
@@ -8545,32 +8657,22 @@ const ChatView = memo(function ChatView({
   const sendCalculation = !expired && !messageEdit && !dictationBusy && !sending && !queueBusy && !shelfBusy
     && model.id && chatLoaded && assistantStatus === 'idle' ? submitSuggestion : null;
   const renderMessage = useCallback(({ item }: { item: Message }) => (
-    <View ref={item.id === latestMessageId ? latestRowRef : undefined} testID={`chat-message-${item.id}`} style={styles.transcriptColumn}>
-      <CalculatorSendContext.Provider value={sendCalculation}>
-      <QuizComposerContext.Provider value={expired ? null : appendToComposer}>
-      <ReplyComposerContext.Provider value={expired || messageEdit ? null : quoteInComposer}>
-      <ChatColumnWidthContext.Provider value={chatColumnWidth}>
-        <MessageReportsContext.Provider value={!expired}>
-        <MessageRow
-          message={item}
-          model={responseModel(item, models, model)}
-          onEdit={expired ? notifyExpiredTemporaryChat : handleMessageEditAction}
-          onPreviewFile={openFilePreview}
-          onPreviewImages={openImageViewer}
-          onRegenerate={expired ? notifyExpiredTemporaryChat : onRegenerate}
-          onActivateBranch={expired ? notifyExpiredTemporaryChatAsync : onActivateBranch}
-          onOpenChat={onOpenChat}
-          onStop={onStop}
-          sideRail={assistantSideRail}
-          editingLocked={Boolean(messageEdit) || dictationBusy}
-        />
-        </MessageReportsContext.Provider>
-      </ChatColumnWidthContext.Provider>
-      </ReplyComposerContext.Provider>
-      </QuizComposerContext.Provider>
-      </CalculatorSendContext.Provider>
+    <View ref={latestMessageId !== undefined && item.id === latestMessageId ? latestRowRef : undefined} testID={`chat-message-${item.id}`} style={styles.transcriptColumn}>
+      <MessageRow
+        message={item}
+        model={responseModel(item, models, model, modelsById)}
+        onEdit={expired ? notifyExpiredTemporaryChat : handleMessageEditAction}
+        onPreviewFile={openFilePreview}
+        onPreviewImages={openImageViewer}
+        onRegenerate={expired ? notifyExpiredTemporaryChat : onRegenerate}
+        onActivateBranch={expired ? notifyExpiredTemporaryChatAsync : onActivateBranch}
+        onOpenChat={onOpenChat}
+        onStop={onStop}
+        sideRail={assistantSideRail}
+        editingLocked={Boolean(messageEdit) || dictationBusy}
+      />
     </View>
-  ), [sendCalculation, appendToComposer, quoteInComposer, chatColumnWidth, assistantSideRail, expired, handleMessageEditAction, latestMessageId, messageEdit, dictationBusy, model, models, onActivateBranch, onOpenChat, onRegenerate, onStop, openFilePreview, openImageViewer, styles.transcriptColumn]);
+  ), [assistantSideRail, expired, handleMessageEditAction, latestMessageId, messageEdit, dictationBusy, model, models, modelsById, onActivateBranch, onOpenChat, onRegenerate, onStop, openFilePreview, openImageViewer, styles.transcriptColumn]);
 
   const empty = isEmptyConversation && assistantStatus === 'idle';
   const headerAction = resolveChatHeaderAction(chatId, messageCount, temporary);
@@ -8956,33 +9058,43 @@ const ChatView = memo(function ChatView({
           </Reanimated.View>
         )
       ) : (
-        <ChatTranscript
-          key={`${draftNamespace}:${chatId ?? 'unsaved-chat'}:${bottomAnchored}`}
-          chatId={chatId}
-          chatModelId={chatModelId}
-          openingTransition={transcriptTransitionActive && openingChatId === chatId}
-          measuredTranscriptId={measuredTranscriptId}
-          readerAnchor={readerAnchor}
-          listRef={listRef}
-          contentContainerStyle={flatListContentContainerStyle}
-          pendingContent={pendingAssistantContent}
-          onFreeSpaceChange={SINGLE_TRANSCRIPT_LIST ? updateTranscriptFreeSpace : undefined}
-          onContentSizeChange={handleContentSizeChange}
-          onLayout={handleTranscriptLayout}
-          onMomentumScrollBegin={beginReaderMomentum}
-          onMomentumScrollEnd={endReaderInteraction}
-          onScroll={updateBottomProximity}
-          onScrollBeginDrag={beginReaderDrag}
-          onScrollEndDrag={endReaderInteraction}
-          onTouchCancel={endReaderTouch}
-          onTouchEnd={endReaderTouch}
-          onTouchStart={beginReaderTouch}
-          renderItem={renderMessage}
-          renderScrollComponent={renderChatScrollComponent}
-          // Android fades its scrollbar in while the chat scrolls, as Material lists do. On iOS a mouse or
-          // touchpad scrolls without touching, so it shows where in the chat it is.
-          showsVerticalScrollIndicator={Platform.OS === 'android' || pointerAttached}
-        />
+        <CalculatorSendContext.Provider value={sendCalculation}>
+          <QuizComposerContext.Provider value={expired ? null : appendToComposer}>
+            <ReplyComposerContext.Provider value={expired || messageEdit ? null : quoteInComposer}>
+              <ChatColumnWidthContext.Provider value={chatColumnWidth}>
+                <MessageReportsContext.Provider value={!expired}>
+                  <ChatTranscript
+                    key={`${draftNamespace}:${chatId ?? 'unsaved-chat'}:${bottomAnchored}`}
+                    chatId={chatId}
+                    chatModelId={chatModelId}
+                    openingTransition={transcriptTransitionActive && openingChatId === chatId}
+                    measuredTranscriptId={measuredTranscriptId}
+                    readerAnchor={readerAnchor}
+                    listRef={listRef}
+                    contentContainerStyle={flatListContentContainerStyle}
+                    pendingContent={pendingAssistantContent}
+                    onFreeSpaceChange={SINGLE_TRANSCRIPT_LIST ? updateTranscriptFreeSpace : undefined}
+                    onContentSizeChange={handleContentSizeChange}
+                    onLayout={handleTranscriptLayout}
+                    onMomentumScrollBegin={beginReaderMomentum}
+                    onMomentumScrollEnd={endReaderInteraction}
+                    onScroll={updateBottomProximity}
+                    onScrollBeginDrag={beginReaderDrag}
+                    onScrollEndDrag={endReaderInteraction}
+                    onTouchCancel={endReaderTouch}
+                    onTouchEnd={endReaderTouch}
+                    onTouchStart={beginReaderTouch}
+                    renderItem={renderMessage}
+                    renderScrollComponent={renderChatScrollComponent}
+                    // Android fades its scrollbar in while the chat scrolls, as Material lists do. On iOS a mouse or
+                    // touchpad scrolls without touching, so it shows where in the chat it is.
+                    showsVerticalScrollIndicator={Platform.OS === 'android' || pointerAttached}
+                  />
+                </MessageReportsContext.Provider>
+              </ChatColumnWidthContext.Provider>
+            </ReplyComposerContext.Provider>
+          </QuizComposerContext.Provider>
+        </CalculatorSendContext.Provider>
       )}
 
       </View>
@@ -9663,21 +9775,31 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
   const automaticChatExpiration = usePrototypeStore((state) => state.preferences.automaticChatExpiration);
   const chatSortMode = usePrototypeStore((state) => state.preferences.chatSortMode);
   const models = usePrototypeStore((state) => state.models);
-  const modelsById = useMemo(() => {
-    const map = new Map<string, PrototypeModel>();
-    for (const model of models) {
-      map.set(model.id, model);
-      if (model.redirectTargetModelIds) {
-        for (const alias of model.redirectTargetModelIds) {
-          if (!map.has(alias)) map.set(alias, model);
-        }
-      }
-    }
-    return map;
-  }, [models]);
+  const modelsById = useMemo(() => buildDisplayModelMap(models), [models]);
+  const iconCacheRevision = useCatalogIconCacheRevision();
   const themePreference = usePrototypeStore((state) => state.preferences.theme);
   const appearance = useColorScheme();
   const isDark = themePreference === 'dark' || (themePreference === 'system' && appearance !== 'light');
+  const resolvePreviewModelImageURI = useMemo(() => {
+    void iconCacheRevision;
+    if (Platform.OS !== 'ios') return null;
+    const cache = new Map<string, string>();
+    const defaultUri = Image.resolveAssetSource(aiIconSource(undefined, isDark, null)).uri;
+    return (modelId: string) => {
+      const cached = cache.get(modelId);
+      if (cached !== undefined) return cached;
+      const previewModel = modelsById.get(modelId);
+      const uri = previewModel
+        ? Image.resolveAssetSource(aiIconSource(
+            previewModel.modelLogo ?? previewModel.labLogo,
+            isDark,
+            previewModel.modelCustomIcon,
+          )).uri
+        : defaultUri;
+      cache.set(modelId, uri);
+      return uri;
+    };
+  }, [iconCacheRevision, isDark, modelsById]);
   const renameChat = usePrototypeStore((state) => state.renameChat);
   const upsertChat = usePrototypeStore((state) => state.upsertChat);
   // The drawer is the web's sidebar: the Chats folder's chats, folders, files, and shortcuts.
@@ -9760,15 +9882,21 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     // The composer keyboard must not collapse controls in the persistent sidebar.
     searchActiveProgress.value = withTiming(searchActive ? 1 : 0, { duration: 180 });
   }, [searchActive, searchActiveProgress]);
+  const searchActionsHeight = useSharedValue(Platform.OS === 'android' ? 56 : DRAWER_ACTION_HEIGHT);
+  const handleSearchActionsLayout = useCallback((event: LayoutChangeEvent) => {
+    const height = event.nativeEvent.layout.height;
+    if (height > 0 && searchActionsHeight.value !== height) searchActionsHeight.value = height;
+  }, [searchActionsHeight]);
   const searchActionsAnimatedStyle = useAnimatedStyle(() => {
     const collapseProgress = searchActiveProgress.value;
+    const expandedHeight = searchActionsHeight.value;
     return {
-      maxHeight: interpolate(collapseProgress, [0, 1], [1000, 0]),
+      maxHeight: interpolate(collapseProgress, [0, 1], [expandedHeight, 0]),
       opacity: interpolate(collapseProgress, [0, 0.72], [1, 0]),
       overflow: 'hidden',
       transform: [{ translateY: interpolate(collapseProgress, [0, 1], [0, -DRAWER_ACTION_HEIGHT]) }],
     };
-  }, [searchActiveProgress]);
+  }, [searchActiveProgress, searchActionsHeight]);
   // Android also searches message content, on the device and on the server, as the web does.
   const messageSearch = useHistoryMessageSearch(Platform.OS === 'android' ? search : '');
   const { filtered, searchSnippets } = useMemo(
@@ -10019,11 +10147,7 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     const item = row.chat;
     const previewModel = modelsById.get(item.modelId);
     const previewModelName = previewModel?.name ?? item.modelId;
-    const previewModelImageURI = Image.resolveAssetSource(aiIconSource(
-      previewModel?.modelLogo ?? previewModel?.labLogo,
-      isDark,
-      previewModel?.modelCustomIcon,
-    )).uri;
+    const previewModelImageURI = resolvePreviewModelImageURI ? resolvePreviewModelImageURI(item.modelId) : '';
     return <HistoryChatRow
       active={activeChatId === item.id}
       archiveAvailable={chatArchivable(item)}
@@ -10040,7 +10164,7 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
       onPreviewRequest={requestHistoryPreview}
       onSelectChat={selectHistoryChat}
     />;
-  }, [activeChatId, automaticChatExpiration, chatArchivable, chatMenuActions, isDark, itemActions, modelsById, pressSidebarRow, requestHistoryPreview, removeChatLabel, runChatAction, runItemAction, search, searchSnippets, selectHistoryChat, showChatActions, showItemActions, sidebarRowStyles, styles]);
+  }, [activeChatId, automaticChatExpiration, chatArchivable, chatMenuActions, itemActions, modelsById, pressSidebarRow, requestHistoryPreview, removeChatLabel, resolvePreviewModelImageURI, runChatAction, runItemAction, search, searchSnippets, selectHistoryChat, showChatActions, showItemActions, sidebarRowStyles, styles]);
   const renderSectionHeader = useCallback(({ section }: { section: SidebarSection }) => section.heading ? <SidebarHeading
     title={section.title}
     titleStyle={styles.sectionLabel}
@@ -10115,10 +10239,13 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
 
         <Reanimated.View pointerEvents={searchActive ? 'none' : 'auto'} style={searchActionsAnimatedStyle}>
           {/* Folders are in the list below, with the chats, as in the web sidebar. */}
-          {filesEnabled ? Platform.OS === 'ios'
-            ? <NativeFilesRow onOpen={() => { dismissSearch(); onOpenFiles(); }} />
-            : <MaterialNavigationRow title="Files" icon="folder.badge.person.crop" onPress={() => { dismissSearch(); onOpenFiles(); }} /> : null}
-
+          {filesEnabled ? (
+            <View onLayout={handleSearchActionsLayout}>
+              {Platform.OS === 'ios'
+                ? <NativeFilesRow onOpen={() => { dismissSearch(); onOpenFiles(); }} />
+                : <MaterialNavigationRow title="Files" icon="folder.badge.person.crop" onPress={() => { dismissSearch(); onOpenFiles(); }} />}
+            </View>
+          ) : null}
         </Reanimated.View>
 
         <SectionList<SidebarRow, SidebarSection>

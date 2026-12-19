@@ -1,4 +1,9 @@
-export const MOBILE_DATABASE_VERSION = 4
+export const MOBILE_DATABASE_VERSION = 5
+
+export const MOBILE_FAST_OPEN_PRAGMAS = `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+`
 
 export const MOBILE_SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -91,6 +96,7 @@ CREATE TABLE IF NOT EXISTS file_docs (
   opened_at INTEGER NOT NULL,
   PRIMARY KEY (namespace, doc_id)
 );
+CREATE INDEX IF NOT EXISTS file_docs_namespace_dirty_opened ON file_docs(namespace, dirty, opened_at DESC);
 CREATE TABLE IF NOT EXISTS file_doc_updates (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   namespace TEXT NOT NULL,
@@ -172,4 +178,8 @@ DELETE FROM chat_access WHERE EXISTS (SELECT 1 FROM chat_cache c WHERE c.namespa
 DELETE FROM chat_fts WHERE EXISTS (SELECT 1 FROM chat_cache c WHERE c.namespace = chat_fts.namespace
   AND c.chat_id = chat_fts.chat_id AND json_extract(c.payload, '$.temporary') = 1);
 DELETE FROM chat_cache WHERE json_extract(payload, '$.temporary') = 1;
+`;
+
+export const MIGRATE_FILE_DOCS_INDEX_V5 = `
+CREATE INDEX IF NOT EXISTS file_docs_namespace_dirty_opened ON file_docs(namespace, dirty, opened_at DESC);
 `;

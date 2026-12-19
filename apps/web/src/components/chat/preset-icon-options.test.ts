@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CHAT_PRESET_ICON_NAMES } from '@pulpo/contracts'
+import { CHAT_PRESET_ICON_NAMES } from '@pulpo/contracts/preset-icons'
 import dynamicIconImports from 'lucide-react/dynamicIconImports.mjs'
 import {
   filterPresetIconOptions,

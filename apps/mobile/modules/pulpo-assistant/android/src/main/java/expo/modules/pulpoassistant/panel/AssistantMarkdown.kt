@@ -192,33 +192,54 @@ internal fun parseMarkdownBlocks(source: String): List<MdBlock> {
     }
     flushQuote()
 
-    when {
-      trimmed.isEmpty() -> flushParagraph()
-      RULE.matches(trimmed.replace(" ", "")) && paragraph.isEmpty() -> blocks += MdBlock.Rule
-      HEADING.matches(trimmed) -> {
-        flushParagraph()
-        val match = HEADING.find(trimmed)!!
-        blocks += MdBlock.Heading(match.groupValues[1].length, match.groupValues[2])
+    if (trimmed.isEmpty()) {
+      flushParagraph()
+    } else if (
+      paragraph.isEmpty() &&
+      (trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '_') &&
+      RULE.matches(trimmed.replace(" ", ""))
+    ) {
+      blocks += MdBlock.Rule
+    } else {
+      val firstChar = trimmed[0]
+      val headingMatch = if (firstChar == '#') HEADING.matchEntire(trimmed) else null
+      val bulletMatch = if (headingMatch == null && (firstChar == '-' || firstChar == '*' || firstChar == '+' || firstChar == '•')) {
+        BULLET.matchEntire(line)
+      } else {
+        null
       }
-      BULLET.matches(line) -> {
-        flushParagraph()
-        val match = BULLET.find(line)!!
-        val indent = indentOf(match.groupValues[1])
-        blocks += MdBlock.ListItem(BULLET_MARKERS[indent % BULLET_MARKERS.size], indent, match.groupValues[2])
+      val orderedMatch = if (headingMatch == null && bulletMatch == null && firstChar in '0'..'9') {
+        ORDERED.matchEntire(line)
+      } else {
+        null
       }
-      ORDERED.matches(line) -> {
-        flushParagraph()
-        val match = ORDERED.find(line)!!
-        blocks += MdBlock.ListItem("${match.groupValues[2]}.", indentOf(match.groupValues[1]), match.groupValues[3])
-      }
-      else -> {
-        val last = blocks.lastOrNull()
-        if (paragraph.isEmpty() && last is MdBlock.ListItem && line.firstOrNull()?.isWhitespace() == true) {
-          // Indented continuation of the previous list item.
-          blocks[blocks.lastIndex] = last.copy(text = last.text + "\n" + trimmed)
-        } else {
-          if (paragraph.isNotEmpty()) paragraph.append('\n')
-          paragraph.append(trimmed)
+      when {
+        headingMatch != null -> {
+          flushParagraph()
+          blocks += MdBlock.Heading(headingMatch.groupValues[1].length, headingMatch.groupValues[2])
+        }
+        bulletMatch != null -> {
+          flushParagraph()
+          val indent = indentOf(bulletMatch.groupValues[1])
+          blocks += MdBlock.ListItem(BULLET_MARKERS[indent % BULLET_MARKERS.size], indent, bulletMatch.groupValues[2])
+        }
+        orderedMatch != null -> {
+          flushParagraph()
+          blocks += MdBlock.ListItem(
+            "${orderedMatch.groupValues[2]}.",
+            indentOf(orderedMatch.groupValues[1]),
+            orderedMatch.groupValues[3],
+          )
+        }
+        else -> {
+          val last = blocks.lastOrNull()
+          if (paragraph.isEmpty() && last is MdBlock.ListItem && line.firstOrNull()?.isWhitespace() == true) {
+            // Indented continuation of the previous list item.
+            blocks[blocks.lastIndex] = last.copy(text = last.text + "\n" + trimmed)
+          } else {
+            if (paragraph.isNotEmpty()) paragraph.append('\n')
+            paragraph.append(trimmed)
+          }
         }
       }
     }
@@ -244,6 +265,14 @@ private fun AnnotatedString.Builder.appendInline(s: String, styles: InlineStyles
     }
   }
 
+  var noClosingBacktick = false
+  var noClosingDoubleAsterisk = false
+  var noClosingDoubleUnderscore = false
+  var noClosingStrikethrough = false
+  var noClosingAsterisk = false
+  var noClosingUnderscore = false
+  var noClosingLink = false
+
   var i = 0
   while (i < s.length) {
     val c = s[i]
@@ -254,37 +283,57 @@ private fun AnnotatedString.Builder.appendInline(s: String, styles: InlineStyles
       continue
     }
 
-    if (c == '`') {
+    if (c == '`' && !noClosingBacktick) {
       val end = s.indexOf('`', i + 1)
       if (end > i + 1) {
         flushPlain()
         withStyle(styles.code) { append(s.substring(i + 1, end)) }
         i = end + 1
         continue
+      } else if (end == -1) {
+        noClosingBacktick = true
       }
     }
 
-    if (s.startsWith("**", i) || s.startsWith("__", i) || s.startsWith("~~", i)) {
-      val delimiter = s.substring(i, i + 2)
-      val end = s.indexOf(delimiter, i + 2)
+    if ((c == '*' || c == '_' || c == '~') && i + 1 < s.length && s[i + 1] == c) {
+      val noClosing = when (c) {
+        '*' -> noClosingDoubleAsterisk
+        '_' -> noClosingDoubleUnderscore
+        else -> noClosingStrikethrough
+      }
       val openOk = i + 2 < s.length && !s[i + 2].isWhitespace()
-      val boundaryOk = delimiter != "__" || (i == 0 || !s[i - 1].isLetterOrDigit())
-      if (end > i + 2 && openOk && boundaryOk && !s[end - 1].isWhitespace()) {
-        flushPlain()
-        val style = if (delimiter == "~~") {
-          SpanStyle(textDecoration = TextDecoration.LineThrough)
-        } else {
-          SpanStyle(fontWeight = FontWeight.SemiBold)
+      val boundaryOk = c != '_' || (i == 0 || !s[i - 1].isLetterOrDigit())
+      if (!noClosing && openOk && boundaryOk) {
+        val delimiter = when (c) {
+          '*' -> "**"
+          '_' -> "__"
+          else -> "~~"
         }
-        withStyle(style) { appendInline(s.substring(i + 2, end), styles) }
-        i = end + 2
-        continue
+        val end = s.indexOf(delimiter, i + 2)
+        if (end == -1) {
+          when (c) {
+            '*' -> noClosingDoubleAsterisk = true
+            '_' -> noClosingDoubleUnderscore = true
+            else -> noClosingStrikethrough = true
+          }
+        } else if (end > i + 2 && !s[end - 1].isWhitespace()) {
+          flushPlain()
+          val style = if (c == '~') {
+            SpanStyle(textDecoration = TextDecoration.LineThrough)
+          } else {
+            SpanStyle(fontWeight = FontWeight.SemiBold)
+          }
+          withStyle(style) { appendInline(s.substring(i + 2, end), styles) }
+          i = end + 2
+          continue
+        }
       }
     }
 
     if ((c == '*' || c == '_') && i + 1 < s.length && !s[i + 1].isWhitespace() && s[i + 1] != c) {
+      val noClosing = if (c == '*') noClosingAsterisk else noClosingUnderscore
       val boundaryOk = c == '*' || i == 0 || !s[i - 1].isLetterOrDigit()
-      if (boundaryOk) {
+      if (!noClosing && boundaryOk) {
         var j = i + 1
         var end = -1
         while (j < s.length) {
@@ -302,11 +351,13 @@ private fun AnnotatedString.Builder.appendInline(s: String, styles: InlineStyles
           withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendInline(s.substring(i + 1, end), styles) }
           i = end + 1
           continue
+        } else if (end == -1) {
+          if (c == '*') noClosingAsterisk = true else noClosingUnderscore = true
         }
       }
     }
 
-    if (c == '[') {
+    if (c == '[' && !noClosingLink) {
       val close = s.indexOf("](", i + 1)
       val urlEnd = if (close > i) s.indexOf(')', close + 2) else -1
       if (close > i && urlEnd > close + 2) {
@@ -320,6 +371,8 @@ private fun AnnotatedString.Builder.appendInline(s: String, styles: InlineStyles
         }
         i = urlEnd + 1
         continue
+      } else if (close == -1 || urlEnd == -1) {
+        noClosingLink = true
       }
     }
 

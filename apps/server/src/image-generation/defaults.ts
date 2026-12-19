@@ -6,10 +6,11 @@ import { db } from '../database/client.js'
 import { applicationSettings, auditEvents, providerConnections, imageModels } from '../database/schema.js'
 import { AppError } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
+import { getApplicationSetting, invalidateApplicationSetting } from '../settings/cache.js'
 
 export async function readImageDefaults() {
-  const [row] = await db.select().from(applicationSettings).where(eq(applicationSettings.key, 'image')).limit(1)
-  return imageDefaultsSchema.parse(row?.value ?? {})
+  const value = await getApplicationSetting('image')
+  return imageDefaultsSchema.parse(value ?? {})
 }
 
 export function registerImageDefaultsRoutes(app: FastifyInstance) {
@@ -31,6 +32,7 @@ export function registerImageDefaultsRoutes(app: FastifyInstance) {
         .onConflictDoUpdate({ target: applicationSettings.key, set: { value, updatedBy: admin.id, updatedAt: new Date() } })
       await tx.insert(auditEvents).values({ id: newId(), actorUserId: admin.id, action: 'settings.image.update', targetType: 'application', metadata: value })
     })
+    invalidateApplicationSetting('image')
     return value
   })
 }

@@ -5,12 +5,12 @@ import { deleteAccountData, resumeAccountDeletions } from './account/deletion.js
 import { createServer } from 'node:http'
 import { checkReadiness } from './runtime-health.js'
 import { queryClient } from './database/client.js'
-import { redis } from './redis.js'
-import { Worker } from 'bullmq'
+import { createRedis, redis } from './redis.js'
+import { Worker, type Job } from 'bullmq'
 import { and, inArray, isNull, eq, sql } from 'drizzle-orm'
 import { getConfig } from './config.js'
 import { db } from './database/client.js'
-import { applicationSettings, chats, responses } from './database/schema.js'
+import { analyticsHourlyRollups, applicationSettings, chats, responses } from './database/schema.js'
 import { analyticsQueue, generationQueue, maintenanceQueue, payloadRetentionQueue, type AnalyticsJob, type CodexLoginJob, type EmbeddingJob, type FileDocJob, type GenerationJob, type MaintenanceJob } from './jobs.js'
 import { sweepRequestAnalytics } from './analytics/capture.js'
 import { RECENT_ROLLUP_HOURS, refreshAnalyticsRollups } from './analytics/rollups.js'
@@ -20,10 +20,11 @@ import { purgeExpiredDetailedPayloads } from './logging/detailed-payload-retenti
 import { processGeneration } from './responses/worker.js'
 import { sweepAbandonedReservations } from './responses/abandoned-reservations.js'
 import { closeAbandonedReservation } from './accounting/service.js'
-import { createExport, rebuildDailyRollups, runCleanup, scrubPersistedResponseBinaryContext } from './maintenance.js'
+import { createExport, rebuildDailyRollups, RESPONSE_BINARY_CONTEXT_SCRUB_SETTING_KEY, runCleanup, scrubPersistedResponseBinaryContext } from './maintenance.js'
 import { createFullBackup, restoreFullBackup } from './admin/backup.js'
 import { expireNormalChat, expireTemporaryChat, markExpiredChatsForPurge, purgePendingChats } from './chats/trash.js'
 import { parseAgentSettings } from './settings/application-settings.js'
+import { APPLICATION_SETTINGS_INVALIDATION_CHANNEL, handleApplicationSettingInvalidationMessage } from './settings/cache.js'
 import { accessibleChatCondition } from './chats/temporary.js'
 import { advanceMessageQueue, recoverMessageQueues } from './chats/message-queue.js'
 import { isTerminalResponseStatus } from './chats/message-queue-policy.js'
@@ -80,8 +81,9 @@ const generationWorker = new Worker<GenerationJob>('generation', async (job) => 
   concurrency: initialGenerationConcurrency,
 })
 
-const concurrencyRefreshInterval = setInterval(() => {
-  void readGenerationConcurrency().then((generationConcurrency) => {
+const refreshGenerationConcurrency = async () => {
+  try {
+    const generationConcurrency = await readGenerationConcurrency()
     if (generationConcurrency === generationWorker.concurrency) return
     const previousGenerationConcurrency = generationWorker.concurrency
     generationWorker.concurrency = generationConcurrency
@@ -89,13 +91,32 @@ const concurrencyRefreshInterval = setInterval(() => {
       level: 'info', service: 'pulpo-worker', event: 'worker.concurrency_updated',
       previousGenerationConcurrency, generationConcurrency,
     }))
-  }).catch((error: unknown) => {
+  } catch (error) {
     console.error(JSON.stringify({
       level: 'error', service: 'pulpo-worker', event: 'worker.concurrency_refresh_failed',
       error: safeErrorMessage(error),
     }))
-  })
-}, 15_000)
+  }
+}
+
+const settingsSubscriber = createRedis()
+settingsSubscriber.on('message', (channel: string, message: string) => {
+  if (channel !== APPLICATION_SETTINGS_INVALIDATION_CHANNEL) return
+  handleApplicationSettingInvalidationMessage(message)
+  try {
+    const parsed = JSON.parse(message) as { all?: boolean; keys?: unknown }
+    if (parsed.all || (Array.isArray(parsed.keys) && parsed.keys.includes('agent'))) {
+      void refreshGenerationConcurrency()
+    }
+  } catch {
+    void refreshGenerationConcurrency()
+  }
+})
+await settingsSubscriber.subscribe(APPLICATION_SETTINGS_INVALIDATION_CHANNEL)
+
+const concurrencyRefreshInterval = setInterval(() => {
+  void refreshGenerationConcurrency()
+}, 5 * 60 * 1_000)
 concurrencyRefreshInterval.unref()
 
 const payloadRetentionWorker = new Worker('payload-retention', async () => {
@@ -119,16 +140,43 @@ payloadRetentionWorker.on('failed', (job, error) => {
   }))
 })
 
-const maintenanceWorker = new Worker<MaintenanceJob>('maintenance', async (job) => {
+const runHeavyMaintenanceJob = async (job: Job<MaintenanceJob>) => {
   if (job.data.type === 'export') await createExport(String(job.data.payload?.exportId))
   if (job.data.type === 'delete-account') await deleteAccountData(String(job.data.payload?.userId))
+  if (job.data.type === 'backup') {
+    const finalAttempt = job.attemptsMade + 1 >= (job.opts.attempts ?? 1)
+    await createFullBackup(String(job.data.payload?.jobId), finalAttempt)
+  }
+  if (job.data.type === 'restore') await restoreFullBackup(String(job.data.payload?.jobId))
+}
+
+const heavyMaintenanceWorker = new Worker<MaintenanceJob>('maintenance-heavy', runHeavyMaintenanceJob, {
+  connection: { url: config.REDIS_URL },
+  concurrency: 1,
+})
+
+const maintenanceWorker = new Worker<MaintenanceJob>('maintenance', async (job) => {
+  if (job.data.type === 'export' || job.data.type === 'delete-account' || job.data.type === 'backup' || job.data.type === 'restore') {
+    await runHeavyMaintenanceJob(job)
+    return
+  }
   if (job.data.type === 'cleanup') { await resumeAccountDeletions(); await runCleanup() }
   if (job.data.type === 'backup-schedule') {
     // Also recover jobs stranded by a restore or crash without waiting for a worker restart.
     await reconcileBackupJobs()
     await runOffsiteBackupSchedule()
   }
-  if (job.data.type === 'scrub-response-binary-context') await scrubPersistedResponseBinaryContext()
+  if (job.data.type === 'scrub-response-binary-context') {
+    const result = await scrubPersistedResponseBinaryContext()
+    const payload = { completedAt: new Date().toISOString(), ...result }
+    await db.insert(applicationSettings).values({
+      key: RESPONSE_BINARY_CONTEXT_SCRUB_SETTING_KEY,
+      value: payload,
+    }).onConflictDoUpdate({
+      target: applicationSettings.key,
+      set: { value: payload, updatedAt: new Date() },
+    })
+  }
   if (job.data.type === 'purge-chats') {
     const userId = typeof job.data.payload?.userId === 'string' ? job.data.payload.userId : undefined
     await markExpiredChatsForPurge(new Date(), userId)
@@ -153,11 +201,6 @@ const maintenanceWorker = new Worker<MaintenanceJob>('maintenance', async (job) 
     }
   }
   if (job.data.type === 'rollup') await rebuildDailyRollups()
-  if (job.data.type === 'backup') {
-    const finalAttempt = job.attemptsMade + 1 >= (job.opts.attempts ?? 1)
-    await createFullBackup(String(job.data.payload?.jobId), finalAttempt)
-  }
-  if (job.data.type === 'restore') await restoreFullBackup(String(job.data.payload?.jobId))
   if (job.data.type === 'billing-reconcile') await reconcileBilling()
   if (job.data.type === 'app-store-sandbox-sync') await reconcileAppStoreBilling({ sandboxRenewals: true })
   if (job.data.type === 'auto-top-up' && typeof job.data.payload?.userId === 'string') await runAutoTopUp(job.data.payload.userId)
@@ -192,12 +235,17 @@ await payloadRetentionQueue.upsertJobScheduler('expire-payloads', { every: 60 * 
 await payloadRetentionQueue.add('startup-expiry', {})
 await maintenanceQueue.upsertJobScheduler('abandoned-reservations', { every: 5 * 60 * 1_000 }, { name: 'abandoned-reservations', data: { type: 'abandoned-reservations' } })
 await maintenanceQueue.upsertJobScheduler('payload-cleanup', { every: 15 * 60 * 1_000 }, { name: 'cleanup', data: { type: 'cleanup' } })
-await maintenanceQueue.upsertJobScheduler('offsite-backup-schedule', { every: 60 * 1_000 }, { name: 'backup-schedule', data: { type: 'backup-schedule' } })
+await maintenanceQueue.upsertJobScheduler('offsite-backup-schedule', { every: 5 * 60 * 1_000 }, { name: 'backup-schedule', data: { type: 'backup-schedule' } })
 await maintenanceQueue.upsertJobScheduler('daily-rollup', { pattern: '15 2 * * *' }, { name: 'rollup', data: { type: 'rollup' } })
 await analyticsQueue.upsertJobScheduler('analytics-sweep', { every: 60 * 1_000 }, { name: 'sweep', data: { type: 'sweep' } })
 await analyticsQueue.upsertJobScheduler('analytics-rollup-recent', { every: 10 * 60 * 1_000 }, { name: 'rollup-recent', data: { type: 'rollup-recent' } })
 await analyticsQueue.upsertJobScheduler('analytics-rollup-full', { pattern: '30 2 * * *' }, { name: 'rollup-full', data: { type: 'rollup-full' } })
-await analyticsQueue.add('startup-rollup-full', { type: 'rollup-full' }, { jobId: `startup-analytics-rollup-${Date.now()}` })
+const [existingAnalyticsRollup] = await db.select({ hour: analyticsHourlyRollups.hour }).from(analyticsHourlyRollups).limit(1)
+if (existingAnalyticsRollup) {
+  await analyticsQueue.add('startup-rollup-recent', { type: 'rollup-recent' }, { jobId: `startup-analytics-rollup-${Date.now()}` })
+} else {
+  await analyticsQueue.add('startup-rollup-full', { type: 'rollup-full' }, { jobId: `startup-analytics-rollup-${Date.now()}` })
+}
 if (config.PULPO_BILLING_ENABLED) {
   await maintenanceQueue.upsertJobScheduler('billing-reconcile', { every: 60 * 60 * 1_000 }, {
     name: 'billing-reconcile', data: { type: 'billing-reconcile' },
@@ -215,11 +263,17 @@ if (config.PULPO_BILLING_ENABLED && acceptedAppStoreEnvironments(config).include
   await maintenanceQueue.removeJobScheduler('app-store-sandbox-sync')
 }
 await maintenanceQueue.add('startup-cleanup', { type: 'cleanup' }, { jobId: `startup-cleanup-${Date.now()}` })
-await maintenanceQueue.add('startup-response-context-scrub', { type: 'scrub-response-binary-context' }, {
-  jobId: 'response-context-scrub-v1',
-  attempts: 3,
-  removeOnFail: true,
-})
+const [scrubFlag] = await db.select({ value: applicationSettings.value })
+  .from(applicationSettings)
+  .where(eq(applicationSettings.key, RESPONSE_BINARY_CONTEXT_SCRUB_SETTING_KEY))
+  .limit(1)
+if (!(scrubFlag?.value as { completedAt?: unknown } | undefined)?.completedAt) {
+  await maintenanceQueue.add('startup-response-context-scrub', { type: 'scrub-response-binary-context' }, {
+    jobId: 'response-context-scrub-v1',
+    attempts: 3,
+    removeOnFail: true,
+  })
+}
 await reconcileBackupJobs()
 
 generationWorker.on('failed', (job, error) => {
@@ -229,20 +283,24 @@ generationWorker.on('failed', (job, error) => {
   }))
 })
 
-maintenanceWorker.on('completed', (job) => {
+const onBackupCompleted = (job: Job<MaintenanceJob>) => {
   if (job.data.type !== 'backup') return
   console.info(JSON.stringify({
     level: 'info', service: 'pulpo-worker', event: 'backup.completed', jobId: job.data.payload?.jobId,
   }))
-})
-
-maintenanceWorker.on('failed', (job, error) => {
+}
+const onBackupFailed = (job: Job<MaintenanceJob> | undefined, error: Error) => {
   if (job?.data.type !== 'backup') return
   console.error(JSON.stringify({
     level: 'error', service: 'pulpo-worker', event: 'backup.failed', jobId: job.data.payload?.jobId,
     attempt: job.attemptsMade, error: safeErrorMessage(error),
   }))
-})
+}
+
+maintenanceWorker.on('completed', onBackupCompleted)
+maintenanceWorker.on('failed', onBackupFailed)
+heavyMaintenanceWorker.on('completed', onBackupCompleted)
+heavyMaintenanceWorker.on('failed', onBackupFailed)
 
 const recoverable = await db
   .select({ id: responses.id })
@@ -256,7 +314,7 @@ for (const response of recoverable) {
 await recoverMessageQueues()
 if ((await readEpisodicMemorySettings()).enabled) await enqueueEpisodicReconciliation()
 
-const workers = [generationWorker, codexLoginWorker, embeddingWorker, maintenanceWorker, payloadRetentionWorker, fileDocWorker, analyticsWorker]
+const workers = [generationWorker, codexLoginWorker, embeddingWorker, maintenanceWorker, heavyMaintenanceWorker, payloadRetentionWorker, fileDocWorker, analyticsWorker]
 await Promise.all(workers.map((worker) => worker.waitUntilReady()))
 let stopping = false
 // Private health endpoint used by Docker/Coolify, never routed publicly.
@@ -282,6 +340,7 @@ const shutdown = async (signal: string) => {
   stopping = true
   console.info(JSON.stringify({ level: 'info', service: 'pulpo-worker', event: 'worker.stopping', signal }))
   clearInterval(concurrencyRefreshInterval)
+  settingsSubscriber.disconnect()
   healthServer.close()
   // Stop all consumers from taking more jobs immediately, then drain them
   // together. Sequential close could keep accepting work during shutdown.

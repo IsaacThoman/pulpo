@@ -1,7 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Download, FolderDown, FolderInput, Loader2, Pause, Play, RotateCcw, RotateCw, X } from 'lucide-react'
 import { SPEECH_SEEK_SECONDS, nextSpeechRate, speechRateLabel, speechTimeLabel, type SpeechPlaybackState, type SpeechProgress } from '@pulpo/client-core'
-import { speechAudioBlob } from './playback'
 import { speechPlayback } from './state'
 import { ui } from '@/i18n/ui'
 import { ActionButton } from '@/components/chat/ActionButton'
@@ -79,7 +78,10 @@ function SpeechSaveMenu({ ready }: { ready: boolean }) {
   const [picking, setPicking] = useState<{ blob: Blob; name: string } | null>(null)
   const prepare = async (then: (audio: { blob: Blob; name: string }) => void) => {
     setPreparing(true)
-    try { then(await speechAudioBlob()) }
+    try {
+      const { speechAudioBlob } = await import('./playback')
+      then(await speechAudioBlob())
+    }
     catch (error) { useFileToasts.getState().show({ message: ui(error instanceof Error ? error.message : 'Speech generation failed'), tone: 'error' }) }
     finally { setPreparing(false) }
   }
@@ -102,15 +104,9 @@ function SpeechSaveMenu({ ready }: { ready: boolean }) {
   )
 }
 
-/**
- * Controls beneath a message's Read aloud button. They stay after the message ends so it
- * can be replayed or rewound from its generated audio, until closed or another read starts.
- */
-export function SpeechPlayer({ messageKey }: { messageKey: string }) {
+function ActiveSpeechPlayer() {
   const state = useSyncExternalStore(speechPlayback.subscribe, speechPlayback.getSnapshot, speechPlayback.getSnapshot)
-  const visible = state.key === messageKey
-  const progress = useSpeechProgress(visible, state)
-  if (!visible) return null
+  const progress = useSpeechProgress(true, state)
   const loading = state.phase === 'loading'
   const ended = state.phase === 'ended'
   return (
@@ -140,4 +136,18 @@ export function SpeechPlayer({ messageKey }: { messageKey: string }) {
       </ActionButton>
     </section>
   )
+}
+
+/**
+ * Controls beneath a message's Read aloud button. They stay after the message ends so it
+ * can be replayed or rewound from its generated audio, until closed or another read starts.
+ * Inactive messages subscribe only to a derived boolean and mount nothing.
+ */
+export function SpeechPlayer({ messageKey }: { messageKey: string }) {
+  const visible = useSyncExternalStore(
+    speechPlayback.subscribe,
+    () => speechPlayback.getSnapshot().key === messageKey,
+    () => speechPlayback.getSnapshot().key === messageKey,
+  )
+  return visible ? <ActiveSpeechPlayer /> : null
 }

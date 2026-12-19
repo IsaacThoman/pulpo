@@ -3,12 +3,13 @@ import type { CreateQueuedMessageInput, QueuedMessage, ReorderQueuedMessageInput
 import { clientPlatformSchema, parseClientFeaturesHeader } from '@pulpo/contracts'
 import type { ClientAttribution } from '../analytics/capture.js'
 import { db } from '../database/client.js'
-import { applicationSettings, attachments, chats, models, queuedMessages, responses, users } from '../database/schema.js'
+import { attachments, chats, models, queuedMessages, responses, users } from '../database/schema.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { publishStateChange } from '../responses/events.js'
 import { createResponse, resolveResponseGeneration } from '../responses/service.js'
 import { parseAgentSettings } from '../settings/application-settings.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { attachmentsRequireAgentMode } from '../attachments/policy.js'
 import { accessibleChatCondition } from './temporary.js'
 import { canPromoteQueueHead, nextQueuePosition, reorderQueueIds } from './message-queue-policy.js'
@@ -58,9 +59,7 @@ async function validateQueueInput(
     throw new AppError(400, 'attachment_requires_agent', 'Non-image attachments require Agent mode')
   }
   if (!input.agentMode && !input.phone) return { computer: null, phone: null }
-  const [agentRow] = await db.select({ value: applicationSettings.value })
-    .from(applicationSettings).where(eq(applicationSettings.key, 'agent')).limit(1)
-  const agentSettings = parseAgentSettings(agentRow?.value)
+  const agentSettings = parseAgentSettings(await getApplicationSetting('agent'))
   const origin = actorUserId ? 'admin_chat' : 'web'
   const phone = admitPhone({
     phone: input.phone, origin, clientFeatures: client?.features, phoneToolsAccess: agentSettings.phoneToolsAccess, model,

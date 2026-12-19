@@ -5,12 +5,12 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import { Check, Copy, Download, FileText, Folder, ImageIcon, Play } from 'lucide-react'
 import { Link, useInRouterContext } from 'react-router-dom'
-import { normalizeMathDelimiters, unwrapBoxedMinipages } from '@pulpo/client-core'
+import { preprocessMarkdown } from '@pulpo/client-core'
 import { CALCULATOR_LANGUAGE } from '@pulpo/client-core/calculator'
 import { CalculatorBlock } from './CalculatorBlock'
 import { QUIZ_LANGUAGE } from '@pulpo/client-core/quiz'
 import { HighlightedCode } from '@/components/chat/HighlightedCode'
-import { hasMathSyntax, isPlainTextMarkdown, splitMarkdownBlocks } from '@/components/chat/markdown-blocks'
+import { hasMathSyntax, isPlainTextMarkdown, splitMarkdownBlocks, splitMarkdownDefinitions } from '@/components/chat/markdown-blocks'
 import { useKatexPlugin } from '@/components/chat/markdown-katex'
 import { MarkdownStreamingContext } from '@/components/chat/markdown-streaming'
 import { QuizBlock } from '@/components/chat/QuizBlock'
@@ -234,9 +234,13 @@ function mathRehypePlugins(rehypeKatex: NonNullable<Options['rehypePlugins']>[nu
   return caret ? cached.caret : cached.plain
 }
 
-const STREAM_RENDER_INTERVAL_MS = 33
+function streamRenderIntervalMs(tailLength: number): number {
+  if (tailLength >= 16_384) return 100
+  if (tailLength >= 4_096) return 66
+  return 33
+}
 
-function useRenderedContent(content: string, streaming: boolean): string {
+function useRenderedContent(content: string, streaming: boolean, tailLengthRef: { current: number }): string {
   const latest = useRef(content)
   latest.current = content
   const [rendered, setRendered] = useState(content)
@@ -253,11 +257,12 @@ function useRenderedContent(content: string, streaming: boolean): string {
     }
     if (content === rendered) return
     if (timerRef.current !== null) return
+    const estimatedTailLength = tailLengthRef.current + Math.max(0, content.length - rendered.length)
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null
       setRendered(latest.current)
-    }, STREAM_RENDER_INTERVAL_MS)
-  }, [content, rendered, streaming])
+    }, streamRenderIntervalMs(estimatedTailLength))
+  }, [content, rendered, streaming, tailLengthRef])
 
   useEffect(() => () => {
     if (timerRef.current !== null) {
@@ -287,7 +292,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   const hasMath = useMemo(() => hasMathSyntax(content), [content])
   const rehypeKatex = useKatexPlugin(hasMath)
   const normalized = useMemo(
-    () => hasMath ? normalizeMathDelimiters(unwrapBoxedMinipages(content), { displayMathStyle: 'multiline' }) : content,
+    () => hasMath ? preprocessMarkdown(content, { linkImages: false, displayMathStyle: 'multiline' }) : content,
     [content, hasMath],
   )
   const useMathPipeline = hasMath && rehypeKatex !== null
@@ -360,7 +365,8 @@ export const Markdown = memo(function Markdown({
   components?: Components
   urlTransform?: UrlTransform
 }) {
-  const rendered = useRenderedContent(content, streaming)
+  const tailLengthRef = useRef(0)
+  const rendered = useRenderedContent(content, streaming, tailLengthRef)
   const defaults = assistant ? assistantComponents : markdownComponents
   const mergedComponents = useMemo(() => components ? { ...defaults, ...components } : defaults, [components, defaults])
 
@@ -371,10 +377,29 @@ export const Markdown = memo(function Markdown({
     && !urlTransform
     && isPlainTextMarkdown(rendered)
 
-  const blocks = useMemo(
-    () => (usePlainFastPath ? [] : splitMarkdownBlocks(rendered)),
+  const split = useMemo(
+    () => (usePlainFastPath ? null : splitMarkdownBlocks(rendered)),
     [rendered, usePlainFastPath],
   )
+  tailLengthRef.current = split ? split.tail.length : rendered.length
+
+  const { linkDefinitions, footnoteDefinitions } = useMemo(
+    () => (split?.definitions ? splitMarkdownDefinitions(split.definitions) : { linkDefinitions: '', footnoteDefinitions: '' }),
+    [split?.definitions],
+  )
+
+  const blocks = useMemo(() => {
+    if (!split) return []
+    const raw = split.tail ? [...split.stableBlocks, split.tail] : split.stableBlocks
+    if (raw.length === 0) return split.definitions ? [split.definitions] : []
+    if (!linkDefinitions && !footnoteDefinitions) return raw
+    return raw.map((block) => {
+      let next = block
+      if (linkDefinitions && block.includes('[')) next = `${next}\n\n${linkDefinitions}`
+      if (footnoteDefinitions && block.includes('[^')) next = `${next}\n\n${footnoteDefinitions}`
+      return next
+    })
+  }, [split, linkDefinitions, footnoteDefinitions])
 
   if (usePlainFastPath) {
     return <PlainTextMarkdown content={rendered} />

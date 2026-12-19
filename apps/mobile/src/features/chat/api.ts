@@ -13,6 +13,7 @@ import { queueOfflineMutation } from '../../data/mutations'
 import { shareLocalFile } from '../../native/shareFile'
 import type { AttachmentDraft, BranchActivationResult, ServerAttachment, ServerChat, ServerFolder } from '../../types'
 import { useRealtimeStore } from '../../providers/realtimeStore'
+import { registerAccountCleanup } from '../../store/accountCleanup'
 import { usePreferencesStore } from '../../store/preferences'
 import { useSessionStore } from '../../store/session'
 
@@ -547,8 +548,26 @@ async function downloadAttachmentOnce(id: string, name: string): Promise<File> {
 }
 
 const enqueueThumbnail = createUploadQueue(2)
-/** Thumbnail files already on disk this session, so a remounted row shows its image at once. */
+const MAX_RESOLVED_THUMBNAILS = 200
+/** LRU cache of thumbnail files already on disk this session, so a remounted row shows its image at once. */
 const resolvedAttachmentThumbnails = new Map<string, string>()
+
+registerAccountCleanup((namespace) => {
+  const prefix = `${namespace}:`
+  for (const key of resolvedAttachmentThumbnails.keys()) {
+    if (key.startsWith(prefix)) resolvedAttachmentThumbnails.delete(key)
+  }
+})
+
+function rememberAttachmentThumbnail(key: string, uri: string): void {
+  resolvedAttachmentThumbnails.delete(key)
+  resolvedAttachmentThumbnails.set(key, uri)
+  while (resolvedAttachmentThumbnails.size > MAX_RESOLVED_THUMBNAILS) {
+    const oldest = resolvedAttachmentThumbnails.keys().next().value
+    if (oldest === undefined) break
+    resolvedAttachmentThumbnails.delete(oldest)
+  }
+}
 
 function thumbnailKey(id: string): { namespace: string | null; key: string } {
   const { instanceUrl, user } = useSessionStore.getState()
@@ -556,14 +575,20 @@ function thumbnailKey(id: string): { namespace: string | null; key: string } {
   return { namespace, key: `${namespace}:${id}` }
 }
 
-/** The thumbnail's file if this session already resolved it and it is still cached. */
+/** The thumbnail's file if this session already resolved it. Callers evict via `evictCachedAttachmentThumbnail` on image error. */
 export function cachedAttachmentThumbnailUri(id: string): string | undefined {
   const { key } = thumbnailKey(id)
   const uri = resolvedAttachmentThumbnails.get(key)
   if (!uri) return undefined
-  if (new File(uri).exists) return uri
   resolvedAttachmentThumbnails.delete(key)
-  return undefined
+  resolvedAttachmentThumbnails.set(key, uri)
+  return uri
+}
+
+/** Evicts a remembered thumbnail URI after an image load error (e.g. OS cache eviction) so it can be re-downloaded. */
+export function evictCachedAttachmentThumbnail(id: string): void {
+  const { key } = thumbnailKey(id)
+  resolvedAttachmentThumbnails.delete(key)
 }
 
 export function downloadAttachmentThumbnail(id: string): Promise<File> {
@@ -593,7 +618,7 @@ export function downloadAttachmentThumbnail(id: string): Promise<File> {
   void pending.then(
     (file) => {
       activeAttachmentThumbnails.delete(key)
-      resolvedAttachmentThumbnails.set(key, file.uri)
+      rememberAttachmentThumbnail(key, file.uri)
     },
     () => activeAttachmentThumbnails.delete(key),
   )

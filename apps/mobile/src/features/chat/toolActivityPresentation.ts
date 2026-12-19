@@ -1,55 +1,53 @@
 import { agentPathName, pulpoFilesCommand } from '@pulpo/client-core/files';
-import {
-  AlarmClock,
-  AppWindow,
-  Bell,
-  BellRing,
-  Calendar,
-  Camera,
-  Clipboard,
-  Contact,
-  ExternalLink,
-  FileDiff,
-  FilePenLine,
-  FilePlus,
-  FileText,
-  FolderDown,
-  FolderInput,
-  FolderOpen,
-  FolderPlus,
-  FolderSearch,
-  FolderUp,
-  Globe,
-  HeartPulse,
-  Home,
-  Hourglass,
-  Image,
-  Keyboard,
-  List,
-  MapPin,
-  MessageSquare,
-  Mouse,
-  MousePointerClick,
-  Move,
-  Music,
-  Navigation,
-  Paperclip,
-  Phone,
-  PhoneCall,
-  Podcast,
-  Search,
-  Settings,
-  Share2,
-  Smartphone,
-  Terminal,
-  TextCursorInput,
-  Timer,
-  Trash2,
-  UserPlus,
-  Wrench,
-  Zap,
-  type LucideIcon,
-} from 'lucide-react-native';
+import type { LucideIcon } from 'lucide-react-native';
+import AlarmClock from 'lucide-react-native/icons/alarm-clock';
+import AppWindow from 'lucide-react-native/icons/app-window';
+import Bell from 'lucide-react-native/icons/bell';
+import BellRing from 'lucide-react-native/icons/bell-ring';
+import Calendar from 'lucide-react-native/icons/calendar';
+import Camera from 'lucide-react-native/icons/camera';
+import Clipboard from 'lucide-react-native/icons/clipboard';
+import Contact from 'lucide-react-native/icons/contact';
+import ExternalLink from 'lucide-react-native/icons/external-link';
+import FileDiff from 'lucide-react-native/icons/file-diff';
+import FilePenLine from 'lucide-react-native/icons/file-pen-line';
+import FilePlus from 'lucide-react-native/icons/file-plus';
+import FileText from 'lucide-react-native/icons/file-text';
+import FolderDown from 'lucide-react-native/icons/folder-down';
+import FolderInput from 'lucide-react-native/icons/folder-input';
+import FolderOpen from 'lucide-react-native/icons/folder-open';
+import FolderPlus from 'lucide-react-native/icons/folder-plus';
+import FolderSearch from 'lucide-react-native/icons/folder-search';
+import FolderUp from 'lucide-react-native/icons/folder-up';
+import Globe from 'lucide-react-native/icons/globe';
+import HeartPulse from 'lucide-react-native/icons/heart-pulse';
+import Home from 'lucide-react-native/icons/house';
+import Hourglass from 'lucide-react-native/icons/hourglass';
+import Image from 'lucide-react-native/icons/image';
+import Keyboard from 'lucide-react-native/icons/keyboard';
+import List from 'lucide-react-native/icons/list';
+import MapPin from 'lucide-react-native/icons/map-pin';
+import MessageSquare from 'lucide-react-native/icons/message-square';
+import Mouse from 'lucide-react-native/icons/mouse';
+import MousePointerClick from 'lucide-react-native/icons/mouse-pointer-click';
+import Move from 'lucide-react-native/icons/move';
+import Music from 'lucide-react-native/icons/music';
+import Navigation from 'lucide-react-native/icons/navigation';
+import Paperclip from 'lucide-react-native/icons/paperclip';
+import Phone from 'lucide-react-native/icons/phone';
+import PhoneCall from 'lucide-react-native/icons/phone-call';
+import Podcast from 'lucide-react-native/icons/mic-signal';
+import Search from 'lucide-react-native/icons/search';
+import Settings from 'lucide-react-native/icons/settings';
+import Share2 from 'lucide-react-native/icons/share-2';
+import Smartphone from 'lucide-react-native/icons/smartphone';
+import Terminal from 'lucide-react-native/icons/terminal';
+import TextCursorInput from 'lucide-react-native/icons/text-cursor-input';
+import Timer from 'lucide-react-native/icons/timer';
+import Trash2 from 'lucide-react-native/icons/trash-2';
+import UserPlus from 'lucide-react-native/icons/user-plus';
+import Wrench from 'lucide-react-native/icons/wrench';
+import Zap from 'lucide-react-native/icons/zap';
 
 type ToolActivityPresentation = {
   icon: LucideIcon;

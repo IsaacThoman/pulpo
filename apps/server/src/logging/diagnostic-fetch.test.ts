@@ -98,4 +98,40 @@ describe('provider diagnostics', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 
+  it('skips JSON.parse on normal SSE delta frames when capture is disabled while still detecting CRLF-split errors', async () => {
+    mocks.begin.mockReturnValue({ id: 'off', capture: false })
+    const parseSpy = vi.spyOn(JSON, 'parse')
+    try {
+      const normalStream = new ReadableStream({
+        start(controller) {
+          const enc = new TextEncoder()
+          controller.enqueue(enc.encode('data: {"type":"response.output_text.delta","delta":"hello"}\r\n\r\n'))
+          controller.enqueue(enc.encode('data: {"type":"response.output_text.delta","delta":" world"}\r\n\r\n'))
+          controller.close()
+        },
+      })
+      const fetch = diagnosticFetch(context, vi.fn().mockResolvedValue(new Response(normalStream, { headers: { 'content-type': 'text/event-stream' } })))
+      await (await fetch('https://provider.test')).text()
+      expect(parseSpy).not.toHaveBeenCalled()
+      expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ id: 'off' }), expect.objectContaining({ firstTokenMs: expect.any(Number) }), 'completed')
+
+      // Split \r and \n across chunks on a stream error frame.
+      parseSpy.mockClear()
+      const errorStream = new ReadableStream({
+        start(controller) {
+          const enc = new TextEncoder()
+          controller.enqueue(enc.encode('data: {"type":"error","error":{"code":"rate_limit","message":"Slow down"}}\r'))
+          controller.enqueue(enc.encode('\n\r\n'))
+          controller.close()
+        },
+      })
+      const errorFetch = diagnosticFetch(context, vi.fn().mockResolvedValue(new Response(errorStream, { headers: { 'content-type': 'text/event-stream' } })))
+      await (await errorFetch('https://provider.test')).text()
+      expect(parseSpy).toHaveBeenCalledTimes(1)
+      expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ id: 'off' }), expect.objectContaining({ failureStage: 'provider_stream', errorCode: 'rate_limit' }), 'failed')
+    } finally {
+      parseSpy.mockRestore()
+    }
+  })
+
 })

@@ -1,11 +1,12 @@
-import { type PropsWithChildren, useEffect } from 'react'
+import { type PropsWithChildren, useContext, useEffect } from 'react'
+import { QueryClientContext } from '@tanstack/react-query'
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client'
 import { flushQueryPersistence, indexedDbPersister } from './local-first/database'
 import { queryClient } from './query-client'
 import { shouldPersistQuery } from './query-persistence'
 import { isDesktopRuntime, runtimeInstanceUrl } from './runtime'
 
-export function QueryProvider({ children }: PropsWithChildren) {
+function PersistedQueryProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     const onOnline = () => void queryClient.resumePausedMutations()
     const onHidden = () => { if (document.visibilityState === 'hidden') void flushQueryPersistence() }
@@ -36,4 +37,10 @@ export function QueryProvider({ children }: PropsWithChildren) {
       {children}
     </PersistQueryClientProvider>
   )
+}
+
+export function QueryProvider({ children }: PropsWithChildren) {
+  const existingClient = useContext(QueryClientContext)
+  if (existingClient) return <>{children}</>
+  return <PersistedQueryProvider>{children}</PersistedQueryProvider>
 }

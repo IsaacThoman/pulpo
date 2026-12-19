@@ -30,10 +30,26 @@ export function writeOutput(io: CliIo, value: unknown, json: boolean): void {
   if (!rows.length) return
   const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))]
     .filter((column) => rows.some((row) => row[column] !== undefined))
-  const widths = columns.map((column) => Math.max(column.length, ...rows.map((row) => scalar(row[column]).length)))
-  io.stdout.write(`${columns.map((column, index) => column.padEnd(widths[index]!)).join('  ')}\n`)
-  io.stdout.write(`${widths.map((width) => '-'.repeat(width)).join('  ')}\n`)
-  for (const row of rows) io.stdout.write(`${columns.map((column, index) => scalar(row[column]).padEnd(widths[index]!)).join('  ')}\n`)
+  const widths = columns.map((column) => column.length)
+  const cells: string[][] = new Array(rows.length)
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    const row = rows[rowIndex]!
+    const rendered: string[] = new Array(columns.length)
+    for (let colIndex = 0; colIndex < columns.length; colIndex++) {
+      const text = scalar(row[columns[colIndex]!])
+      rendered[colIndex] = text
+      if (text.length > widths[colIndex]!) widths[colIndex] = text.length
+    }
+    cells[rowIndex] = rendered
+  }
+  const lines: string[] = new Array(rows.length + 2)
+  lines[0] = columns.map((column, index) => column.padEnd(widths[index]!)).join('  ')
+  lines[1] = widths.map((width) => '-'.repeat(width)).join('  ')
+  for (let rowIndex = 0; rowIndex < cells.length; rowIndex++) {
+    const rendered = cells[rowIndex]!
+    lines[rowIndex + 2] = rendered.map((text, index) => text.padEnd(widths[index]!)).join('  ')
+  }
+  io.stdout.write(`${lines.join('\n')}\n`)
 }
 
 export function writeError(io: CliIo, message: string, json = false, code = 'cli_error'): void {

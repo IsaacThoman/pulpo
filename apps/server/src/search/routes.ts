@@ -237,7 +237,7 @@ function settleSearchBudgetAsync(
     reservationId: string
     costMicros: number
     type: 'web_search'
-    metadata: { provider: string; category: SearchCategory; resultCount: number }
+    metadata: { provider: string; category: SearchCategory | 'places'; resultCount: number }
   },
 ) {
   // Initiate settlement synchronously so billing starts immediately, without blocking the response.
@@ -598,6 +598,24 @@ export function registerSearchRoutes(app: FastifyInstance) {
   const serpCache = createSearchCache<SerpResponse>(redis)
   const providerCache = createSearchCache<ProviderResultList>(redis)
   const placesCache = createSearchCache<PlaceSearchResponse>(redis)
+  interface StreamFlightResult {
+    response: SerpResponse
+    cacheable: boolean
+    cachePolicy: CachePolicy
+    pendingEnrichment?: Promise<EnrichmentPatch | undefined>
+    pendingNewsThumbs?: Promise<EngineResults['results']>
+  }
+  interface StreamFlight {
+    owner: string
+    controller: AbortController
+    waiters: number
+    complete: boolean
+    partialLists?: ProviderResultList[]
+    partialListeners: Set<(lists: ProviderResultList[]) => void>
+    promise: Promise<StreamFlightResult>
+  }
+  const streamFlights = new Map<string, StreamFlight>()
+  const swrRefreshFlights = new Set<string>()
   registerSearchBootstrapRoute(app, searchOrigin, readSearchConfig)
   registerSearchAccountRoute(app, searchUser)
   registerSearchCurrencyRoute(app, searchUser)
@@ -794,12 +812,11 @@ export function registerSearchRoutes(app: FastifyInstance) {
             throw new AppError(502, 'places_unavailable', 'Place search is temporarily unavailable. Try again.', 'server_error')
           }
           if (result.results.length && reservationId) {
-            const held = reservationId
-            await flightTimer.time('settleMs', () => settleMeteredBudget({
-              reservationId: held, costMicros, type: 'web_search',
-              metadata: { provider, category: 'places', resultCount: result.results.length },
-            }))
             settled = true
+            settleSearchBudgetAsync(request, {
+              reservationId, costMicros, type: 'web_search',
+              metadata: { provider, category: 'places', resultCount: result.results.length },
+            })
           }
           return { data: result, cacheable: Boolean(result.results.length) }
         } finally {
@@ -857,11 +874,6 @@ export function registerSearchRoutes(app: FastifyInstance) {
         }
       },
     }
-  }
-
-  async function readSerpCacheHit(key: string, policy: CachePolicy, signal: AbortSignal): Promise<SerpResponse | undefined> {
-    const hit = await serpCache.readHit(key, policy, signal)
-    return hit?.data
   }
 
   async function prepareSearchQuery(request: FastifyRequest, timer: SearchTimer, userId: string, input: QueryInput, filters: ReturnType<typeof searchHostFilters>, outcome: RequestOutcome) {
@@ -1097,68 +1109,33 @@ export function registerSearchRoutes(app: FastifyInstance) {
     const onAbort = () => queue.close()
     signal.addEventListener('abort', onAbort, { once: true })
 
-    void (async () => {
-      try {
-        if (matchesNothing) {
-          outcome.outcome = 'filtered'
-          timer.firstResult()
-          const empty = baseline
-            ? { provider: fallbackProvider, results: [] }
-            : { provider: fallbackProvider, providers: [], blended: false, cached: false, results: [] }
-          queue.pushRaw(`data: ${JSON.stringify({ type: 'results', data: empty, final: true })}\n\ndata: ${JSON.stringify({ type: 'done' })}\n\n`)
-          return
-        }
-
-        const cacheStarted = performance.now()
-        const cachedData = await readSerpCacheHit(key, policy, signal)
-        if (cachedData) {
-          timer.cacheHit(performance.now() - cacheStarted)
-          timer.firstResult()
-          const result = project(cachedData, true)
-          Object.assign(outcome, { outcome: hasResults(result) ? 'success' : 'empty', provider: result.provider, resultCount: result.results.length })
-          queue.pushRaw(`data: ${JSON.stringify({ type: 'results', data: result, final: true })}\n\ndata: ${JSON.stringify({ type: 'done' })}\n\n`)
-          return
-        }
-
+    function runStreamExecution(
+      execSignal: AbortSignal,
+      execTimer: SearchTimer,
+      refresh: boolean,
+      onPartial?: (lists: ProviderResultList[]) => void,
+    ): Promise<StreamFlightResult> {
+      return (async () => {
         const adapters = providerAdapters(settings, providers)
         let execution: Awaited<ReturnType<typeof executeProviders>> | undefined
         let response: SerpResponse
         let pendingEnrichment: Promise<EnrichmentPatch | undefined> | undefined
-        let emittedInitial = false
-        let emittedProviderCount = 0
-
-        const handlePartial = (partialLists: ProviderResultList[]) => {
-          if (signal.aborted || emittedInitial || !partialLists.length) return
-          const fused = fuseSearchResults(partialLists, { category: input.category })
-          const partialResponse: SerpResponse = {
-            ...fused,
-            provider: partialLists[0]!.provider,
-            providers: partialLists.map(list => list.provider),
-            blended: partialLists.length > 1,
-          }
-          const projected = project(partialResponse, false)
-          if (!hasResults(projected)) return
-          emittedInitial = true
-          emittedProviderCount = projected.providers?.length ?? 0
-          timer.firstResult()
-          queue.push({ type: 'results', data: projected, final: false })
-        }
 
         const execute = (
-          adapters: SearchAdapter[], upstream: ProviderInput, execSignal: AbortSignal,
+          adapters: SearchAdapter[], upstream: ProviderInput, providerSignal: AbortSignal,
           filter: (result: EngineResults) => EngineResults,
         ) => executeProviders({
-          request, timer, settings, input: upstream, adapters, providerHealth,
+          request, timer: execTimer, settings, input: upstream, adapters, providerHealth,
           providerCache: baseline ? undefined : providerCache,
-          userId: user.id, signal: execSignal, refresh: false, mode, filter, expandedImages: input.expandedImages,
-          onPartial: !baseline && mode === 'blended' ? handlePartial : undefined,
+          userId: user.id, signal: providerSignal, refresh, mode, filter, expandedImages: input.expandedImages,
+          onPartial,
         })
 
         if (baseline) {
           execution = await execute(adapters, {
             query: filters.query, text: filters.query, category: input.category, limit: poolLimit, page, region, safeSearch,
             includeDomains: filters.includeDomains, excludeDomains: filters.excludeDomains, freshness, verbatim: false,
-          }, signal, result => filterSearchHosts(result, filters))
+          }, execSignal, result => filterSearchHosts(result, filters))
           response = execution.lists[0] ?? execution.empty ?? { provider: fallbackProvider, results: [] }
         } else {
           const search = createSearchOrchestrator({
@@ -1173,7 +1150,7 @@ export function registerSearchRoutes(app: FastifyInstance) {
             },
           })
           const { plan: _plan, failedProviders: _failedProviders, pendingEnrichment: pending, ...result } = await search({
-            query: plan, lens, category: input.category, limit: poolLimit, page, region, lang, safeSearch, freshness, signal,
+            query: plan, lens, category: input.category, limit: poolLimit, page, region, lang, safeSearch, freshness, signal: execSignal,
           })
           pendingEnrichment = pending
           response = {
@@ -1183,10 +1160,7 @@ export function registerSearchRoutes(app: FastifyInstance) {
           }
         }
 
-        if (signal.aborted) {
-          outcome.outcome = 'cancelled'
-          return
-        }
+        execSignal.throwIfAborted()
 
         if (!hasResults(response)) {
           if (execution?.budget && !execution.empty) throw execution.budget
@@ -1207,13 +1181,168 @@ export function registerSearchRoutes(app: FastifyInstance) {
           : policy
         if (cacheable) serpCache.put(key, cachePolicy, response)
 
-        const projected = project(response, false)
-        Object.assign(outcome, { outcome: hasResults(projected) ? 'success' : 'empty', provider: projected.provider, resultCount: projected.results.length })
-
         const hasPendingNewsThumbs = !baseline && input.category === 'news'
           && Boolean(response.providers?.includes('brave'))
           && response.results.some(item => !item.thumbnailUrl && !item.imageUrl)
-        const hasPendingAsync = Boolean((pendingEnrichment || hasPendingNewsThumbs) && !signal.aborted)
+        const pendingNewsThumbs = hasPendingNewsThumbs
+          ? enrichMissingNewsThumbnails(response.results, { cache: searchCache, signal: AbortSignal.timeout(1_200), timeoutMs: 1_200 })
+          : undefined
+
+        if (cacheable && (pendingEnrichment || pendingNewsThumbs)) {
+          let enrichedResponse = response
+          if (pendingEnrichment) {
+            void pendingEnrichment.then(patch => {
+              if (!patch) return
+              enrichedResponse = {
+                ...enrichedResponse,
+                ...(patch.knowledge ? { knowledge: patch.knowledge } : {}),
+                ...(patch.devCard ? { devCard: patch.devCard } : {}),
+              }
+              serpCache.put(key, cachePolicy, enrichedResponse)
+            }).catch(() => {})
+          }
+          if (pendingNewsThumbs) {
+            void pendingNewsThumbs.then(enrichedResults => {
+              const changed = enrichedResults.some((after, i) => {
+                const before = response.results[i]
+                return Boolean(before && !before.thumbnailUrl && !before.imageUrl && after.thumbnailUrl)
+              })
+              if (!changed) return
+              enrichedResponse = { ...enrichedResponse, results: enrichedResults }
+              serpCache.put(key, cachePolicy, enrichedResponse)
+            }).catch(() => {})
+          }
+        }
+
+        return { response, cacheable, cachePolicy, pendingEnrichment, pendingNewsThumbs }
+      })()
+    }
+
+    function startSwrBackgroundRefresh() {
+      if (swrRefreshFlights.has(key) || streamFlights.has(key)) return
+      swrRefreshFlights.add(key)
+      const refreshSignal = AbortSignal.timeout(20_000)
+      void runStreamExecution(refreshSignal, new SearchTimer(), true)
+        .catch(() => undefined)
+        .finally(() => { swrRefreshFlights.delete(key) })
+    }
+
+    function startCoalescedStreamFlight(): StreamFlight {
+      const controller = new AbortController()
+      const partialListeners = new Set<(lists: ProviderResultList[]) => void>()
+      const flight: StreamFlight = {
+        owner: user.id,
+        controller,
+        waiters: 0,
+        complete: false,
+        partialListeners,
+        promise: undefined as unknown as Promise<StreamFlightResult>,
+      }
+      const onFlightPartial = !baseline && mode === 'blended'
+        ? (lists: ProviderResultList[]) => {
+          flight.partialLists = lists
+          for (const listener of [...partialListeners]) {
+            try { listener(lists) } catch { /* listener errors must not affect peer subscribers */ }
+          }
+        }
+        : undefined
+      flight.promise = runStreamExecution(controller.signal, timer, false, onFlightPartial).then(result => {
+        if (result.response.degraded?.budget && streamFlights.get(key) === flight) streamFlights.delete(key)
+        flight.complete = true
+        return result
+      }).catch(error => {
+        if (streamFlights.get(key) === flight) streamFlights.delete(key)
+        throw error
+      }).finally(() => {
+        if (streamFlights.get(key) === flight) streamFlights.delete(key)
+      })
+      streamFlights.set(key, flight)
+      return flight
+    }
+
+    void (async () => {
+      try {
+        if (matchesNothing) {
+          outcome.outcome = 'filtered'
+          timer.firstResult()
+          const empty = baseline
+            ? { provider: fallbackProvider, results: [] }
+            : { provider: fallbackProvider, providers: [], blended: false, cached: false, results: [] }
+          queue.pushRaw(`data: ${JSON.stringify({ type: 'results', data: empty, final: true })}\n\ndata: ${JSON.stringify({ type: 'done' })}\n\n`)
+          return
+        }
+
+        const cacheStarted = performance.now()
+        const hit = await serpCache.readHit(key, policy, signal)
+        if (hit) {
+          if (hit.stale) startSwrBackgroundRefresh()
+          timer.cacheHit(performance.now() - cacheStarted)
+          timer.firstResult()
+          const result = project(hit.data, true)
+          Object.assign(outcome, { outcome: hasResults(result) ? 'success' : 'empty', provider: result.provider, resultCount: result.results.length })
+          queue.pushRaw(`data: ${JSON.stringify({ type: 'results', data: result, final: true })}\n\ndata: ${JSON.stringify({ type: 'done' })}\n\n`)
+          return
+        }
+
+        let emittedInitial = false
+        let emittedProviderCount = 0
+
+        const handlePartial = (partialLists: ProviderResultList[]) => {
+          if (signal.aborted || emittedInitial || !partialLists.length) return
+          const fused = fuseSearchResults(partialLists, { category: input.category })
+          const partialResponse: SerpResponse = {
+            ...fused,
+            provider: partialLists[0]!.provider,
+            providers: partialLists.map(list => list.provider),
+            blended: partialLists.length > 1,
+          }
+          const projected = project(partialResponse, false)
+          if (!hasResults(projected)) return
+          emittedInitial = true
+          emittedProviderCount = projected.providers?.length ?? 0
+          timer.firstResult()
+          queue.push({ type: 'results', data: projected, final: false })
+        }
+
+        let flightResult!: StreamFlightResult
+        for (;;) {
+          signal.throwIfAborted()
+          const flight = streamFlights.get(key) ?? startCoalescedStreamFlight()
+          flight.waiters += 1
+          const onPartial = !baseline && mode === 'blended' ? handlePartial : undefined
+          if (onPartial) {
+            flight.partialListeners.add(onPartial)
+            if (flight.partialLists && !flight.complete) onPartial(flight.partialLists)
+          }
+          try {
+            const candidate = await untilAborted(signal, () => flight.promise)
+            // Another user's partial budget exhaustion must not degrade this request.
+            if (flight.owner !== user.id && candidate.response.degraded?.budget) continue
+            flightResult = candidate
+            break
+          } catch (error) {
+            // Another account's credit limit (402) or billing hold (403) cannot deny this request.
+            if (flight.owner === user.id || !(error instanceof AppError) || ![402, 403].includes(error.statusCode)) throw error
+          } finally {
+            if (onPartial) flight.partialListeners.delete(onPartial)
+            flight.waiters -= 1
+            if (flight.waiters === 0 && !flight.complete && streamFlights.get(key) === flight) {
+              streamFlights.delete(key)
+              flight.controller.abort()
+            }
+          }
+        }
+
+        if (signal.aborted) {
+          outcome.outcome = 'cancelled'
+          return
+        }
+
+        const { response, pendingEnrichment, pendingNewsThumbs } = flightResult
+        const projected = project(response, false)
+        Object.assign(outcome, { outcome: hasResults(projected) ? 'success' : 'empty', provider: projected.provider, resultCount: projected.results.length })
+
+        const hasPendingAsync = Boolean((pendingEnrichment || pendingNewsThumbs) && !signal.aborted)
 
         if (!emittedInitial) {
           timer.firstResult()
@@ -1234,20 +1363,13 @@ export function registerSearchRoutes(app: FastifyInstance) {
         }
 
         if (hasPendingAsync) {
-          let enrichedResponse = response
           const asyncTasks: Array<Promise<void>> = []
 
           if (pendingEnrichment) {
             const enrichDeadline = AbortSignal.any([signal, AbortSignal.timeout(2_500)])
             asyncTasks.push(
-              untilAborted(enrichDeadline, () => pendingEnrichment!).then(patch => {
+              untilAborted(enrichDeadline, () => pendingEnrichment).then(patch => {
                 if (!patch || signal.aborted) return
-                enrichedResponse = {
-                  ...enrichedResponse,
-                  ...(patch.knowledge ? { knowledge: patch.knowledge } : {}),
-                  ...(patch.devCard ? { devCard: patch.devCard } : {}),
-                }
-                if (cacheable) serpCache.put(key, cachePolicy, enrichedResponse)
                 const allowedKnowledge = patch.knowledge && allowed(patch.knowledge.url) ? patch.knowledge : undefined
                 const allowedDevCard = patch.devCard && (!patch.devCard.repoUrl || allowed(patch.devCard.repoUrl)) ? patch.devCard : undefined
                 if (allowedKnowledge || allowedDevCard) {
@@ -1263,10 +1385,10 @@ export function registerSearchRoutes(app: FastifyInstance) {
             )
           }
 
-          if (hasPendingNewsThumbs) {
+          if (pendingNewsThumbs) {
             const thumbDeadline = AbortSignal.any([signal, AbortSignal.timeout(1_200)])
             asyncTasks.push(
-              enrichMissingNewsThumbnails(response.results, { cache: searchCache, signal: thumbDeadline, timeoutMs: 1_200 }).then(enrichedResults => {
+              untilAborted(thumbDeadline, () => pendingNewsThumbs).then(enrichedResults => {
                 if (signal.aborted) return
                 const thumbnails: Record<string, string> = {}
                 for (let i = 0; i < enrichedResults.length; i += 1) {
@@ -1277,8 +1399,6 @@ export function registerSearchRoutes(app: FastifyInstance) {
                   }
                 }
                 if (Object.keys(thumbnails).length) {
-                  enrichedResponse = { ...enrichedResponse, results: enrichedResults }
-                  if (cacheable) serpCache.put(key, cachePolicy, enrichedResponse)
                   queue.push({ type: 'patch', patch: { thumbnails } })
                 }
               }).catch(() => {}),

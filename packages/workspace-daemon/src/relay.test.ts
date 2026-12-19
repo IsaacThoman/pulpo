@@ -288,3 +288,70 @@ describe('workspace daemon long-poll', () => {
     await api('POST', `/v1/operations/${operation.id}/cancel`)
   })
 })
+
+describe('workspace daemon performance & headers', () => {
+  it('emits x-pulpo-operation-id and x-pulpo-operation-status headers on /v1/operations* responses', async () => {
+    const id = randomUUID(); started.push(id)
+    const created = await fetch(`${base}/v1/operations`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ id, type: 'bash', args: { command: 'sleep 30' } }),
+    })
+    expect(created.headers.get('x-pulpo-operation-id')).toBe(id)
+    expect(created.headers.get('x-pulpo-operation-status')).toBe('running')
+    await created.json()
+
+    const polled = await fetch(`${base}/v1/operations/${id}`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    expect(polled.headers.get('x-pulpo-operation-id')).toBe(id)
+    expect(polled.headers.get('x-pulpo-operation-status')).toBe('running')
+    await polled.json()
+
+    const cancelled = await fetch(`${base}/v1/operations/${id}/cancel`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+    })
+    expect(cancelled.status).toBe(202)
+    expect(cancelled.headers.get('x-pulpo-operation-id')).toBe(id)
+    expect(cancelled.headers.get('x-pulpo-operation-status')).toBe('cancelled')
+    await cancelled.json()
+  })
+
+  it('streams GET /v1/images and handles multibyte UTF-8 bash output cleanly', async () => {
+    const imagePath = join(root, 'sample.bin')
+    const imageBytes = Buffer.alloc(64 * 1024, 0xab)
+    await writeFile(imagePath, imageBytes)
+    const response = await fetch(`${base}/v1/images?path=${encodeURIComponent(imagePath)}`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-length')).toBe(String(imageBytes.length))
+    expect(Buffer.from(await response.arrayBuffer()).equals(imageBytes)).toBe(true)
+
+    // Split a 4-byte UTF-8 emoji across two stdout writes to verify StringDecoder handling.
+    const op = await bash(`${JSON.stringify(process.execPath)} -e "const b=Buffer.from('🐙','utf8'); process.stdout.write(b.subarray(0,2)); setTimeout(()=>process.stdout.write(b.subarray(2)), 20)"`)
+    expect((await finished(op.id)).output).toBe('🐙')
+  })
+
+  it('evicts old completed operations from RAM and hydrates them from the on-disk journal', async () => {
+    const first = await bash('echo first-op')
+    expect((await finished(first.id)).output).toBe('first-op\n')
+
+    // Complete 18 more operations to push `first` past the 16-entry in-memory cache.
+    for (let i = 0; i < 18; i += 1) {
+      const op = await bash(`echo op-${i}`)
+      await finished(op.id)
+    }
+
+    // Mutate the on-disk journal for `first`: if it was evicted from RAM, GET hydrates the updated journal.
+    const { createHash } = await import('node:crypto')
+    const journalFile = join(root, '.pulpo', 'operations', `${createHash('sha256').update(first.id).digest('hex')}.json`)
+    const stored = JSON.parse(await readFile(journalFile, 'utf8')) as Operation
+    stored.output = 'hydrated-from-disk\n'
+    await writeFile(journalFile, JSON.stringify(stored), 'utf8')
+
+    const reloaded = (await poll(first.id)).operation
+    expect(reloaded.output).toBe('hydrated-from-disk\n')
+  })
+})

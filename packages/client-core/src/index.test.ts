@@ -409,4 +409,42 @@ describe('client core', () => {
     expect(responseLineageDetailsAvailable(nodes, 'leaf-stub')).toBe(false)
     expect(responseLineageDetailsAvailable(nodes, 'b-later')).toBe(true)
   })
+
+  it('streams downloads via downloadStream without buffering through arrayBuffer()', async () => {
+    const payload = new TextEncoder().encode('streamed-bytes')
+    const arrayBufferSpy = vi.fn()
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer secret-token')
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(payload)
+          controller.close()
+        },
+      })
+      const response = new Response(stream, {
+        status: 200,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-disposition': 'attachment; filename="backup.tar.gz"',
+        },
+      })
+      response.arrayBuffer = arrayBufferSpy
+      return response
+    })
+    const client = new PulpoManagementClient('https://pulpo.example.com', 'secret-token', fetcher as typeof fetch)
+    const result = await client.downloadStream('/api/management/v1/backups/1/download')
+    expect(result.contentType).toBe('application/octet-stream')
+    expect(result.filename).toBe('backup.tar.gz')
+    expect(result.body).not.toBeNull()
+    expect(arrayBufferSpy).not.toHaveBeenCalled()
+
+    const reader = result.body!.getReader()
+    const chunks: Uint8Array[] = []
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      chunks.push(value)
+    }
+    expect(Buffer.concat(chunks).toString('utf8')).toBe('streamed-bytes')
+  })
 })

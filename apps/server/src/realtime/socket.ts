@@ -77,10 +77,16 @@ export function realtimeResourceId(value: unknown): string | undefined {
   return result.success ? result.data : undefined
 }
 
-function runSocketTask(event: string, task: () => Promise<void>): void {
-  void task().catch((error) => {
+async function runSocketTaskAsync(event: string, task: () => Promise<void>): Promise<void> {
+  try {
+    await task()
+  } catch (error) {
     console.error(`[realtime] ${event} failed`, error)
-  })
+  }
+}
+
+function runSocketTask(event: string, task: () => Promise<void>): void {
+  void runSocketTaskAsync(event, task)
 }
 
 function snapshotPreview(snapshot: ResponseSnapshot): string {
@@ -95,6 +101,42 @@ function snapshotPreview(snapshot: ResponseSnapshot): string {
 async function composerAccountEnabled(userId: string): Promise<boolean> {
   const [preferences] = await db.select({ values: userPreferences.values }).from(userPreferences).where(eq(userPreferences.userId, userId)).limit(1)
   return (preferences?.values as { composerSyncEnabled?: unknown } | undefined)?.composerSyncEnabled !== false
+}
+
+export interface ComposerEnabledResolver {
+  (userId: string): Promise<boolean>
+  invalidate(userId?: string): void
+}
+
+/** Short-lived bounded cache for account-level composer opt-out, invalidated on state changes. */
+export function createComposerEnabledResolver(
+  load: (userId: string) => Promise<boolean>,
+  { maxEntries = 4096, ttlMs = 5_000, now = Date.now } = {},
+): ComposerEnabledResolver {
+  const cache = new Map<string, { expiresAt: number; pending: Promise<boolean> }>()
+  const resolve = ((userId: string): Promise<boolean> => {
+    const cached = cache.get(userId)
+    if (cached && cached.expiresAt > now()) {
+      cache.delete(userId)
+      cache.set(userId, cached)
+      return cached.pending
+    }
+    cache.delete(userId)
+    const entry = {
+      expiresAt: now() + ttlMs,
+      pending: Promise.resolve().then(() => load(userId)),
+    }
+    const forget = () => { if (cache.get(userId) === entry) cache.delete(userId) }
+    entry.pending = entry.pending.catch((error: unknown) => { forget(); throw error })
+    cache.set(userId, entry)
+    while (cache.size > maxEntries) cache.delete(cache.keys().next().value!)
+    return entry.pending
+  }) as ComposerEnabledResolver
+  resolve.invalidate = (userId?: string) => {
+    if (userId === undefined) cache.clear()
+    else cache.delete(userId)
+  }
+  return resolve
 }
 
 type ResponseOwner = { userId: string; chatId: string }
@@ -148,9 +190,11 @@ export async function createSocketServer(httpServer: HttpServer) {
     adapter: createAdapter(adapterRedis),
   })
 
-  const broadcastComposer = async (userId: string, snapshot: ComposerSnapshot) => {
+  const composerEnabledFor = createComposerEnabledResolver(composerAccountEnabled)
+
+  const broadcastComposer = async (userId: string, snapshot: ComposerSnapshot, skipEnabledCheck = false) => {
     if (snapshot.state?.temporary) return
-    if (await composerAccountEnabled(userId)) io.to(`composer:${userId}`).emit('composer.changed', snapshot)
+    if (skipEnabledCheck || await composerEnabledFor(userId)) io.to(`composer:${userId}`).emit('composer.changed', snapshot)
   }
 
   io.use(async (socket, next) => {
@@ -195,12 +239,12 @@ export async function createSocketServer(httpServer: HttpServer) {
       if (typeof ack !== 'function') return
       if (adminChatAccess || !socket.data.composerSyncEnabled) { ack({ ok: false, error: 'unauthorized' }); return }
       try {
-        if (!await composerAccountEnabled(user.id)) { ack({ ok: false, error: 'composer_sync_disabled' }); return }
+        if (!await composerEnabledFor(user.id)) { ack({ ok: false, error: 'composer_sync_disabled' }); return }
         const write = writing ? composerWriteSchema.parse(raw) : undefined
         const draftId = write?.draftId ?? composerDraftIdSchema.parse((raw as { draftId?: unknown })?.draftId)
         const result = await accessComposer(user.id, draftId, write)
         ack(result)
-        if (result.ok) runSocketTask('composer.changed', () => broadcastComposer(user.id, result.snapshot))
+        if (result.ok) runSocketTask('composer.changed', () => broadcastComposer(user.id, result.snapshot, true))
       } catch {
         ack({ ok: false, error: 'composer_sync_failed' })
       }
@@ -211,19 +255,25 @@ export async function createSocketServer(httpServer: HttpServer) {
     socket.on('client.sync', (raw, ack) => {
       runSocketTask('client.sync', async () => {
         const input = syncRequestSchema.parse(raw)
-        const [current] = await db.select({ revision: users.stateRevision }).from(users).where(eq(users.id, user.id)).limit(1)
         const responseIds = Object.keys(input.responseCursors)
-        const owned = responseIds.length
-          ? await db.select({ response: responses }).from(responses)
-            .innerJoin(chats, eq(chats.id, responses.chatId))
-            .where(and(
-              eq(responses.userId, user.id),
-              inArray(responses.id, responseIds),
-              adminChatAccess ? eq(chats.id, adminChatAccess.chatId) : undefined,
-              isNull(chats.deletedAt),
-              accessibleChatCondition(),
-            )).then((rows) => rows.map((row) => row.response))
-          : []
+        const [[current], owned] = await Promise.all([
+          db.select({ revision: users.stateRevision }).from(users).where(eq(users.id, user.id)).limit(1),
+          responseIds.length
+            ? db.select({
+              id: responses.id,
+              status: responses.status,
+              lastSequence: responses.lastSequence,
+            }).from(responses)
+              .innerJoin(chats, eq(chats.id, responses.chatId))
+              .where(and(
+                eq(responses.userId, user.id),
+                inArray(responses.id, responseIds),
+                adminChatAccess ? eq(chats.id, adminChatAccess.chatId) : undefined,
+                isNull(chats.deletedAt),
+                accessibleChatCondition(),
+              ))
+            : Promise.resolve([]),
+        ])
         const result: SyncResult = {
           accountRevision: current?.revision ?? user.stateRevision,
           invalidate: !adminChatAccess && current?.revision !== input.accountRevision
@@ -232,11 +282,26 @@ export async function createSocketServer(httpServer: HttpServer) {
           snapshots: [],
           events: [],
         }
-        for (const response of owned) {
+        const replayed = await Promise.all(owned.map(async (response) => {
           const cursor = input.responseCursors[response.id] ?? 0
           const events = await readResponseEvents(response.id, cursor)
+          return { response, cursor, events }
+        }))
+        const snapshotIds: string[] = []
+        for (const { response, cursor, events } of replayed) {
           if (events.length > 0 && events.length <= 2_000) result.events.push(...events)
-          else if (cursor < response.lastSequence || response.status !== 'in_progress') result.snapshots.push(toSnapshot(response))
+          else if (cursor < response.lastSequence || response.status !== 'in_progress') snapshotIds.push(response.id)
+        }
+        if (snapshotIds.length) {
+          const fullRows = await db.select().from(responses).where(and(
+            eq(responses.userId, user.id),
+            inArray(responses.id, snapshotIds),
+          ))
+          const fullById = new Map(fullRows.map((row) => [row.id, row]))
+          for (const id of snapshotIds) {
+            const full = fullById.get(id)
+            if (full) result.snapshots.push(toSnapshot(full))
+          }
         }
         ack(result)
       })
@@ -367,10 +432,10 @@ export async function createSocketServer(httpServer: HttpServer) {
       .from(responses).where(eq(responses.id, responseId)).limit(1)
       .then((rows) => rows[0]))
 
-  const handleClusterFanout = (channel: string, message: string) => {
+  const handleClusterFanout = (channel: string, message: string): Promise<void> | void => {
     if (channel === 'pulpo:composer-changes') {
       const change = JSON.parse(message)
-      runSocketTask('composer.changed', () => broadcastComposer(change.userId, change.snapshot))
+      return runSocketTaskAsync('composer.changed', () => broadcastComposer(change.userId, change.snapshot))
     } else if (channel === 'pulpo:admin-usage') {
       io.to('admin:usage').emit('admin.usage.upsert', JSON.parse(message))
     } else if (channel === 'pulpo:response-events') {
@@ -383,7 +448,7 @@ export async function createSocketServer(httpServer: HttpServer) {
         delete parsed._chatId
         io.to(`response:${parsed.responseId}`).to(`chat:${embeddedOwner.chatId}`).to(`user:${embeddedOwner.userId}`).emit('response.event', parsed as never)
       } else {
-        runSocketTask('response.event', async () => {
+        return runSocketTaskAsync('response.event', async () => {
           const owner = await ownerFor(parsed.responseId)
           let rooms = io.to(`response:${parsed.responseId}`)
           if (owner) rooms = rooms.to(`chat:${owner.chatId}`).to(`user:${owner.userId}`)
@@ -405,7 +470,7 @@ export async function createSocketServer(httpServer: HttpServer) {
           })
         }
       } else {
-        runSocketTask('response.snapshot', async () => {
+        return runSocketTaskAsync('response.snapshot', async () => {
           const owner = await ownerFor(parsed.responseId)
           let rooms = io.to(`response:${parsed.responseId}`)
           if (owner) rooms = rooms.to(`chat:${owner.chatId}`).to(`user:${owner.userId}`)
@@ -424,12 +489,17 @@ export async function createSocketServer(httpServer: HttpServer) {
         chatId?: string
         scopes?: StateInvalidationScope[]
       }
+      composerEnabledFor.invalidate(change.userId)
       io.to(`user:${change.userId}`).emit('account.revision', {
         revision: change.revision,
         ...(change.scopes?.length ? { scopes: change.scopes } : {}),
       })
-      if (change.chatId) void accessComposer(change.userId, change.chatId).then((result) => { if (result.ok) return broadcastComposer(change.userId, result.snapshot) }).catch(() => undefined)
       if (change.chatId) io.to(`user:${change.userId}`).to(`chat:${change.chatId}`).emit('chat.changed', { chatId: change.chatId, revision: change.revision })
+      if (change.chatId) {
+        return accessComposer(change.userId, change.chatId)
+          .then((result) => { if (result.ok) return broadcastComposer(change.userId, result.snapshot) })
+          .catch(() => undefined)
+      }
     }
   }
 
@@ -446,8 +516,10 @@ export async function createSocketServer(httpServer: HttpServer) {
   subscriber.on('message', (channel: string, message: string) => {
     if (channel === 'pulpo:chat-started') {
       const event = JSON.parse(message) as ChatStartedEvent & { userId: string }
+      const rooms = typeof io.of === 'function' ? io.of('/').adapter?.rooms : undefined
+      if (rooms && !rooms.get(`composer:${event.userId}`)?.size) return
       runSocketTask('chat.started', async () => {
-        if (await composerAccountEnabled(event.userId)) {
+        if (await composerEnabledFor(event.userId)) {
           // Every instance subscribes to this Redis channel. Local delivery
           // bypasses the adapter's durable stream and connection recovery replay.
           io.to(`composer:${event.userId}`).local.volatile.emit('chat.started', { chatId: event.chatId, responseId: event.responseId })
@@ -476,7 +548,7 @@ export async function createSocketServer(httpServer: HttpServer) {
         io.of('/').sockets.get(socketId)?.conn.close()
       }
     } else {
-      handleClusterFanout(channel, message)
+      void handleClusterFanout(channel, message)
     }
   })
 
@@ -484,8 +556,10 @@ export async function createSocketServer(httpServer: HttpServer) {
   // API instance calls io.to(...).emit(...) into @socket.io/redis-streams-adapter.
   const fanoutReader = createRedis()
   let closed = false
+  let fanoutConsumerName: string | undefined
   if (typeof fanoutReader.xreadgroup === 'function' && typeof fanoutReader.xgroup === 'function') {
     const consumerName = `api:${process.pid}:${newId()}`
+    fanoutConsumerName = consumerName
     const ensureGroup = async () => {
       try {
         await fanoutReader.xgroup('CREATE', REALTIME_FANOUT_STREAM, REALTIME_FANOUT_GROUP, '$', 'MKSTREAM')
@@ -496,6 +570,7 @@ export async function createSocketServer(httpServer: HttpServer) {
     const dispatchEntries = async (entries: Array<[string, string[]]>) => {
       if (!entries.length) return
       const ackIds: string[] = []
+      const inFlight: Promise<void>[] = []
       for (const [entryId, fields] of entries) {
         ackIds.push(entryId)
         let channel: string | undefined
@@ -506,12 +581,14 @@ export async function createSocketServer(httpServer: HttpServer) {
         }
         if (channel && payload !== undefined) {
           try {
-            handleClusterFanout(channel, payload)
+            const pending = handleClusterFanout(channel, payload)
+            if (pending) inFlight.push(pending)
           } catch (error) {
             console.error('[realtime] fanout dispatch failed', error)
           }
         }
       }
+      if (inFlight.length) await Promise.allSettled(inFlight)
       if (ackIds.length && !closed) {
         await fanoutReader.xack(REALTIME_FANOUT_STREAM, REALTIME_FANOUT_GROUP, ...ackIds)
       }
@@ -524,7 +601,7 @@ export async function createSocketServer(httpServer: HttpServer) {
           REALTIME_FANOUT_STREAM,
           REALTIME_FANOUT_GROUP,
           consumerName,
-          30_000,
+          5_000,
           cursor,
           'COUNT',
           128,
@@ -556,7 +633,7 @@ export async function createSocketServer(httpServer: HttpServer) {
           if (streams) {
             for (const [, entries] of streams) await dispatchEntries(entries)
           }
-          if (!closed && Date.now() - lastAutoclaimAt >= 10_000) {
+          if (!closed && Date.now() - lastAutoclaimAt >= 5_000) {
             lastAutoclaimAt = Date.now()
             await reclaimStaleEntries()
           }
@@ -578,6 +655,17 @@ export async function createSocketServer(httpServer: HttpServer) {
     adapterRedis.disconnect()
     subscriber.disconnect()
     fanoutReader.disconnect()
+    if (fanoutConsumerName) {
+      const cleanup = createRedis()
+      if (typeof cleanup.on === 'function') cleanup.on('error', () => undefined)
+      if (typeof cleanup.xgroup === 'function') {
+        void cleanup.xgroup('DELCONSUMER', REALTIME_FANOUT_STREAM, REALTIME_FANOUT_GROUP, fanoutConsumerName)
+          .catch(() => undefined)
+          .finally(() => cleanup.disconnect())
+      } else {
+        cleanup.disconnect()
+      }
+    }
   })
   return io
 }

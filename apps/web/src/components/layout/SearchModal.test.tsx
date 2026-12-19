@@ -7,9 +7,13 @@ import { SearchModal } from './SearchModal'
 import { focusComposer, registerComposerFocus } from '@/components/chat/composer-focus'
 
 const fixture = vi.hoisted(() => ({ chats: [] as unknown[] }))
-vi.mock('@/stores/chat', () => ({
-  useChat: (select: (state: { chats: unknown[] }) => unknown) => select({ chats: fixture.chats }),
-}))
+vi.mock('@/stores/chat', () => {
+  const useChat = Object.assign(
+    (select: (state: { chats: unknown[] }) => unknown) => select({ chats: fixture.chats }),
+    { getState: () => ({ chats: fixture.chats }) },
+  )
+  return { useChat }
+})
 vi.mock('@/stores/catalog', () => ({ getCatalogModel: () => undefined }))
 vi.mock('@/components/ModelIcon', () => ({ ModelIcon: () => null }))
 vi.mock('@/lib/api', () => ({ apiRequest: vi.fn(() => Promise.resolve({ data: [] })) }))
@@ -91,6 +95,15 @@ describe('SearchModal combobox', () => {
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(input.getAttribute('aria-expanded')).toBe('false')
     expect(input.hasAttribute('aria-activedescendant')).toBe(false)
+  })
+
+  it('caps local title matches to 50 options on broad queries', () => {
+    fixture.chats = Array.from({ length: 120 }, (_, i) => chat(`chat-${i}`, `Alpha topic ${i}`, i))
+    render(<MemoryRouter><SearchModal open onClose={() => undefined} /></MemoryRouter>)
+
+    const input = screen.getByRole('combobox', { name: 'Search chats and messages' })
+    fireEvent.change(input, { target: { value: 'a' } })
+    expect(screen.getAllByRole('option')).toHaveLength(50)
   })
 })
 

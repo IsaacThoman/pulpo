@@ -175,7 +175,8 @@ export class ComputerWorkspace implements AgentWorkspace {
     if (this.toolsDisabled) return computerContextNotice(null)
     try {
       await this.describe()
-      return computerContextNotice(await loadWorkspaceAttachments(this.input, this.paths))
+      this.notice = computerContextNotice(await loadWorkspaceAttachments(this.input, this.paths))
+      return this.notice
     } catch {
       return computerContextNotice(null)
     }

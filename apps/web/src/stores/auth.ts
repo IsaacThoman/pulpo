@@ -1,20 +1,11 @@
-import { desktopDevice, runtimeAccountKey } from '@/lib/runtime'
-import { forgetFilesTabs } from '@/features/files/tabs/store'
-import { forgetPanelTabs } from '@/features/side-panel/store'
-import { clearWebShelves } from '@/lib/local-first/shelf-registry'
-import { clearWebComposerSync } from '@/lib/local-first/composer-sync'
 import { create } from 'zustand'
 import { apiRequest, ApiError } from '@/lib/api'
-import { clearLocalUserData, indexedDbPersister } from '@/lib/local-first/database'
-import { clearRuntimeComposerDrafts } from '@/lib/local-first/composer-drafts'
-import { queryClient } from '@/lib/query-client'
-import { authReturn } from '@/lib/auth-return'
-import { DEFAULT_MAX_INLINE_IMAGES, DEFAULT_MAX_ATTACHMENT_BYTES, DEFAULT_USAGE_VISIBILITY, type MobileConfig, type NativeAuthResponse, type PasskeyCeremony, type SignedInAccount, type UsageVisibility } from '@pulpo/contracts'
-import { normalizeInstanceUrl } from '@pulpo/client-core'
-import { authenticateDesktopPasskey, DesktopPasskeyCancelledError } from '@/lib/desktop-passkeys'
+import type { MobileConfig, NativeAuthResponse, PasskeyCeremony, SignedInAccount } from '@pulpo/contracts'
+import { DEFAULT_MAX_ATTACHMENT_BYTES, DEFAULT_MAX_INLINE_IMAGES, DEFAULT_USAGE_VISIBILITY, type UsageVisibility } from '@pulpo/contracts/constants'
 import {
   clearDesktopSession,
   configureDesktopRuntime,
+  desktopDevice,
   isDesktopRuntime,
   loadDesktopSession,
   runtimeInstanceUrl,
@@ -161,9 +152,8 @@ const cachedProfile = readCachedProfile()
 
 /** The persisted query cache is shared by every account in this browser profile. */
 async function forgetActiveAccountQueries(): Promise<void> {
-  await queryClient.cancelQueries()
-  queryClient.clear()
-  await indexedDbPersister.removeClient()
+  const { forgetActiveAccountQueries: clear } = await import('@/lib/session-cleanup')
+  await clear()
 }
 
 function fallbackPublicSettings(state: AuthState): PublicAuthSettings {
@@ -466,14 +456,20 @@ export const useAuth = create<AuthState>()((set, get) => ({
     try {
       if (isDesktopRuntime()) {
         configureDesktopRuntime({ instanceUrl: get().instanceUrl, token: null, onUnauthorized: () => { void get().handleDesktopUnauthorized() } })
-        const response = await authenticateDesktopPasskey()
-        invalidateBootstrap()
-        configureDesktopRuntime({ instanceUrl: get().instanceUrl, token: response.session.token, onUnauthorized: () => { void get().handleDesktopUnauthorized() } })
-        await storeDesktopSession({ instanceUrl: get().instanceUrl, ...response.session })
-        const user = normalizeUser(response.user)
-        cacheProfile(user)
-        set({ user, checkingSession: false })
-        return { ok: true }
+        const { authenticateDesktopPasskey, DesktopPasskeyCancelledError } = await import('@/lib/desktop-passkeys')
+        try {
+          const response = await authenticateDesktopPasskey()
+          invalidateBootstrap()
+          configureDesktopRuntime({ instanceUrl: get().instanceUrl, token: response.session.token, onUnauthorized: () => { void get().handleDesktopUnauthorized() } })
+          await storeDesktopSession({ instanceUrl: get().instanceUrl, ...response.session })
+          const user = normalizeUser(response.user)
+          cacheProfile(user)
+          set({ user, checkingSession: false })
+          return { ok: true }
+        } catch (error) {
+          if (error instanceof DesktopPasskeyCancelledError) return { ok: false, error: 'Passkey sign-in was cancelled.' }
+          throw error
+        }
       }
       const ceremony = await apiRequest<PasskeyCeremony>('/api/auth/passkey/options', { method: 'POST' })
       const { authenticateWithPasskey } = await import('@/lib/passkeys')
@@ -487,7 +483,6 @@ export const useAuth = create<AuthState>()((set, get) => ({
       set({ user, checkingSession: false })
       return { ok: true }
     } catch (error) {
-      if (error instanceof DesktopPasskeyCancelledError) return { ok: false, error: 'Passkey sign-in was cancelled.' }
       const { passkeyErrorMessage } = await import('@/lib/passkeys')
       return { ok: false, error: passkeyErrorMessage(error, 'Unable to sign in with a passkey.') }
     }
@@ -544,18 +539,8 @@ export const useAuth = create<AuthState>()((set, get) => ({
       configureDesktopRuntime({ instanceUrl: get().instanceUrl, token: null, onUnauthorized: () => { void get().handleDesktopUnauthorized() } })
       await clearDesktopSession()
     }
-    await queryClient.cancelQueries()
-    queryClient.clear()
-    const { resetSessionMemory } = await import('@/lib/session-memory')
-    await resetSessionMemory()
-    if (userId) {
-      clearRuntimeComposerDrafts(userId)
-      clearWebShelves()
-      clearWebComposerSync()
-      await clearLocalUserData(userId)
-      forgetFilesTabs(runtimeAccountKey(userId))
-      forgetPanelTabs(runtimeAccountKey(userId))
-    }
+    const { clearActiveLogoutState } = await import('@/lib/session-cleanup')
+    await clearActiveLogoutState(userId)
   },
 
   switchInstance: async (value) => {
@@ -564,6 +549,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
     // exist even when its cached profile could not be restored while offline.
     await get().logout()
     const allowLocalhost = ['localhost', '127.0.0.1'].includes(window.location.hostname)
+    const { normalizeInstanceUrl } = await import('@pulpo/client-core')
     const instanceUrl = normalizeInstanceUrl(value, allowLocalhost)
     configureDesktopRuntime({ instanceUrl, token: null, onUnauthorized: () => { void get().handleDesktopUnauthorized() } })
     set({ checkingSession: true, instanceUrl, instanceReady: false, instanceError: '', user: null, codexEnabled: false })
@@ -612,15 +598,8 @@ export const useAuth = create<AuthState>()((set, get) => ({
     cacheProfile(null)
     await clearDesktopSession()
     configureDesktopRuntime({ instanceUrl: get().instanceUrl, token: null, onUnauthorized: () => { void get().handleDesktopUnauthorized() } })
-    queryClient.clear()
-    const { resetSessionMemory } = await import('@/lib/session-memory')
-    await resetSessionMemory()
-    clearRuntimeComposerDrafts(userId)
-      clearWebShelves()
-      clearWebComposerSync()
-    await clearLocalUserData(userId)
-    forgetFilesTabs(runtimeAccountKey(userId))
-    forgetPanelTabs(runtimeAccountKey(userId))
+    const { clearActiveLogoutState } = await import('@/lib/session-cleanup')
+    await clearActiveLogoutState(userId, { cancelQueries: false })
     set({ user: null, checkingSession: false })
   },
 
@@ -655,15 +634,14 @@ export const useAuth = create<AuthState>()((set, get) => ({
     invalidateBootstrap()
     cacheProfile(user)
     await forgetActiveAccountQueries()
-    window.location.assign(authReturn(returnTo) ?? '/')
+    const nextPath = returnTo ? (await import('@/lib/auth-return')).authReturn(returnTo) : undefined
+    window.location.assign(nextPath ?? '/')
   },
 
   signOutAccount: async (userId) => {
     await signOutSignedInAccount(userId)
-    clearRuntimeComposerDrafts(userId)
-    await clearLocalUserData(userId)
-    forgetFilesTabs(runtimeAccountKey(userId))
-    forgetPanelTabs(runtimeAccountKey(userId))
+    const { clearSignedOutAccountState } = await import('@/lib/session-cleanup')
+    await clearSignedOutAccountState(userId)
     set({ signedInAccounts: get().signedInAccounts.filter((account) => account.id !== userId) })
   },
 
@@ -676,11 +654,12 @@ export const useAuth = create<AuthState>()((set, get) => ({
   },
 
   signOutAllAccounts: async () => {
-    for (const userId of await signOutOtherAccounts()) {
-      clearRuntimeComposerDrafts(userId)
-      await clearLocalUserData(userId)
-      forgetFilesTabs(runtimeAccountKey(userId))
-      forgetPanelTabs(runtimeAccountKey(userId))
+    const otherUserIds = await signOutOtherAccounts()
+    if (otherUserIds.length) {
+      const { clearSignedOutAccountState } = await import('@/lib/session-cleanup')
+      for (const userId of otherUserIds) {
+        await clearSignedOutAccountState(userId)
+      }
     }
     set({ signedInAccounts: [] })
     await get().logout()

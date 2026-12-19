@@ -6,7 +6,7 @@ import { UsageError } from './cli-args.js'
 import { FILES_STORE, type CliStore } from './cli-store.js'
 
 /** What the CLI last pulled or pushed for a local file. The server never trusts any of it. */
-export interface ManifestEntry { remote: string; nodeId: string; version: string; sha256: string }
+export interface ManifestEntry { remote: string; nodeId: string; version: string; sha256: string; size?: number; mtimeMs?: number }
 /** A local copy whose item was moved (`to`) or trashed (`to: null`) in the store; a plain push must not recreate it. */
 export interface Tombstone { remote: string; to: string | null }
 export interface Manifest { version: 1; files: Record<string, ManifestEntry>; moved: Record<string, Tombstone> }
@@ -19,12 +19,43 @@ export interface PushPlan { items: PushItem[]; refused: Array<{ local: string; r
 
 const LOCK_WAIT_MS = 60_000
 const LOCK_STALE_MS = 300_000
+export const HASH_CONCURRENCY = 8
 // Daemons before hidden upload names staged pulls as `<name>.<uuid>.upload` next to the target.
 const LEGACY_UPLOAD = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.upload$/
 
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-const isEntry = (value: unknown): value is ManifestEntry => isRecord(value) && ['remote', 'nodeId', 'version', 'sha256'].every((key) => typeof value[key] === 'string')
+const isEntry = (value: unknown): value is ManifestEntry =>
+  isRecord(value)
+  && ['remote', 'nodeId', 'version', 'sha256'].every((key) => typeof value[key] === 'string')
+  && (value.size === undefined || (typeof value.size === 'number' && Number.isSafeInteger(value.size) && value.size >= 0))
+  && (value.mtimeMs === undefined || (typeof value.mtimeMs === 'number' && Number.isFinite(value.mtimeMs)))
 const isTombstone = (value: unknown): value is Tombstone => isRecord(value) && typeof value.remote === 'string' && (value.to === null || typeof value.to === 'string')
+
+export function statMatchesEntry(metadata: { size: number; mtimeMs: number }, entry: ManifestEntry): boolean {
+  return entry.size !== undefined
+    && entry.mtimeMs !== undefined
+    && metadata.size === entry.size
+    && metadata.mtimeMs === entry.mtimeMs
+}
+
+export async function mapConcurrent<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(Math.max(1, concurrency), items.length)
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex
+      nextIndex += 1
+      results[index] = await fn(items[index]!)
+    }
+  }))
+  return results
+}
 
 export async function readManifest(path: string): Promise<Manifest> {
   const manifest: Manifest = { version: 1, files: {}, moved: {} }
@@ -131,22 +162,62 @@ const mirrorRemote = (local: string, mirrorRoot: string) => relative(mirrorRoot,
 export async function localStatus(mirrorRoot: string, manifest: Manifest): Promise<LocalStatus> {
   const status: LocalStatus = { modified: [], added: [], deleted: [], detached: [] }
   const seen = new Set<string>()
+  const mirrorFiles: string[] = []
   for await (const local of walkFiles(mirrorRoot)) {
     seen.add(local)
-    const entry = manifest.files[local]; const tombstone = manifest.moved[local]
-    if (!entry && tombstone) { status.detached.push({ local, remote: tombstone.remote, to: tombstone.to }); continue }
-    const sha256 = await sha256File(local)
-    if (!entry) status.added.push({ local, remote: mirrorRemote(local, mirrorRoot), sha256 })
-    else if (entry.sha256 !== sha256) status.modified.push({ local, remote: entry.remote, sha256, entry })
+    mirrorFiles.push(local)
   }
-  for (const [local, entry] of Object.entries(manifest.files).sort(([left], [right]) => left.localeCompare(right))) {
-    if (seen.has(local)) continue
+
+  type MirrorCheck =
+    | { kind: 'unchanged' }
+    | { kind: 'detached'; file: DetachedFile }
+    | { kind: 'added'; file: LocalFile }
+    | { kind: 'modified'; file: LocalFile }
+
+  const mirrorChecks = await mapConcurrent<string, MirrorCheck>(mirrorFiles, HASH_CONCURRENCY, async (local) => {
+    const entry = manifest.files[local]
+    const tombstone = manifest.moved[local]
+    if (!entry && tombstone) return { kind: 'detached', file: { local, remote: tombstone.remote, to: tombstone.to } }
+    if (entry) {
+      const metadata = await stat(local).catch(() => undefined)
+      if (metadata && statMatchesEntry(metadata, entry)) return { kind: 'unchanged' }
+    }
+    const sha256 = await sha256File(local)
+    if (!entry) return { kind: 'added', file: { local, remote: mirrorRemote(local, mirrorRoot), sha256 } }
+    if (entry.sha256 !== sha256) return { kind: 'modified', file: { local, remote: entry.remote, sha256, entry } }
+    return { kind: 'unchanged' }
+  })
+
+  for (const check of mirrorChecks) {
+    if (check.kind === 'detached') status.detached.push(check.file)
+    else if (check.kind === 'added') status.added.push(check.file)
+    else if (check.kind === 'modified') status.modified.push(check.file)
+  }
+
+  const extraEntries = Object.entries(manifest.files)
+    .filter(([local]) => !seen.has(local))
+    .sort(([left], [right]) => left.localeCompare(right))
+
+  type ExtraCheck =
+    | { kind: 'unchanged' }
+    | { kind: 'deleted'; file: { local: string; remote: string } }
+    | { kind: 'modified'; file: LocalFile }
+
+  const extraChecks = await mapConcurrent<[string, ManifestEntry], ExtraCheck>(extraEntries, HASH_CONCURRENCY, async ([local, entry]) => {
     const metadata = await stat(local).catch(() => undefined)
-    if (!metadata) { status.deleted.push({ local, remote: entry.remote }); continue }
-    if (!metadata.isFile()) continue
+    if (!metadata) return { kind: 'deleted', file: { local, remote: entry.remote } }
+    if (!metadata.isFile()) return { kind: 'unchanged' }
+    if (statMatchesEntry(metadata, entry)) return { kind: 'unchanged' }
     const sha256 = await sha256File(local)
-    if (entry.sha256 !== sha256) status.modified.push({ local, remote: entry.remote, sha256, entry })
+    if (entry.sha256 !== sha256) return { kind: 'modified', file: { local, remote: entry.remote, sha256, entry } }
+    return { kind: 'unchanged' }
+  })
+
+  for (const check of extraChecks) {
+    if (check.kind === 'deleted') status.deleted.push(check.file)
+    else if (check.kind === 'modified') status.modified.push(check.file)
   }
+
   return status
 }
 
@@ -172,23 +243,35 @@ export async function planPush(input: { mirrorRoot: string; manifest: Manifest; 
     refused.push(...status.detached.map((file) => ({ local: file.local, remote: file.remote, message: detachedMessage(file, store) })))
   } else {
     const seen = new Set<string>()
-    const add = async (local: string, explicit: boolean) => {
+    const toCheck: Array<{ local: string; explicit: boolean; metadata?: { size: number; mtimeMs: number } }> = []
+    const enqueue = (local: string, explicit: boolean, metadata?: { size: number; mtimeMs: number }) => {
       if (seen.has(local)) return
       seen.add(local)
       const tombstone = manifest.files[local] ? undefined : manifest.moved[local]
       if (tombstone && input.to === undefined) { refused.push({ local, remote: tombstone.remote, message: detachedMessage(tombstone, store) }); return }
-      const sha256 = await sha256File(local)
-      if (explicit || manifest.files[local]?.sha256 !== sha256) candidates.push({ local, sha256, explicit })
+      toCheck.push({ local, explicit, metadata })
     }
     for (const local of input.locals) {
       const metadata = await stat(local).catch(() => undefined)
       if (!metadata) throw new Error(`${local} does not exist.`)
       if (metadata.isDirectory()) {
         if (input.to !== undefined) throw new UsageError('--to needs exactly one local file, not a directory.', 'push')
-        for await (const file of walkFiles(local)) await add(file, false)
-      } else if (metadata.isFile()) await add(local, true)
+        for await (const file of walkFiles(local)) enqueue(file, false)
+      } else if (metadata.isFile()) enqueue(local, true, metadata)
       else throw new Error(`${local} is not a regular file.`)
     }
+    const checked = await mapConcurrent(toCheck, HASH_CONCURRENCY, async ({ local, explicit, metadata }) => {
+      const entry = manifest.files[local]
+      if (entry) {
+        const info = metadata ?? await stat(local).catch(() => undefined)
+        if (info && statMatchesEntry(info, entry)) {
+          return explicit ? { local, sha256: entry.sha256, explicit } : null
+        }
+      }
+      const sha256 = await sha256File(local)
+      return explicit || entry?.sha256 !== sha256 ? { local, sha256, explicit } : null
+    })
+    for (const candidate of checked) if (candidate) candidates.push(candidate)
     if (input.to !== undefined && candidates.length !== 1) throw new UsageError('--to needs exactly one local file.', 'push')
   }
   const items = candidates.map(({ local, sha256 }) => {

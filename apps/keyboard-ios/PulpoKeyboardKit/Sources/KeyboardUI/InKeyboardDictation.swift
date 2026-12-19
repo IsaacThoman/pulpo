@@ -146,9 +146,16 @@ final class InKeyboardDictation {
       RunLoop.main.add(limit, forMode: .common)
       limitTimer = limit
     case .samples(let data):
-      guard state?.phase == .recording, let level = recording?.append(data) else { return }
-      levels.append(level)
-      if levels.count > DictationBridge.levelCount { levels.removeFirst(levels.count - DictationBridge.levelCount) }
+      guard state?.phase == .recording else { return }
+      recording?.append(data) { [weak self] level in
+        Task { @MainActor [weak self] in
+          guard let self, self.requestID == request, self.state?.phase == .recording else { return }
+          self.levels.append(level)
+          if self.levels.count > DictationBridge.levelCount {
+            self.levels.removeFirst(self.levels.count - DictationBridge.levelCount)
+          }
+        }
+      }
     case .failed(let message):
       if state == nil {
         if message.hasPrefix("NotAllowedError") { Self.webCaptureRefused = true }
@@ -169,19 +176,22 @@ final class InKeyboardDictation {
     Self.releaseAudioSession()
     guard let recording, let transcriber else { return fail("The recording couldn't be saved.") }
     self.recording = nil
-    let (url, seconds) = recording.close()
     update(DictationState(phase: .transcribing, requestID: request, startedAt: state?.startedAt))
-    let audio = (try? Data(contentsOf: url)) ?? Data()
-    try? FileManager.default.removeItem(at: url)
-    guard seconds >= 0.3, audio.count > 500 else { return fail("No speech was detected.") }
     upload = Task { [weak self] in
+      let (audio, seconds) = await recording.closeAndRead()
+      guard let self, !Task.isCancelled, self.requestID == request else { return }
+      guard seconds >= 0.3, audio.count > 500 else {
+        self.upload = nil
+        self.fail("No speech was detected.")
+        return
+      }
       do {
         let text = try await transcriber.transcribe(audio: audio, filename: "dictation.m4a", mimeType: "audio/mp4")
-        guard let self, !Task.isCancelled, self.requestID == request else { return }
+        guard !Task.isCancelled, self.requestID == request else { return }
         self.upload = nil
         self.update(DictationState(phase: .finished, requestID: request, transcript: text))
       } catch {
-        guard let self, !Task.isCancelled, self.requestID == request else { return }
+        guard !Task.isCancelled, self.requestID == request else { return }
         self.upload = nil
         let known = error as? KeyboardDictationError
         self.fail(known?.message ?? "The recording couldn't be transcribed.", needsSignIn: known?.needsSignIn == true)
@@ -254,11 +264,14 @@ final class InKeyboardDictation {
   }
 }
 
-/// Encodes the page's 16-bit mono PCM to AAC, the format the app uploads.
-private final class AACRecording {
+/// Encodes the page's 16-bit mono PCM to AAC off the main actor, reusing one
+/// conversion buffer across chunks.
+private nonisolated final class AACRecording: @unchecked Sendable {
+  private let queue = DispatchQueue(label: "com.isaacthoman.pulpo.keyboard.dictation.aac", qos: .userInitiated)
   private let url = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(UUID().uuidString).m4a")
   private var file: AVAudioFile?
   private let format: AVAudioFormat
+  private var buffer: AVAudioPCMBuffer?
   private var frames = 0
 
   init(sampleRate: Double) throws {
@@ -275,36 +288,61 @@ private final class AACRecording {
     file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
   }
 
-  /// Writes the samples and returns their level on the Pulpo app's meter curve, lifted to make
-  /// up for the capture's disabled gain control.
-  func append(_ data: Data) -> Float {
-    let count = data.count / 2
-    guard count > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
-          let target = buffer.floatChannelData?[0] else { return 0 }
-    buffer.frameLength = AVAudioFrameCount(count)
-    var sum: Float = 0
-    data.withUnsafeBytes { raw in
-      let samples = raw.bindMemory(to: Int16.self)
-      for index in 0..<count {
-        let value = Float(Int16(littleEndian: samples[index])) / 32_768
-        target[index] = value
-        sum += value * value
+  /// Converts and writes samples off the main thread, invoking `onLevel` with the
+  /// chunk's meter level on the Pulpo app's curve.
+  func append(_ data: Data, onLevel: @escaping @Sendable (Float) -> Void) {
+    queue.async { [self] in
+      guard let file else { return }
+      let count = data.count / 2
+      guard count > 0 else { return }
+      let frameCount = AVAudioFrameCount(count)
+      let pcm: AVAudioPCMBuffer
+      if let existing = buffer, existing.frameCapacity >= frameCount {
+        pcm = existing
+      } else if let created = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) {
+        buffer = created
+        pcm = created
+      } else {
+        return
       }
+      pcm.frameLength = frameCount
+      guard let target = pcm.floatChannelData?[0] else { return }
+      var sum: Float = 0
+      data.withUnsafeBytes { raw in
+        let samples = raw.bindMemory(to: Int16.self)
+        for index in 0..<count {
+          let value = Float(Int16(littleEndian: samples[index])) / 32_768
+          target[index] = value
+          sum += value * value
+        }
+      }
+      try? file.write(from: pcm)
+      frames += count
+      let level = DictationLevels.normalized(rms: (sum / Float(count)).squareRoot(), gainDecibels: DictationLevels.unprocessedInputGainDecibels)
+      onLevel(level)
     }
-    try? file?.write(from: buffer)
-    frames += count
-    return DictationLevels.normalized(rms: (sum / Float(count)).squareRoot(), gainDecibels: DictationLevels.unprocessedInputGainDecibels)
   }
 
-  /// Closes the file and returns it with its length in seconds.
-  func close() -> (URL, TimeInterval) {
-    file = nil
-    return (url, Double(frames) / format.sampleRate)
+  /// Drains pending writes, closes and reads the file off the main thread, and removes the temp file.
+  func closeAndRead() async -> (data: Data, seconds: TimeInterval) {
+    await withCheckedContinuation { continuation in
+      queue.async { [self] in
+        file = nil
+        buffer = nil
+        let seconds = Double(frames) / format.sampleRate
+        let audio = (try? Data(contentsOf: url)) ?? Data()
+        try? FileManager.default.removeItem(at: url)
+        continuation.resume(returning: (audio, seconds))
+      }
+    }
   }
 
   func discard() {
-    file = nil
-    try? FileManager.default.removeItem(at: url)
+    queue.async { [self] in
+      file = nil
+      buffer = nil
+      try? FileManager.default.removeItem(at: url)
+    }
   }
 }
 

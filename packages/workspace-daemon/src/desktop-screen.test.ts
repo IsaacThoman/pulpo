@@ -34,6 +34,20 @@ describe('the mpjpeg parser', () => {
   it('names a frame by the start of its SHA-256', () => {
     expect(frameId(pictures[2]!)).toBe(createHash('sha256').update('third').digest('hex').slice(0, 32))
   })
+
+  it('parses a large JPEG frame split into thousands of small chunks linearly', () => {
+    const large = Buffer.alloc(256 * 1024)
+    for (let i = 0; i < large.length; i += 1) large[i] = i & 0xff
+    const stream = Buffer.concat([part(large), part(pictures[0]!)])
+    const parser = new MultipartJpegParser()
+    const frames: Buffer[] = []
+    for (let at = 0; at < stream.length; at += 100) {
+      frames.push(...parser.push(stream.subarray(at, at + 100)))
+    }
+    expect(frames).toHaveLength(2)
+    expect(frames[0]!.equals(large)).toBe(true)
+    expect(frames[1]!.equals(pictures[0]!)).toBe(true)
+  })
 })
 
 describe('screen control', () => {

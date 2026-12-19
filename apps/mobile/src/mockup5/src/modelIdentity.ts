@@ -92,6 +92,19 @@ export function mapModel(model: MobileModel, favorites: string[]): PrototypeMode
   }
 }
 
+/** Build an O(1) lookup map matching `findDisplayModel`: exact model IDs win, then first redirect owner. */
+export function buildDisplayModelMap<T extends RedirectAwareModel>(models: readonly T[]): ReadonlyMap<string, T> {
+  const map = new Map<string, T>()
+  for (const model of models) map.set(model.id, model)
+  for (const model of models) {
+    if (!model.redirectTargetModelIds) continue
+    for (const alias of model.redirectTargetModelIds) {
+      if (!map.has(alias)) map.set(alias, model)
+    }
+  }
+  return map
+}
+
 /** Match web catalog presentation: exact models win, then visible redirect owners. */
 export function findDisplayModel<T extends RedirectAwareModel>(models: readonly T[], modelId: string): T | undefined {
   return models.find((model) => model.id === modelId)
@@ -102,6 +115,8 @@ export function resolveDisplayModel<T extends RedirectAwareModel>(
   models: readonly T[],
   modelId: string,
   unavailable: (modelId: string) => T,
+  modelsById?: ReadonlyMap<string, T>,
 ): T {
+  if (modelsById) return modelsById.get(modelId) ?? unavailable(modelId)
   return findDisplayModel(models, modelId) ?? unavailable(modelId)
 }

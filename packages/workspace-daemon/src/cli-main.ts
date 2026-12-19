@@ -2,7 +2,7 @@ import { rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { helpText, parseInvocation, UsageError, type Invocation } from './cli-args.js'
 import { TOP_HELP } from './cli-help.js'
-import { isInside, localStatus, planPush, pruneEmptyDirectories, readManifest, remotePath, sameRemote, sha256File, updateManifest, type ManifestEntry, type PushItem } from './cli-manifest.js'
+import { HASH_CONCURRENCY, isInside, localStatus, mapConcurrent, planPush, pruneEmptyDirectories, readManifest, remotePath, sameRemote, sha256File, updateManifest, type ManifestEntry, type PushItem } from './cli-manifest.js'
 import { DEFAULT_RELAY_SOCKET, outsideAgentBash, RelayUnavailableError, sendRelayRequest, type RelayAnswer } from './cli-relay.js'
 import { FILES_STORE, isGroup, CLI_STORES, type CliStore } from './cli-store.js'
 
@@ -166,12 +166,23 @@ async function pull(invocation: Command<'pull'>, context: StoreContext): Promise
   const files = (isRecord(answer.data) && Array.isArray(answer.data.files) ? answer.data.files : []).filter((file): file is PulledFile => isRecord(file)
     && typeof file.remote === 'string' && typeof file.local === 'string' && typeof file.nodeId === 'string' && typeof file.version === 'string')
   // Hash before taking the manifest lock: a pull can bring hundreds of MiB.
-  const entries: Array<[string, ManifestEntry]> = []
-  for (const file of files) {
+  const hashed = await mapConcurrent(files, HASH_CONCURRENCY, async (file): Promise<[string, ManifestEntry] | null> => {
     const local = resolve(file.local)
-    const sha256 = await sha256File(local).catch(() => undefined)
-    if (sha256) entries.push([local, { remote: file.remote, nodeId: file.nodeId, version: file.version, sha256 }])
-  }
+    const [metadata, sha256] = await Promise.all([
+      stat(local).catch(() => undefined),
+      sha256File(local).catch(() => undefined),
+    ])
+    if (!sha256) return null
+    const entry: ManifestEntry = {
+      remote: file.remote,
+      nodeId: file.nodeId,
+      version: file.version,
+      sha256,
+      ...(metadata ? { size: metadata.size, mtimeMs: metadata.mtimeMs } : {}),
+    }
+    return [local, entry]
+  })
+  const entries = hashed.filter((entry): entry is [string, ManifestEntry] => entry !== null)
   if (entries.length) await updateManifest(context.manifestPath, (manifest) => { for (const [local, entry] of entries) manifest.files[local] = entry }, context.store)
   return 0
 }
@@ -231,6 +242,11 @@ function pushResults(data: unknown): PushResult[] {
 async function recordPush(context: StoreContext, batch: PushItem[], results: PushResult[]): Promise<void> {
   const saved = results.filter((result) => SAVED.has(result.status))
   if (!saved.length) return
+  const statsByLocal = new Map<string, { size: number; mtimeMs: number }>()
+  await mapConcurrent(saved, HASH_CONCURRENCY, async (result) => {
+    const metadata = await stat(result.local).catch(() => undefined)
+    if (metadata?.isFile()) statsByLocal.set(result.local, { size: metadata.size, mtimeMs: metadata.mtimeMs })
+  })
   await updateManifest(context.manifestPath, (manifest) => {
     for (const result of saved) {
       const item = batch.find((candidate) => candidate.local === result.local)
@@ -239,7 +255,16 @@ async function recordPush(context: StoreContext, batch: PushItem[], results: Pus
       const previous = manifest.files[item.local]
       const known = previous && sameRemote(previous.remote, remote) ? previous : undefined
       const nodeId = result.nodeId ?? known?.nodeId; const version = result.version ?? known?.version
-      if (nodeId && version) manifest.files[item.local] = { remote, nodeId, version, sha256: item.sha256 }
+      const metadata = statsByLocal.get(item.local)
+      if (nodeId && version) {
+        manifest.files[item.local] = {
+          remote,
+          nodeId,
+          version,
+          sha256: item.sha256,
+          ...(metadata ? { size: metadata.size, mtimeMs: metadata.mtimeMs } : {}),
+        }
+      }
     }
   }, context.store)
 }

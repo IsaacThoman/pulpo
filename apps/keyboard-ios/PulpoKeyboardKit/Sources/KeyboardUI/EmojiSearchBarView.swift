@@ -17,6 +17,7 @@ final class EmojiSearchBarView: UIView, UIScrollViewDelegate {
   private(set) var query = ""
   private(set) var results: [EmojiSearchResult] = []
   private var cells: [EmojiResultControl] = []
+  private var cellPool: [EmojiResultControl] = []
   private let images = EmojiImages(pointSize: 27, limit: 24)
 
   init(style: KeyboardStyle) {
@@ -59,6 +60,7 @@ final class EmojiSearchBarView: UIView, UIScrollViewDelegate {
     empty.textColor = style.secondaryLabel
     field.apply(style)
     cells.forEach { $0.apply(style) }
+    cellPool.forEach { $0.apply(style) }
     setNeedsLayout()
   }
 
@@ -70,13 +72,32 @@ final class EmojiSearchBarView: UIView, UIScrollViewDelegate {
     field.query = query
     empty.isHidden = !results.isEmpty || query.trimmingCharacters(in: .whitespaces).isEmpty
     if changed {
-      cells.forEach { $0.removeFromSuperview() }
-      cells = results.map { result in
-        let cell = EmojiResultControl(result: result)
-        cell.apply(style)
-        cell.addTarget(self, action: #selector(resultTapped(_:)), for: .touchUpInside)
-        strip.addSubview(cell)
-        return cell
+      let needed = results.count
+      if cells.count > needed {
+        for cell in cells[needed...] {
+          cell.imageView.image = nil
+          cell.removeFromSuperview()
+          cellPool.append(cell)
+        }
+        cells.removeLast(cells.count - needed)
+      }
+      for index in 0..<needed {
+        let result = results[index]
+        if index < cells.count {
+          cells[index].configure(with: result)
+        } else {
+          let cell: EmojiResultControl
+          if let reused = cellPool.popLast() {
+            reused.configure(with: result)
+            cell = reused
+          } else {
+            cell = EmojiResultControl(result: result)
+            cell.addTarget(self, action: #selector(resultTapped(_:)), for: .touchUpInside)
+            cell.apply(style)
+          }
+          strip.addSubview(cell)
+          cells.append(cell)
+        }
       }
       strip.contentOffset = .zero
     }
@@ -129,6 +150,7 @@ final class EmojiSearchBarView: UIView, UIScrollViewDelegate {
   /// Lets go of the images no result shows.
   func releaseCachedImages() {
     images.removeAll()
+    cellPool.removeAll()
   }
 
   @objc private func backTapped() {
@@ -254,7 +276,7 @@ final class SearchFieldView: UIView {
 
 /// One emoji in the results strip.
 final class EmojiResultControl: UIControl {
-  let result: EmojiSearchResult
+  private(set) var result: EmojiSearchResult
   let imageView = UIImageView()
   private let highlight = CALayer()
 
@@ -268,11 +290,18 @@ final class EmojiResultControl: UIControl {
     addSubview(imageView)
     isAccessibilityElement = true
     accessibilityTraits = .keyboardKey
-    accessibilityLabel = result.name
-    accessibilityIdentifier = "emoji-result-\(result.value)"
+    configure(with: result)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  func configure(with result: EmojiSearchResult) {
+    if self.result.value != result.value { imageView.image = nil }
+    self.result = result
+    accessibilityLabel = result.name
+    accessibilityIdentifier = "emoji-result-\(result.value)"
+    isHighlighted = false
+  }
 
   func apply(_ style: KeyboardStyle) {
     highlight.backgroundColor = (style.dark ? UIColor(white: 1, alpha: 0.14) : UIColor(white: 1, alpha: 0.75)).cgColor

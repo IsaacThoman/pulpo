@@ -168,32 +168,121 @@ export function globMatcher(glob: string, ignoreCase = false): (relativePath: st
 
 export interface LineMatch { line: number; text: string }
 
+function truncateLine(line: string): string {
+  return line.length > SEARCH_MAX_LINE_CHARACTERS ? `${line.slice(0, SEARCH_MAX_LINE_CHARACTERS)}…` : line
+}
+
 /**
  * Runs a regular expression over text in a separate V8 context with a time limit: patterns come
  * from the agent, and a catastrophic one would otherwise freeze the app.
  */
 export function createLineMatcher(pattern: string, options: { ignoreCase?: boolean; fixed?: boolean } = {}): (text: string, limit: number) => LineMatch[] {
-  const source = options.fixed ? pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : pattern
-  const flags = options.ignoreCase ? 'i' : ''
-  try { new RegExp(source, flags) } catch (error) {
+  const ignoreCase = options.ignoreCase === true
+  if (options.fixed) {
+    if (pattern.includes('\n')) return () => []
+    const needle = ignoreCase ? pattern.toLowerCase() : pattern
+    if (!needle.length) {
+      return (text, limit) => {
+        const matches: LineMatch[] = []
+        let lineNumber = 1
+        let start = 0
+        while (matches.length < limit) {
+          const nl = text.indexOf('\n', start)
+          const rawEnd = nl === -1 ? text.length : nl
+          const end = rawEnd > start && text.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd
+          matches.push({ line: lineNumber, text: truncateLine(text.slice(start, end)) })
+          if (nl === -1) break
+          start = nl + 1
+          lineNumber += 1
+        }
+        return matches
+      }
+    }
+    return (text, limit) => {
+      if (limit <= 0) return []
+      const haystack = ignoreCase ? text.toLowerCase() : text
+      let pos = haystack.indexOf(needle)
+      if (pos === -1) return []
+      const matches: LineMatch[] = []
+      if (haystack.length !== text.length) {
+        const lines = text.split('\n')
+        for (let index = 0; index < lines.length && matches.length < limit; index += 1) {
+          const raw = lines[index]!
+          const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+          if (line.toLowerCase().includes(needle)) matches.push({ line: index + 1, text: truncateLine(line) })
+        }
+        return matches
+      }
+      let lineNumber = 1
+      let countedUpTo = 0
+      while (pos !== -1 && matches.length < limit) {
+        const lineStart = pos === 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1
+        let scan = countedUpTo
+        while (scan < lineStart) {
+          const nl = text.indexOf('\n', scan)
+          if (nl === -1 || nl >= lineStart) break
+          lineNumber += 1
+          scan = nl + 1
+        }
+        countedUpTo = lineStart
+        const nl = text.indexOf('\n', pos)
+        const rawEnd = nl === -1 ? text.length : nl
+        const end = rawEnd > lineStart && text.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd
+        if (pos + needle.length <= end) {
+          matches.push({ line: lineNumber, text: truncateLine(text.slice(lineStart, end)) })
+        }
+        if (nl === -1) break
+        lineNumber += 1
+        countedUpTo = nl + 1
+        pos = haystack.indexOf(needle, nl + 1)
+      }
+      return matches
+    }
+  }
+
+  const flags = ignoreCase ? 'i' : ''
+  try { new RegExp(pattern, flags) } catch (error) {
     throw new ComputerError('invalid_request', `Invalid regular expression: ${error instanceof Error ? error.message : String(error)}`)
   }
-  const context = vm.createContext({ source, flags, text: '', limit: 0, maxCharacters: SEARCH_MAX_LINE_CHARACTERS, result: [] as LineMatch[] })
+  const canPrefilter = !/\(\?(?:[=!<]|-[a-z]*m)/.test(pattern)
+  const context = vm.createContext({
+    source: pattern,
+    flags,
+    canPrefilter,
+    text: '',
+    limit: 0,
+    maxCharacters: SEARCH_MAX_LINE_CHARACTERS,
+    result: [] as LineMatch[],
+  })
+  vm.runInContext(
+    `const expression = new RegExp(source, flags);
+     const prefilter = canPrefilter ? new RegExp(source, flags + 'm') : null;`,
+    context,
+  )
   const script = new vm.Script(`
     result = [];
-    { const expression = new RegExp(source, flags); const lines = text.split('\\n');
+    if (limit > 0 && (!prefilter || prefilter.test(text))) {
+      const lines = text.split('\\n');
       for (let index = 0; index < lines.length && result.length < limit; index += 1) {
-        const line = lines[index].endsWith('\\r') ? lines[index].slice(0, -1) : lines[index];
+        const raw = lines[index];
+        const line = raw.endsWith('\\r') ? raw.slice(0, -1) : raw;
         if (expression.test(line)) result.push({ line: index + 1, text: line.length > maxCharacters ? line.slice(0, maxCharacters) + '…' : line });
-      } }`)
+      }
+    }`)
   return (text, limit) => {
+    if (limit <= 0) return []
     context.text = text
     context.limit = limit
     try { script.runInContext(context, { timeout: MATCH_TIMEOUT_MS }) } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw new ComputerError('invalid_request', 'The search pattern took too long to run; use a simpler pattern.')
       throw error
-    } finally { context.text = '' }
-    return (context.result as LineMatch[]).map(({ line, text: value }) => ({ line, text: value }))
+    } finally {
+      context.text = ''
+    }
+    const found = context.result as LineMatch[]
+    context.result = []
+    if (!found.length) return []
+    return found.map(({ line, text: value }) => ({ line, text: value }))
   }
 }
 
@@ -203,13 +292,37 @@ export function looksBinary(bytes: Uint8Array): boolean {
 }
 
 /** A file's text for searching, or null for binary or oversized files. */
-export async function searchableText(file: string): Promise<string | null> {
+export async function searchableText(file: string, knownSize?: number): Promise<string | null> {
+  if (knownSize !== undefined && knownSize > SEARCH_MAX_FILE_BYTES) return null
   const handle = await open(file, 'r')
   try {
-    const metadata = await handle.stat()
-    if (!metadata.isFile() || metadata.size > SEARCH_MAX_FILE_BYTES) return null
-    const bytes = await handle.readFile()
-    return looksBinary(bytes) ? null : bytes.toString('utf8')
+    let size = knownSize
+    if (size === undefined) {
+      const metadata = await handle.stat()
+      if (!metadata.isFile() || metadata.size > SEARCH_MAX_FILE_BYTES) return null
+      size = metadata.size
+    }
+    if (size === 0) return ''
+    if (size <= BINARY_SAMPLE_BYTES) {
+      const bytes = Buffer.allocUnsafe(size)
+      const { bytesRead } = await handle.read(bytes, 0, size, 0)
+      const content = bytes.subarray(0, bytesRead)
+      return content.includes(0) ? null : content.toString('utf8')
+    }
+    const sample = Buffer.allocUnsafe(BINARY_SAMPLE_BYTES)
+    const { bytesRead } = await handle.read(sample, 0, BINARY_SAMPLE_BYTES, 0)
+    const prefix = sample.subarray(0, bytesRead)
+    if (prefix.includes(0)) return null
+    if (bytesRead < BINARY_SAMPLE_BYTES) return prefix.toString('utf8')
+    const full = Buffer.allocUnsafe(size)
+    prefix.copy(full, 0, 0, bytesRead)
+    let offset = bytesRead
+    while (offset < size) {
+      const chunk = await handle.read(full, offset, size - offset, offset)
+      if (chunk.bytesRead === 0) break
+      offset += chunk.bytesRead
+    }
+    return full.subarray(0, offset).toString('utf8')
   } finally { await handle.close() }
 }
 

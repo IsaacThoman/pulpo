@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -51,6 +51,31 @@ describe('native session storage', () => {
     expect(stored).not.toContain(session.token)
     expect(stored).not.toContain(session.instanceUrl)
     await expect(loadStoredSession()).resolves.toEqual(session)
+    expect(electron.decryptStringAsync).not.toHaveBeenCalled()
+  })
+
+  it('caches decrypted sessions in memory and invalidates on clear or unavailability', async () => {
+    await storeSession(session)
+    const coldDir = await mkdtemp(path.join(os.tmpdir(), 'pulpo-session-cold-'))
+    try {
+      await copyFile(path.join(electron.userData, 'native-session.json'), path.join(coldDir, 'native-session.json'))
+      electron.userData = coldDir
+      electron.decryptStringAsync.mockClear()
+      await expect(loadStoredSession()).resolves.toEqual(session)
+      await expect(loadStoredSession()).resolves.toEqual(session)
+      expect(electron.decryptStringAsync).toHaveBeenCalledTimes(1)
+
+      electron.available = false
+      await expect(loadStoredSession()).resolves.toBeNull()
+      electron.available = true
+      await expect(loadStoredSession()).resolves.toEqual(session)
+      expect(electron.decryptStringAsync).toHaveBeenCalledTimes(1)
+
+      await clearStoredSession()
+      await expect(loadStoredSession()).resolves.toBeNull()
+    } finally {
+      await rm(coldDir, { recursive: true, force: true })
+    }
   })
 
   it('rejects expired sessions', async () => {

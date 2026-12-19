@@ -10,7 +10,6 @@ import {
   getValue,
   markCachedChatOpened,
   setValue,
-  trimCachedChats,
 } from './database'
 import type { MobileModel, ServerChat, ServerDeletedChat, ServerFolder } from '../types'
 import { enqueueCacheWrite } from './writeBehind'
@@ -34,17 +33,14 @@ export const queryKeys = {
   settings: (namespace: string) => ['settings', namespace] as const,
 }
 
-export function chatsQuery(namespace: string, localChatLimit = 50) {
+export function chatsQuery(namespace: string, _localChatLimit = 50) {
   return queryOptions({
     queryKey: queryKeys.chats(namespace),
     queryFn: async () => {
       try {
         const { data } = await mobileApi.chats()
         const visible = persistableChats(data)
-        enqueueCacheWrite(namespace, async () => {
-          await cacheChats(namespace, visible)
-          await trimCachedChats(namespace, localChatLimit)
-        })
+        enqueueCacheWrite(namespace, () => cacheChats(namespace, visible))
         return visible
       } catch (error) {
         const cached = persistableChats(await cachedChatSummaries(namespace)).filter((chat) => !chat.deletedAt)
@@ -76,17 +72,14 @@ function normalizeDeletedChat(chat: ServerDeletedChat, existing?: ServerChat): S
   }
 }
 
-export function deletedChatsQuery(namespace: string, localChatLimit = 50) {
+export function deletedChatsQuery(namespace: string, _localChatLimit = 50) {
   return queryOptions({
     queryKey: queryKeys.deletedChats(namespace),
     queryFn: async () => {
       try {
         const { data } = await mobileApi.deletedChats()
         const normalized = data.map((chat) => normalizeDeletedChat(chat))
-        enqueueCacheWrite(namespace, async () => {
-          await cacheChats(namespace, normalized)
-          await trimCachedChats(namespace, localChatLimit)
-        })
+        enqueueCacheWrite(namespace, () => cacheChats(namespace, normalized))
         return normalized
       } catch (error) {
         const cached = (await cachedChatSummaries(namespace)).filter((chat) => Boolean(chat.deletedAt))

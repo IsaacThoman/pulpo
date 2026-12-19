@@ -41,6 +41,7 @@ import { ComputerService } from './computer/service'
 
 const WINDOWS_APP_USER_MODEL_ID = 'com.squirrel.Pulpo.Pulpo'
 
+const DESKTOP_ORIGIN_PREFIX = `${DESKTOP_ORIGIN}/`
 const developmentUrl = typeof MAIN_WINDOW_VITE_DEV_SERVER_URL === 'string'
   ? MAIN_WINDOW_VITE_DEV_SERVER_URL
   : undefined
@@ -52,6 +53,19 @@ let rendererReady = false
 let filesTabsShown = false
 let desktopUpdater: DesktopUpdater | null = null
 let computer: ComputerService | null = null
+let postLaunchScheduled = false
+let postLaunchTimer: NodeJS.Timeout | undefined
+
+function schedulePostLaunchWork(): void {
+  if (postLaunchScheduled) return
+  postLaunchScheduled = true
+  postLaunchTimer = setTimeout(() => {
+    postLaunchTimer = undefined
+    void computer?.cleanup().catch((error) => log.warn('Computer cleanup failed', error))
+    desktopUpdater?.start()
+  }, 3_000)
+  postLaunchTimer.unref?.()
+}
 
 log.initialize({ preload: false })
 
@@ -245,7 +259,6 @@ function createComputerService(): ComputerService {
   const controlHelperDirectory = process.platform === 'darwin'
     ? (app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'native', 'build', 'macos'))
     : (app.isPackaged ? path.join(process.resourcesPath, 'pulpo-control') : path.join(app.getAppPath(), 'native', 'windows'))
-  const controlHelper = controlHelperCommand(process.platform, controlHelperDirectory, process.env)
   return new ComputerService({
     userData: app.getPath('userData'),
     home: app.getPath('home'),
@@ -263,21 +276,19 @@ function createComputerService(): ComputerService {
       const result = await showMessageBox({ type: 'warning', message, detail, buttons: ['Allow', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true })
       return result.response === 0
     },
-    ...(controlHelper ? {
-      appControl: {
-        helper: controlHelper,
-        // Every window of the app belongs to this process; the agent is never shown them.
-        excludePids: [process.pid],
-        confirmApp: async (message, detail, signal) => {
-          const settled = requestAttention()
-          try {
-            // An aborted question closes with its cancel button.
-            const result = await showMessageBox({ type: 'question', message, detail, buttons: ['Allow', 'Don’t Allow'], defaultId: 1, cancelId: 1, noLink: true, signal })
-            return result.response === 0 && !signal.aborted
-          } finally { settled() }
-        },
+    appControl: {
+      helper: () => controlHelperCommand(process.platform, controlHelperDirectory, process.env),
+      // Every window of the app belongs to this process; the agent is never shown them.
+      excludePids: [process.pid],
+      confirmApp: async (message, detail, signal) => {
+        const settled = requestAttention()
+        try {
+          // An aborted question closes with its cancel button.
+          const result = await showMessageBox({ type: 'question', message, detail, buttons: ['Allow', 'Don’t Allow'], defaultId: 1, cancelId: 1, noLink: true, signal })
+          return result.response === 0 && !signal.aborted
+        } finally { settled() }
       },
-    } : {}),
+    },
     trash: (target) => shell.trashItem(target),
     onChangesChanged: () => mainWindow?.webContents.send(COMPUTER_CHANGES_CHANGED_CHANNEL),
     // Built beside main.cjs by the Forge Vite build (forge.config.ts); the launchers run it with this executable as Node.
@@ -361,6 +372,9 @@ function registerRendererProtocol(): void {
   if (developmentUrl) return
   const rendererRoot = path.join(app.getAppPath(), `.vite/renderer/${MAIN_WINDOW_VITE_NAME}`)
   protocol.handle('https', async (request) => {
+    if (request.url !== DESKTOP_ORIGIN && !request.url.startsWith(DESKTOP_ORIGIN_PREFIX)) {
+      return net.fetch(request, { bypassCustomProtocolHandlers: true })
+    }
     const url = new URL(request.url)
     if (url.origin !== DESKTOP_ORIGIN) return net.fetch(request, { bypassCustomProtocolHandlers: true })
     const relative = rendererAssetPath(url.pathname)
@@ -368,42 +382,33 @@ function registerRendererProtocol(): void {
     const requested = relative || 'index.html'
     const asset = path.extname(requested) ? requested : 'index.html'
     const response = await net.fetch(pathToFileURL(path.join(rendererRoot, asset)).toString())
-    const extraHeaders = Object.entries(rendererAssetHeaders(`/${asset}`))
-    if (!extraHeaders.length) return response
     const headers = new Headers(response.headers)
-    for (const [name, value] of extraHeaders) headers.set(name, value)
+    headers.set('Content-Security-Policy', rendererCsp(url.pathname))
+    for (const [name, value] of Object.entries(rendererAssetHeaders(`/${asset}`))) headers.set(name, value)
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
   })
 }
 
 function configureSession(): void {
   const contentsSession = session.defaultSession
-  contentsSession.webRequest.onBeforeSendHeaders((details, callback) => {
-    const targetsDevelopmentServer = developmentUrl
-      && new URL(details.url).host === new URL(rendererOrigin).host
-    callback({
-      requestHeaders: developmentUrl && !targetsDevelopmentServer
-        ? desktopDevelopmentRequestHeaders(details.requestHeaders, rendererOrigin)
-        : details.requestHeaders,
+  if (developmentUrl) {
+    const devHost = new URL(rendererOrigin).host
+    contentsSession.webRequest.onBeforeSendHeaders((details, callback) => {
+      const targetsDevelopmentServer = new URL(details.url).host === devHost
+      callback({
+        requestHeaders: !targetsDevelopmentServer
+          ? desktopDevelopmentRequestHeaders(details.requestHeaders, rendererOrigin)
+          : details.requestHeaders,
+      })
     })
-  })
-  contentsSession.webRequest.onHeadersReceived((details, callback) => {
-    if (developmentUrl) {
-      return callback({
+    contentsSession.webRequest.onHeadersReceived((details, callback) => {
+      callback({
         responseHeaders: details.responseHeaders
           ? desktopDevelopmentResponseHeaders(details.responseHeaders, rendererOrigin)
           : undefined,
       })
-    }
-    const url = new URL(details.url)
-    if (url.origin !== rendererOrigin) return callback({ responseHeaders: details.responseHeaders })
-    callback({
-      responseHeaders: {
-        ...details.responseHeaders,
-        'Content-Security-Policy': [rendererCsp(url.pathname)],
-      },
     })
-  })
+  }
   contentsSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
     const requestingUrl = 'requestingUrl' in details && typeof details.requestingUrl === 'string'
       ? details.requestingUrl
@@ -422,6 +427,7 @@ function configureSession(): void {
 }
 
 async function createMainWindow(): Promise<void> {
+  void loadStoredSession()
   const state = await loadWindowState()
   const preload = path.join(__dirname, 'preload.cjs')
   const window = new BrowserWindow({
@@ -446,7 +452,6 @@ async function createMainWindow(): Promise<void> {
     },
   })
   mainWindow = window
-  if (state.maximized) window.maximize()
   window.webContents.setWindowOpenHandler(({ url }) => {
     // In-app links (e.g. middle-clicked sidebar chats) have no external equivalent; keep them out of the system browser.
     if (new URL(url).origin === rendererOrigin) return { action: 'deny' }
@@ -473,7 +478,11 @@ async function createMainWindow(): Promise<void> {
   window.webContents.on('did-navigate', resetFilesTabsMenu)
   window.webContents.on('render-process-gone', resetFilesTabsMenu)
   window.on('closed', resetFilesTabsMenu)
-  window.once('ready-to-show', () => window.show())
+  window.once('ready-to-show', () => {
+    if (state.maximized) window.maximize()
+    window.show()
+    schedulePostLaunchWork()
+  })
   window.on('close', () => { void saveWindowState(window) })
   const publishMaximizedState = () => window.webContents.send('desktop:window:maximized-changed', window.isMaximized())
   window.on('maximize', publishMaximizedState)
@@ -512,13 +521,14 @@ if (hasSingleInstanceLock) {
     configureSession()
     initializeDesktopUpdater()
     computer = createComputerService()
-    void computer.cleanup().catch((error) => log.warn('Computer cleanup failed', error))
     // Commands the agent started must not outlive the app that answers for them.
-    app.on('before-quit', () => { void computer?.shutdown() })
+    app.on('before-quit', () => {
+      clearTimeout(postLaunchTimer)
+      void computer?.shutdown()
+    })
     registerIpc()
     updateApplicationMenu()
     await createMainWindow()
-    desktopUpdater?.start()
     const initialCallback = process.argv.find((value) => value.startsWith('pulpo://'))
     if (initialCallback) deliverProtocolUrl(initialCallback)
     app.on('activate', () => {

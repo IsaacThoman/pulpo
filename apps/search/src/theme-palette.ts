@@ -1,4 +1,4 @@
-import { DEFAULT_COLOR_THEME_ID } from '@pulpo/contracts'
+import { DEFAULT_COLOR_THEME_ID } from '@pulpo/contracts/constants'
 import { findColorTheme, resolvePalette, type ThemePalette } from '../../web/src/lib/color-themes'
 import { contrastRatio, flattenHex, mostReadable } from '../../web/src/lib/color'
 import type { SearchAppearance } from './api'

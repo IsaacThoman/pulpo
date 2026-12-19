@@ -1,5 +1,6 @@
-import { historyPageQuery, loadHistoryPage, normalizePublicResponseRow, publicResponseColumns } from './history-page.js'
+import { historyPageQuery, loadActiveScopedChatTurns, loadHistoryPage, normalizePublicResponseRow, publicResponseColumns } from './history-page.js'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from 'drizzle-orm'
+import { union } from 'drizzle-orm/pg-core'
 import { createHash } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { type QueuedMessage, createChatResponseSchema, createChatSchema, createQueuedMessageSchema, filesPermissionAnswerSchema, findCostLimitItem, findFilesPermissionItems, reorderQueuedMessageSchema, startChatSchema, updateChatSchema, updateQueuedMessageSchema, type StateInvalidationScope } from '@pulpo/contracts'
@@ -43,6 +44,88 @@ import { clientAttributionForRequest } from '../analytics/capture.js'
 
 export const CHAT_IMPORT_ROUTE_OPTIONS = { bodyLimit: 100 * 1024 * 1024 } as const
 
+const chatListColumns = {
+  id: chats.id,
+  userId: chats.userId,
+  folderId: chats.folderId,
+  inFilesRoot: chats.inFilesRoot,
+  title: chats.title,
+  modelId: chats.modelId,
+  pinned: chats.pinned,
+  sortOrder: chats.sortOrder,
+  temporary: chats.temporary,
+  fileScopeIds: chats.fileScopeIds,
+  fileScopeAccess: chats.fileScopeAccess,
+  fileChangeMode: chats.fileChangeMode,
+  filesBrowseAllowed: chats.filesBrowseAllowed,
+  activeBranchLeafId: chats.activeBranchLeafId,
+  activeResponseId: chats.activeResponseId,
+  expiresAt: chats.expiresAt,
+  createdAt: chats.createdAt,
+  updatedAt: chats.updatedAt,
+} as const
+
+export interface ParsedChatListEtag {
+  raw: string
+  userTag: string
+  stateRevision: number
+  latestUpdatedAtMs: number
+  earliestExpiryMs: number
+  inFlightDigest: string
+}
+
+export function chatListUserTag(userId: string): string {
+  return createHash('sha256').update(userId).digest('hex').slice(0, 12)
+}
+
+export function chatListInFlightDigest(inFlight: ReadonlyArray<{ chatId: string; id: string }>): string {
+  if (!inFlight.length) return '0'
+  const sorted = inFlight.map((row) => `${row.chatId}:${row.id}`).sort()
+  return createHash('sha256').update(sorted.join(',')).digest('hex').slice(0, 16)
+}
+
+export function formatChatListEtag(input: {
+  userId: string
+  stateRevision: number
+  latestUpdatedAtMs: number
+  earliestExpiryMs: number
+  inFlightDigest: string
+}): string {
+  return `W/"chats-v1:${chatListUserTag(input.userId)}:${input.stateRevision}:${input.latestUpdatedAtMs}:${input.earliestExpiryMs}:${input.inFlightDigest}"`
+}
+
+export function matchChatListIfNoneMatch(
+  header: string | string[] | undefined,
+  userId: string,
+  stateRevision: number,
+  nowMs: number,
+): ParsedChatListEtag | null {
+  if (!header) return null
+  const rawHeader = Array.isArray(header) ? header.join(',') : header
+  const expectedUserTag = chatListUserTag(userId)
+  for (const part of rawHeader.split(',')) {
+    const token = part.trim()
+    const match = /^(?:W\/)?"chats-v1:([0-9a-f]{12}):(\d+):(\d+):(\d+):([0-9a-f]+)"$/.exec(token)
+    if (!match) continue
+    const userTag = match[1]!
+    const rev = Number(match[2])
+    const latestUpdatedAtMs = Number(match[3])
+    const earliestExpiryMs = Number(match[4])
+    const inFlightDigest = match[5]!
+    if (userTag !== expectedUserTag || rev !== stateRevision) continue
+    if (earliestExpiryMs > 0 && nowMs >= earliestExpiryMs) continue
+    return {
+      raw: `W/"chats-v1:${userTag}:${rev}:${latestUpdatedAtMs}:${earliestExpiryMs}:${inFlightDigest}"`,
+      userTag,
+      stateRevision: rev,
+      latestUpdatedAtMs,
+      earliestExpiryMs,
+      inFlightDigest,
+    }
+  }
+  return null
+}
+
 async function requestedNormalChatExpiry(userId: string, enabled: boolean, now: Date): Promise<Date | null> {
   if (!enabled) return null
   const expiresAt = automaticChatExpiresAt(await getAutomaticChatExpiration(userId), now)
@@ -71,25 +154,93 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
     if (updated) await publishStateChange({ userId, revision: updated.revision, chatId, scopes })
   }
 
-  app.get('/api/chats', async (request) => {
+  app.get('/api/chats', async (request, reply) => {
     const user = requireUser(request)
-    const [rows, inFlight] = await Promise.all([
-      db
-        .select()
-        .from(chats)
-        .where(and(
-          eq(chats.userId, user.id), isNull(chats.deletedAt), eq(chats.temporary, false), accessibleChatCondition(),
-        ))
-        .orderBy(desc(chats.updatedAt)),
-      // Uses the partial (user_id, status) index instead of passing all chat IDs in an IN list.
-      db.select({ id: responses.id, chatId: responses.chatId })
-        .from(responses)
-        .where(and(
-          eq(responses.userId, user.id),
-          inArray(responses.status, ['queued', 'in_progress']),
-          isNull(responses.deletedAt),
-        )),
-    ])
+    const now = new Date()
+    const stateRevision = typeof user.stateRevision === 'number' ? user.stateRevision : null
+    const candidateEtag = stateRevision !== null
+      ? matchChatListIfNoneMatch(request.headers?.['if-none-match'], user.id, stateRevision, now.getTime())
+      : null
+
+    const liveChatsWhere = and(
+      eq(chats.userId, user.id),
+      isNull(chats.deletedAt),
+      eq(chats.temporary, false),
+      accessibleChatCondition(now),
+    )
+    const loadInFlight = () => db.select({ id: responses.id, chatId: responses.chatId })
+      .from(responses)
+      .where(and(
+        eq(responses.userId, user.id),
+        inArray(responses.status, ['queued', 'in_progress']),
+        isNull(responses.deletedAt),
+      ))
+
+    let rows: Array<{
+      id: string
+      userId: string
+      folderId: string | null
+      inFilesRoot: boolean
+      title: string
+      modelId: string
+      pinned: boolean
+      sortOrder: number
+      temporary: boolean
+      fileScopeIds: string[]
+      fileScopeAccess: Record<string, string>
+      fileChangeMode: string
+      filesBrowseAllowed: boolean
+      activeBranchLeafId: string | null
+      activeResponseId: string | null
+      expiresAt: Date | null
+      createdAt: Date
+      updatedAt: Date
+    }>
+    let inFlight: Array<{ id: string; chatId: string }>
+
+    if (candidateEtag) {
+      const [latest, activeResponses] = await Promise.all([
+        db.select({ updatedAt: chats.updatedAt })
+          .from(chats)
+          .where(liveChatsWhere)
+          .orderBy(desc(chats.updatedAt))
+          .limit(1),
+        loadInFlight(),
+      ])
+      const latestUpdatedAtMs = latest[0]?.updatedAt.getTime() ?? 0
+      const inFlightDigest = chatListInFlightDigest(activeResponses)
+      if (latestUpdatedAtMs === candidateEtag.latestUpdatedAtMs && inFlightDigest === candidateEtag.inFlightDigest) {
+        reply.header('etag', candidateEtag.raw).header('cache-control', 'private, no-cache')
+        return reply.code(304).send()
+      }
+      inFlight = activeResponses
+      rows = await db.select(chatListColumns).from(chats).where(liveChatsWhere).orderBy(desc(chats.updatedAt))
+    } else {
+      ;[rows, inFlight] = await Promise.all([
+        db.select(chatListColumns).from(chats).where(liveChatsWhere).orderBy(desc(chats.updatedAt)),
+        // Uses the partial (user_id, status) index instead of passing all chat IDs in an IN list.
+        loadInFlight(),
+      ])
+    }
+
+    if (stateRevision !== null) {
+      const latestUpdatedAtMs = rows[0]?.updatedAt.getTime() ?? 0
+      let earliestExpiryMs = 0
+      for (const row of rows) {
+        if (!row.expiresAt) continue
+        const ms = row.expiresAt.getTime()
+        if (earliestExpiryMs === 0 || ms < earliestExpiryMs) earliestExpiryMs = ms
+      }
+      const etag = formatChatListEtag({
+        userId: user.id,
+        stateRevision,
+        latestUpdatedAtMs,
+        earliestExpiryMs,
+        inFlightDigest: chatListInFlightDigest(inFlight),
+      })
+      reply.header('etag', etag).header('cache-control', 'private, no-cache')
+    }
+
     const responseIdsByChat = new Map<string, string[]>()
     for (const response of inFlight) {
       const ids = responseIdsByChat.get(response.chatId)
@@ -98,7 +249,7 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
     }
     return {
       data: rows.map((chat) => ({
-        ...withoutWorkspaceScope(chat),
+        ...chat,
         inFlightResponseIds: responseIdsByChat.get(chat.id) ?? [],
       })),
     }
@@ -130,35 +281,42 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
     const user = requireUser(request)
     const query = String((request.query as { q?: string }).q ?? '').trim().slice(0, 200)
     if (!query) return { data: [] }
+    const now = new Date()
     const tsQuery = sql`plainto_tsquery('simple', ${query})`
     const anyTermQuery = sql`to_tsquery('simple', replace(plainto_tsquery('simple', ${query})::text, ' & ', ' | '))`
-    const result = await db
-      .select({ chat: chats })
+    const visibleChat = and(
+      eq(chats.userId, user.id),
+      isNull(chats.deletedAt),
+      eq(chats.temporary, false),
+      accessibleChatCondition(now),
+    )
+    const titleMatches = db
+      .select({ id: chats.id })
       .from(chats)
       .where(and(
-        eq(chats.userId, user.id),
-        isNull(chats.deletedAt),
-        eq(chats.temporary, false),
-        accessibleChatCondition(),
-        sql`(
-          to_tsvector('simple', coalesce(${chats.title}, '')) @@ ${tsQuery}
-          or exists (
-            select 1
-            from ${responses}
-            where ${responses.chatId} = ${chats.id}
-              and ${responses.userId} = ${user.id}
-              and ${responses.deletedAt} is null
-              and (
-                ${responses.searchVector} @@ ${anyTermQuery}
-                or to_tsvector('simple', coalesce(${chats.title}, '')) @@ ${anyTermQuery}
-              )
-              and (to_tsvector('simple', coalesce(${chats.title}, '')) || coalesce(${responses.searchVector}, ''::tsvector)) @@ ${tsQuery}
-          )
-        )`,
+        visibleChat,
+        sql`to_tsvector('simple', ${chats.title}) @@ ${tsQuery}`,
       ))
+    const responseMatches = db
+      .select({ id: chats.id })
+      .from(responses)
+      .innerJoin(chats, eq(chats.id, responses.chatId))
+      .where(and(
+        eq(responses.userId, user.id),
+        isNull(responses.deletedAt),
+        visibleChat,
+        sql`${responses.searchVector} @@ ${anyTermQuery}`,
+        sql`(to_tsvector('simple', ${chats.title}) || ${responses.searchVector}) @@ ${tsQuery}`,
+      ))
+    const matched = db.$with('matched').as(union(titleMatches, responseMatches))
+    const result = await db
+      .with(matched)
+      .select(chatListColumns)
+      .from(chats)
+      .innerJoin(matched, eq(chats.id, matched.id))
       .orderBy(desc(chats.updatedAt))
       .limit(50)
-    return { data: result.map(({ chat }) => toPublicChat(chat)) }
+    return { data: result.map((chat) => toPublicChat(chat)) }
   })
 
   app.get('/api/chats/export', async (request, reply) => {
@@ -184,19 +342,42 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
     if (!Array.isArray(rawChats) || rawChats.length > 5_000) throw new AppError(400, 'import_limit', 'The import must contain at most 5,000 chats')
     const warnings: string[] = []
     let imported = 0; let duplicates = 0
+    const allResponses = (body.data as { responses?: Array<Record<string, unknown>> }).responses ?? []
+    const responsesBySourceChatId = new Map<string, Array<Record<string, unknown>>>()
+    for (const response of allResponses) {
+      const key = String(response.chatId ?? response.chat_id ?? '')
+      const list = responsesBySourceChatId.get(key)
+      if (list) list.push(response)
+      else responsesBySourceChatId.set(key, [response])
+    }
+    const preparedChats = rawChats.map((raw) => {
+      const wrapped = raw as Record<string, unknown>
+      const chatValue = (wrapped.chat && typeof wrapped.chat === 'object' ? wrapped.chat : wrapped) as Record<string, unknown>
+      const fingerprint = createHash('sha256').update(JSON.stringify(chatValue)).digest('hex')
+      const sourceChatId = String(wrapped.id ?? chatValue.id ?? '') || fingerprint
+      return { chatValue, sourceChatId, fingerprint }
+    })
     await db.transaction(async (tx) => {
-      for (const raw of rawChats) {
-        const wrapped = raw as Record<string, unknown>
-        const chatValue = (wrapped.chat && typeof wrapped.chat === 'object' ? wrapped.chat : wrapped) as Record<string, unknown>
-        const sourceChatId = String(wrapped.id ?? chatValue.id ?? '') || createHash('sha256').update(JSON.stringify(chatValue)).digest('hex')
-        const fingerprint = createHash('sha256').update(JSON.stringify(chatValue)).digest('hex')
-        const [existing] = await tx.select().from(chatImportSources).where(and(eq(chatImportSources.userId, user.id), eq(chatImportSources.source, 'pulpo'), eq(chatImportSources.sourceChatId, sourceChatId))).limit(1)
-        if (existing) { duplicates += 1; continue }
+      const uniqueSourceChatIds = [...new Set(preparedChats.map((entry) => entry.sourceChatId))]
+      const existingSourceIds = new Set<string>()
+      const SOURCE_CHECK_BATCH = 1_000
+      for (let offset = 0; offset < uniqueSourceChatIds.length; offset += SOURCE_CHECK_BATCH) {
+        const chunk = uniqueSourceChatIds.slice(offset, offset + SOURCE_CHECK_BATCH)
+        const existingRows = await tx.select({ sourceChatId: chatImportSources.sourceChatId })
+          .from(chatImportSources)
+          .where(and(
+            eq(chatImportSources.userId, user.id),
+            eq(chatImportSources.source, 'pulpo'),
+            inArray(chatImportSources.sourceChatId, chunk),
+          ))
+        for (const row of existingRows) existingSourceIds.add(row.sourceChatId)
+      }
+      for (const { chatValue, sourceChatId, fingerprint } of preparedChats) {
+        if (existingSourceIds.has(sourceChatId)) { duplicates += 1; continue }
         const chatId = newId()
         const source = chatValue
-        const allResponses = (body.data as { responses?: Array<Record<string, unknown>> }).responses ?? []
         const sourceIdValue = String(source.id ?? '')
-        const sourceResponses = allResponses.filter((response) => String(response.chatId ?? response.chat_id ?? '') === sourceIdValue)
+        const sourceResponses = responsesBySourceChatId.get(sourceIdValue) ?? []
         const sourceModel = String(source.modelId ?? source.model_id ?? '')
         const { modelId } = importedModelIdentity(sourceModel, enabledIds)
         await tx.insert(chats).values({ id: chatId, userId: user.id, title: String(source.title ?? 'Imported chat').slice(0, 200), modelId, pinned: Boolean(source.pinned), createdAt: source.createdAt ? new Date(String(source.createdAt)) : new Date(), updatedAt: source.updatedAt ? new Date(String(source.updatedAt)) : new Date() })
@@ -242,6 +423,7 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
         const active = ids.get(String(source.activeResponseId ?? source.active_response_id ?? '')) ?? [...ids.values()].at(-1)
         if (active) await tx.update(chats).set({ activeResponseId: active, activeBranchLeafId: active }).where(eq(chats.id, chatId))
         await tx.insert(chatImportSources).values({ userId: user.id, source: 'pulpo', sourceChatId, chatId, fingerprint })
+        existingSourceIds.add(sourceChatId)
         imported += 1
       }
     })
@@ -607,6 +789,37 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
         queuedMessages: queuedMessagesForViewer(request, queued),
       }
     }
+    if (activeScope) {
+      const [scoped, queued] = await Promise.all([
+        loadActiveScopedChatTurns(id, chat.activeBranchLeafId ?? chat.activeResponseId),
+        listQueuedMessages(id, user.id),
+      ])
+      const activeIdSet = new Set(scoped.activeIds)
+      const referencedAttachmentIds = [...new Set(
+        scoped.allTurns.filter((response) => activeIdSet.has(response.id)).flatMap((response) => responseAttachmentIds(response.input)),
+      )]
+      const attachmentRows = referencedAttachmentIds.length ? await db.select({
+        id: attachments.id,
+        originalName: attachments.originalName,
+        mimeType: attachments.mimeType,
+        sizeBytes: attachments.sizeBytes,
+      }).from(attachments).where(and(
+        eq(attachments.userId, user.id),
+        eq(attachments.status, 'ready'),
+        inArray(attachments.id, referencedAttachmentIds),
+      )) : []
+      return {
+        ...toPublicChat(chat),
+        deletedAt: null,
+        attachments: attachmentRows,
+        queuedMessages: queuedMessagesForViewer(request, queued),
+        responses: toPublicChatResponses(
+          scoped.allTurns,
+          chat.activeBranchLeafId ?? chat.activeResponseId,
+          { compact, activeOnly: true, usageCostsByResponseId: scoped.usageCostsByResponseId },
+        ),
+      }
+    }
     const [rawTurns, queued] = await Promise.all([
       db.select(publicResponseColumns)
         .from(responses)
@@ -650,7 +863,7 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
       responses: toPublicChatResponses(
         allTurns,
         chat.activeBranchLeafId ?? chat.activeResponseId,
-        { compact, activeOnly: activeScope, usageCostsByResponseId },
+        { compact, activeOnly: false, usageCostsByResponseId },
       ),
     }
   })

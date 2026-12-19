@@ -87,4 +87,20 @@ describe('model warning links', () => {
       available,
     )).toBe('Use [Sonnet](model:sonnet), not **Retired**, see [docs](https://example.com).')
   })
+
+  it('ignores code blocks, inline code, and images while supporting collapsed/shortcut refs', () => {
+    const markdown = [
+      'Ignore `[Code](model:code)` and ![Pic](model:pic) and ![RefImg][mini].',
+      '```md',
+      '[Fenced](model:fenced)',
+      '```',
+      'Use [mini][] and [short] and <model:auto>.',
+      '',
+      '[mini]: model:mini',
+      '[short]:',
+      '  <model:short>',
+    ].join('\n')
+    expect(modelWarningLinkTargets(markdown).sort()).toEqual(['auto', 'mini', 'short'])
+    expect(unlinkUnavailableModelLinks(markdown, (id) => id === 'mini')).toContain('Use [mini][] and short and model:auto.')
+  })
 })

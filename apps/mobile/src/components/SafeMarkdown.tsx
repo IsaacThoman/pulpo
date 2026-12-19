@@ -8,7 +8,7 @@ import { TEXT_SIZE_SCALE } from '../store/preferenceMapping'
 import { useSessionStore } from '../store/session'
 import { usePlatformThemeVersion } from '../platform/materialTheme'
 import { materialSelectionColors } from '../platform/selectionColors'
-import { useAppTheme } from '../theme'
+import { useAppTheme, type AppTheme } from '../theme'
 import { ChatColumnWidthContext } from './chatColumnWidth'
 import { beginsWithMarkdownHeading, inlineMathTextWidth, linkMarkdownImages, normalizeMathDelimiters, scaleMarkdownStyle, unwrapBoxedMinipages, widestTextWidth, type MeasuredTextWidth } from './markdown'
 import { openMarkdownLink, showMarkdownLinkMenu } from './markdownActions'
@@ -18,9 +18,76 @@ import { renderableStreamingMarkdown } from './streamingMarkdown'
 /** Room left beside a formula for list and quote indents, and for the estimate's error. */
 const INLINE_MATH_WIDTH_SHARE = 0.9
 
+const windowListeners = new Set<() => void>()
+let windowSubscription: { remove: () => void } | null = null
+
 function subscribeToWindow(listener: () => void): () => void {
-  const subscription = Dimensions.addEventListener('change', listener)
-  return () => subscription.remove()
+  windowListeners.add(listener)
+  if (!windowSubscription) {
+    windowSubscription = Dimensions.addEventListener('change', () => {
+      for (const notify of windowListeners) notify()
+    })
+  }
+  return () => {
+    windowListeners.delete(listener)
+    if (windowListeners.size === 0 && windowSubscription) {
+      windowSubscription.remove()
+      windowSubscription = null
+    }
+  }
+}
+
+const markdownStyleCache = new WeakMap<AppTheme, Map<string, MarkdownStyle>>()
+
+function getCachedMarkdownStyle(
+  theme: AppTheme,
+  compact: boolean,
+  large: boolean,
+  textScale: number,
+  textFontScale: number,
+): MarkdownStyle {
+  let byVariant = markdownStyleCache.get(theme)
+  if (!byVariant) {
+    byVariant = new Map()
+    markdownStyleCache.set(theme, byVariant)
+  }
+  const key = `${compact ? 1 : 0}:${large ? 1 : 0}:${textScale}:${textFontScale}`
+  const existing = byVariant.get(key)
+  if (existing) return existing
+  const fontSize = compact ? 13 : 16
+  const lineHeight = compact ? 19 : 24
+  // Android places a nested list's marker a fixed step from the start of the line, whatever the
+  // width of its parent's marker. With one marker column for bullets and numbers alike, a step of
+  // that column plus its gap starts each level's markers where the text of the level above starts.
+  const em = fontSize * textScale * textFontScale
+  const list = Platform.OS === 'android'
+    ? { color: compact ? theme.secondary : theme.text, fontSize, lineHeight, markerColor: theme.secondary, bulletColor: theme.secondary, gapWidth: 8, markerMinWidth: Math.round(em * 1.25), marginLeft: Math.round(em * 1.25) + 8, marginBottom: 8 }
+    : { color: compact ? theme.secondary : theme.text, fontSize, lineHeight, markerColor: theme.secondary, bulletColor: theme.secondary, gapWidth: 8, marginLeft: 18, marginBottom: 8 }
+  const style: MarkdownStyle = scaleMarkdownStyle<MarkdownStyle>({
+    paragraph: large
+      ? { color: theme.text, fontSize: 18, lineHeight: 25, fontWeight: '600', marginBottom: 10 }
+      : { color: compact ? theme.secondary : theme.text, fontSize, lineHeight, marginBottom: compact ? 6 : 10 },
+    h1: { color: theme.text, fontSize: compact ? 18 : 24, lineHeight: compact ? 23 : 30, marginTop: 11, marginBottom: 8 },
+    h2: { color: theme.text, fontSize: compact ? 16 : 21, lineHeight: compact ? 22 : 27, marginTop: 11, marginBottom: 7 },
+    h3: { color: theme.text, fontSize: compact ? 14 : 18, lineHeight: compact ? 20 : 24, marginTop: 10, marginBottom: 6 },
+    h4: { color: theme.text, fontSize, lineHeight, marginTop: 9, marginBottom: 5 },
+    h5: { color: theme.text, fontSize, lineHeight, marginTop: 9, marginBottom: 5 },
+    h6: { color: theme.secondary, fontSize, lineHeight, marginTop: 9, marginBottom: 5 },
+    list,
+    strong: { color: theme.text },
+    em: { color: compact ? theme.secondary : theme.text },
+    link: { color: theme.blue, underline: true },
+    code: { color: theme.text, backgroundColor: theme.fillStrong, borderColor: theme.separator, fontFamily: Platform.OS === 'android' ? 'monospace' : 'Menlo', fontSize: Math.max(11, fontSize - 2) },
+    codeBlock: { color: theme.text, backgroundColor: theme.elevated, borderColor: theme.separator, borderWidth: 1, borderRadius: 10, fontFamily: Platform.OS === 'android' ? 'monospace' : 'Menlo', fontSize: Math.max(11, fontSize - 2), lineHeight: Math.max(16, lineHeight - 3), padding: 12, marginBottom: 10 },
+    blockquote: { color: theme.secondary, backgroundColor: theme.fill, borderColor: theme.secondary, borderWidth: 2, gapWidth: 10, fontSize, lineHeight, marginBottom: 10 },
+    thematicBreak: { color: theme.separator, height: 1, marginTop: 12, marginBottom: 12 },
+    table: { color: theme.text, fontSize: Math.max(12, fontSize - 2), lineHeight: Math.max(17, lineHeight - 4), headerBackgroundColor: theme.fillStrong, headerTextColor: theme.text, rowEvenBackgroundColor: theme.fill, rowOddBackgroundColor: theme.background, borderColor: theme.separator, borderWidth: 1, borderRadius: 10, cellPaddingHorizontal: 9, cellPaddingVertical: 7, marginBottom: 12 },
+    taskList: { checkedColor: theme.blue, borderColor: theme.secondary, checkmarkColor: theme.background, checkedTextColor: theme.secondary },
+    math: { color: theme.text, backgroundColor: theme.fill, padding: 12, marginTop: 8, marginBottom: 12, textAlign: 'center' },
+    inlineMath: { color: theme.text },
+  }, textScale)
+  byVariant.set(key, style)
+  return style
 }
 
 /** One measure of the window, which re-renders only when that measure changes, not on every resize. */
@@ -80,6 +147,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
   // was; elsewhere against the window.
   const columnWidth = useContext(ChatColumnWidthContext)
   const layoutWidth = useWindowMeasure((window) => columnWidth ?? window.width)
+  const hasMath = Platform.OS === 'android' && (children.includes('$') || children.includes('\\'))
   const [measured, setMeasured] = useState<MeasuredTextWidth>()
   const handleLayout = useCallback((event: LayoutChangeEvent) => {
     const { width } = event.nativeEvent.layout
@@ -87,7 +155,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
   }, [layoutWidth])
   // Android's native inline math is a single bitmap span with no horizontal gesture handling, so a
   // formula wider than the text column moves into the scrollable display-math view.
-  const maxInlineMathWidth = Platform.OS === 'android'
+  const maxInlineMathWidth = hasMath
     ? Math.floor(inlineMathTextWidth({
       available: availableWidth,
       measured: measured?.layoutWidth === layoutWidth ? measured.width : undefined,
@@ -99,40 +167,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
     () => preprocessMarkdown(Platform.OS === 'android' && streaming ? renderableStreamingMarkdown(children) : children, maxInlineMathWidth),
     [children, maxInlineMathWidth, streaming],
   )
-  const markdownStyle = useMemo<MarkdownStyle>(() => {
-    const fontSize = compact ? 13 : 16
-    const lineHeight = compact ? 19 : 24
-    // Android places a nested list's marker a fixed step from the start of the line, whatever the
-    // width of its parent's marker. With one marker column for bullets and numbers alike, a step of
-    // that column plus its gap starts each level's markers where the text of the level above starts.
-    const em = fontSize * textScale * textFontScale
-    const list = Platform.OS === 'android'
-      ? { color: compact ? theme.secondary : theme.text, fontSize, lineHeight, markerColor: theme.secondary, bulletColor: theme.secondary, gapWidth: 8, markerMinWidth: Math.round(em * 1.25), marginLeft: Math.round(em * 1.25) + 8, marginBottom: 8 }
-      : { color: compact ? theme.secondary : theme.text, fontSize, lineHeight, markerColor: theme.secondary, bulletColor: theme.secondary, gapWidth: 8, marginLeft: 18, marginBottom: 8 }
-    return scaleMarkdownStyle({
-      paragraph: large
-        ? { color: theme.text, fontSize: 18, lineHeight: 25, fontWeight: '600', marginBottom: 10 }
-        : { color: compact ? theme.secondary : theme.text, fontSize, lineHeight, marginBottom: compact ? 6 : 10 },
-      h1: { color: theme.text, fontSize: compact ? 18 : 24, lineHeight: compact ? 23 : 30, marginTop: 11, marginBottom: 8 },
-      h2: { color: theme.text, fontSize: compact ? 16 : 21, lineHeight: compact ? 22 : 27, marginTop: 11, marginBottom: 7 },
-      h3: { color: theme.text, fontSize: compact ? 14 : 18, lineHeight: compact ? 20 : 24, marginTop: 10, marginBottom: 6 },
-      h4: { color: theme.text, fontSize, lineHeight, marginTop: 9, marginBottom: 5 },
-      h5: { color: theme.text, fontSize, lineHeight, marginTop: 9, marginBottom: 5 },
-      h6: { color: theme.secondary, fontSize, lineHeight, marginTop: 9, marginBottom: 5 },
-      list,
-      strong: { color: theme.text },
-      em: { color: compact ? theme.secondary : theme.text },
-      link: { color: theme.blue, underline: true },
-      code: { color: theme.text, backgroundColor: theme.fillStrong, borderColor: theme.separator, fontFamily: Platform.OS === 'android' ? 'monospace' : 'Menlo', fontSize: Math.max(11, fontSize - 2) },
-      codeBlock: { color: theme.text, backgroundColor: theme.elevated, borderColor: theme.separator, borderWidth: 1, borderRadius: 10, fontFamily: Platform.OS === 'android' ? 'monospace' : 'Menlo', fontSize: Math.max(11, fontSize - 2), lineHeight: Math.max(16, lineHeight - 3), padding: 12, marginBottom: 10 },
-      blockquote: { color: theme.secondary, backgroundColor: theme.fill, borderColor: theme.secondary, borderWidth: 2, gapWidth: 10, fontSize, lineHeight, marginBottom: 10 },
-      thematicBreak: { color: theme.separator, height: 1, marginTop: 12, marginBottom: 12 },
-      table: { color: theme.text, fontSize: Math.max(12, fontSize - 2), lineHeight: Math.max(17, lineHeight - 4), headerBackgroundColor: theme.fillStrong, headerTextColor: theme.text, rowEvenBackgroundColor: theme.fill, rowOddBackgroundColor: theme.background, borderColor: theme.separator, borderWidth: 1, borderRadius: 10, cellPaddingHorizontal: 9, cellPaddingVertical: 7, marginBottom: 12 },
-      taskList: { checkedColor: theme.blue, borderColor: theme.secondary, checkmarkColor: theme.background, checkedTextColor: theme.secondary },
-      math: { color: theme.text, backgroundColor: theme.fill, padding: 12, marginTop: 8, marginBottom: 12, textAlign: 'center' },
-      inlineMath: { color: theme.text },
-    }, textScale)
-  }, [compact, large, textFontScale, textScale, theme])
+  const markdownStyle = getCachedMarkdownStyle(theme, compact, large, textScale, textFontScale)
 
   const selectionColors = useMemo(() => materialSelectionColors(theme.accent), [theme.accent])
 
@@ -179,7 +214,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({
     markdown={markdown}
     markdownStyle={markdownStyle}
     maxFontSizeMultiplier={2}
-    onLayout={Platform.OS === 'android' && availableWidth === undefined ? handleLayout : undefined}
+    onLayout={hasMath && availableWidth === undefined ? handleLayout : undefined}
     onLinkPress={handleLinkPress}
     // A link's own long press replaces the message menu with link actions. iOS keeps the system
     // link preview, which a long-press handler would turn off.
