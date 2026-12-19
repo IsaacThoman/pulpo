@@ -253,4 +253,40 @@ describe('split transcript cache', () => {
     expect((await api.pendingOutbox('n')).map((row) => row.id)).toEqual(['op-1'])
     expect(statements).toHaveLength(1)
   })
+
+  it('skips DDL and migrations on warm open via PRAGMA user_version and creates the file_docs dirty index', async () => {
+    const first = await import('./database')
+    await first.mobileDatabase()
+    const indexRow = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'file_docs_namespace_dirty_opened'").get()
+    expect(indexRow).toEqual({ name: 'file_docs_namespace_dirty_opened' })
+    expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 5 })
+
+    // Simulate a subsequent app launch opening the already-migrated database.
+    vi.resetModules()
+    statements = []
+    const second = await import('./database')
+    await second.mobileDatabase()
+    expect(statements.some((sql) => /CREATE TABLE|CREATE INDEX|FROM migrations/.test(sql))).toBe(false)
+    expect(statements.some((sql) => sql.includes('PRAGMA journal_mode = WAL'))).toBe(true)
+  })
+
+  it('prunes chat scopes without selecting full chat_cache payloads', async () => {
+    const api = await import('./database')
+    await api.cacheChats('n', [
+      chat('active-keep'),
+      chat('active-drop'),
+      { ...chat('deleted-keep'), deletedAt: '2026-09-02' },
+      { ...chat('deleted-drop'), deletedAt: '2026-09-02' },
+    ])
+
+    statements = []
+    await api.pruneCachedChatScope('n', [chat('active-keep')], 'active', 50)
+    expect(statements.some((sql) => /SELECT[^;]*\bpayload\b[^;]*FROM chat_cache/.test(sql) && !sql.includes('json_extract'))).toBe(false)
+    expect((await api.cachedChatSummaries('n')).map((item) => item.id).sort()).toEqual(['active-keep', 'deleted-drop', 'deleted-keep'])
+
+    statements = []
+    await api.pruneCachedChatScope('n', [chat('active-keep'), { ...chat('deleted-keep'), deletedAt: '2026-09-02' }], 'all', 50)
+    expect(statements.some((sql) => sql.includes('payload') && sql.includes('FROM chat_cache'))).toBe(false)
+    expect((await api.cachedChatSummaries('n')).map((item) => item.id).sort()).toEqual(['active-keep', 'deleted-keep'])
+  })
 })

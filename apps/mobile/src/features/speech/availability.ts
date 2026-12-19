@@ -1,4 +1,4 @@
-import { speechText } from '@pulpo/client-core'
+import { hasSpeechText } from '@pulpo/client-core'
 
 type SpeakableMessage = { role: 'user' | 'assistant'; status?: string }
 
@@ -7,13 +7,13 @@ const hasSpokenText = new WeakMap<SpeakableMessage, boolean>()
 
 /**
  * Read aloud is offered for sent messages and settled replies that leave words to speak once their
- * Markdown is reduced to speech. A streaming reply is never lexed, and each message object at most once.
+ * Markdown is reduced to speech. A streaming reply is never scanned, and each message object at most once.
  */
 export function canReadMessageAloud(message: SpeakableMessage, readable: string): boolean {
   if (message.role !== 'user' && message.status && !SETTLED_STATUSES.has(message.status)) return false
   let speakable = hasSpokenText.get(message)
   if (speakable === undefined) {
-    speakable = Boolean(speechText(readable))
+    speakable = hasSpeechText(readable)
     hasSpokenText.set(message, speakable)
   }
   return speakable

@@ -89,6 +89,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -157,11 +158,13 @@ private fun panelIsDark(theme: String): Boolean = when (theme) {
 internal fun PulpoAssistantTheme(theme: String, content: @Composable () -> Unit) {
   val dark = panelIsDark(theme)
   val context = LocalContext.current
-  val scheme = when {
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-      if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    dark -> darkColorScheme()
-    else -> lightColorScheme()
+  val scheme = remember(dark, context) {
+    when {
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+      dark -> darkColorScheme()
+      else -> lightColorScheme()
+    }
   }
   MaterialTheme(colorScheme = scheme, content = content)
 }
@@ -174,14 +177,15 @@ internal fun PulpoAssistantTheme(theme: String, content: @Composable () -> Unit)
  */
 @Composable
 internal fun AssistantPanelRoot(model: PanelUiModel, actions: AssistantPanelActions, window: Window? = null) {
-  val dark = panelIsDark(model.panel.config.theme)
+  val theme by remember(model) { derivedStateOf { model.panel.config.theme } }
+  val dark = panelIsDark(theme)
   val view = LocalView.current
   if (window != null && !LocalInspectionMode.current) {
     SideEffect {
       WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !dark
     }
   }
-  PulpoAssistantTheme(model.panel.config.theme) {
+  PulpoAssistantTheme(theme) {
     key(model.sessionKey) {
       AssistantPanelSheet(model, actions)
     }

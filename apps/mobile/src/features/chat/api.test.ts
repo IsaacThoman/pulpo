@@ -94,8 +94,9 @@ vi.mock('../../store/session', () => ({
   useSessionStore: { getState: () => ({ instanceUrl: 'https://example.com', user: { id: 'user-1' } }) },
 }))
 
+import { runAccountCleanups } from '../../store/accountCleanup'
 import { UPLOAD_STALL_TIMEOUT_MS } from './nativeUpload'
-import { cachedAttachmentThumbnailUri, downloadAttachmentThumbnail, cacheUploadedAttachment, deleteUnreferencedAttachment, editMessage, persistChat, regenerateResponse, safeAttachmentFilename, sendMessage, startChat, stopResponse, uploadAttachment } from './api'
+import { cachedAttachmentThumbnailUri, downloadAttachmentThumbnail, evictCachedAttachmentThumbnail, cacheUploadedAttachment, deleteUnreferencedAttachment, editMessage, persistChat, regenerateResponse, safeAttachmentFilename, sendMessage, startChat, stopResponse, uploadAttachment } from './api'
 
 beforeEach(() => {
   mocks.apiRequest.mockReset().mockRejectedValue(new TypeError('offline'))
@@ -476,16 +477,29 @@ describe('thumbnail downloads', () => {
     expect(mocks.thumbnailFetch).toHaveBeenCalledTimes(500)
   })
 
-  it('remembers resolved thumbnails for synchronous reuse while their files stay cached', async () => {
+  it('remembers resolved thumbnails without synchronous File.exists, caps LRU at 200, evicts on error, and clears on logout', async () => {
     mocks.thumbnailExists = true
     expect(cachedAttachmentThumbnailUri('remembered')).toBeUndefined()
     const file = await downloadAttachmentThumbnail('remembered')
     await Promise.resolve()
-    expect(cachedAttachmentThumbnailUri('remembered')).toBe(file.uri)
+    // Even if OS cache eviction happens, row mount lookup avoids synchronous File.exists; callers evict on image error.
     mocks.thumbnailExists = false
+    expect(cachedAttachmentThumbnailUri('remembered')).toBe(file.uri)
+    evictCachedAttachmentThumbnail('remembered')
     expect(cachedAttachmentThumbnailUri('remembered')).toBeUndefined()
+
+    // Cap at 200 entries with LRU eviction.
     mocks.thumbnailExists = true
-    expect(cachedAttachmentThumbnailUri('remembered')).toBeUndefined()
+    await Promise.all(Array.from({ length: 205 }, (_, i) => downloadAttachmentThumbnail(`lru-${i}`)))
+    await Promise.resolve()
+    expect(cachedAttachmentThumbnailUri('lru-0')).toBeUndefined()
+    expect(cachedAttachmentThumbnailUri('lru-4')).toBeUndefined()
+    expect(cachedAttachmentThumbnailUri('lru-5')).toBeDefined()
+    expect(cachedAttachmentThumbnailUri('lru-204')).toBeDefined()
+
+    // Account cleanup clears cached entries for the signed-out namespace.
+    await runAccountCleanups('namespace')
+    expect(cachedAttachmentThumbnailUri('lru-204')).toBeUndefined()
   })
 })
 

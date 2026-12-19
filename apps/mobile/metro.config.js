@@ -19,4 +19,19 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   return (resolveRequest ?? context.resolveRequest)(context, moduleName, platform)
 }
 
+const baseGetTransformOptions = config.transformer.getTransformOptions
+config.transformer.getTransformOptions = async (entryPoints, options, getDependenciesOf) => {
+  const base = baseGetTransformOptions
+    ? await baseGetTransformOptions(entryPoints, options, getDependenciesOf)
+    : {}
+  return {
+    ...base,
+    transform: {
+      ...base?.transform,
+      experimentalImportSupport: true,
+      inlineRequires: true,
+    },
+  }
+}
+
 module.exports = config

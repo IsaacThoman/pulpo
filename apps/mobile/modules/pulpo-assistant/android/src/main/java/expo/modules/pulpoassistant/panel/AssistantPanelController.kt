@@ -344,6 +344,10 @@ internal object AssistantPanelController : AssistantPanelActions, PanelSpeechRec
       Log.w(TAG, "Ignoring malformed panel state")
       return
     }
+    setState(parsed)
+  }
+
+  fun setState(parsed: AssistantPanelState) {
     if (parsed.revision < lastRevision) return
     lastRevision = parsed.revision
     model.panel = parsed

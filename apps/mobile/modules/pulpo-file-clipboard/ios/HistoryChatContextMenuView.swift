@@ -299,7 +299,17 @@ private final class HistoryChatPreviewViewController: UIViewController {
 }
 
 private final class HistoryChatPreviewView: UIView {
-  private static let imageCache = NSCache<NSString, UIImage>()
+  private static let imageCache: NSCache<NSString, UIImage> = {
+    let cache = NSCache<NSString, UIImage>()
+    cache.countLimit = 64
+    cache.totalCostLimit = 8 * 1024 * 1024
+    return cache
+  }()
+  private static let linkRegex = try? NSRegularExpression(pattern: "\\[([^\\]\\n]+)\\]\\((https?://[^\\s)]+)\\)")
+  private static let boldRegex = try? NSRegularExpression(pattern: "(\\*\\*|__)(.+?)\\1")
+  private static let asteriskItalicRegex = try? NSRegularExpression(pattern: "(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)")
+  private static let underscoreItalicRegex = try? NSRegularExpression(pattern: "(?<!_)_([^_\\n]+)_(?!_)")
+  private static let codeRegex = try? NSRegularExpression(pattern: "`([^`\\n]+)`")
   private let titleLabel = UILabel()
   private let modelImageView = UIImageView()
   private let modelNameLabel = UILabel()
@@ -429,7 +439,7 @@ private final class HistoryChatPreviewView: UIView {
           scheme == "http" || scheme == "https" else { return }
     imageLoadTask = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
       guard let data, let image = UIImage(data: data) else { return }
-      Self.imageCache.setObject(image, forKey: uri as NSString)
+      Self.imageCache.setObject(image, forKey: uri as NSString, cost: Self.imageCost(image))
       DispatchQueue.main.async { self?.modelImageView.image = image }
     }
     imageLoadTask?.resume()
@@ -487,7 +497,7 @@ private final class HistoryChatPreviewView: UIView {
     )
     applyLinks(to: result)
     applyMarkdown(
-      pattern: "(\\*\\*|__)(.+?)\\1",
+      expression: boldRegex,
       capture: 2,
       attributes: [.font: UIFont.systemFont(ofSize: 14.5, weight: .semibold)],
       to: result
@@ -495,19 +505,19 @@ private final class HistoryChatPreviewView: UIView {
     let italicDescriptor = baseFont.fontDescriptor.withSymbolicTraits(.traitItalic) ?? baseFont.fontDescriptor
     let italicFont = UIFont(descriptor: italicDescriptor, size: 14.5)
     applyMarkdown(
-      pattern: "(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)",
+      expression: asteriskItalicRegex,
       capture: 1,
       attributes: [.font: italicFont],
       to: result
     )
     applyMarkdown(
-      pattern: "(?<!_)_([^_\\n]+)_(?!_)",
+      expression: underscoreItalicRegex,
       capture: 1,
       attributes: [.font: italicFont],
       to: result
     )
     applyMarkdown(
-      pattern: "`([^`\\n]+)`",
+      expression: codeRegex,
       capture: 1,
       attributes: [
         .font: UIFont.monospacedSystemFont(ofSize: 13.5, weight: .regular),
@@ -525,12 +535,12 @@ private final class HistoryChatPreviewView: UIView {
   }
 
   private static func applyMarkdown(
-    pattern: String,
+    expression: NSRegularExpression?,
     capture: Int,
     attributes: [NSAttributedString.Key: Any],
     to text: NSMutableAttributedString
   ) {
-    guard let expression = try? NSRegularExpression(pattern: pattern) else { return }
+    guard let expression else { return }
     let range = NSRange(location: 0, length: text.length)
     for match in expression.matches(in: text.string, range: range).reversed() {
       let contentRange = match.range(at: capture)
@@ -545,9 +555,7 @@ private final class HistoryChatPreviewView: UIView {
   }
 
   private static func applyLinks(to text: NSMutableAttributedString) {
-    guard let expression = try? NSRegularExpression(
-      pattern: "\\[([^\\]\\n]+)\\]\\((https?://[^\\s)]+)\\)"
-    ) else { return }
+    guard let expression = linkRegex else { return }
     let range = NSRange(location: 0, length: text.length)
     for match in expression.matches(in: text.string, range: range).reversed() {
       let labelRange = match.range(at: 1)
@@ -564,6 +572,15 @@ private final class HistoryChatPreviewView: UIView {
     }
   }
 
+  private static func imageCost(_ image: UIImage) -> Int {
+    if let cgImage = image.cgImage {
+      return max(1, cgImage.bytesPerRow * cgImage.height)
+    }
+    let width = Int(image.size.width * image.scale)
+    let height = Int(image.size.height * image.scale)
+    return max(1, width * height * 4)
+  }
+
   private static func image(for uri: String) -> UIImage? {
     guard !uri.isEmpty else { return nil }
     if let cached = imageCache.object(forKey: uri as NSString) { return cached }
@@ -575,7 +592,7 @@ private final class HistoryChatPreviewView: UIView {
     } else {
       image = UIImage(named: uri)
     }
-    if let image { imageCache.setObject(image, forKey: uri as NSString) }
+    if let image { imageCache.setObject(image, forKey: uri as NSString, cost: imageCost(image)) }
     return image
   }
 }

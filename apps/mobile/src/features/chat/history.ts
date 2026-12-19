@@ -126,15 +126,22 @@ type HistoryChatSource = {
   expiresAt?: number | null
 }
 
-/** Calendar-day buckets, matching the web sidebar's recent-order headings. */
-export function historySection(updatedAt: number, now: number): string {
+function startOfDay(now: number): number {
   const today = new Date(now)
-  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+  return new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+}
+
+function historySectionFromStartOfDay(updatedAt: number, startOfToday: number): string {
   if (updatedAt >= startOfToday) return 'Today'
   if (updatedAt >= startOfToday - 86_400_000) return 'Yesterday'
   if (updatedAt >= startOfToday - 7 * 86_400_000) return 'Previous 7 Days'
   if (updatedAt >= startOfToday - 30 * 86_400_000) return 'Previous 30 Days'
   return 'Older'
+}
+
+/** Calendar-day buckets, matching the web sidebar's recent-order headings. */
+export function historySection(updatedAt: number, now: number): string {
+  return historySectionFromStartOfDay(updatedAt, startOfDay(now))
 }
 
 let timeFormatter: Intl.DateTimeFormat | undefined
@@ -166,13 +173,15 @@ export function createHistoryProjector(project = historyChatSummary) {
   return (chats: Array<HistoryChatSource & { deletedAt: number | null; temporary: boolean }>, now = Date.now()) => {
     const nextCache = new Map<string, { updatedAt: number; timeOnly: boolean; summary: HistoryChatSummary }>()
     const next: HistoryChatSummary[] = []
+    const startOfToday = startOfDay(now)
+    const recentCutoff = now - 86_400_000
     let changed = false
     for (const chat of chats) {
       if (chat.deletedAt !== null || chat.temporary) continue
       const existing = cached.get(chat.id)
       const row = existing?.summary
-      const timeOnly = chat.updatedAt > now - 86_400_000
-      const section = chat.pinned ? 'Pinned' : historySection(chat.updatedAt, now)
+      const timeOnly = chat.updatedAt > recentCutoff
+      const section = chat.pinned ? 'Pinned' : historySectionFromStartOfDay(chat.updatedAt, startOfToday)
       const entry = existing && row && existing.updatedAt === chat.updatedAt && existing.timeOnly === timeOnly
         && row.title === chat.title && row.modelId === chat.modelId && row.pinned === chat.pinned
         && row.folderId === chat.folderId && row.inFilesRoot === (chat.inFilesRoot ?? false) && row.sortOrder === chat.sortOrder && row.expiresAt === (chat.expiresAt ?? null) && row.section === section

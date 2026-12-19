@@ -148,41 +148,62 @@ class ContactsPlugin : PhoneToolPlugin {
       }
     }
 
-    val contacts = matchedContactIds.take(limit).map { contactId ->
-      val phones = mutableListOf<String>()
+    val selectedIds = matchedContactIds.take(limit)
+    val phonesByContact = mutableMapOf<Long, MutableList<String>>()
+    val emailsByContact = mutableMapOf<Long, MutableList<String>>()
+
+    if (selectedIds.isNotEmpty()) {
+      val placeholders = selectedIds.joinToString(",") { "?" }
+      val selectionArgs = Array(selectedIds.size) { index -> selectedIds[index].toString() }
+
       resolver.query(
         ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-        arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
-        "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
-        arrayOf(contactId.toString()),
+        arrayOf(
+          ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+          ContactsContract.CommonDataKinds.Phone.NUMBER,
+        ),
+        "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} IN ($placeholders)",
+        selectionArgs,
         null,
       )?.use { c ->
         while (c.moveToNext()) {
-          val number = c.getString(0)?.trim()
-          if (!number.isNullOrEmpty() && !phones.contains(number)) phones.add(number)
+          val contactId = c.getLong(0)
+          val number = c.getString(1)?.trim()
+          if (!number.isNullOrEmpty()) {
+            val list = phonesByContact.getOrPut(contactId) { mutableListOf() }
+            if (!list.contains(number)) list.add(number)
+          }
         }
       }
 
-      val emails = mutableListOf<String>()
       resolver.query(
         ContactsContract.CommonDataKinds.Email.CONTENT_URI,
-        arrayOf(ContactsContract.CommonDataKinds.Email.ADDRESS),
-        "${ContactsContract.CommonDataKinds.Email.CONTACT_ID} = ?",
-        arrayOf(contactId.toString()),
+        arrayOf(
+          ContactsContract.CommonDataKinds.Email.CONTACT_ID,
+          ContactsContract.CommonDataKinds.Email.ADDRESS,
+        ),
+        "${ContactsContract.CommonDataKinds.Email.CONTACT_ID} IN ($placeholders)",
+        selectionArgs,
         null,
       )?.use { c ->
         while (c.moveToNext()) {
-          val addr = c.getString(0)?.trim()
-          if (!addr.isNullOrEmpty() && !emails.contains(addr)) emails.add(addr)
+          val contactId = c.getLong(0)
+          val addr = c.getString(1)?.trim()
+          if (!addr.isNullOrEmpty()) {
+            val list = emailsByContact.getOrPut(contactId) { mutableListOf() }
+            if (!list.contains(addr)) list.add(addr)
+          }
         }
       }
+    }
 
+    val contacts = selectedIds.map { contactId ->
       val name = displayNames[contactId] ?: "(No name)"
       mapOf(
         "id" to contactId.toString(),
         "name" to name,
-        "phones" to phones,
-        "emails" to emails,
+        "phones" to (phonesByContact[contactId] ?: emptyList<String>()),
+        "emails" to (emailsByContact[contactId] ?: emptyList<String>()),
       )
     }
 

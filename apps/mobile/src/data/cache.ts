@@ -56,7 +56,7 @@ export function mergeCachedChat(existing: ServerChat | null, incoming: ServerCha
 }
 
 export function cachedChatIdsToRemove(
-  ordered: ServerChat[],
+  ordered: ReadonlyArray<{ id: string; deletedAt?: string | null }>,
   incomingIds: Set<string>,
   scope: 'active' | 'deleted' | 'all',
 ): string[] {
