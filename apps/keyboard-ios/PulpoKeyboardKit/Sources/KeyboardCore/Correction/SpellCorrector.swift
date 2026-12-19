@@ -61,11 +61,17 @@ public final class SpellCorrector {
   static let transpositionCost = 3.0
   static let firstLetterPenalty = 1.2
   static let substitutionCap = 6.0
-  static let vowels: Set<UInt8> = Set("aeiouy".utf8)
+  /// 26-bit mask for ASCII lowercase vowels `a`, `e`, `i`, `o`, `u`, `y`.
+  static let vowelMask: UInt32 = (1 << 0) | (1 << 4) | (1 << 8) | (1 << 14) | (1 << 20) | (1 << 24)
+
+  @inline(__always) static func isVowel(_ byte: UInt8) -> Bool {
+    let idx = byte &- 97
+    return idx < 26 && (vowelMask & (1 &<< idx)) != 0
+  }
 
   /// Swapped vowels (recieve, wierd) are a spelling slip more than a typing one.
   @inline(__always) static func transposition(_ a: UInt8, _ b: UInt8) -> Double {
-    vowels.contains(a) && vowels.contains(b) ? 2.0 : transpositionCost
+    isVowel(a) && isVowel(b) ? 2.0 : transpositionCost
   }
 
   public init(lexicon: Lexicon, geometry: LetterGeometry = .qwerty) {
@@ -99,16 +105,15 @@ public final class SpellCorrector {
     let points: [KeyPoint?]
     let deletion: [Double]
     let geometry: LetterGeometry
-    /// Learned offsets, applied only to real touches.
-    let offsets: [KeyPoint]?
-    let touched: [Bool]
+    /// Flat `typed.count * 26` substitution cost table for ASCII `a`–`z`.
+    let substitutionTable: [Double]
 
     init(typed: [UInt8], taps: [KeyPoint?], geometry: LetterGeometry, offsets: [KeyPoint]? = nil) {
       self.typed = typed
       self.geometry = geometry
-      self.offsets = offsets
-      touched = typed.indices.map { taps.indices.contains($0) && taps[$0] != nil }
-      points = typed.indices.map { taps.indices.contains($0) ? (taps[$0] ?? geometry.center(typed[$0])) : geometry.center(typed[$0]) }
+      let touched = typed.indices.map { taps.indices.contains($0) && taps[$0] != nil }
+      let points = typed.indices.map { taps.indices.contains($0) ? (taps[$0] ?? geometry.center(typed[$0])) : geometry.center(typed[$0]) }
+      self.points = points
       deletion = typed.indices.map { index in
         var cost = SpellCorrector.deletionCost
         if index > 0, typed[index] == typed[index - 1] {
@@ -121,21 +126,46 @@ public final class SpellCorrector {
         }
         return index == 0 ? cost + SpellCorrector.firstLetterPenalty : cost
       }
+      var table = [Double](repeating: 0, count: typed.count * 26)
+      for index in typed.indices {
+        let typedByte = typed[index]
+        let typedIsVowel = SpellCorrector.isVowel(typedByte)
+        let basePoint = points[index]
+        let isTouched = touched[index]
+        let firstPenalty = index == 0 ? SpellCorrector.firstLetterPenalty : 0
+        let rowOffset = index * 26
+        for letter in 0..<26 {
+          let byte = UInt8(97 + letter)
+          if typedByte == byte {
+            table[rowOffset + letter] = 0
+            continue
+          }
+          var cost = SpellCorrector.substitutionCap
+          if var point = basePoint, let target = geometry.center(byte) {
+            if let offsets, isTouched {
+              let offset = offsets[letter]
+              point = KeyPoint(x: point.x - offset.x, y: point.y - offset.y)
+            }
+            cost = min(cost, 0.8 + 2.4 * point.distanceSquared(to: target))
+          }
+          if typedIsVowel, SpellCorrector.isVowel(byte) { cost = min(cost, 3.8) }
+          table[rowOffset + letter] = cost + firstPenalty
+        }
+      }
+      substitutionTable = table
     }
 
     @inline(__always) func substitution(_ index: Int, _ byte: UInt8) -> Double {
+      let letter = byte &- 97
+      if letter < 26 {
+        return substitutionTable[index &* 26 &+ Int(letter)]
+      }
       let typedByte = typed[index]
       if typedByte == byte { return 0 }
       var cost = SpellCorrector.substitutionCap
-      if var point = points[index], let target = geometry.center(byte) {
-        // Measure from where this person's taps for the target key usually land.
-        if let offsets, touched[index], byte >= 97, byte <= 122 {
-          let offset = offsets[Int(byte - 97)]
-          point = KeyPoint(x: point.x - offset.x, y: point.y - offset.y)
-        }
+      if let point = points[index], let target = geometry.center(byte) {
         cost = min(cost, 0.8 + 2.4 * point.distanceSquared(to: target))
       }
-      if SpellCorrector.vowels.contains(typedByte), SpellCorrector.vowels.contains(byte) { cost = min(cost, 3.8) }
       return index == 0 ? cost + SpellCorrector.firstLetterPenalty : cost
     }
 
@@ -162,11 +192,14 @@ public final class SpellCorrector {
     let maxDepth = n + Int(bound / Self.doubledLetterCost) + 1
     let width = n + 1
     var rows = [Double](repeating: 0, count: (maxDepth + 1) * width)
+    var rowMin = [Double](repeating: 0, count: maxDepth + 1)
     var bytes = [UInt8](repeating: 0, count: maxDepth + 1)
     for i in 1...n { rows[i] = rows[i - 1] + costs.deletion[i - 1] }
+    rowMin[0] = 0
 
     var result = Result()
     var stack: [(node: Int, depth: Int)] = []
+    stack.reserveCapacity(256)
     let root = lexicon.root
     for child in root.children.reversed() { stack.append((child, 1)) }
     var visited = 0
@@ -197,6 +230,7 @@ public final class SpellCorrector {
         rows[current + i] = value
         if value < minimum { minimum = value }
       }
+      rowMin[depth] = minimum
       let full = rows[current + n]
       if node.terminalCount > 0, full <= bound {
         for id in node.terminals { result.words.append(SpellMatch(id: id, cost: full)) }
@@ -206,8 +240,7 @@ public final class SpellCorrector {
       }
       // A transposition at the next depth reaches back to the parent's row, so a
       // branch stays alive while that row could still come in under the bound.
-      var parentMinimum = Double.infinity
-      for i in 0...n { parentMinimum = min(parentMinimum, rows[parent + i]) }
+      let parentMinimum = rowMin[depth - 1]
       if min(minimum, parentMinimum + 2.0) <= bound, depth < maxDepth {
         for child in node.children.reversed() { stack.append((child, depth + 1)) }
       }

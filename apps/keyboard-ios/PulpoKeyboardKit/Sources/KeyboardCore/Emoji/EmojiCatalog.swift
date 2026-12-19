@@ -72,43 +72,70 @@ public struct EmojiSuggester: Sendable {
   private static let minimumLength = 3
   private static let maximumLength = 80
   private static let ignoredWords: Set<String> = ["a", "an", "and", "for", "in", "of", "on", "the", "to", "with"]
+  private static let alphanumerics = CharacterSet.alphanumerics
+  private static let searchScalars: CharacterSet = {
+    var set = CharacterSet.letters
+    set.formUnion(.nonBaseCharacters)
+    set.formUnion(.whitespaces)
+    set.insert(charactersIn: "'-’:&()“”")
+    return set
+  }()
 
   public init(catalog: EmojiCatalog) {
     let emoji = catalog.categories.flatMap(\.emoji)
     self.emoji = emoji
-    exactNames = Dictionary(emoji.enumerated().map { (Self.foldedName($0.element.name), $0.offset) },
-                            uniquingKeysWith: min)
+    var exactNames: [String: Int] = [:]
+    exactNames.reserveCapacity(emoji.count)
     var byValue: [String: Int] = [:]
+    byValue.reserveCapacity(emoji.count * 2)
     for (id, entry) in emoji.enumerated() {
-      byValue[entry.value] = byValue[entry.value] ?? id
-      for tone in entry.tones ?? [] { byValue[tone] = byValue[tone] ?? id }
+      let folded = Self.foldedName(entry.name)
+      if exactNames[folded] == nil { exactNames[folded] = id }
+      if byValue[entry.value] == nil { byValue[entry.value] = id }
+      if let tones = entry.tones {
+        for tone in tones where byValue[tone] == nil { byValue[tone] = id }
+      }
     }
+    self.exactNames = exactNames
     self.byValue = byValue
     var matches: [String: [Int: Int]] = [:]
+    matches.reserveCapacity(emoji.count * 6)
 
     func add(_ term: String, id: Int, rank: Int) {
-      guard term.count >= Self.minimumLength, term.count <= Self.maximumLength,
+      let count = term.utf8.allSatisfy({ $0 < 0x80 }) ? term.utf8.count : term.count
+      guard count >= Self.minimumLength, count <= Self.maximumLength,
             !Self.ignoredWords.contains(term) else { return }
-      matches[term, default: [:]][id] = min(matches[term]?[id] ?? Int.max, rank)
+      var posting = matches[term] ?? [:]
+      if let existing = posting[id] {
+        if rank < existing {
+          posting[id] = rank
+          matches[term] = posting
+        }
+      } else {
+        posting[id] = rank
+        matches[term] = posting
+      }
     }
 
     for (id, entry) in emoji.enumerated() {
       let name = Self.normalized(entry.name)
       add(name, id: id, rank: 0)
-      let words = name.split(separator: " ").map(String.init)
+      let words = name.split(separator: " ")
       if words.count > 1 {
         // Compact names support ordinary shortcodes such as "thumbsup" without
         // a separate, manually maintained list of permitted query words.
         add(words.joined(), id: id, rank: 10)
         for start in words.indices {
-          add(words[start], id: id, rank: 40 + words.count)
-          if start > 0 { add(words[start...].joined(separator: " "), id: id, rank: 20 + start) }
+          add(String(words[start]), id: id, rank: 40 + words.count)
+          if start > 0 { add(String(name[words[start].startIndex...]), id: id, rank: 20 + start) }
         }
       }
-      for keyword in entry.keywords ?? [] {
-        let term = Self.normalized(keyword)
-        add(term, id: id, rank: 80)
-        if term.contains(" ") { add(term.replacingOccurrences(of: " ", with: ""), id: id, rank: 90) }
+      if let keywords = entry.keywords {
+        for keyword in keywords {
+          let term = Self.normalized(keyword)
+          add(term, id: id, rank: 80)
+          if term.utf8.contains(0x20) { add(term.split(separator: " ").joined(), id: id, rank: 90) }
+        }
       }
     }
     // Keep complete terms once, with bounded postings. Prefixes are located by
@@ -130,17 +157,60 @@ public struct EmojiSuggester: Sendable {
   public func suggestions(for query: String, limit: Int = 3, prefixes: Bool = true) -> [Emoji] {
     guard limit > 0, query.count <= Self.maximumLength else { return [] }
     let key = Self.normalized(query)
-    guard key.count >= Self.minimumLength, !Self.ignoredWords.contains(key) else { return [] }
-    let exact = exactNames[Self.foldedName(query)]
+    let keyLength = key.utf8.allSatisfy({ $0 < 0x80 }) ? key.utf8.count : key.count
+    guard keyLength >= Self.minimumLength, !Self.ignoredWords.contains(key) else { return [] }
+    let folded = Self.foldedName(query)
+    return suggestions(normalizedKey: key[...], foldedName: folded[...], isSearchText: Self.isSearchText(query), limit: limit, prefixes: prefixes)
+  }
+
+  /// Fast path for callers that already normalized and folded a phrase once.
+  func firstSuggestion(normalizedKey key: Substring, foldedName folded: Substring, isSearchText: Bool, prefixes: Bool = true) -> Emoji? {
+    let keyLength = key.utf8.allSatisfy({ $0 < 0x80 }) ? key.utf8.count : key.count
+    guard keyLength >= Self.minimumLength else { return nil }
+    let keyString = String(key)
+    guard !Self.ignoredWords.contains(keyString) else { return nil }
+    let exact = exactNames[String(folded)]
+    guard isSearchText else { return exact.map { emoji[$0] } }
+    var lower = 0, upper = index.count
+    while lower < upper {
+      let middle = lower + (upper - lower) / 2
+      if index[middle].key < keyString { lower = middle + 1 } else { upper = middle }
+    }
+    var bestID = -1
+    var bestRank = Int.max
+    if let exact {
+      bestID = exact
+      bestRank = -1
+    }
+    for position in lower..<index.count {
+      let term = index[position]
+      guard term.key.hasPrefix(keyString), prefixes || term.key == keyString else { break }
+      let penalty = term.key == keyString ? 0 : 200
+      if bestRank < 200 && penalty >= 200 { break }
+      for match in term.matches {
+        let rank = match.rank + penalty
+        if rank < bestRank || (rank == bestRank && match.id < bestID) {
+          bestRank = rank
+          bestID = match.id
+        }
+      }
+      if bestRank < 200 { break }
+    }
+    return bestID >= 0 ? emoji[bestID] : nil
+  }
+
+  private func suggestions(normalizedKey key: Substring, foldedName folded: Substring, isSearchText: Bool, limit: Int, prefixes: Bool) -> [Emoji] {
+    let keyString = String(key)
+    let exact = exactNames[String(folded)]
     // Known names can include commas, digits or periods ("Mrs. Claus",
     // "family: woman, woman, boy"). Other technical input stays excluded.
     // Preserve punctuation here so "keycap: #" and "keycap: *" stay distinct.
-    guard Self.isSearchText(query) else { return exact.map { [emoji[$0]] } ?? [] }
+    guard isSearchText else { return exact.map { [emoji[$0]] } ?? [] }
     let count = min(limit, Self.maximumSuggestions)
     var lower = 0, upper = index.count
     while lower < upper {
       let middle = lower + (upper - lower) / 2
-      if index[middle].key < key { lower = middle + 1 } else { upper = middle }
+      if index[middle].key < keyString { lower = middle + 1 } else { upper = middle }
     }
     var best: [Match] = []
     func add(_ candidate: Match) {
@@ -158,8 +228,8 @@ public struct EmojiSuggester: Sendable {
     if let exact { add(Match(id: exact, rank: -1)) }
     for position in lower..<index.count {
       let term = index[position]
-      guard term.key.hasPrefix(key), prefixes || term.key == key else { break }
-      let penalty = term.key == key ? 0 : 200
+      guard term.key.hasPrefix(keyString), prefixes || term.key == keyString else { break }
+      let penalty = term.key == keyString ? 0 : 200
       for match in term.matches { add(Match(id: match.id, rank: match.rank + penalty)) }
       if best.count == count, best.last!.rank < 200 { break }
     }
@@ -241,28 +311,121 @@ public struct EmojiSuggester: Sendable {
     }
   }
 
-  private static func foldedName(_ text: String) -> String {
-    text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: locale)
-      .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+  static func foldedName(_ text: String) -> String {
+    let utf8 = text.utf8
+    guard utf8.allSatisfy({ $0 < 0x80 }) else {
+      return text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: locale)
+        .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+    var needsTransform = false
+    var prevSpace = true
+    for byte in utf8 {
+      if byte == 0x20 {
+        if prevSpace { needsTransform = true; break }
+        prevSpace = true
+      } else if (byte >= 0x09 && byte <= 0x0D) || (byte >= 65 && byte <= 90) {
+        needsTransform = true; break
+      } else {
+        prevSpace = false
+      }
+    }
+    if !needsTransform && !prevSpace { return text }
+    return String(unsafeUninitializedCapacity: utf8.count) { buffer in
+      var out = 0
+      var pendingSpace = false
+      for byte in utf8 {
+        if byte == 0x20 || (byte >= 0x09 && byte <= 0x0D) {
+          if out > 0 { pendingSpace = true }
+        } else {
+          if pendingSpace {
+            buffer[out] = 0x20
+            out &+= 1
+            pendingSpace = false
+          }
+          buffer[out] = (byte >= 65 && byte <= 90) ? byte &+ 32 : byte
+          out &+= 1
+        }
+      }
+      return out
+    }
   }
 
-  private static func normalized(_ text: String) -> String {
-    let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: locale)
+  static func normalized(_ text: String) -> String {
+    let utf8 = text.utf8
+    guard utf8.allSatisfy({ $0 < 0x80 }) else {
+      let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: locale)
+      var out = String.UnicodeScalarView()
+      out.reserveCapacity(folded.unicodeScalars.count)
+      var pendingSpace = false
+      for scalar in folded.unicodeScalars {
+        if Self.alphanumerics.contains(scalar) {
+          if pendingSpace { out.append(" "); pendingSpace = false }
+          out.append(scalar)
+        } else if scalar == "'" || scalar == "\u{2019}" {
+          continue
+        } else if !out.isEmpty {
+          pendingSpace = true
+        }
+      }
+      return String(out)
+    }
+    var needsTransform = false
+    var prevSpace = true
+    for byte in utf8 {
+      if byte == 0x20 {
+        if prevSpace { needsTransform = true; break }
+        prevSpace = true
+      } else if (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) {
+        prevSpace = false
+      } else {
+        needsTransform = true; break
+      }
+    }
+    if !needsTransform && !prevSpace { return text }
     // Punctuation separates words rather than merging "ice-cream" into a new
     // spelling. Apostrophes are ignored, matching Unicode's country names.
-    let letters = folded.unicodeScalars.map { scalar -> String in
-      if CharacterSet.alphanumerics.contains(scalar) { return String(scalar) }
-      if scalar == "'" || scalar == "\u{2019}" { return "" }
-      return " "
-    }.joined()
-    return letters.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    return String(unsafeUninitializedCapacity: utf8.count) { buffer in
+      var out = 0
+      var pendingSpace = false
+      for byte in utf8 {
+        if (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) {
+          if pendingSpace {
+            buffer[out] = 0x20
+            out &+= 1
+            pendingSpace = false
+          }
+          buffer[out] = byte
+          out &+= 1
+        } else if byte >= 65 && byte <= 90 {
+          if pendingSpace {
+            buffer[out] = 0x20
+            out &+= 1
+            pendingSpace = false
+          }
+          buffer[out] = byte &+ 32
+          out &+= 1
+        } else if byte == 39 {
+          continue
+        } else if out > 0 {
+          pendingSpace = true
+        }
+      }
+      return out
+    }
   }
 
-  private static func isSearchText(_ text: String) -> Bool {
-    text.unicodeScalars.allSatisfy { scalar in
-      CharacterSet.letters.contains(scalar) || CharacterSet.nonBaseCharacters.contains(scalar)
-        || CharacterSet.whitespaces.contains(scalar) || "'-’:&()“”".unicodeScalars.contains(scalar)
+  @inline(__always) private static func isASCIISearchByte(_ byte: UInt8) -> Bool {
+    (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) ||
+      byte == 32 || byte == 9 || byte == 39 || byte == 45 ||
+      byte == 58 || byte == 38 || byte == 40 || byte == 41
+  }
+
+  static func isSearchText(_ text: String) -> Bool {
+    let utf8 = text.utf8
+    if utf8.allSatisfy({ $0 < 0x80 }) {
+      return utf8.allSatisfy(Self.isASCIISearchByte)
     }
+    return text.unicodeScalars.allSatisfy { Self.searchScalars.contains($0) }
   }
 }
 

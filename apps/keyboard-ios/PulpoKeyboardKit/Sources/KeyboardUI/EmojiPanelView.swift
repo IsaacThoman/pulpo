@@ -31,6 +31,7 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
   private var deletePress: UUID?
   private var deleteRepeats = 0
   private var pendingOffset: CGFloat?
+  private var selectedSection: Int?
   private let images = EmojiImages(pointSize: EmojiCell.pointSize, limit: 48)
   private var rows: CGFloat { style.landscape ? 3 : 5 }
 
@@ -39,7 +40,7 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
     "activity": "basketball", "travel": "car", "objects": "lightbulb", "symbols": "heart", "flags": "flag",
   ]
 
-  init(style: KeyboardStyle, catalog: EmojiCatalog, history: EmojiHistory) {
+  init(style: KeyboardStyle, catalog: EmojiCatalog, history: EmojiHistory, alreadyFiltered: Bool = false) {
     self.style = style
     self.history = history
     let layout = UICollectionViewFlowLayout()
@@ -110,7 +111,7 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
     tonePicker.isHidden = true
     addSubview(tonePicker)
     applyStyle(style)
-    filterUnsupported(catalog)
+    if !alreadyFiltered { filterUnsupported(catalog) }
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
@@ -152,7 +153,7 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
     abc.tintColor = style.label
     delete.tintColor = style.label
     setNeedsLayout()
-    updateSelectedCategory()
+    updateSelectedCategory(force: true)
   }
 
   private func reloadRecents() {
@@ -183,6 +184,7 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
   private func apply(unsupported: Set<String>) {
     guard !unsupported.isEmpty else { return }
     for index in sections.indices { sections[index].emoji.removeAll { unsupported.contains($0.value) } }
+    selectedSection = nil
     collection.reloadData()
   }
 
@@ -333,8 +335,10 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
     return collection.indexPathsForVisibleItems.map(\.section).min() ?? 0
   }
 
-  private func updateSelectedCategory() {
+  private func updateSelectedCategory(force: Bool = false) {
     let section = visibleSection
+    guard force || section != selectedSection else { return }
+    selectedSection = section
     header.text = sections.indices.contains(section) ? sections[section].name.uppercased() : nil
     for (index, button) in categoryButtons.enumerated() {
       button.tintColor = index == section ? style.label : style.secondaryLabel

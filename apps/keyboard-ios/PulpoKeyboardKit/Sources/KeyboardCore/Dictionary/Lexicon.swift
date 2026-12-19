@@ -44,8 +44,9 @@ public final class Lexicon: @unchecked Sendable {
   private let displayOffsets: MappedArray<UInt32>
   private let frequencies: MappedArray<UInt8>
   private let wordFlags: MappedArray<UInt8>
-  /// Accepted spellings without word IDs or language-model priors.
-  private let supplementalLiterals: Set<String>
+  /// Accepted spellings without word IDs or language-model priors, pointing directly
+  /// into the mapped `VWRD` section (sorted, newline-delimited lowercase ASCII).
+  private let supplementalLiterals: UnsafeRawBufferPointer?
   private let trie: UnsafeRawPointer
   let nodeCount: Int
   private let glideOffsets: MappedArray<UInt32>
@@ -118,11 +119,10 @@ public final class Lexicon: @unchecked Sendable {
     frequencies = MappedArray(base: frequencySection.0, byteCount: frequencySection.1)
     let flagSection = try section("WFLG")
     wordFlags = MappedArray(base: flagSection.0, byteCount: flagSection.1)
-    if let literals = sections["VWRD"] {
-      let text = String(decoding: UnsafeRawBufferPointer(start: literals.0, count: literals.1), as: UTF8.self)
-      supplementalLiterals = Set(text.split(separator: "\n").map(String.init))
+    if let literals = sections["VWRD"], literals.1 > 0 {
+      supplementalLiterals = UnsafeRawBufferPointer(start: literals.0, count: literals.1)
     } else {
-      supplementalLiterals = []
+      supplementalLiterals = nil
     }
     let trieSection = try section("TRIE")
     trie = trieSection.0
@@ -173,6 +173,19 @@ public final class Lexicon: @unchecked Sendable {
     keyBytes.load(fromByteOffset: Int(keyOffsets[id]) + position, as: UInt8.self)
   }
 
+  @inline(__always) public func keyHasPrefix(_ id: Int, _ prefix: String.UTF8View) -> Bool {
+    let prefixCount = prefix.count
+    let start = Int(keyOffsets[id])
+    let length = Int(keyOffsets[id + 1]) &- start
+    guard length >= prefixCount else { return false }
+    var offset = start
+    for byte in prefix {
+      if keyBytes.load(fromByteOffset: offset, as: UInt8.self) != byte { return false }
+      offset &+= 1
+    }
+    return true
+  }
+
   public func key(_ id: Int) -> String {
     let start = Int(keyOffsets[id])
     return String(decoding: UnsafeRawBufferPointer(start: keyBytes + start, count: keyLength(id)), as: UTF8.self)
@@ -199,7 +212,48 @@ public final class Lexicon: @unchecked Sendable {
 
   /// Uses the spelling itself, preserving apostrophes rather than normalized trie keys.
   public func isSupplementalLiteral(_ word: String) -> Bool {
-    supplementalLiterals.contains(word.lowercased())
+    guard let buffer = supplementalLiterals else { return false }
+    let utf8 = word.utf8
+    let count = utf8.count
+    guard count >= 3 else { return false }
+    for byte in utf8 {
+      if !((byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90)) { return false }
+    }
+    var lo = 0
+    var hi = buffer.count
+    while lo < hi {
+      let mid = lo + (hi - lo) / 2
+      var lineStart = mid
+      while lineStart > lo && buffer[lineStart - 1] != 10 { lineStart -= 1 }
+      var lineEnd = mid
+      while lineEnd < hi && buffer[lineEnd] != 10 { lineEnd += 1 }
+      let lineLen = lineEnd - lineStart
+      var cmp = 0
+      var i = 0
+      var idx = utf8.startIndex
+      let common = min(lineLen, count)
+      while i < common {
+        let a = buffer[lineStart + i]
+        let raw = utf8[idx]
+        let b = raw <= 90 ? raw &+ 32 : raw
+        if a != b {
+          cmp = a < b ? -1 : 1
+          break
+        }
+        i += 1
+        idx = utf8.index(after: idx)
+      }
+      if cmp == 0 {
+        if lineLen == count { return true }
+        cmp = lineLen < count ? -1 : 1
+      }
+      if cmp < 0 {
+        lo = lineEnd < hi ? lineEnd + 1 : hi
+      } else {
+        hi = lineStart
+      }
+    }
+    return false
   }
 
   /// Natural-log unigram probability calibrated from the AOSP frequency byte.
@@ -379,6 +433,73 @@ public final class Lexicon: @unchecked Sendable {
     // Older dictionaries round sufficiently supported histories to 255, which
     // otherwise gives every continuation omitted from the bounded table zero.
     Double(min(trigramWeights![history], 254)) / 255
+  }
+
+  struct BigramContext {
+    let successors: [Int: Double]
+    let backoff: Double
+    let logOmittedRatio: Double?
+    let weakest: Double
+
+    @inline(__always) func logProbability(of id: Int, lexicon: Lexicon, normalizingOmissions: Bool) -> Double {
+      if let listed = successors[id] { return listed }
+      let lower = lexicon.unigramLogProbability(id)
+      let stored = backoff + lower
+      guard normalizingOmissions, let logOmittedRatio else { return stored }
+      return max(stored, min(lower + logOmittedRatio, weakest))
+    }
+  }
+
+  func bigramContext(for history: Int) -> BigramContext? {
+    let range = successors(of: history)
+    guard !range.isEmpty else { return nil }
+    var map: [Int: Double] = [:]
+    map.reserveCapacity(range.count)
+    var listedMass = 0.0, listedUnigramMass = 0.0, weakest = 0.0
+    for position in range {
+      let score = Int(bigramScores[position])
+      let successor = Int(bigramIDs[position])
+      if map[successor] == nil {
+        map[successor] = -Double(score) / bigramQuant
+      }
+      listedMass += probabilityOfScore[score]
+      listedUnigramMass += unigramProbability[Int(frequencies[successor])]
+      weakest = max(weakest, Double(score))
+    }
+    let omitted = max(0, 1 - listedMass)
+    let remaining = max(1e-6, 1 - listedUnigramMass)
+    return BigramContext(
+      successors: map,
+      backoff: -Double(bigramBackoffs[history]) / bigramQuant,
+      logOmittedRatio: omitted > 0 ? log(omitted / remaining) : nil,
+      weakest: -weakest / bigramQuant
+    )
+  }
+
+  struct TrigramContext {
+    let weight: Double
+    let successors: [Int: Double]
+    let omissionFactor: Double
+    let weakestExp: Double
+  }
+
+  func trigramContext(for history: Int) -> TrigramContext {
+    let range = trigramSuccessors(of: history)
+    var map: [Int: Double] = [:]
+    map.reserveCapacity(range.count)
+    for position in range {
+      let entry = trigramSuccessor(at: position)
+      if map[entry.id] == nil {
+        map[entry.id] = exp(entry.logProbability)
+      }
+    }
+    let omission = trigramOmission(of: history)
+    return TrigramContext(
+      weight: trigramWeight(of: history),
+      successors: map,
+      omissionFactor: omission.factor,
+      weakestExp: exp(omission.weakest)
+    )
   }
 
   /// Frequent safe words, retrieved from the trie without scanning the lexicon
