@@ -250,7 +250,9 @@ namespace Pulpo.Control
                 case "apps":
                     {
                         Dictionary<string, object> result = new Dictionary<string, object>();
-                        result["apps"] = Desktop.Apps();
+                        int filterPid = Params.OptionalInt(p, "pid", 0);
+                        if (Params.Has(p, "pid") && filterPid <= 0) throw new ControlException("invalid_request", "pid must be a positive whole number.");
+                        result["apps"] = Desktop.Apps(filterPid);
                         return result;
                     }
                 case "snapshot":
@@ -296,6 +298,24 @@ namespace Pulpo.Control
             lock (Lock) { return ExcludedPids.Contains(pid); }
         }
 
+        static void PruneWindowsLocked()
+        {
+            if (Windows.Count <= 64) return;
+            List<long> closed = null;
+            foreach (long key in Windows.Keys)
+            {
+                if (!Native.IsWindow(new IntPtr(key)))
+                {
+                    if (closed == null) closed = new List<long>();
+                    closed.Add(key);
+                }
+            }
+            if (closed != null)
+            {
+                for (int i = 0; i < closed.Count; i++) Windows.Remove(closed[i]);
+            }
+        }
+
         internal static WindowState State(IntPtr hwnd, bool create)
         {
             lock (Lock)
@@ -305,13 +325,18 @@ namespace Pulpo.Control
                 if (!create) return null;
                 state = new WindowState();
                 Windows[hwnd.ToInt64()] = state;
+                PruneWindowsLocked();
                 return state;
             }
         }
 
         internal static void SetState(IntPtr hwnd, WindowState state)
         {
-            lock (Lock) { Windows[hwnd.ToInt64()] = state; }
+            lock (Lock)
+            {
+                Windows[hwnd.ToInt64()] = state;
+                PruneWindowsLocked();
+            }
         }
     }
 

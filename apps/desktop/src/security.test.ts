@@ -55,7 +55,10 @@ describe('desktop security helpers', () => {
     expect(rendererCsp('/sandbox.html')).not.toContain('allow-same-origin')
     expect(rendererCsp('/c/one')).toContain("frame-src 'self'")
     expect(rendererCsp('/c/one')).toContain("script-src 'self';")
-    expect(rendererAssetHeaders('/assets/index-abc.js')).toEqual({ 'Access-Control-Allow-Origin': '*' })
+    expect(rendererAssetHeaders('/assets/index-abc.js')).toEqual({
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+    })
     expect(rendererAssetHeaders('/sandbox.html')).toEqual({ 'Cache-Control': 'no-cache' })
     expect(rendererAssetHeaders('/index.html')).toEqual({})
   })

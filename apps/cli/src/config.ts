@@ -3,7 +3,6 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
-import { normalizeInstanceUrl } from '@pulpo/client-core'
 
 const execFileAsync = promisify(execFile)
 const KEYCHAIN_SERVICE = 'Pulpo CLI'
@@ -84,6 +83,7 @@ export async function addContext(name: string, url: string): Promise<CliConfig> 
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name) || ['__proto__', 'prototype', 'constructor'].includes(name)) {
     throw new Error('Context names may contain letters, numbers, dots, underscores, and hyphens')
   }
+  const { normalizeInstanceUrl } = await import('@pulpo/client-core')
   const config = await loadConfig()
   config.contexts[name] = { ...config.contexts[name], url: normalizeInstanceUrl(url, true) }
   config.currentContext ??= name
@@ -100,17 +100,13 @@ export async function removeContext(name: string): Promise<CliConfig> {
   return config
 }
 
-async function commandExists(command: string): Promise<boolean> {
-  try { await execFileAsync(process.platform === 'win32' ? 'where' : 'which', [command]); return true } catch { return false }
-}
-
 async function keychainGet(context: string): Promise<string | null> {
   try {
     if (process.platform === 'darwin') {
       const { stdout } = await execFileAsync('security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', context, '-w'])
       return stdout.trim() || null
     }
-    if (process.platform === 'linux' && await commandExists('secret-tool')) {
+    if (process.platform === 'linux') {
       const { stdout } = await execFileAsync('secret-tool', ['lookup', 'service', 'pulpo-cli', 'context', context])
       return stdout.trim() || null
     }
@@ -121,7 +117,7 @@ async function keychainGet(context: string): Promise<string | null> {
 async function keychainSet(context: string, token: string): Promise<boolean> {
   try {
     if (process.platform === 'darwin') {
-      if (!await commandExists('expect') || token.includes('\n')) return false
+      if (token.includes('\n')) return false
       const invocation = macosKeychainWriteCommand(context)
       await new Promise<void>((resolve, reject) => {
         const child = spawn(invocation.command, invocation.args, {
@@ -130,15 +126,17 @@ async function keychainSet(context: string, token: string): Promise<boolean> {
         })
         child.once('error', reject)
         child.once('exit', (code) => code === 0 ? resolve() : reject(new Error(`expect exited ${code}`)))
+        child.stdin.on('error', () => undefined)
         child.stdin.end(`${token}\n`)
       })
       return true
     }
-    if (process.platform === 'linux' && await commandExists('secret-tool')) {
+    if (process.platform === 'linux') {
       await new Promise<void>((resolve, reject) => {
         const child = spawn('secret-tool', ['store', '--label', KEYCHAIN_SERVICE, 'service', 'pulpo-cli', 'context', context], { stdio: ['pipe', 'ignore', 'ignore'] })
         child.once('error', reject)
         child.once('exit', (code) => code === 0 ? resolve() : reject(new Error(`secret-tool exited ${code}`)))
+        child.stdin.on('error', () => undefined)
         child.stdin.end(token)
       })
       return true
@@ -150,7 +148,7 @@ async function keychainSet(context: string, token: string): Promise<boolean> {
 async function keychainDelete(context: string): Promise<void> {
   try {
     if (process.platform === 'darwin') await execFileAsync('security', ['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', context])
-    else if (process.platform === 'linux' && await commandExists('secret-tool')) {
+    else if (process.platform === 'linux') {
       await execFileAsync('secret-tool', ['clear', 'service', 'pulpo-cli', 'context', context])
     }
   } catch { /* already absent */ }
@@ -192,6 +190,7 @@ export async function resolveConnection(input: { context?: string; url?: string 
   const context = contextName ? config.contexts[contextName] ?? null : null
   const rawUrl = input.url ?? process.env.PULPO_URL ?? context?.url
   if (!rawUrl) throw new Error('No Pulpo instance selected. Run `pulpo context add <name> --url <url>`.')
+  const { normalizeInstanceUrl } = await import('@pulpo/client-core')
   const url = normalizeInstanceUrl(rawUrl, true)
   const contextMatchesUrl = context && normalizeInstanceUrl(context.url, true) === url
   // Never send a stored context credential to an unrelated --url/PULPO_URL override.

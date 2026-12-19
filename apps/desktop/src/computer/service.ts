@@ -92,7 +92,7 @@ export interface ComputerServiceOptions {
    * that allows one app, which ends as a refusal when its signal aborts. Without it, or on a system
    * with no helper, the app tools are not offered.
    */
-  appControl?: { helper: ControlHelperCommand; excludePids: number[]; confirmApp: (message: string, detail: string, signal: AbortSignal) => Promise<boolean> }
+  appControl?: { helper: ControlHelperCommand | (() => ControlHelperCommand | null); excludePids: number[]; confirmApp: (message: string, detail: string, signal: AbortSignal) => Promise<boolean> }
   /** For the relay socket when the usual path is too long; os.tmpdir() by default. */
   tmpdir?: string
   /** Tests shorten the daemon's relay limits. */
@@ -113,9 +113,9 @@ export class ComputerService implements Api {
   readonly changesStore: ChangesStore
   private readonly folders: FolderService
   private readonly operations: Operations
-  /** Null where other apps cannot be seen or controlled; then `describe` does not offer it. */
-  private readonly apps: AppControl | null
-  private readonly shell: CommandShell
+  /** Lazily resolved where other apps can be seen or controlled; null when unavailable. */
+  private resolvedApps: AppControl | null | undefined
+  private resolvedShell: CommandShell | null = null
   private shellEnvironment: Promise<NodeJS.ProcessEnv> | null = null
   private readonly now: () => number
   private readonly root: string
@@ -148,16 +148,28 @@ export class ComputerService implements Api {
       relayTimeoutMs: options.relayTimeoutMs,
       relayHandshakeMs: options.relayHandshakeMs,
     })
-    this.shell = commandShell(options.platform, options.env ?? process.env)
-    const control = appControlCapability(options.platform) ? options.appControl : undefined
-    this.apps = control ? new AppControl({
+  }
+
+  private get shell(): CommandShell {
+    this.resolvedShell ??= commandShell(this.options.platform, this.options.env ?? process.env)
+    return this.resolvedShell
+  }
+
+  private get apps(): AppControl | null {
+    if (this.resolvedApps !== undefined) return this.resolvedApps
+    const control = appControlCapability(this.options.platform) ? this.options.appControl : undefined
+    const helperCommand = control
+      ? (typeof control.helper === 'function' ? control.helper() : control.helper)
+      : null
+    this.resolvedApps = control && helperCommand ? new AppControl({
       helper: new ControlHelper({
-        command: control.helper, excludePids: control.excludePids, imageDir: this.appImagesDir, maxImageEdge: COMPUTER_APP_IMAGE_MAX_EDGE,
+        command: helperCommand, excludePids: control.excludePids, imageDir: this.appImagesDir, maxImageEdge: COMPUTER_APP_IMAGE_MAX_EDGE,
         prepare: async () => { await mkdir(this.appImagesDir, { recursive: true }) },
-        spawn: options.spawn, onError: options.onError,
+        spawn: this.options.spawn, onError: this.options.onError,
       }),
-      platform: options.platform, imageDir: this.appImagesDir, confirmApp: control.confirmApp,
+      platform: this.options.platform, imageDir: this.appImagesDir, confirmApp: control.confirmApp,
     }) : null
+    return this.resolvedApps
   }
 
   /** Where the helper writes the pictures it takes of windows; each is deleted once the server has it. */
@@ -273,7 +285,7 @@ export class ComputerService implements Api {
   private endSession(sessionId: string, options: { now?: boolean } = {}): void {
     if (!this.sessionsById.delete(sessionId)) return
     this.operations.cancelSession(sessionId, options)
-    this.apps?.endSession(sessionId)
+    this.resolvedApps?.endSession(sessionId)
   }
 
   async end(sessionId: string): Promise<void> {
@@ -297,7 +309,7 @@ export class ComputerService implements Api {
     // Commands cancelled moments ago may still be ignoring the polite signal.
     this.operations.killStopping()
     this.operations.enableRelay(false)
-    this.apps?.shutdown()
+    this.resolvedApps?.shutdown()
     const filesRelay = this.filesRelay
     this.filesRelay = null
     return (filesRelay ?? Promise.resolve(null)).then((value) => value?.relay.close())
@@ -347,7 +359,7 @@ export class ComputerService implements Api {
     const account = await this.options.accounts.current()
     if (!account) return
     await this.grants.removeApp(account, id)
-    this.apps?.revoke(accountKey(account), id)
+    this.resolvedApps?.revoke(accountKey(account), id)
   }
 
   async handle(raw: unknown): Promise<ComputerResponse> {

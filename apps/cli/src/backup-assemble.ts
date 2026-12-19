@@ -205,10 +205,14 @@ export async function assembleSnapshot(options: AssembleOptions): Promise<Assemb
     const { manifest, databasePath, databaseSize } = await readSnapshot(options.snapshotPath, identities, directory)
     const groups = new Map<string, BackupSnapshotManifest['blobs']>()
     for (const blob of manifest.blobs) {
-      const group = groups.get(blob.storageKey) ?? []
+      let group = groups.get(blob.storageKey)
+      if (!group) {
+        group = []
+        groups.set(blob.storageKey, group)
+      }
       const first = group[0]
       if (first && (first.checksum !== blob.checksum || first.sizeBytes !== blob.sizeBytes)) throw new Error(`Conflicting manifest entries for ${blob.storageKey}`)
-      groups.set(blob.storageKey, [...group, blob])
+      group.push(blob)
     }
     const stored = [...groups.values()]
     const staged: Array<Promise<string> | undefined> = []
@@ -238,7 +242,8 @@ export async function assembleSnapshot(options: AssembleOptions): Promise<Assemb
       options.onProgress?.(index + 1, stored.length)
     }
     const archiveManifest = { format: 'pulpo-instance-backup', version: 1, createdAt: manifest.createdAt, tables: manifest.tables, blobs: entries }
-    await addEntry('manifest.json', Readable.from([Buffer.from(JSON.stringify(archiveManifest))]), Buffer.byteLength(JSON.stringify(archiveManifest)))
+    const archiveManifestBuffer = Buffer.from(JSON.stringify(archiveManifest))
+    await addEntry('manifest.json', Readable.from([archiveManifestBuffer]), archiveManifestBuffer.byteLength)
     pack.finalize()
     await written
     await publish(partialPath, options.outputPath)

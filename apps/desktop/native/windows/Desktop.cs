@@ -77,8 +77,9 @@ namespace Pulpo.Control
             return Native.FrameBounds(hwnd);
         }
 
-        public static List<Dictionary<string, object>> Apps()
+        public static List<Dictionary<string, object>> Apps(int filterPid = 0)
         {
+            if (filterPid > 0 && Host.IsExcluded(filterPid)) return new List<Dictionary<string, object>>();
             IntPtr foreground = Native.GetForegroundWindow();
             IntPtr foregroundRoot = foreground == IntPtr.Zero ? IntPtr.Zero : Native.GetAncestor(foreground, Native.GA_ROOTOWNER);
             int foregroundPid = foregroundRoot == IntPtr.Zero ? 0 : EffectivePid(foregroundRoot);
@@ -90,6 +91,7 @@ namespace Pulpo.Control
             {
                 if (!IsOrdinary(hwnd)) continue;
                 int pid = EffectivePid(hwnd);
+                if (filterPid > 0 && pid != filterPid) continue;
                 if (Host.IsExcluded(pid) || Host.IsExcluded(Native.ProcessId(hwnd))) continue;
                 bool ok;
                 if (!allowed.TryGetValue(pid, out ok))

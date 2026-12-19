@@ -33,22 +33,26 @@ export function transferUrl(origin: string, transferPath: string, allowHttpLocal
   return url
 }
 
-let certificates: string[] | undefined
-/** Node's bundled roots plus the system's, so self-hosted instances with a company CA work as they do in the app's own network stack. */
-function certificateAuthorities(): string[] | undefined {
-  if (certificates) return certificates
+let httpsAgent: https.Agent | undefined
+/** Node's bundled roots plus the system's, compiled once into a reusable TLS context and keep-alive agent. */
+function transferHttpsAgent(): https.Agent {
+  if (httpsAgent) return httpsAgent
+  let secureContext: tls.SecureContext | undefined
   try {
     const system = tls.getCACertificates('system')
-    certificates = [...new Set([...tls.getCACertificates('default'), ...system])]
-  } catch { return undefined }
-  return certificates
+    const ca = [...new Set([...tls.getCACertificates('default'), ...system])]
+    secureContext = tls.createSecureContext({ ca })
+  } catch {
+    secureContext = undefined
+  }
+  httpsAgent = new https.Agent({ keepAlive: true, ...(secureContext ? { secureContext } : {}) })
+  return httpsAgent
 }
 
 function request(url: URL, method: 'GET' | 'PUT', headers: Record<string, string | number>): http.ClientRequest {
   const options: https.RequestOptions = { method, headers, timeout: IDLE_TIMEOUT_MS }
   if (url.protocol === 'https:') {
-    const ca = certificateAuthorities()
-    return https.request(url, ca ? { ...options, ca } : options)
+    return https.request(url, { ...options, agent: transferHttpsAgent() })
   }
   return http.request(url, options)
 }

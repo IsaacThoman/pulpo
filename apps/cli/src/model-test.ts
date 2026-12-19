@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Writable } from 'node:stream'
-import { io as createSocket, type Socket } from 'socket.io-client'
+import type { Socket } from 'socket.io-client'
 import {
   applyResponseEventToSnapshot,
   mergeResponseSnapshots,
@@ -63,11 +63,13 @@ function terminal(snapshot: ResponseSnapshot): boolean {
 /** Follow a response with cursor-based replay so connecting after creation cannot lose output. */
 export async function followResponse(input: FollowResponseInput): Promise<ResponseSnapshot> {
   if (terminal(input.snapshot)) return input.snapshot
+  const { io: createSocket } = await import('socket.io-client')
   return new Promise<ResponseSnapshot>((resolve, reject) => {
     let current = input.snapshot
     const pending = new Map<number, ResponseEvent>()
     const socket: PulpoSocket = createSocket(input.baseUrl, {
       path: '/socket.io',
+      transports: ['websocket', 'polling'],
       auth: { sessionToken: input.token },
       autoConnect: false,
       reconnection: true,
