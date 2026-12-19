@@ -22,6 +22,7 @@ for (const target of targets) {
     absWorkingDir: root,
     entryPoints: ['src/background.ts', 'src/popup.ts', 'src/redirect.ts'],
     bundle: true,
+    minify: true,
     alias: { '@pulpo/contracts/search': contracts },
     outdir: fileURLToPath(outdir),
     target: ['chrome123', 'firefox140', 'safari26'],

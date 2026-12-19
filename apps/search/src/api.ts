@@ -760,4 +760,4 @@ export const api = {
   config: (signal?: AbortSignal) => request<SearchConfig>('/config', { signal }),
   search,
 }
-import type { CustomTheme } from '@pulpo/contracts'
+import type { CustomTheme } from '@pulpo/contracts/constants'

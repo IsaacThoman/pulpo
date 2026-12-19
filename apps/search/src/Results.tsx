@@ -7,7 +7,6 @@ import { pulpoOrigin as defaultPulpoOrigin } from './auth'
 import { faviconBackdrop, sampleFavicon } from './favicon-contrast'
 import { ImageResultFilters } from './ImageResultFilters'
 import { galleryGap, sizeImageTiles, type ImageTileSize } from './image-layout'
-import { ImageViewer } from './ImageViewer'
 import {
   defaultImageRefinements, hasImageFilters, imageSources, imageSourceTime, matchesImageRefinements, orderImageEntries,
   type ImageRefinements,
@@ -23,10 +22,11 @@ import { formatResultStats, type ResultStats } from './result-stats'
 import { licenseLabel } from './reusable-images'
 import { suggestedSpelling } from './spelling'
 import { imageBatchSize } from './use-more-results'
-import { VideoPreview } from './VideoPreview'
 import { videoDurationBucket, videoDurationOptions, type VideoDuration } from './video-duration'
 
 const SummaryMarkdown = lazy(() => import('./QuickAnswerMarkdown'))
+const ImageViewer = lazy(() => import('./ImageViewer').then(module => ({ default: module.ImageViewer })))
+const VideoPreview = lazy(() => import('./VideoPreview').then(module => ({ default: module.VideoPreview })))
 
 const domainActions = [
   ['pin', 'Pin site', 'Unpin site'],
@@ -266,7 +266,7 @@ function ResultItem(props: ResultItemProps) {
       <ResultImage key={thumbnail.href} sources={[thumbnail.href, result.imageUrl]} alt="" lazy fallback={<Image size={24} aria-hidden="true" />} />
       {videoDuration && <span className="video-result-runtime">{videoDuration}</span>}
     </a>
-    {video && <VideoPreview url={url.href} title={title} newTab={newTab} overThumbnail />}
+    {video && <Suspense fallback={null}><VideoPreview url={url.href} title={title} newTab={newTab} overThumbnail /></Suspense>}
   </div>
   const link = <a className="result-link" href={url.href} target={target} rel="noreferrer" title={preview ? title : undefined}
     aria-label={compact?.ariaLabel}>{compact?.label ?? title}</a>
@@ -376,7 +376,7 @@ function ResultItem(props: ResultItemProps) {
           </ul>}
         </details>
       )}
-      {video && !thumbnail && <VideoPreview url={url.href} title={title} newTab={newTab} />}
+      {video && !thumbnail && <Suspense fallback={null}><VideoPreview url={url.href} title={title} newTab={newTab} /></Suspense>}
     </>
   return (
     <li className={compact ? 'result result-compact' : 'result'} data-result-url={url.href} data-source-highlighted={highlightedUrl === url.href || undefined}
@@ -673,7 +673,7 @@ export function Results({
           }}>Clear</button>
         </div>}
       </div>
-      {images && preview && <ImageViewer {...preview} newTab={preferences.newTab} close={() => setPreview(undefined)} />}
+      {images && preview && <Suspense fallback={null}><ImageViewer {...preview} newTab={preferences.newTab} close={() => setPreview(undefined)} /></Suspense>}
     </div>
   )
 }

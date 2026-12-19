@@ -689,7 +689,7 @@ describe('Pulpo Search', () => {
     window.history.replaceState(null, '', '/search?q=Hokusai&type=images&reuse=1&license=public-domain&kind=digitized_artwork')
     render(<App callback={null} />)
     await screen.findByRole('button', { name: 'Preview image: Public domain artwork' })
-    expect((screen.getByLabelText('License') as HTMLSelectElement).value).toBe('public-domain')
+    expect((await screen.findByLabelText('License') as HTMLSelectElement).value).toBe('public-domain')
     expect((screen.getByLabelText('Image type') as HTMLSelectElement).value).toBe('digitized_artwork')
     expect(reusableImages).toHaveBeenCalledTimes(1)
     expect(reusableImages).toHaveBeenCalledWith({
@@ -718,7 +718,7 @@ describe('Pulpo Search', () => {
     expect(reusableImages).toHaveBeenCalledExactlyOnceWith({ query, license: 'public-domain', category: 'illustration' }, expect.any(AbortSignal))
     fireEvent.click(shorterSearch)
     fireEvent.click(await screen.findByRole('button', { name: 'Preview image: Fern engraving' }))
-    const preview = screen.getByRole('dialog')
+    const preview = await screen.findByRole('dialog')
     expect(within(preview).getByText('Fern engraving by BioDivLibrary')).toBeDefined()
     expect(within(preview).getByRole('link', { name: 'Visit original source' }).getAttribute('href')).toBe('https://example.org/fern')
     expect(window.location.search).toBe('?q=fern+engraving&type=images&reuse=1&license=public-domain&kind=illustration')
