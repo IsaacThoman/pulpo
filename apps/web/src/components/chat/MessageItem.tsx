@@ -722,6 +722,10 @@ export const MessageItem = memo(function MessageItem({
   if (streaming && !streamedHere) setStreamedHere(true)
   const [streamingFallbackDurationMs, setStreamingFallbackDurationMs] = useState<number>()
   const webSources = useMemo(() => responseWebSources(message.outputItems), [message.outputItems])
+  const plainContent = useMemo(
+    () => (message.role === 'assistant' ? stripCalculatorBlocks(message.content) : ''),
+    [message.content, message.role],
+  )
   const responseTimeline = useMemo(() => {
     if (message.role !== 'assistant') return [] as TimelineSegment[]
     const items = message.outputItems ?? []
@@ -1049,7 +1053,7 @@ export const MessageItem = memo(function MessageItem({
                 messageKey={`${chat.id}:${message.id}`}
                 className="flex min-w-0 flex-wrap items-center gap-0.5 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
               >
-                <CopyButton text={stripCalculatorBlocks(message.content)} />
+                <CopyButton text={plainContent} />
                 {!chat.expired && (
                   <>
                     <ActionButton
@@ -1072,7 +1076,7 @@ export const MessageItem = memo(function MessageItem({
                     )}
                   </>
                 )}
-                <SpeechButton messageKey={`${chat.id}:${message.id}`} text={stripCalculatorBlocks(message.content)} />
+                <SpeechButton messageKey={`${chat.id}:${message.id}`} text={plainContent} />
                 {!chat.expired && <ReportMessageButton messageId={message.id} />}
                 {(message.tokensIn !== undefined || (showResponseCost && message.cost !== undefined)) && (
                   <span className="min-w-0 break-words text-[11px] text-muted-foreground sm:ml-1">

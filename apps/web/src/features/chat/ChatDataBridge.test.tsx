@@ -119,3 +119,53 @@ it('forwards live chat starts only within the active socket lifetime and account
   started(event)
   expect(receive).not.toHaveBeenCalled()
 })
+
+it('coalesces streaming response.event batches at ~33ms and flushes queued events before response.snapshot', async () => {
+  await mountBridge()
+  const onEvent = mocks.listeners.get('response.event')!
+  const onSnapshot = mocks.listeners.get('response.snapshot')!
+  const sequences: Record<string, number> = {}
+  mocks.chat.responseSequences = sequences
+  mocks.chat.applyResponseEvents.mockImplementation((batch: Array<{ responseId: string; sequence: number }>) => {
+    for (const item of batch) sequences[item.responseId] = Math.max(sequences[item.responseId] ?? 0, item.sequence)
+    return true
+  })
+
+  // First event after idle flushes on the next frame; subsequent events within 33ms coalesce.
+  act(() => {
+    onEvent({ responseId: 'response-a', sequence: 1, type: 'response.output_text.delta', payload: { delta: 'a' }, emittedAt: new Date(1).toISOString() })
+  })
+  await act(async () => { await vi.advanceTimersByTimeAsync(20) })
+  expect(mocks.chat.applyResponseEvents).toHaveBeenCalledTimes(1)
+  mocks.chat.applyResponseEvents.mockClear()
+
+  act(() => {
+    onEvent({ responseId: 'response-a', sequence: 2, type: 'response.output_text.delta', payload: { delta: 'b' }, emittedAt: new Date(2).toISOString() })
+    onEvent({ responseId: 'response-a', sequence: 3, type: 'response.output_text.delta', payload: { delta: 'c' }, emittedAt: new Date(3).toISOString() })
+  })
+  // Not flushed yet at 16ms (coalesced to ~33ms).
+  await act(async () => { await vi.advanceTimersByTimeAsync(16) })
+  expect(mocks.chat.applyResponseEvents).not.toHaveBeenCalled()
+
+  // Flushed in one combined batch once the ~33ms window elapses.
+  await act(async () => { await vi.advanceTimersByTimeAsync(20) })
+  expect(mocks.chat.applyResponseEvents).toHaveBeenCalledTimes(1)
+  expect(mocks.chat.applyResponseEvents.mock.calls[0]![0]).toHaveLength(1) // coalesced text deltas into 1 event
+  mocks.chat.applyResponseEvents.mockClear()
+
+  // Incoming response.snapshot flushes queued events synchronously beforehand.
+  act(() => {
+    onEvent({ responseId: 'response-a', sequence: 4, type: 'response.output_text.delta', payload: { delta: 'd' }, emittedAt: new Date(4).toISOString() })
+    onSnapshot({
+      responseId: 'response-a',
+      status: 'completed',
+      sequence: 5,
+      output: [],
+      usage: null,
+      error: null,
+      updatedAt: new Date(5).toISOString(),
+    })
+  })
+  expect(mocks.chat.applyResponseEvents).toHaveBeenCalledTimes(1)
+  expect(mocks.chat.applyResponseSnapshot).toHaveBeenCalledTimes(1)
+})

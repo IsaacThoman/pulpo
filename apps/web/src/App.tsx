@@ -1,5 +1,4 @@
-import { refreshInstanceFeatures } from '@/lib/instance-features'
-import { lazy, Suspense, useEffect, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, type ComponentType, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { RequireAuth } from '@/components/auth/RequireAuth'
 import { RequireAdmin } from '@/components/auth/RequireAdmin'
@@ -14,22 +13,31 @@ import { DOCS_URL } from '@/lib/links'
 import { ownProfilePath } from '@/lib/profile'
 import { SEARCH_HANDOFF_PATH } from '@pulpo/contracts/search'
 
-const loadAppLayout = () => import('@/components/layout/AppLayout').then((module) => ({ default: module.AppLayout }))
+const loadAuthenticatedShell = () => Promise.all([
+  import('@/lib/query'),
+  import('@/components/layout/AppLayout'),
+]).then(([{ QueryProvider }, { AppLayout }]) => ({
+  default: function AuthenticatedShell() {
+    return <QueryProvider><AppLayout /></QueryProvider>
+  },
+}))
 const loadChatPage = () => import('@/pages/ChatPage').then((module) => ({ default: module.ChatPage }))
 
-const AppLayout = lazy(loadAppLayout)
+const AuthenticatedShell = lazy(loadAuthenticatedShell)
 const ChatPage = lazy(loadChatPage)
 const DesktopInstancePage = lazy(() => import('@/components/desktop/DesktopInstancePage').then((module) => ({ default: module.DesktopInstancePage })))
 const DesktopTitleBar = lazy(() => import('@/components/desktop/DesktopTitleBar').then((module) => ({ default: module.DesktopTitleBar })))
 
-// Start session bootstrap and parallel shell+chat chunk downloads immediately on client boot
+// Start session bootstrap and parallel chunk downloads immediately on client boot
 // instead of waiting for post-mount effects or an AppLayout -> ChatPage waterfall.
 if (typeof window !== 'undefined' && import.meta.env.MODE !== 'test') {
   void useAuth.getState().bootstrap()
   if (useAuth.getState().user) {
-    void loadAppLayout()
+    void loadAuthenticatedShell()
     const path = window.location.pathname
     if (path === '/' || path.startsWith('/c/')) void loadChatPage()
+  } else if (window.location.pathname === '/' && !isDesktopRuntime()) {
+    void import('@/pages/LandingPage')
   }
 }
 const SearchHandoffPage = lazy(() => import('@/pages/SearchHandoffPage').then((module) => ({ default: module.SearchHandoffPage })))
@@ -99,7 +107,7 @@ function LocalizedRoute({ children }: { children: ReactNode }) {
   return <LocaleBoundary>{children}</LocaleBoundary>
 }
 
-export default function App() {
+export default function App({ initialLandingPage }: { initialLandingPage?: ComponentType } = {}) {
   const bootstrap = useAuth((state) => state.bootstrap)
   const checkingSession = useAuth((state) => state.checkingSession)
   const instanceReady = useAuth((state) => state.instanceReady)
@@ -108,12 +116,19 @@ export default function App() {
   useEffect(() => { void bootstrap() }, [bootstrap])
   useEffect(() => {
     if (checkingSession || !instanceReady || !userId) return
-    const refresh = () => { if (document.visibilityState === 'visible') void refreshInstanceFeatures() }
+    let active = true
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return
+      void import('@/lib/instance-features').then(({ refreshInstanceFeatures }) => {
+        if (active && document.visibilityState === 'visible') void refreshInstanceFeatures()
+      })
+    }
     refresh()
     window.addEventListener('focus', refresh)
     window.addEventListener('online', refresh)
     document.addEventListener('visibilitychange', refresh)
     return () => {
+      active = false
       window.removeEventListener('focus', refresh)
       window.removeEventListener('online', refresh)
       document.removeEventListener('visibilitychange', refresh)
@@ -156,8 +171,8 @@ export default function App() {
         <Route path="mobile/passkey/enroll" element={<LocalizedRoute><MobilePasskeyEnrollmentPage /></LocalizedRoute>} />
         <Route path="billing/handoff" element={<LocalizedRoute><BillingHandoffPage /></LocalizedRoute>} />
 
-        <Route element={<RequireAuth />}>
-          <Route element={<LocalizedRoute><AppLayout /></LocalizedRoute>}>
+        <Route element={<RequireAuth initialLandingPage={initialLandingPage} />}>
+          <Route element={<LocalizedRoute><AuthenticatedShell /></LocalizedRoute>}>
             <Route index element={<LocalizedRoute><ChatPage /></LocalizedRoute>} />
             <Route path={SEARCH_HANDOFF_PATH} element={<LocalizedRoute><SearchHandoffPage /></LocalizedRoute>} />
             <Route path="c/:chatId" element={<LocalizedRoute><ChatPage /></LocalizedRoute>} />

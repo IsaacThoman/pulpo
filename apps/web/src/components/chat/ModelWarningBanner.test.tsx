@@ -25,9 +25,9 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-it('renders the selected model warning as markdown', () => {
+it('renders the selected model warning as markdown', async () => {
   render(<ModelWarningBanner modelId="opus" />)
-  expect(screen.getByRole('note').textContent).toContain('Opus uses limits faster')
+  expect((await screen.findByRole('note')).textContent).toContain('Opus uses limits faster')
   expect(screen.getByRole('link', { name: 'Learn more' }).getAttribute('href')).toBe('https://example.com')
 })
 
@@ -39,16 +39,16 @@ it('renders nothing for models without warnings or when disabled', () => {
   expect(screen.queryByRole('note')).toBeNull()
 })
 
-it('records a synced dismissal and reappears when the text changes', () => {
+it('records a synced dismissal and reappears when the text changes', async () => {
   render(<ModelWarningBanner modelId="opus" />)
-  fireEvent.click(screen.getByRole('button', { name: 'Dismiss warning' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Dismiss warning' }))
   expect(screen.queryByRole('note')).toBeNull()
   expect(useSettings.getState().modelWarningDismissals.opus).toMatchObject({ hash: expect.any(String) })
   act(() => useCatalog.setState({ models: [{ ...opus, warningMessage: 'New pricing applies' }] }))
-  expect(screen.getByRole('note').textContent).toContain('New pricing applies')
+  expect((await screen.findByRole('note')).textContent).toContain('New pricing applies')
 })
 
-it('switches models from model links and leaves unavailable targets as text', () => {
+it('switches models from model links and leaves unavailable targets as text', async () => {
   const onSelectModel = vi.fn()
   act(() => useCatalog.setState({ models: [
     { ...opus, warningMessage: 'Try [Haiku](model:haiku), [Retired](model:retired), or [docs](https://example.com).' },
@@ -56,7 +56,7 @@ it('switches models from model links and leaves unavailable targets as text', ()
     { ...opus, id: 'retired', name: 'Retired', warningMessage: '', enabled: false },
   ] }))
   render(<ModelWarningBanner modelId="opus" onSelectModel={onSelectModel} />)
-  fireEvent.click(screen.getByRole('button', { name: 'Haiku' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Haiku' }))
   expect(onSelectModel).toHaveBeenCalledWith('haiku')
   expect(screen.queryByRole('button', { name: 'Retired' })).toBeNull()
   expect(screen.getByRole('note').textContent).toContain('Retired')

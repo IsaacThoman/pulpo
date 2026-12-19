@@ -3,17 +3,25 @@ import { useNavigate } from 'react-router-dom'
 import { MessageSquare, Search } from 'lucide-react'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { useChat } from '@/stores/chat'
+import { selectSidebarSummaryVersion } from '@/lib/chat-index'
 import { getCatalogModel } from '@/stores/catalog'
 import { apiRequest } from '@/lib/api'
 import type { ServerChat } from '@/stores/chat'
+import type { Chat } from '@/lib/types'
 import { timeAgo } from '@/lib/format'
 import { ModelIcon } from '@/components/ModelIcon'
 import { focusComposer } from '@/components/chat/composer-focus'
 import { cn } from '@/lib/utils'
 import { ui } from '@/i18n/ui'
 
-const EMPTY_CHATS = [] as const
+interface IndexedSearchChat {
+  chat: Chat
+  titleLower: string
+}
+
+const EMPTY_INDEXED_CHATS: readonly IndexedSearchChat[] = []
 const MAX_QUERY_LENGTH = 200
+const MAX_LOCAL_RESULTS = 50
 
 export function SearchModal({
   open,
@@ -24,11 +32,21 @@ export function SearchModal({
 }) {
   const [query, setQuery] = useState('')
   const [cursor, setCursor] = useState(0)
-  const allChats = useChat((state) => state.chats)
-  const chats = useMemo(
-    () => open ? allChats.filter((chat) => !chat.temporary) : EMPTY_CHATS,
-    [allChats, open],
-  )
+  // Subscribe only to summary version so streaming deltas never re-render or re-sort SearchModal.
+  const chatSummaryVersion = useChat(selectSidebarSummaryVersion)
+  const indexedChats = useMemo<readonly IndexedSearchChat[]>(() => {
+    if (!open) return EMPTY_INDEXED_CHATS
+    void chatSummaryVersion
+    const allChats = useChat.getState().chats
+    const entries: IndexedSearchChat[] = []
+    for (let i = 0; i < allChats.length; i += 1) {
+      const chat = allChats[i]!
+      if (chat.temporary) continue
+      entries.push({ chat, titleLower: chat.title.toLowerCase() })
+    }
+    entries.sort((a, b) => b.chat.updatedAt - a.chat.updatedAt)
+    return entries
+  }, [open, chatSummaryVersion])
   const navigate = useNavigate()
   const [remote, setRemote] = useState<ServerChat[]>([])
   const escapedRef = useRef(false)
@@ -59,25 +77,45 @@ export function SearchModal({
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase()
-    const sorted = [...chats].sort((a, b) => b.updatedAt - a.updatedAt)
-    if (!q) return sorted.slice(0, 10)
-    const local = sorted.filter(
-      (c) =>
-        c.title.toLowerCase().includes(q) ||
-        c.messages.some((m) => m.content.toLowerCase().includes(q))
-    )
-    const localIds = new Set(local.map((chat) => chat.id))
-    return [...local, ...remote.filter((chat) => !localIds.has(chat.id)).map((chat) => ({
-      ...chat,
-      messages: [],
-      createdAt: Date.parse(chat.createdAt),
-      updatedAt: Date.parse(chat.updatedAt),
-      tags: [],
-      temporary: false,
-      expiresAt: null,
-      expired: false,
-    }))]
-  }, [chats, query, remote])
+    if (!q) return indexedChats.slice(0, 10).map((entry) => entry.chat)
+    const local: Chat[] = []
+    const localIds = new Set<string>()
+    for (let i = 0; i < indexedChats.length; i += 1) {
+      const { chat, titleLower } = indexedChats[i]!
+      let matched = titleLower.includes(q)
+      if (!matched && chat.messages.length > 0) {
+        for (let j = 0; j < chat.messages.length; j += 1) {
+          if (chat.messages[j]!.content.toLowerCase().includes(q)) {
+            matched = true
+            break
+          }
+        }
+      }
+      if (matched) {
+        local.push(chat)
+        localIds.add(chat.id)
+        if (local.length >= MAX_LOCAL_RESULTS) break
+      }
+    }
+    if (remote.length === 0) return local
+    const merged: Chat[] = [...local]
+    for (let i = 0; i < remote.length; i += 1) {
+      const chat = remote[i]!
+      if (localIds.has(chat.id)) continue
+      merged.push({
+        ...chat,
+        messages: [],
+        createdAt: Date.parse(chat.createdAt),
+        updatedAt: Date.parse(chat.updatedAt),
+        sortOrder: chat.sortOrder ?? 0,
+        tags: [],
+        temporary: false,
+        expiresAt: null,
+        expired: false,
+      })
+    }
+    return merged
+  }, [indexedChats, query, remote])
 
   useEffect(() => {
     setCursor((current) => Math.min(current, Math.max(0, results.length - 1)))

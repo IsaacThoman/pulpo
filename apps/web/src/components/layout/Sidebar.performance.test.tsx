@@ -56,6 +56,8 @@ vi.mock('@/stores/auth', () => {
   }
 })
 
+const spyCounters = vi.hoisted(() => ({ chatRowRenders: 0 }))
+
 vi.mock('@/stores/settings', () => {
   const state = {
     sidebarPins: {},
@@ -66,7 +68,11 @@ vi.mock('@/stores/settings', () => {
     composerSyncEnabled: false,
   }
   return {
-    useSettings: Object.assign((select: (value: typeof state) => unknown) => select(state), {
+    useSettings: Object.assign((select: (value: typeof state) => unknown) => {
+      const value = select(state)
+      if (value === state.trashRetention) spyCounters.chatRowRenders += 1
+      return value
+    }, {
       getState: () => state,
       subscribe: () => () => undefined,
     }),
@@ -76,6 +82,7 @@ vi.mock('@/stores/settings', () => {
 const { Sidebar } = await import('./Sidebar')
 
 beforeEach(() => {
+  spyCounters.chatRowRenders = 0
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     value: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
@@ -169,5 +176,40 @@ describe('Sidebar performance regressions', () => {
     const trigger = screen.getByRole('button', { name: 'Options for Conversation 0' })
     fireEvent.keyDown(trigger, { key: 'Enter' })
     expect(await screen.findByRole('menuitem', { name: 'Rename' })).toBeTruthy()
+  })
+
+  it('skips re-rendering unchanged ChatRows on route switch', () => {
+    const onToggle = vi.fn()
+    const onNavigate = vi.fn()
+    const onOpenSearch = vi.fn()
+    const onOpenSettings = vi.fn()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider>
+          <MemoryRouter initialEntries={['/c/chat-0']}>
+            <Routes>
+              <Route path="/c/:chatId" element={
+                <Sidebar
+                  collapsed={false}
+                  mobile={false}
+                  mobileOpen={false}
+                  onToggle={onToggle}
+                  onNavigate={onNavigate}
+                  onOpenSearch={onOpenSearch}
+                  onOpenSettings={onOpenSettings}
+                />
+              } />
+            </Routes>
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+
+    expect(spyCounters.chatRowRenders).toBe(12)
+    spyCounters.chatRowRenders = 0
+
+    // Switching active chat from chat-0 to chat-1 must only re-render those 2 rows, not all 12.
+    fireEvent.click(screen.getByRole('link', { name: 'Conversation 1' }))
+    expect(spyCounters.chatRowRenders).toBe(2)
   })
 })

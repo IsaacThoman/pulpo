@@ -74,8 +74,10 @@ it('answers with a failure when the desktop app throws', async () => {
 it('announces sessions on change, on reconnect, and as a heartbeat while any is active', async () => {
   await act(async () => { render(<ComputerBridge />) })
   expect(hosts()).toEqual([])
+  expect(vi.getTimerCount()).toBe(0)
   act(() => trackComputerSession(sessionId))
   expect(hosts()).toEqual([{ sessionIds: [sessionId] }])
+  expect(vi.getTimerCount()).toBe(1)
   act(() => socket.fire('connect'))
   expect(hosts()).toHaveLength(2)
   await act(async () => { await vi.advanceTimersByTimeAsync(COMPUTER_HOST_HEARTBEAT_MS) })
@@ -83,6 +85,7 @@ it('announces sessions on change, on reconnect, and as a heartbeat while any is 
   act(() => endComputerSession(sessionId))
   expect(hosts().at(-1)).toEqual({ sessionIds: [] })
   expect(computer.end).toHaveBeenCalledWith(sessionId)
+  expect(vi.getTimerCount()).toBe(0)
   const count = hosts().length
   await act(async () => { await vi.advanceTimersByTimeAsync(COMPUTER_HOST_HEARTBEAT_MS * 2) })
   act(() => socket.fire('connect'))

@@ -46,6 +46,7 @@ function settingsSnapshot(keys: Iterable<PersistedKey>) {
 }
 
 function sameSetting(left: unknown, right: unknown): boolean {
+  if (left === right) return true
   return JSON.stringify(left) === JSON.stringify(right)
 }
 

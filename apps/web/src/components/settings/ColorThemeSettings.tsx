@@ -18,12 +18,12 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { alphaOf, normalizeHex, solidHex, withAlpha } from '@/lib/color'
+import { parseVsCodeTheme, type ThemeImport } from '@/lib/color-theme-import'
 import {
   allColorThemes,
   BASE_ROLES,
   customToColorTheme,
   newCustomThemeId,
-  parseVsCodeTheme,
   resolvePalette,
   resolveSyntax,
   ROLE_SPECS,
@@ -35,7 +35,6 @@ import {
   withSyntaxColor,
   type ColorTheme,
   type SyntaxRole,
-  type ThemeImport,
   type ThemeRole,
   type ThemeRoleGroup,
 } from '@/lib/color-themes'

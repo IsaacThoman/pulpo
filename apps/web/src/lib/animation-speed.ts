@@ -68,6 +68,31 @@ function detachObservers(): void {
   }
 }
 
+function mutationMayAffectAnimations(records: MutationRecord[]): boolean {
+  for (let i = 0; i < records.length; i += 1) {
+    const record = records[i]!
+    const target = record.target
+    if (target.nodeType === 3 /* TEXT_NODE */) continue
+    if (target instanceof Element) {
+      // Routine streaming markdown DOM updates do not need per-frame getAnimations() scans;
+      // animationstart/transitionrun capture listeners still catch any actual animation inside.
+      if (target.closest('.markdown-content')) continue
+      if (record.type === 'childList') {
+        let hasElementNode = false
+        for (let j = 0; j < record.addedNodes.length; j += 1) {
+          if (record.addedNodes[j]!.nodeType === 1 /* ELEMENT_NODE */) {
+            hasElementNode = true
+            break
+          }
+        }
+        if (!hasElementNode) continue
+      }
+    }
+    return true
+  }
+  return false
+}
+
 function attachObservers(): void {
   if (observersAttached
     || typeof document === 'undefined'
@@ -80,8 +105,8 @@ function attachObservers(): void {
   }
 
   if (typeof MutationObserver === 'undefined' || !document.documentElement) return
-  mutationObserver = new MutationObserver(() => {
-    scheduleDocumentUpdate()
+  mutationObserver = new MutationObserver((records) => {
+    if (mutationMayAffectAnimations(records)) scheduleDocumentUpdate()
   })
   mutationObserver.observe(document.documentElement, {
     attributes: true,

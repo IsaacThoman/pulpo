@@ -3,6 +3,7 @@ import type { FileColor, FileIcon, FileListing, FileNode, SidebarFolder, Sidebar
 import { create } from 'zustand'
 import { apiRequest } from '@/lib/api'
 import { queryClient } from '@/lib/query-client'
+import { useRealtimeSocket } from '@/lib/realtime-socket'
 import { isDesktopRuntime } from '@/lib/runtime'
 import { useAuth } from '@/stores/auth'
 import { topOrderIn, useChat } from '@/stores/chat'
@@ -23,13 +24,13 @@ export function useSidebarState() {
   const userId = useAuth((state) => state.user?.id)
   const role = useAuth((state) => state.user?.role)
   const instanceReady = useAuth((state) => state.instanceReady)
+  const socketConnected = useRealtimeSocket((state) => state.connected)
+  const realtimeStaleTime = socketConnected ? 5 * 60 * 1_000 : 15_000
   return useQuery({
     queryKey: sidebarQueryKey(userId),
     queryFn: ({ signal }) => apiRequest<SidebarState>('/api/sidebar', { signal }),
     enabled: Boolean(userId && role !== 'pending' && (!isDesktopRuntime() || instanceReady)),
-    // The persisted copy can predate the last change made before a reload; it is shown at once
-    // and checked on every mount.
-    staleTime: 0,
+    staleTime: realtimeStaleTime,
     refetchOnWindowFocus: false,
   })
 }
@@ -37,11 +38,13 @@ export function useSidebarState() {
 /** A folder's subfolders, shortcuts, and files (its chats come from the chat list), once open. */
 export function useSidebarItems(folderId: string | undefined, enabled = true) {
   const userId = useAuth((state) => state.user?.id)
+  const socketConnected = useRealtimeSocket((state) => state.connected)
+  const realtimeStaleTime = socketConnected ? 5 * 60 * 1_000 : 15_000
   return useQuery({
     queryKey: sidebarItemsKey(userId, folderId ?? ''),
     queryFn: ({ signal }) => apiRequest<{ items: FileNode[] }>(`/api/sidebar/folders/${folderId}/items`, { signal }).then((result) => result.items),
     enabled: Boolean(userId && folderId && enabled),
-    staleTime: 0,
+    staleTime: realtimeStaleTime,
     refetchOnWindowFocus: false,
   })
 }

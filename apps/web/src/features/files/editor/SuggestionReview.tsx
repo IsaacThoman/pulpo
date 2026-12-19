@@ -75,6 +75,7 @@ export function SuggestionCard({ editor, hunk, anchor, editable, container, onRe
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null)
 
   useLayoutEffect(() => {
+    let frame: number | null = null
     const place = () => {
       const box = container.current?.getBoundingClientRect()
       if (!box) return
@@ -87,13 +88,25 @@ export function SuggestionCard({ editor, hunk, anchor, editable, container, onRe
         setPosition(null)
       }
     }
+    const schedulePlace = () => {
+      if (frame !== null) return
+      if (typeof requestAnimationFrame !== 'function') {
+        place()
+        return
+      }
+      frame = requestAnimationFrame(() => {
+        frame = null
+        place()
+      })
+    }
     place()
-    editor.on('update', place)
+    editor.on('update', schedulePlace)
     // The side panel can change width without the window resizing.
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place)
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedulePlace)
     if (container.current) observer?.observe(container.current)
     return () => {
-      editor.off('update', place)
+      if (frame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+      editor.off('update', schedulePlace)
       observer?.disconnect()
     }
   }, [anchor, container, editor, hunk])

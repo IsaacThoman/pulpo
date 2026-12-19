@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { ui, uit } from '@/i18n/ui'
 import { cn } from '@/lib/utils'
+import { chatById } from '@/lib/chat-index'
 import { useAuth } from '@/stores/auth'
 import { useChat } from '@/stores/chat'
 import { useSettings } from '@/stores/settings'
@@ -204,8 +205,8 @@ export function FilesAccessDialog({ chatId, open, onOpenChange }: {
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const scopeIds = useChat((state) => state.chats.find((chat) => chat.id === chatId)?.fileScopeIds ?? NO_ITEMS)
-  const browseAllowed = useChat((state) => state.chats.find((chat) => chat.id === chatId)?.filesBrowseAllowed ?? false)
+  const scopeIds = useChat((state) => chatById(state.chats, chatId)?.fileScopeIds ?? NO_ITEMS)
+  const browseAllowed = useChat((state) => chatById(state.chats, chatId)?.filesBrowseAllowed ?? false)
   const askBeforeBrowsing = useSettings((state) => state.agentFilesAskBeforeBrowsing)
   const remove = (id: string) => useChat.getState().setChatFileScope(chatId, scopeIds.filter((item) => item !== id))
   const doneRef = useRef<HTMLButtonElement>(null)

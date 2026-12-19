@@ -61,3 +61,18 @@ it('does not reserialize unchanged responses when only the last response changes
   expect(oldBody).toHaveBeenCalledTimes(1)
   expect(latestBody).toHaveBeenCalledTimes(1)
 })
+
+it('caches chat header byte measurements without re-serializing unchanged chats across flushes', async () => {
+  const { fitChatToBytes } = await import('./chat-cache-policy')
+  const headerField = vi.fn(() => 'chat-title')
+  const responseBody = vi.fn(() => 'reply-body')
+  const chat = {
+    title: { toJSON: headerField },
+    activeBranchLeafId: 'r1',
+    responses: [{ id: 'r1', parentResponseId: null, output: { toJSON: responseBody } }],
+  }
+  fitChatToBytes(chat, 10_000)
+  fitChatToBytes(chat, 10_000)
+  expect(headerField).toHaveBeenCalledTimes(1)
+  expect(responseBody).toHaveBeenCalledTimes(1)
+})

@@ -1,5 +1,6 @@
 import type { ComposerState } from '@pulpo/contracts'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { useShallow } from 'zustand/react/shallow'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -30,6 +31,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/stores/settings'
 import { apiRequest } from '@/lib/api'
+import { queryClient } from '@/lib/query-client'
 import { resolveDefaultModelId } from '@/lib/default-model'
 import { newChatLocationState, type NewChatLocationState } from '@/lib/new-chat-navigation'
 import { modelSubtitle } from '@/lib/catalog-model'
@@ -61,6 +63,18 @@ type SuggestedPrompt = {
   label?: string
   message?: string
   translationKey?: (typeof DEFAULT_SUGGESTED_PROMPTS)[number]['translationKey']
+}
+
+type SuggestedPromptConfig = {
+  enabled: boolean
+  count: number
+  prompts: SuggestedPrompt[]
+}
+
+const DEFAULT_PROMPT_CONFIG: SuggestedPromptConfig = {
+  enabled: true,
+  count: 4,
+  prompts: [...DEFAULT_SUGGESTED_PROMPTS],
 }
 
 
@@ -208,11 +222,16 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
   const setDesktopTemporaryChat = useDesktopChrome((state) => state.setTemporaryChat)
   const [messageEdit, setMessageEdit] = useState<ComposerMessageEdit | null>(null)
   const [composerEditActive, setComposerEditActive] = useState(false)
-  const [promptConfig, setPromptConfig] = useState<{ enabled: boolean; count: number; prompts: SuggestedPrompt[] }>({
-    enabled: true,
-    count: 4,
-    prompts: [...DEFAULT_SUGGESTED_PROMPTS],
-  })
+  const isEmpty = !chat
+  const { data: remotePromptConfig } = useQuery({
+    queryKey: ['suggested-prompts'],
+    queryFn: ({ signal }) => apiRequest<SuggestedPromptConfig>('/api/interface/suggested-prompts', { signal }),
+    enabled: Boolean(networkReady && isEmpty && showPromptSuggestions),
+    staleTime: 10 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  }, queryClient)
+  const promptConfig = remotePromptConfig ?? DEFAULT_PROMPT_CONFIG
 
   const chatModelId = chat?.modelId
   const shouldApplyDefaultRef = useRef(!chatId && !routeModelId && !carriedModelId)
@@ -283,13 +302,6 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
     if (!chatId) { setSyncedAutoExpire(state.autoExpire) }
   }
 
-  useEffect(() => {
-    if (!networkReady) return
-    void apiRequest<{ enabled: boolean; count: number; prompts: SuggestedPrompt[] }>('/api/interface/suggested-prompts')
-      .then(setPromptConfig)
-      .catch(() => {})
-  }, [networkReady])
-
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
   useEffect(() => {
     setMessageEdit(null)
@@ -305,7 +317,6 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
   }, [])
   const openChat = useCallback((sourceChatId: string) => navigate(`/c/${sourceChatId}`), [navigate])
 
-  const isEmpty = !chat
   const effectiveNewChatAutoExpire = automaticChatExpiration !== 'disabled' && newChatAutoExpire
   const suggestions = useMemo(
     () => (showPromptSuggestions && promptConfig.enabled ? pickSuggestedPrompts(promptConfig.prompts.map((prompt) => {

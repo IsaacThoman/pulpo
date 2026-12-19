@@ -20,3 +20,9 @@ export const queryClient = new QueryClient({
     mutations: { networkMode: 'offlineFirst' },
   },
 })
+
+// Ephemeral / non-persisted queries do not need 7-day in-memory retention.
+const EPHEMERAL_GC_TIME_MS = 5 * 60 * 1_000
+queryClient.setQueryDefaults(['admin-analytics'], { gcTime: EPHEMERAL_GC_TIME_MS })
+queryClient.setQueryDefaults(['admin-billing'], { gcTime: EPHEMERAL_GC_TIME_MS })
+queryClient.setQueryDefaults(['profile-usage'], { gcTime: EPHEMERAL_GC_TIME_MS })
