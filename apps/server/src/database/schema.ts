@@ -1809,6 +1809,53 @@ export const customLimitSpend = pgTable('custom_limit_spend', {
   check('custom_limit_spend_amount_check', sql`${table.spentMicros} >= 0`),
 ])
 
+/**
+ * Admin grant records for on-demand weekly usage limit resets. Each grant targets
+ * either a single user or everyone in one or more subscription plan groups, and
+ * materializes individual redeemable rows in `billing_usage_resets`.
+ */
+export const billingUsageResetGrants = pgTable('billing_usage_reset_grants', {
+  id: uuid('id').primaryKey(),
+  target: text('target').notNull(),
+  plans: jsonb('plans').$type<string[]>().notNull().default([]),
+  targetUserId: uuid('target_user_id').references(() => users.id, { onDelete: 'set null' }),
+  quantityPerUser: integer('quantity_per_user').notNull().default(1),
+  recipientCount: integer('recipient_count').notNull().default(0),
+  note: text('note'),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index('billing_usage_reset_grants_created_idx').on(table.createdAt),
+  check('billing_usage_reset_grants_target_check', sql`${table.target} in ('user', 'plans')`),
+  check('billing_usage_reset_grants_quantity_check', sql`${table.quantityPerUser} >= 1`),
+  check('billing_usage_reset_grants_recipient_count_check', sql`${table.recipientCount} >= 0`),
+])
+
+/**
+ * Individual on-demand weekly usage limit resets held by a user. Redeeming one clears
+ * the user's current weekly usage period to zero without changing the next reset time.
+ */
+export const billingUsageResets = pgTable('billing_usage_resets', {
+  id: uuid('id').primaryKey(),
+  grantId: uuid('grant_id').references(() => billingUsageResetGrants.id, { onDelete: 'set null' }),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  usedWeeklyPeriodStart: timestamp('used_weekly_period_start', { withTimezone: true }),
+  clearedSpentMicros: bigint('cleared_spent_micros', { mode: 'number' }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  revokedBy: uuid('revoked_by').references(() => users.id, { onDelete: 'set null' }),
+  createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+  note: text('note'),
+  ...timestamps,
+}, (table) => [
+  index('billing_usage_resets_user_active_idx').on(table.userId, table.expiresAt).where(sql`${table.usedAt} is null and ${table.revokedAt} is null`),
+  index('billing_usage_resets_grant_idx').on(table.grantId),
+  check('billing_usage_resets_cleared_check', sql`${table.clearedSpentMicros} is null or ${table.clearedSpentMicros} >= 0`),
+  check('billing_usage_resets_terminal_check', sql`not (${table.usedAt} is not null and ${table.revokedAt} is not null)`),
+])
+
 export const dailyUsageRollups = pgTable('daily_usage_rollups', {
   day: timestamp('day', { withTimezone: true }).notNull(),
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
