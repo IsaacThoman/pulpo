@@ -75,8 +75,8 @@ describe('BillingPage from the iOS app', () => {
   })
 })
 
-describe('BillingPage weekly usage resets', () => {
-  it('shows available weekly usage resets and confirms redemption', async () => {
+describe('BillingPage usage resets', () => {
+  it('shows available usage resets below 5-hour usage without a card and confirms redemption', async () => {
     apiRequest.mockImplementation((path: string, options?: { method?: string }) => {
       if (path === '/api/billing/summary') {
         return Promise.resolve({
@@ -89,7 +89,7 @@ describe('BillingPage weekly usage resets', () => {
           poolBalancePendingMicros: null,
           availablePoolBalanceMicros: null,
           weekly: { remainingPercentage: 18, availableBarPercentage: 18, pendingMicros: 0, pendingBarPercentage: 0, resetsAt: '2026-12-28T00:00:00.000Z' },
-          fiveHour: { remainingPercentage: 18, availableBarPercentage: 18, pendingMicros: 0, pendingBarPercentage: 0, resetsAt: '2026-12-20T18:00:00.000Z' },
+          fiveHour: { remainingPercentage: 12, availableBarPercentage: 12, pendingMicros: 0, pendingBarPercentage: 0, resetsAt: '2026-12-20T18:00:00.000Z' },
           weeklyResets: {
             availableCount: 1,
             nextExpiresAt: '2027-01-19T23:59:59.999Z',
@@ -120,17 +120,23 @@ describe('BillingPage weekly usage resets', () => {
       return new Promise(() => {})
     })
 
-    renderBilling('/billing')
+    const view = renderBilling('/billing')
 
-    expect(await screen.findByText('1 weekly usage reset available')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Reset weekly usage' }))
-    expect(await screen.findByText('Reset weekly usage?')).toBeTruthy()
+    const resetLabel = await screen.findByText('1 usage reset available')
+    const html = view.container.innerHTML
+    expect(html.indexOf('5-hour usage')).toBeGreaterThan(-1)
+    expect(html.indexOf('1 usage reset available')).toBeGreaterThan(html.indexOf('5-hour usage'))
+    expect(resetLabel.closest('.rounded-lg.border')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset usage' }))
+    expect(await screen.findByText('Reset usage?')).toBeTruthy()
     expect(screen.getByText('18% → 100%')).toBeTruthy()
+    expect(screen.getByText('12% → 100%')).toBeTruthy()
 
-    const buttons = screen.getAllByRole('button', { name: 'Reset weekly usage' })
+    const buttons = screen.getAllByRole('button', { name: 'Reset usage' })
     fireEvent.click(buttons[buttons.length - 1]!)
 
-    expect(await screen.findByText('Weekly usage reset. You’re back at 100% left.')).toBeTruthy()
+    expect(await screen.findByText('Usage reset. Your weekly and 5-hour limits are back at 100% left.')).toBeTruthy()
     expect(apiRequest).toHaveBeenCalledWith('/api/billing/usage-resets/use', { method: 'POST', body: {} })
   })
 })

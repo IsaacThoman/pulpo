@@ -98,7 +98,7 @@ it('adds credits to the iOS form where the app shows them', async () => {
   expect(screen.getByText('Credits sections')).toBeTruthy()
 })
 
-it.each(['ios', 'android'])('shows and redeems an available weekly usage reset on %s', async platform => {
+it.each(['ios', 'android'])('shows and redeems an available usage reset on %s', async platform => {
   mocks.platform = platform
   mocks.usageLimits.mockResolvedValue({
     ...limits,
@@ -112,10 +112,10 @@ it.each(['ios', 'android'])('shows and redeems an available weekly usage reset o
     nextExpiresAt: null,
   })
   mount()
-  expect(await screen.findByText(/1 weekly usage reset available/)).toBeTruthy()
-  fireEvent.click(screen.getByText('Reset weekly usage'))
-  expect(mocks.alert).toHaveBeenCalledWith('Reset weekly usage?', expect.stringContaining('100% left'), expect.any(Array))
+  expect(await screen.findByText(/1 usage reset available/)).toBeTruthy()
+  fireEvent.click(screen.getByText('Reset usage'))
+  expect(mocks.alert).toHaveBeenCalledWith('Reset usage?', expect.stringContaining('100% left'), expect.any(Array))
   const buttons = mocks.alert.mock.calls[0]?.[2] as Array<{ text: string; onPress?: () => void }>
-  buttons.find(b => b.text === 'Reset weekly usage')?.onPress?.()
+  buttons.find(b => b.text === 'Reset usage')?.onPress?.()
   await waitFor(() => expect(mocks.useWeeklyUsageReset).toHaveBeenCalledTimes(1))
 })

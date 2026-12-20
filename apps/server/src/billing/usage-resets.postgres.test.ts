@@ -8,6 +8,7 @@ import {
   billingSubscriptions,
   billingUsageResetGrants,
   billingUsageResets,
+  fiveHourUsagePeriods,
   poolMembers,
   pools,
   sharedAllowancePeriods,
@@ -15,7 +16,7 @@ import {
   weeklyUsagePeriods,
 } from '../database/schema.js'
 import { getBillingEntitlements } from './entitlements.js'
-import { utcWeekEnd, utcWeekStart } from './plans.js'
+import { fiveHourEnd, utcWeekEnd, utcWeekStart } from './plans.js'
 import {
   DAY_MS,
   grantUsageResets,
@@ -47,6 +48,7 @@ async function createUser(options: {
   planOverride?: 'baby' | 'eight' | 'fat' | null
   subscriptionPlan?: 'eight' | 'fat'
   weeklyLimitMicros?: number
+  fiveHourLimitMicros?: number
   onHold?: boolean
   name?: string
 } = {}) {
@@ -59,11 +61,12 @@ async function createUser(options: {
     name: options.name ?? 'Reset QA',
     role: options.role ?? 'user',
   })
-  if (options.planOverride !== undefined || options.weeklyLimitMicros !== undefined || options.onHold) {
+  if (options.planOverride !== undefined || options.weeklyLimitMicros !== undefined || options.fiveHourLimitMicros !== undefined || options.onHold) {
     await db.insert(billingAccounts).values({
       userId: id,
       planOverride: options.planOverride ?? null,
       weeklyLimitOverrideMicros: options.weeklyLimitMicros ?? null,
+      fiveHourLimitOverrideMicros: options.fiveHourLimitMicros ?? null,
       holdAt: options.onHold ? new Date() : null,
       holdReason: options.onHold ? 'chargeback' : null,
     })
@@ -99,14 +102,17 @@ describe.skipIf(!enabled)('billing usage resets (postgres)', () => {
     await queryClient.end()
   })
 
-  it('grants a single-user reset with 30-day default expiry and resets weekly usage without changing reset timing', async () => {
+  it('grants a single-user reset with 30-day default expiry and resets both weekly and 5-hour usage without changing either reset clock', async () => {
     const adminId = await createUser({ name: 'Admin' })
-    const userId = await createUser({ planOverride: 'fat', weeklyLimitMicros: 4_000_000, name: 'Alice' })
+    const userId = await createUser({ planOverride: 'fat', weeklyLimitMicros: 4_000_000, fiveHourLimitMicros: 1_500_000, name: 'Alice' })
     const now = new Date('2026-06-10T15:30:00.000Z') // Wednesday
     const weekStart = utcWeekStart(now)
     const weekEnd = utcWeekEnd(now)
+    const fiveHourStart = new Date('2026-06-10T13:15:00.000Z')
+    const expectedFiveHourReset = fiveHourEnd(fiveHourStart)
 
     await db.insert(weeklyUsagePeriods).values({ userId, periodStart: weekStart, spentMicros: 3_600_000 })
+    await db.insert(fiveHourUsagePeriods).values({ userId, periodStart: fiveHourStart, spentMicros: 1_200_000 })
     await db.insert(sharedAllowancePeriods).values({ ownerUserId: userId, periodStart: weekStart, spentMicros: 1_500_000 })
 
     const grant = await grantUsageResets({
@@ -126,6 +132,9 @@ describe.skipIf(!enabled)('billing usage resets (postgres)', () => {
     expect(before.weeklySpentMicros).toBe(3_600_000)
     expect(before.weeklyRemainingMicros).toBe(400_000)
     expect(before.weeklyResetAt.toISOString()).toBe(weekEnd.toISOString())
+    expect(before.fiveHourSpentMicros).toBe(1_200_000)
+    expect(before.fiveHourRemainingMicros).toBe(300_000)
+    expect(before.fiveHourResetAt?.toISOString()).toBe(expectedFiveHourReset.toISOString())
 
     const summaryBefore = await loadUserUsageResetSummary(db, userId, before, now)
     expect(summaryBefore.availableCount).toBe(1)
@@ -140,8 +149,13 @@ describe.skipIf(!enabled)('billing usage resets (postgres)', () => {
     expect(after.weeklySpentMicros).toBe(0)
     expect(after.weeklyRemainingMicros).toBe(4_000_000)
     expect(after.weeklyRemainingPercentage).toBe(100)
-    // Next weekly reset timing stays unchanged (Monday 00:00 UTC).
+    // Both weekly and 5-hour reset clocks stay strictly unchanged.
     expect(after.weeklyResetAt.toISOString()).toBe(weekEnd.toISOString())
+    expect(after.fiveHourSpentMicros).toBe(0)
+    expect(after.fiveHourRemainingMicros).toBe(1_500_000)
+    expect(after.fiveHourRemainingPercentage).toBe(100)
+    expect(after.fiveHourPeriodStart?.toISOString()).toBe(fiveHourStart.toISOString())
+    expect(after.fiveHourResetAt?.toISOString()).toBe(expectedFiveHourReset.toISOString())
 
     const [sharedRow] = await db.select().from(sharedAllowancePeriods)
       .where(eq(sharedAllowancePeriods.ownerUserId, userId))
@@ -156,7 +170,7 @@ describe.skipIf(!enabled)('billing usage resets (postgres)', () => {
     })
 
     // Cannot redeem again when no resets remain or usage is zero.
-    await expect(useWeeklyUsageReset(userId, { now })).rejects.toMatchObject({ code: 'weekly_usage_already_zero' })
+    await expect(useWeeklyUsageReset(userId, { now })).rejects.toMatchObject({ code: 'usage_already_zero' })
   })
 
   it('consumes the soonest-expiring reset first and refuses expired or revoked resets', async () => {

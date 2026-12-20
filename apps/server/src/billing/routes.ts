@@ -386,7 +386,7 @@ export async function registerBillingRoutes(app: FastifyInstance): Promise<void>
   }, async (request) => {
     const user = requireUser(request)
     if (request.adminChatAccess) {
-      throw new AppError(403, 'admin_chat_access_forbidden', 'Cannot use a weekly usage reset in admin chat view')
+      throw new AppError(403, 'admin_chat_access_forbidden', 'Cannot use a usage reset in admin chat view')
     }
     const { resetId } = z.object({ resetId: z.string().uuid().optional() }).parse(request.body ?? {})
     const result = await useWeeklyUsageReset(user.id, { resetId })

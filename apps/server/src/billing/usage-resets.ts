@@ -7,6 +7,7 @@ import {
   billingSubscriptions,
   billingUsageResetGrants,
   billingUsageResets,
+  fiveHourUsagePeriods,
   sharedAllowancePeriods,
   users,
   weeklyUsagePeriods,
@@ -45,13 +46,12 @@ export function usageResetStatus(
 }
 
 export function canUseWeeklyUsageReset(
-  entitlements: Pick<BillingEntitlements, 'onHold' | 'weeklyLimitMicros' | 'weeklySpentMicros'>,
+  entitlements: Pick<BillingEntitlements, 'onHold' | 'weeklyLimitMicros' | 'weeklySpentMicros' | 'fiveHourLimitMicros' | 'fiveHourSpentMicros'>,
   availableCount: number,
 ): boolean {
-  return availableCount > 0
-    && !entitlements.onHold
-    && entitlements.weeklyLimitMicros > 0
-    && entitlements.weeklySpentMicros > 0
+  const hasLimit = entitlements.weeklyLimitMicros > 0 || entitlements.fiveHourLimitMicros > 0
+  const hasSpend = entitlements.weeklySpentMicros > 0 || entitlements.fiveHourSpentMicros > 0
+  return availableCount > 0 && !entitlements.onHold && hasLimit && hasSpend
 }
 
 export interface PlanMembershipSnapshot {
@@ -141,7 +141,7 @@ export interface UserUsageResetsSummary {
 export async function loadUserUsageResetSummary(
   tx: DbOrTx,
   userId: string,
-  entitlements: Pick<BillingEntitlements, 'onHold' | 'weeklyLimitMicros' | 'weeklySpentMicros'>,
+  entitlements: Pick<BillingEntitlements, 'onHold' | 'weeklyLimitMicros' | 'weeklySpentMicros' | 'fiveHourLimitMicros' | 'fiveHourSpentMicros'>,
   now = new Date(),
 ): Promise<UserUsageResetsSummary> {
   if (!getConfig().PULPO_BILLING_ENABLED) {
@@ -181,8 +181,8 @@ export interface UseWeeklyUsageResetResult {
 }
 
 /**
- * Redeem one available weekly usage reset for `userId`, resetting their current weekly
- * usage period to zero without changing the timing of the next scheduled reset.
+ * Redeem one available usage reset for `userId`, resetting both their current weekly
+ * and 5-hour usage periods to zero without changing either period's reset timing.
  */
 export async function useWeeklyUsageReset(
   userId: string,
@@ -207,11 +207,11 @@ export async function useWeeklyUsageReset(
     if (entitlements.onHold) {
       throw new AppError(403, 'billing_hold', 'Billing access is temporarily on hold')
     }
-    if (entitlements.weeklyLimitMicros <= 0) {
-      throw new AppError(409, 'no_weekly_limit', 'Your account does not have a weekly usage limit to reset')
+    if (entitlements.weeklyLimitMicros <= 0 && entitlements.fiveHourLimitMicros <= 0) {
+      throw new AppError(409, 'no_usage_limit', 'Your account does not have subscription usage limits to reset')
     }
-    if (entitlements.weeklySpentMicros <= 0) {
-      throw new AppError(409, 'weekly_usage_already_zero', 'Your weekly usage is already at 0% used')
+    if (entitlements.weeklySpentMicros <= 0 && entitlements.fiveHourSpentMicros <= 0) {
+      throw new AppError(409, 'usage_already_zero', 'Your usage is already at 0% used')
     }
 
     const [reset] = await tx.select({
@@ -228,13 +228,13 @@ export async function useWeeklyUsageReset(
       .for('update')
 
     if (!reset) {
-      throw new AppError(404, 'no_usage_reset_available', 'No available weekly usage reset')
+      throw new AppError(404, 'no_usage_reset_available', 'No available usage reset')
     }
 
     await tx.update(billingUsageResets).set({
       usedAt: now,
       usedWeeklyPeriodStart: entitlements.weeklyPeriodStart,
-      clearedSpentMicros: entitlements.weeklySpentMicros,
+      clearedSpentMicros: Math.max(entitlements.weeklySpentMicros, entitlements.fiveHourSpentMicros),
       updatedAt: now,
     }).where(eq(billingUsageResets.id, reset.id))
 
@@ -245,6 +245,17 @@ export async function useWeeklyUsageReset(
       eq(weeklyUsagePeriods.userId, userId),
       eq(weeklyUsagePeriods.periodStart, entitlements.weeklyPeriodStart),
     ))
+
+    // Keep the active five-hour period's start timestamp intact so its reset clock does not change.
+    if (entitlements.fiveHourPeriodStart) {
+      await tx.update(fiveHourUsagePeriods).set({
+        spentMicros: 0,
+        updatedAt: now,
+      }).where(and(
+        eq(fiveHourUsagePeriods.userId, userId),
+        eq(fiveHourUsagePeriods.periodStart, entitlements.fiveHourPeriodStart),
+      ))
+    }
 
     // Shared pool usage is drawn from a Fat subscriber's weekly allowance, so reset it too.
     await tx.update(sharedAllowancePeriods).set({

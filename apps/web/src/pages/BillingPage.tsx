@@ -44,7 +44,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { SubscriptionUsageBars } from '@/components/SubscriptionUsageBars'
 import { AutoTopUpDialog, AutoTopUpStatus, MoneyInput } from '@/components/billing/AutoTopUp'
 import { ServiceTierDialog } from '@/components/billing/ServiceTierInfo'
-import { activeLocale, ui, uit } from '@/i18n/ui'
+import { ui, uit } from '@/i18n/ui'
 
 const CREDIT_AMOUNTS = [10, 25, 50, 100] as const
 
@@ -251,19 +251,19 @@ export function BillingPage() {
     }
   }
 
-  const redeemWeeklyReset = async () => {
+  const redeemUsageReset = async () => {
     setResettingWeekly(true)
     setResetError('')
     try {
       await redeemWeeklyUsageReset()
       setResetDialogOpen(false)
-      setResetMessage(ui("Weekly usage reset. You’re back at 100% left."))
+      setResetMessage(ui("Usage reset. Your weekly and 5-hour limits are back at 100% left."))
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['billing', userId] }),
         queryClient.invalidateQueries({ queryKey: ['usage', userId] }),
       ])
     } catch (error) {
-      setResetError(error instanceof Error ? error.message : ui("Could not reset your weekly usage."))
+      setResetError(error instanceof Error ? error.message : ui("Could not reset your usage."))
     } finally {
       setResettingWeekly(false)
     }
@@ -291,34 +291,31 @@ export function BillingPage() {
   const subscribed = Boolean(summary?.subscription)
   const planStorage = (plan: BillingPlan) => ui("{{storage}} of file storage", { storage: summary ? formatPlanStorage(summary.planStorageLimitBytes[plan]) : '…' })
   const currentPlan = summary?.plan ?? 'baby'
-  const weeklyResets = summary?.weeklyResets
-  const nextResetDateLabel = summary?.weekly?.resetsAt
-    ? new Date(summary.weekly.resetsAt).toLocaleString(activeLocale(), { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
-    : null
-  const nextResetExpiryLabel = weeklyResets?.nextExpiresAt ? formatDate(Date.parse(weeklyResets.nextExpiresAt)) : null
-  const weeklyResetAction = (weeklyResets && weeklyResets.availableCount > 0) || resetMessage ? (
-    <div className="mt-3 space-y-2">
-      {weeklyResets && weeklyResets.availableCount > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3 py-2.5">
+  const usageResets = summary?.weeklyResets
+  const nextResetExpiryLabel = usageResets?.nextExpiresAt ? formatDate(Date.parse(usageResets.nextExpiresAt)) : null
+  const usageResetAction = (usageResets && usageResets.availableCount > 0) || resetMessage ? (
+    <div className="space-y-2 pt-1">
+      {usageResets && usageResets.availableCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-1.5 text-xs font-medium">
               <RotateCcw className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden />
               <span>
-                {weeklyResets.availableCount === 1
-                  ? ui("1 weekly usage reset available")
-                  : ui("{{count}} weekly usage resets available", { count: weeklyResets.availableCount })}
+                {usageResets.availableCount === 1
+                  ? ui("1 usage reset available")
+                  : ui("{{count}} usage resets available", { count: usageResets.availableCount })}
               </span>
             </div>
             <p className="text-xs text-muted-foreground">
               {nextResetExpiryLabel
-                ? (weeklyResets.availableCount === 1
+                ? (usageResets.availableCount === 1
                   ? ui("Expires {{date}}", { date: nextResetExpiryLabel })
                   : ui("Next expires {{date}}", { date: nextResetExpiryLabel }))
-                : ui("Use on demand to reset weekly usage to 100% left.")}
-              {!weeklyResets.canUse && (
+                : ui("Use on demand to reset your weekly and 5-hour usage to 100% left.")}
+              {!usageResets.canUse && (
                 <>
                   {' · '}
-                  {!summary?.weekly
+                  {!summary?.weekly && !summary?.fiveHour
                     ? ui("Subscribe to Pulpo Eight or Pulpo Fat to use it.")
                     : summary.onHold
                       ? ui("Unavailable while billing is on hold.")
@@ -330,14 +327,14 @@ export function BillingPage() {
           <Button
             size="sm"
             variant="outline"
-            disabled={!weeklyResets.canUse || resettingWeekly}
+            disabled={!usageResets.canUse || resettingWeekly}
             onClick={() => {
               setResetError('')
               setResetMessage('')
               setResetDialogOpen(true)
             }}
           >
-            <RotateCcw />{ui("Reset weekly usage")}
+            <RotateCcw />{ui("Reset usage")}
           </Button>
         </div>
       )}
@@ -401,7 +398,7 @@ export function BillingPage() {
                 <div className="text-xs font-medium text-muted-foreground">{ui("Your plan")}</div>
                 <div className={cn('mt-1 text-base font-semibold', billingPlanTextClass(currentPlan))}>{billingPlanName(currentPlan)}</div>
                 <div className="mt-0.5 text-sm text-muted-foreground">{subscriptionSubtitle}</div>
-                <SubscriptionUsageBars className="mt-4" weekly={summary?.weekly ?? null} weeklyAction={weeklyResetAction} fiveHour={summary?.fiveHour ?? null} shared={summary?.shared ?? null} sharedWeeklyPercent={summary?.sharedWeeklyPercent} custom={summary?.customLimits} />
+                <SubscriptionUsageBars className="mt-4" weekly={summary?.weekly ?? null} fiveHour={summary?.fiveHour ?? null} resetAction={usageResetAction} shared={summary?.shared ?? null} sharedWeeklyPercent={summary?.sharedWeeklyPercent} custom={summary?.customLimits} />
               </div>
               {!subscribed && (
                 <ul className="space-y-2 text-sm">
@@ -544,11 +541,9 @@ export function BillingPage() {
       <Dialog open={resetDialogOpen} onOpenChange={(open) => { if (!resettingWeekly) { setResetDialogOpen(open); if (!open) setResetError('') } }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{ui("Reset weekly usage?")}</DialogTitle>
+            <DialogTitle>{ui("Reset usage?")}</DialogTitle>
             <DialogDescription>
-              {nextResetDateLabel
-                ? ui("This resets your weekly usage back to 100% left. Your next scheduled reset on {{date}} won’t change.", { date: nextResetDateLabel })
-                : ui("This resets your weekly usage back to 100% left without changing your weekly reset schedule.")}
+              {ui("This resets your weekly and 5-hour usage back to 100% left without changing when they reset.")}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2 rounded-lg bg-muted/50 px-3.5 py-3 text-xs text-muted-foreground">
@@ -558,10 +553,16 @@ export function BillingPage() {
                 <span className="font-medium text-foreground tabular-nums">{summary.weekly.remainingPercentage}% → 100%</span>
               </div>
             )}
-            {weeklyResets && (
+            {summary?.fiveHour && (
+              <div className="flex items-center justify-between gap-4">
+                <span>{ui("5-hour usage")}</span>
+                <span className="font-medium text-foreground tabular-nums">{summary.fiveHour.remainingPercentage}% → 100%</span>
+              </div>
+            )}
+            {usageResets && (
               <div className="flex items-center justify-between gap-4">
                 <span>{ui("Resets remaining after use")}</span>
-                <span className="font-medium text-foreground tabular-nums">{Math.max(0, weeklyResets.availableCount - 1)}</span>
+                <span className="font-medium text-foreground tabular-nums">{Math.max(0, usageResets.availableCount - 1)}</span>
               </div>
             )}
             {nextResetExpiryLabel && (
@@ -574,9 +575,9 @@ export function BillingPage() {
           {resetError && <p role="alert" className="text-sm text-destructive">{resetError}</p>}
           <DialogFooter>
             <Button variant="outline" disabled={resettingWeekly} onClick={() => setResetDialogOpen(false)}>{ui("Cancel")}</Button>
-            <Button disabled={resettingWeekly || !weeklyResets?.canUse} onClick={() => void redeemWeeklyReset()}>
+            <Button disabled={resettingWeekly || !usageResets?.canUse} onClick={() => void redeemUsageReset()}>
               {resettingWeekly ? <Loader2 className="animate-spin" /> : <RotateCcw />}
-              {ui("Reset weekly usage")}
+              {ui("Reset usage")}
             </Button>
           </DialogFooter>
         </DialogContent>

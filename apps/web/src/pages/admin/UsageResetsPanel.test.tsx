@@ -91,7 +91,7 @@ describe('UsageResetsPanel UI', () => {
     expect(screen.getByText('1 / 2')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Grant reset' }))
-    expect(await screen.findByText('Grant weekly usage reset')).toBeTruthy()
+    expect(await screen.findByText('Grant usage reset')).toBeTruthy()
     expect(screen.getByText('Grants to 5 current subscribers.')).toBeTruthy()
 
     const expiryInput = screen.getByLabelText('Expiration date') as HTMLInputElement

@@ -296,8 +296,8 @@ function AdminUsersTable({ storageKey }: { storageKey: string | null }) {
                         <Button
                           size="icon-sm"
                           variant="ghost"
-                          title={ui("Grant weekly usage reset")}
-                          aria-label={ui("Grant weekly usage reset to {{email}}", { email: u.email })}
+                          title={ui("Grant usage reset")}
+                          aria-label={ui("Grant usage reset to {{email}}", { email: u.email })}
                           onClick={() => setGrantResetUser(u)}
                         >
                           <RotateCcw className="size-3.5" />
@@ -547,8 +547,8 @@ function WeeklyLimitCell({ row, onChanged }: { row: AdminBillingUser | undefined
       <span
         className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
         title={availableResets === 1
-          ? ui("1 weekly usage reset available")
-          : ui("{{count}} weekly usage resets available", { count: availableResets })}
+          ? ui("1 usage reset available")
+          : ui("{{count}} usage resets available", { count: availableResets })}
       >
         {availableResets === 1
           ? ui("1 reset")

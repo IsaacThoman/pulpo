@@ -16,7 +16,7 @@ import { usageLimitsKey, usageLimitsQuery } from './api'
 import { planName, remainingLabel, usageLimitRows, type UsageLimitRow } from './format'
 
 function resetSummaryCopy(availableCount: number, nextExpiresAt: string | null): string {
-  const countText = availableCount === 1 ? '1 weekly usage reset available' : `${availableCount} weekly usage resets available`
+  const countText = availableCount === 1 ? '1 usage reset available' : `${availableCount} usage resets available`
   if (!nextExpiresAt) return countText
   const expiry = new Date(nextExpiresAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
   return `${countText} · ${availableCount === 1 ? 'Expires' : 'Next expires'} ${expiry}`
@@ -69,35 +69,33 @@ export function UsageLimitsSettings() {
   const [resetting, setResetting] = useState(false)
   const theme = useAppTheme()
 
-  const confirmWeeklyReset = () => {
+  const confirmUsageReset = () => {
     if (!weeklyResets?.canUse || resetting) return
-    const nextSchedule = limits.data?.weekly?.resetsAt
-      ? new Date(limits.data.weekly.resetsAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-      : null
-    const message = nextSchedule
-      ? `This resets your weekly usage back to 100% left. Your next scheduled reset on ${nextSchedule} won’t change.`
-      : 'This resets your weekly usage back to 100% left without changing your weekly reset schedule.'
-    Alert.alert('Reset weekly usage?', message, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Reset weekly usage',
-        onPress: () => {
-          setResetting(true)
-          void mobileApi.useWeeklyUsageReset()
-            .then(() => queryClient.invalidateQueries({ queryKey: usageLimitsKey(namespace) }))
-            .catch((error: unknown) => {
-              Alert.alert('Could not reset weekly usage', error instanceof Error ? error.message : 'Please try again.')
-            })
-            .finally(() => setResetting(false))
+    Alert.alert(
+      'Reset usage?',
+      'This resets your weekly and 5-hour usage back to 100% left without changing when they reset.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Reset usage',
+          onPress: () => {
+            setResetting(true)
+            void mobileApi.useWeeklyUsageReset()
+              .then(() => queryClient.invalidateQueries({ queryKey: usageLimitsKey(namespace) }))
+              .catch((error: unknown) => {
+                Alert.alert('Could not reset usage', error instanceof Error ? error.message : 'Please try again.')
+              })
+              .finally(() => setResetting(false))
+          },
         },
-      },
-    ])
+      ],
+    )
   }
 
   const hasResets = Boolean(weeklyResets && weeklyResets.availableCount > 0)
   const resetSummary = hasResets ? resetSummaryCopy(weeklyResets!.availableCount, weeklyResets!.nextExpiresAt) : ''
   const resetBlockedNote = hasResets && !weeklyResets!.canUse
-    ? (!limits.data?.weekly ? 'Available on a plan with weekly usage.' : 'Weekly usage is already at 100% left.')
+    ? (!limits.data?.weekly && !limits.data?.fiveHour ? 'Available on a plan with usage limits.' : 'Already at 100% left.')
     : null
 
   if (Platform.OS === 'ios') return <>
@@ -112,9 +110,9 @@ export function UsageLimitsSettings() {
         <NativeText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle('secondary')]}>{resetSummary}</NativeText>
         {resetBlockedNote ? <NativeText modifiers={[font({ textStyle: 'footnote' }), foregroundStyle('secondary')]}>{resetBlockedNote}</NativeText> : null}
         <Button
-          label={resetting ? 'Resetting…' : 'Reset weekly usage'}
+          label={resetting ? 'Resetting…' : 'Reset usage'}
           modifiers={[disabled(resetting || !weeklyResets?.canUse)]}
-          onPress={confirmWeeklyReset}
+          onPress={confirmUsageReset}
         />
       </VStack> : null}
     </Section> : null}
@@ -137,10 +135,10 @@ export function UsageLimitsSettings() {
             accessibilityRole="button"
             accessibilityState={{ disabled: resetting || !weeklyResets?.canUse, busy: resetting }}
             disabled={resetting || !weeklyResets?.canUse}
-            onPress={confirmWeeklyReset}
+            onPress={confirmUsageReset}
             style={[styles.resetButton, { opacity: resetting || !weeklyResets?.canUse ? 0.5 : 1 }]}
           >
-            <Text style={[styles.resetButtonText, { color: theme.blue }]}>{resetting ? 'Resetting…' : 'Reset weekly usage'}</Text>
+            <Text style={[styles.resetButtonText, { color: theme.blue }]}>{resetting ? 'Resetting…' : 'Reset usage'}</Text>
           </AppPressable>
         </View> : null}
       </Card>

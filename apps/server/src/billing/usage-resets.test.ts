@@ -29,12 +29,14 @@ describe('usage reset helpers', () => {
     expect(usageResetStatus({ usedAt: null, revokedAt: past, expiresAt: future }, now)).toBe('revoked')
   })
 
-  it('allows redemption only when available, not on hold, and weekly usage is spent', () => {
-    expect(canUseWeeklyUsageReset({ onHold: false, weeklyLimitMicros: 3_000_000, weeklySpentMicros: 500_000 }, 1)).toBe(true)
-    expect(canUseWeeklyUsageReset({ onHold: false, weeklyLimitMicros: 3_000_000, weeklySpentMicros: 0 }, 1)).toBe(false)
-    expect(canUseWeeklyUsageReset({ onHold: false, weeklyLimitMicros: 0, weeklySpentMicros: 500_000 }, 1)).toBe(false)
-    expect(canUseWeeklyUsageReset({ onHold: true, weeklyLimitMicros: 3_000_000, weeklySpentMicros: 500_000 }, 1)).toBe(false)
-    expect(canUseWeeklyUsageReset({ onHold: false, weeklyLimitMicros: 3_000_000, weeklySpentMicros: 500_000 }, 0)).toBe(false)
+  it('allows redemption only when available, not on hold, and weekly or 5-hour usage is spent', () => {
+    expect(canUseWeeklyUsageReset({ onHold: false, weeklyLimitMicros: 3_000_000, weeklySpentMicros: 500_000, fiveHourLimitMicros: 1_000_000, fiveHourSpentMicros: 200_000 }, 1)).toBe(true)
+    expect(canUseWeeklyUsageReset({ onHold: false, weeklyLimitMicros: 3_000_000, weeklySpentMicros: 0, fiveHourLimitMicros: 1_000_000, fiveHourSpentMicros: 200_000 }, 1)).toBe(true)
+    expect(canUseWeeklyUsageReset({ onHold: false, weeklyLimitMicros: 3_000_000, weeklySpentMicros: 500_000, fiveHourLimitMicros: 1_000_000, fiveHourSpentMicros: 0 }, 1)).toBe(true)
+    expect(canUseWeeklyUsageReset({ onHold: false, weeklyLimitMicros: 3_000_000, weeklySpentMicros: 0, fiveHourLimitMicros: 1_000_000, fiveHourSpentMicros: 0 }, 1)).toBe(false)
+    expect(canUseWeeklyUsageReset({ onHold: false, weeklyLimitMicros: 0, weeklySpentMicros: 500_000, fiveHourLimitMicros: 0, fiveHourSpentMicros: 0 }, 1)).toBe(false)
+    expect(canUseWeeklyUsageReset({ onHold: true, weeklyLimitMicros: 3_000_000, weeklySpentMicros: 500_000, fiveHourLimitMicros: 1_000_000, fiveHourSpentMicros: 200_000 }, 1)).toBe(false)
+    expect(canUseWeeklyUsageReset({ onHold: false, weeklyLimitMicros: 3_000_000, weeklySpentMicros: 500_000, fiveHourLimitMicros: 1_000_000, fiveHourSpentMicros: 200_000 }, 0)).toBe(false)
   })
 
   it('resolves subscription group members including plan overrides and excluding expired subscriptions', () => {

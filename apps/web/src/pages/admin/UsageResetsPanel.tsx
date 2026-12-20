@@ -101,7 +101,7 @@ export function UsageResetsPanel() {
       <div className="flex items-center justify-between border-b px-3 py-2">
         <div className="flex items-center gap-2">
           <RotateCcw className="size-3" />
-          <h3 className="text-xs font-medium">{ui("Usage limit resets")}</h3>
+          <h3 className="text-xs font-medium">{ui("Usage resets")}</h3>
         </div>
         <Button size="sm" variant="outline" onClick={() => { setMessage(''); setErrorMessage(''); setGrantOpen(true) }}>
           <Plus />{ui("Grant reset")}
@@ -109,9 +109,9 @@ export function UsageResetsPanel() {
       </div>
       <div className="space-y-3 px-3 py-3">
         <p className="text-xs text-muted-foreground">
-          {ui("Grant on-demand weekly usage resets to a single person or everyone in a subscription group. When redeemed, weekly usage resets to zero without changing the next scheduled reset time. Unused resets expire after 30 days by default.")}
+          {ui("Grant on-demand usage resets to a single person or everyone in a subscription group. When redeemed, both weekly and 5-hour usage reset to zero without changing their reset clocks. Unused resets expire after 30 days by default.")}
         </p>
-        {grantsQuery.isError && <p className="text-xs text-destructive">{ui("Could not load usage limit resets.")}</p>}
+        {grantsQuery.isError && <p className="text-xs text-destructive">{ui("Could not load usage resets.")}</p>}
         {grants.length ? (
           <div className="overflow-x-auto">
             <table className="data-table min-w-max text-xs">
@@ -188,7 +188,7 @@ export function UsageResetsPanel() {
             </table>
           </div>
         ) : !grantsQuery.isPending && !grantsQuery.isError && (
-          <p className="text-xs text-muted-foreground">{ui("No usage limit resets granted yet.")}</p>
+          <p className="text-xs text-muted-foreground">{ui("No usage resets granted yet.")}</p>
         )}
         {message && <p className="text-xs text-muted-foreground">{message}</p>}
         {errorMessage && <p className="text-xs text-destructive">{errorMessage}</p>}
@@ -200,8 +200,8 @@ export function UsageResetsPanel() {
           planCounts={planCounts}
           onGranted={async (summary) => {
             setMessage(summary.recipientCount === 1
-              ? ui("Granted {{count}} weekly usage reset.", { count: summary.totalGranted })
-              : ui("Granted weekly usage resets to {{count}} users.", { count: summary.recipientCount }))
+              ? ui("Granted {{count}} usage reset.", { count: summary.totalGranted })
+              : ui("Granted usage resets to {{count}} users.", { count: summary.recipientCount }))
             await grantsQuery.refetch()
           }}
           onClose={() => setGrantOpen(false)}
@@ -301,9 +301,9 @@ export function GrantUsageResetDialog({
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         <form onSubmit={(event) => void submit(event)} className="space-y-4">
           <DialogHeader>
-            <DialogTitle>{ui("Grant weekly usage reset")}</DialogTitle>
+            <DialogTitle>{ui("Grant usage reset")}</DialogTitle>
             <DialogDescription>
-              {ui("Give an on-demand weekly usage reset that resets weekly usage to zero without changing the timing of the next scheduled reset.")}
+              {ui("Give an on-demand usage reset that resets both weekly and 5-hour usage to zero without changing their reset clocks.")}
             </DialogDescription>
           </DialogHeader>
 
