@@ -198,8 +198,10 @@ export async function useWeeklyUsageReset(
     const poolMemberIds = membership
       ? (await activePoolMembers(tx, membership.pool.id)).map((row) => row.user.id)
       : []
-    const [user] = await tx.select({ id: users.id, blocked: users.blocked })
-      .from(users).where(eq(users.id, userId)).for('update')
+    const participantIds = [...new Set([userId, ...poolMemberIds])].sort()
+    const lockedUsers = await tx.select({ id: users.id, blocked: users.blocked })
+      .from(users).where(inArray(users.id, participantIds)).orderBy(asc(users.id)).for('update')
+    const user = lockedUsers.find((row) => row.id === userId)
     if (!user || user.blocked) {
       throw new AppError(403, 'account_blocked', 'The account cannot use billing actions')
     }
@@ -276,7 +278,7 @@ export async function useWeeklyUsageReset(
     )).orderBy(asc(billingUsageResets.expiresAt), asc(billingUsageResets.createdAt), asc(billingUsageResets.id))
 
     const notifyIds = entitlements.plan === 'fat' && poolMemberIds.length > 0
-      ? [...new Set([userId, ...poolMemberIds])]
+      ? participantIds
       : [userId]
     const updatedUsers = await tx.update(users).set({ stateRevision: sql`${users.stateRevision} + 1` })
       .where(inArray(users.id, notifyIds))
@@ -298,9 +300,22 @@ export async function useWeeklyUsageReset(
   return result
 }
 
+async function lockUsersInOrder(tx: Transaction, userIds: string[]): Promise<void> {
+  const sortedIds = [...new Set(userIds)].sort()
+  const chunkSize = 500
+  for (let i = 0; i < sortedIds.length; i += chunkSize) {
+    const chunk = sortedIds.slice(i, i + chunkSize)
+    await tx.select({ id: users.id }).from(users)
+      .where(inArray(users.id, chunk))
+      .orderBy(asc(users.id))
+      .for('update')
+  }
+}
+
 async function bumpAndPublishUsers(tx: Transaction, userIds: string[]) {
-  const uniqueIds = [...new Set(userIds)]
+  const uniqueIds = [...new Set(userIds)].sort()
   if (!uniqueIds.length) return []
+  await lockUsersInOrder(tx, uniqueIds)
   const changes: Array<{ userId: string; revision: number }> = []
   const chunkSize = 500
   for (let i = 0; i < uniqueIds.length; i += chunkSize) {
@@ -456,16 +471,31 @@ export async function revokeUsageResetGrant(grantId: string, actorUserId: string
       .from(billingUsageResetGrants).where(eq(billingUsageResetGrants.id, grantId)).limit(1)
     if (!grant) throw new AppError(404, 'usage_reset_grant_not_found', 'Usage reset grant not found')
 
-    const revoked = await tx.update(billingUsageResets).set({
-      revokedAt: now,
-      revokedBy: actorUserId,
-      updatedAt: now,
-    }).where(and(
-      eq(billingUsageResets.grantId, grantId),
-      isNull(billingUsageResets.usedAt),
-      isNull(billingUsageResets.revokedAt),
-      gt(billingUsageResets.expiresAt, now),
-    )).returning({ id: billingUsageResets.id, userId: billingUsageResets.userId })
+    // Acquire affected user locks in ascending ID order before updating resets to match redemption lock order.
+    const candidateUsers = await tx.selectDistinct({ userId: billingUsageResets.userId })
+      .from(billingUsageResets)
+      .where(and(
+        eq(billingUsageResets.grantId, grantId),
+        isNull(billingUsageResets.usedAt),
+        isNull(billingUsageResets.revokedAt),
+        gt(billingUsageResets.expiresAt, now),
+      ))
+    const candidateUserIds = candidateUsers.map((row) => row.userId).sort()
+    await lockUsersInOrder(tx, candidateUserIds)
+
+    const revoked = candidateUserIds.length > 0
+      ? await tx.update(billingUsageResets).set({
+        revokedAt: now,
+        revokedBy: actorUserId,
+        updatedAt: now,
+      }).where(and(
+        eq(billingUsageResets.grantId, grantId),
+        inArray(billingUsageResets.userId, candidateUserIds),
+        isNull(billingUsageResets.usedAt),
+        isNull(billingUsageResets.revokedAt),
+        gt(billingUsageResets.expiresAt, now),
+      )).returning({ id: billingUsageResets.id, userId: billingUsageResets.userId })
+      : []
 
     await tx.insert(auditEvents).values({
       id: newId(),
@@ -486,6 +516,12 @@ export async function revokeUsageResetGrant(grantId: string, actorUserId: string
 
 export async function revokeUsageReset(resetId: string, actorUserId: string, now = new Date()): Promise<{ revoked: true }> {
   const { changes } = await db.transaction(async (tx) => {
+    // Lock the owner's user row before locking the reset row to prevent lock-order inversion with redemption.
+    const [target] = await tx.select({ userId: billingUsageResets.userId })
+      .from(billingUsageResets).where(eq(billingUsageResets.id, resetId)).limit(1)
+    if (!target) throw new AppError(404, 'usage_reset_not_found', 'Usage reset not found')
+    await lockUsersInOrder(tx, [target.userId])
+
     const [row] = await tx.select().from(billingUsageResets).where(eq(billingUsageResets.id, resetId)).for('update')
     if (!row) throw new AppError(404, 'usage_reset_not_found', 'Usage reset not found')
     if (row.usedAt) throw new AppError(409, 'usage_reset_already_used', 'This usage reset has already been used')
