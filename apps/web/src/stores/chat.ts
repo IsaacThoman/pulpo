@@ -1694,6 +1694,8 @@ export const useChat = create<ChatState>()((set, get) => ({
       streamingCleared = state.streamingIds.length > 0 && nextStreamingIds.length === 0
       return {
         summaryVersion: state.summaryVersion + 1,
+        activeChatId: state.activeChatId === id ? null : state.activeChatId,
+        unavailableChatId: state.unavailableChatId === id ? null : state.unavailableChatId,
         chats: state.chats.filter((chat) => chat.id !== id),
         streamingIds: nextStreamingIds,
         responseSequences,
