@@ -389,6 +389,9 @@ export async function grantUsageResets(input: GrantUsageResetsInput): Promise<Gr
       }
     }
 
+    // Lock recipient rows in ascending ID order before inserting foreign-key references to avoid KEY SHARE -> FOR UPDATE deadlocks.
+    await lockUsersInOrder(tx, recipientIds)
+
     const grantId = newId()
     const [created] = await tx.insert(billingUsageResetGrants).values({
       id: grantId,
