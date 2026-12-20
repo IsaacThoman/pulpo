@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { z } from 'zod'
-import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Monitor, Pencil, Plus, RefreshCw, Search, ShieldOff, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Monitor, Pencil, Plus, RefreshCw, RotateCcw, Search, ShieldOff, Trash2 } from 'lucide-react'
 import { DeviceSessionListView } from '@/components/settings/DeviceSettings'
 import { useUsage } from '@/stores/usage'
 import { formatBalance, formatDate, timeAgo } from '@/lib/format'
@@ -31,6 +31,7 @@ import {
 } from '@/components/ui/dialog'
 import { ui, uit, activeLocale } from '@/i18n/ui'
 import { EditUserDialog } from './EditUserDialog'
+import { GrantUsageResetDialog } from './UsageResetsPanel'
 
 interface AdminBillingUser {
   userId: string
@@ -54,6 +55,8 @@ interface AdminBillingUser {
   dailySpentMicros: number
   dailyLimitOverridden: boolean
   hold: { holdAt: string; holdReason: string | null; holdReference: string | null } | null
+  /** Active unused weekly usage resets held by this account. */
+  availableWeeklyResets?: number
   /** Older servers omit it. */
   appStoreSandboxAllowed?: boolean
 }
@@ -109,6 +112,7 @@ function AdminUsersTable({ storageKey }: { storageKey: string | null }) {
   }, [storageKey, query, sort])
   const [addOpen, setAddOpen] = useState(false)
   const [editUser, setEditUser] = useState<MonitorUser | null>(null)
+  const [grantResetUser, setGrantResetUser] = useState<MonitorUser | null>(null)
   const [devicesUser, setDevicesUser] = useState<MonitorUser | null>(null)
   const [promoteUser, setPromoteUser] = useState<MonitorUser | null>(null)
   const [resetTwoFactorUser, setResetTwoFactorUser] = useState<MonitorUser | null>(null)
@@ -288,6 +292,17 @@ function AdminUsersTable({ storageKey }: { storageKey: string | null }) {
                   <td className="px-3 py-2 text-muted-foreground">{formatDate(u.joinedAt)}</td>
                   <td className="px-3 py-2">
                     <div className="flex justify-end gap-1">
+                      {billingEnabled && (
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          title={ui("Grant weekly usage reset")}
+                          aria-label={ui("Grant weekly usage reset to {{email}}", { email: u.email })}
+                          onClick={() => setGrantResetUser(u)}
+                        >
+                          <RotateCcw className="size-3.5" />
+                        </Button>
+                      )}
                       <Button size="icon-sm" variant="ghost" title={ui('Devices')} aria-label={ui('View devices for {{email}}', { email: u.email })} onClick={() => setDevicesUser(u)}><Monitor className="size-3.5" /></Button>
                       {billingEnabled && billingByUser.get(u.id)?.hold && <Button
                         size="icon-sm"
@@ -336,6 +351,14 @@ function AdminUsersTable({ storageKey }: { storageKey: string | null }) {
           </table>
         </CardContent>
       </Card>
+
+      {grantResetUser && (
+        <GrantUsageResetDialog
+          initialUser={grantResetUser}
+          onGranted={() => void billingUsersQuery.refetch()}
+          onClose={() => setGrantResetUser(null)}
+        />
+      )}
 
       {/* add user */}
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
@@ -517,7 +540,21 @@ function WeeklyLimitCell({ row, onChanged }: { row: AdminBillingUser | undefined
 
   if (editing) return <Input autoFocus aria-label={ui("Weekly limit")} className="ml-auto h-7 w-20 text-right text-xs" type="number" min="0" step="0.01" value={value} onChange={(event) => setValue(event.target.value)} onBlur={() => void save()} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') setEditing(false) }} />
 
+  const availableResets = row.availableWeeklyResets ?? 0
+
   return <span className="inline-flex items-center justify-end gap-1">
+    {availableResets > 0 && (
+      <span
+        className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
+        title={availableResets === 1
+          ? ui("1 weekly usage reset available")
+          : ui("{{count}} weekly usage resets available", { count: availableResets })}
+      >
+        {availableResets === 1
+          ? ui("1 reset")
+          : ui("{{count}} resets", { count: availableResets })}
+      </span>
+    )}
     <button type="button" title={ui("Edit weekly limit")} className="rounded-md px-1.5 py-0.5 hover:bg-accent" onClick={() => { setValue((row.weeklyLimitMicros / 1_000_000).toFixed(2)); setEditing(true) }}>
       {formatBalance(row.weeklySpentMicros / 1_000_000)} / {formatBalance(row.weeklyLimitMicros / 1_000_000)}
     </button>

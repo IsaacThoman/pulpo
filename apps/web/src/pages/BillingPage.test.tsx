@@ -74,3 +74,63 @@ describe('BillingPage from the iOS app', () => {
     expect(returnLinks()).toHaveLength(0)
   })
 })
+
+describe('BillingPage weekly usage resets', () => {
+  it('shows available weekly usage resets and confirms redemption', async () => {
+    apiRequest.mockImplementation((path: string, options?: { method?: string }) => {
+      if (path === '/api/billing/summary') {
+        return Promise.resolve({
+          plan: 'fat',
+          planOverridden: false,
+          balanceMicros: 5_000_000,
+          balancePendingMicros: 0,
+          availableBalanceMicros: 5_000_000,
+          poolBalanceMicros: null,
+          poolBalancePendingMicros: null,
+          availablePoolBalanceMicros: null,
+          weekly: { remainingPercentage: 18, availableBarPercentage: 18, pendingMicros: 0, pendingBarPercentage: 0, resetsAt: '2026-12-28T00:00:00.000Z' },
+          fiveHour: { remainingPercentage: 18, availableBarPercentage: 18, pendingMicros: 0, pendingBarPercentage: 0, resetsAt: '2026-12-20T18:00:00.000Z' },
+          weeklyResets: {
+            availableCount: 1,
+            nextExpiresAt: '2027-01-19T23:59:59.999Z',
+            canUse: true,
+            resets: [{ id: 'r-1', expiresAt: '2027-01-19T23:59:59.999Z', note: null, createdAt: '2026-12-20T00:00:00.000Z' }],
+          },
+          shared: null,
+          sharedWeeklyPercent: 50,
+          daily: null,
+          customLimits: [],
+          usageTiers: [],
+          onHold: false,
+          planStorageLimitBytes: { baby: 5_000_000_000, eight: 25_000_000_000, fat: 100_000_000_000 },
+          autoTopUp: { enabled: false, state: 'off', thresholdCents: null, amountCents: null, monthlyLimitCents: null, monthSpentCents: 0, monthResetsAt: '2027-01-01T00:00:00.000Z', paymentMethod: null, lastAttempt: null },
+          subscription: { provider: 'stripe', plan: 'fat', pendingPlan: null, status: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: '2027-01-01T00:00:00.000Z' },
+          payments: [],
+        })
+      }
+      if (path === '/api/billing/usage-resets/use' && options?.method === 'POST') {
+        return Promise.resolve({
+          resetId: 'r-1',
+          usedAt: '2026-12-20T12:00:00.000Z',
+          weeklyResetsAt: '2026-12-28T00:00:00.000Z',
+          availableCount: 0,
+          nextExpiresAt: null,
+        })
+      }
+      return new Promise(() => {})
+    })
+
+    renderBilling('/billing')
+
+    expect(await screen.findByText('1 weekly usage reset available')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Reset weekly usage' }))
+    expect(await screen.findByText('Reset weekly usage?')).toBeTruthy()
+    expect(screen.getByText('18% → 100%')).toBeTruthy()
+
+    const buttons = screen.getAllByRole('button', { name: 'Reset weekly usage' })
+    fireEvent.click(buttons[buttons.length - 1]!)
+
+    expect(await screen.findByText('Weekly usage reset. You’re back at 100% left.')).toBeTruthy()
+    expect(apiRequest).toHaveBeenCalledWith('/api/billing/usage-resets/use', { method: 'POST', body: {} })
+  })
+})

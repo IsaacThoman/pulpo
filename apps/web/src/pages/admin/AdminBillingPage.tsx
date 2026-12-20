@@ -24,6 +24,7 @@ import type { Model } from '@/lib/types'
 import { UserListEditor } from './ModelAccessEditor'
 import { useAdminUserDirectory, type UserDirectory } from './user-directory'
 import { parseSignupPromoDraft, signupPromoDraft, type SignupPromoBudgetPeriod, type SignupPromoDraft, type SignupPromoState } from './signup-promo-logic'
+import { UsageResetsPanel } from './UsageResetsPanel'
 
 type Range = '7d' | '30d' | '90d' | 'all'
 /** animate bars by full date so a range change keeps each day in place */
@@ -369,6 +370,8 @@ export function AdminBillingPage() {
       <SignupPromoPanel />
 
       <CustomLimitsPanel />
+
+      <UsageResetsPanel />
 
       <Panel icon={<CreditCard className="size-3" />} title={ui("Recent payments")} extra={<span className="text-xs text-muted-foreground">{(data?.recentOrders.length ?? 0).toLocaleString(activeLocale())}</span>}>
         {data?.recentOrders.length ? (

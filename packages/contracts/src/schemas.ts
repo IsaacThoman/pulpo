@@ -273,6 +273,23 @@ export const usageLimitsPlansSchema = z.object({
 })
 export type UsageLimitsPlans = z.infer<typeof usageLimitsPlansSchema>
 
+/** On-demand weekly usage limit resets available to the account. */
+export const usageLimitResetsSchema = z.object({
+  availableCount: z.number().int().nonnegative(),
+  nextExpiresAt: isoDateSchema.nullable(),
+  canUse: z.boolean(),
+})
+export type UsageLimitResets = z.infer<typeof usageLimitResetsSchema>
+
+export const useWeeklyUsageResetResponseSchema = z.object({
+  resetId: z.string().uuid(),
+  usedAt: isoDateSchema,
+  weeklyResetsAt: isoDateSchema,
+  availableCount: z.number().int().nonnegative(),
+  nextExpiresAt: isoDateSchema.nullable(),
+})
+export type UseWeeklyUsageResetResponse = z.infer<typeof useWeeklyUsageResetResponseSchema>
+
 export const usageLimitsSchema = z.object({
   plan: z.enum(['baby', 'eight', 'fat']),
   /** Null with no subscription, and from servers older than App Store billing. */
@@ -281,6 +298,8 @@ export const usageLimitsSchema = z.object({
   plans: usageLimitsPlansSchema.nullable().optional().default(null),
   weekly: usageLimitPercentagesSchema.nullable(),
   fiveHour: usageLimitPercentagesSchema.nullable(),
+  /** On-demand weekly usage resets available to redeem. Older servers omit it. */
+  weeklyResets: usageLimitResetsSchema.optional(),
   /** Admin-defined allowances the account spends first. */
   custom: z.array(customUsageLimitSchema),
 })

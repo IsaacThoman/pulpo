@@ -92,6 +92,9 @@ describe('admin billing user summaries', () => {
       payments: [
         { userId: 'u-fat', paidCents: 100_000, firstPaidAt: new Date('2025-01-01T00:00:00.000Z') },
       ],
+      availableWeeklyResets: [
+        { userId: 'u-fat', count: 2 },
+      ],
     })
 
     expect(summaries).toEqual([
@@ -116,6 +119,7 @@ describe('admin billing user summaries', () => {
         dailySpentMicros: 2_000_000,
         dailyLimitOverridden: false,
         hold: null,
+        availableWeeklyResets: 2,
         appStoreSandboxAllowed: true,
       },
       {
@@ -139,6 +143,7 @@ describe('admin billing user summaries', () => {
         dailySpentMicros: 0,
         dailyLimitOverridden: false,
         hold: null,
+        availableWeeklyResets: 0,
         appStoreSandboxAllowed: false,
       },
       {
@@ -162,6 +167,7 @@ describe('admin billing user summaries', () => {
         dailySpentMicros: 400_000,
         dailyLimitOverridden: true,
         hold: { holdAt, holdReason: 'chargeback', holdReference: 'dp_2' },
+        availableWeeklyResets: 0,
         appStoreSandboxAllowed: false,
       },
     ])

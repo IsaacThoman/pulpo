@@ -11,6 +11,7 @@ import {
   billingCustomLimits,
   billingOrders,
   billingSubscriptions,
+  billingUsageResets,
   billingWebhookEvents,
   budgetReservations,
   dailyUsagePeriods,
@@ -34,6 +35,16 @@ import { acceptedAppStoreEnvironments, appStorePlanForProduct, getAppStoreGatewa
 import { revokeSandboxSubscriptions } from './app-store-sync.js'
 import { CUSTOM_LIMIT_PERIODS, CUSTOM_LIMIT_TARGETS, customLimitResetAt, loadCustomLimitUserUsage, sharedCustomLimitMicros, type CustomLimit } from './custom-limits.js'
 import { refreshStorageLimit, storageDefaultForPlan } from './storage-entitlements.js'
+import {
+  grantUsageResets,
+  listAdminUsageResetGrantRecipients,
+  listAdminUsageResetGrants,
+  MAX_USAGE_RESET_QUANTITY,
+  revokeUsageReset,
+  revokeUsageResetGrant,
+  USAGE_RESET_PLANS,
+  USAGE_RESET_TARGETS,
+} from './usage-resets.js'
 
 const settingsPatchSchema = z.object({
   eightWeeklyLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -58,7 +69,7 @@ export const signupPromoPatchSchema = z.object({
   budgetPeriod: z.enum(SIGNUP_PROMO_BUDGET_PERIODS).optional(),
 }).strict()
 
-const uniqueStrings = (values: string[]) => [...new Set(values)]
+const uniqueStrings = <T extends string>(values: T[]): T[] => [...new Set(values)]
 
 const customLimitSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -80,6 +91,22 @@ const customLimitSchema = z.object({
   plans: value.target === 'plans' ? value.plans : [],
   userIds: value.target === 'users' ? value.userIds : [],
 }))
+
+const grantUsageResetsSchema = z.object({
+  target: z.enum(USAGE_RESET_TARGETS),
+  userId: z.string().uuid().optional(),
+  plans: z.array(z.enum(USAGE_RESET_PLANS)).max(USAGE_RESET_PLANS.length).default([]).transform(uniqueStrings),
+  quantityPerUser: z.number().int().min(1).max(MAX_USAGE_RESET_QUANTITY).default(1),
+  expiresAt: z.string().datetime().optional(),
+  note: z.string().trim().max(200).optional(),
+}).superRefine((value, context) => {
+  if (value.target === 'user' && !value.userId) {
+    context.addIssue({ code: 'custom', path: ['userId'], message: 'Choose a user' })
+  }
+  if (value.target === 'plans' && !value.plans.length) {
+    context.addIssue({ code: 'custom', path: ['plans'], message: 'Choose at least one subscription plan' })
+  }
+})
 
 type CustomLimitInput = z.infer<typeof customLimitSchema>
 
@@ -173,6 +200,7 @@ export interface AdminBillingUsersSnapshot {
   pendingFiveHourReservations: Array<{ userId: string; fiveHourPeriodStart: Date | null; fiveHourReservedMicros: number }>
   dailyPeriods: Array<{ userId: string; spentMicros: number }>
   payments: Array<{ userId: string; paidCents: number; firstPaidAt: Date | null }>
+  availableWeeklyResets?: Array<{ userId: string; count: number }>
 }
 
 /** Compute per-user billing summaries in O(N) memory from set-based bulk queries. */
@@ -211,6 +239,7 @@ export function buildAdminBillingUserSummaries(snapshot: AdminBillingUsersSnapsh
   }
   const dailySpentByUser = new Map(snapshot.dailyPeriods.map((row) => [row.userId, row.spentMicros]))
   const paymentsByUser = new Map(snapshot.payments.map((row) => [row.userId, row]))
+  const resetsByUser = new Map((snapshot.availableWeeklyResets ?? []).map((row) => [row.userId, Number(row.count)]))
 
   return snapshot.users.map(({ id, role }) => {
     const account = accountsByUser.get(id)
@@ -280,6 +309,7 @@ export function buildAdminBillingUserSummaries(snapshot: AdminBillingUsersSnapsh
         holdReason: account.holdReason,
         holdReference: account.holdReference,
       } : null,
+      availableWeeklyResets: resetsByUser.get(id) ?? 0,
       appStoreSandboxAllowed: Boolean(account?.appStoreSandboxAllowed),
     }
   })
@@ -508,6 +538,7 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
       pendingFiveHourRows,
       dailyRows,
       paymentRows,
+      availableResetRows,
     ] = await Promise.all([
       db.select({ id: users.id, role: users.role }).from(users),
       db.select({
@@ -561,6 +592,14 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
         isNotNull(billingOrders.paidAt),
         inArray(billingOrders.status, ['paid', 'refunded']),
       )).groupBy(billingOrders.userId),
+      db.select({
+        userId: billingUsageResets.userId,
+        count: sql<number>`count(*)::int`,
+      }).from(billingUsageResets).where(and(
+        isNull(billingUsageResets.usedAt),
+        isNull(billingUsageResets.revokedAt),
+        gt(billingUsageResets.expiresAt, now),
+      )).groupBy(billingUsageResets.userId),
     ])
     const data = buildAdminBillingUserSummaries({
       now,
@@ -573,6 +612,7 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
       pendingFiveHourReservations: pendingFiveHourRows,
       dailyPeriods: dailyRows,
       payments: paymentRows,
+      availableWeeklyResets: availableResetRows,
     })
     // Whether this server accepts App Store sandbox purchases, which the per-account flag gates.
     return { data, appStoreSandbox: acceptedAppStoreEnvironments().includes('sandbox') }
@@ -870,6 +910,45 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
     })
     await notifyCustomLimitChange(previous)
     reply.code(204)
+  })
+
+  app.get('/api/admin/billing/usage-resets', async (request) => {
+    requireAdmin(request)
+    return listAdminUsageResetGrants()
+  })
+
+  app.post('/api/admin/billing/usage-resets', async (request, reply) => {
+    const admin = requireAdmin(request)
+    const input = grantUsageResetsSchema.parse(request.body)
+    const grant = await grantUsageResets({
+      actorUserId: admin.id,
+      target: input.target,
+      userId: input.userId,
+      plans: input.plans,
+      quantityPerUser: input.quantityPerUser,
+      expiresAt: input.expiresAt ? new Date(input.expiresAt) : undefined,
+      note: input.note,
+    })
+    reply.code(201)
+    return grant
+  })
+
+  app.get('/api/admin/billing/usage-resets/:id/recipients', async (request) => {
+    requireAdmin(request)
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params)
+    return listAdminUsageResetGrantRecipients(id)
+  })
+
+  app.post('/api/admin/billing/usage-resets/:id/revoke', async (request) => {
+    const admin = requireAdmin(request)
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params)
+    return revokeUsageResetGrant(id, admin.id)
+  })
+
+  app.post('/api/admin/billing/usage-resets/items/:resetId/revoke', async (request) => {
+    const admin = requireAdmin(request)
+    const { resetId } = z.object({ resetId: z.string().uuid() }).parse(request.params)
+    return revokeUsageReset(resetId, admin.id)
   })
 
   app.post('/api/admin/billing/reconcile', async (request, reply) => {

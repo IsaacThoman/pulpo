@@ -10,6 +10,8 @@ import {
   billingCheckouts,
   billingOrders,
   billingSubscriptions,
+  billingUsageResetGrants,
+  billingUsageResets,
   budgetReservations,
   chatShares,
   chats,
@@ -52,6 +54,7 @@ describe('user-owned operational records', () => {
     ['billing checkouts', billingCheckouts],
     ['billing orders', billingOrders],
     ['billing subscriptions', billingSubscriptions],
+    ['billing usage resets', billingUsageResets],
     ['credit ledger entries', creditLedger],
     ['usage events', usageEvents],
     ['daily usage rollups', dailyUsageRollups],
@@ -311,6 +314,25 @@ describe('user-owned operational records', () => {
       expect(getTableConfig(table).indexes.map((item) => item.config.name)).toContain(indexName)
       expect(migration).toContain(`CREATE INDEX IF NOT EXISTS "${indexName}"`)
     }
-    expect(journal.entries.at(-1)).toMatchObject({ idx: 123, tag: '0123_perf_indexes_full_stack' })
+    expect(journal.entries).toContainEqual(expect.objectContaining({ idx: 123, tag: '0123_perf_indexes_full_stack' }))
+    expect(journal.entries.at(-1)).toMatchObject({ idx: 124, tag: '0124_billing_usage_resets' })
+  })
+
+  it('constrains usage reset grants and individual resets', () => {
+    const grantConfig = getTableConfig(billingUsageResetGrants)
+    const resetConfig = getTableConfig(billingUsageResets)
+    expect(grantConfig.checks.map((constraint) => constraint.name)).toEqual(expect.arrayContaining([
+      'billing_usage_reset_grants_target_check',
+      'billing_usage_reset_grants_quantity_check',
+      'billing_usage_reset_grants_recipient_count_check',
+    ]))
+    expect(resetConfig.checks.map((constraint) => constraint.name)).toEqual(expect.arrayContaining([
+      'billing_usage_resets_cleared_check',
+      'billing_usage_resets_terminal_check',
+    ]))
+    expect(resetConfig.indexes.map((item) => item.config.name)).toEqual(expect.arrayContaining([
+      'billing_usage_resets_user_active_idx',
+      'billing_usage_resets_grant_idx',
+    ]))
   })
 })

@@ -1,7 +1,7 @@
 import { desc, eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
-import { usageLimitsSchema, type UsageLimits } from '@pulpo/contracts'
+import { usageLimitsSchema, useWeeklyUsageResetResponseSchema, type UsageLimits } from '@pulpo/contracts'
 import { requireUser } from '../auth/service.js'
 import { appStoreBillingEnabled, getConfig } from '../config.js'
 import { db } from '../database/client.js'
@@ -42,6 +42,7 @@ import { processStripeWebhookEvent } from './webhooks.js'
 import { activePoolMembers, activePoolMembership, pendingFundingByUser } from '../pools/service.js'
 import { publishStateChange } from '../responses/events.js'
 import { claimSignupPromo, loadSignupPromoOffer } from './signup-promo.js'
+import { loadUserUsageResetSummary, useWeeklyUsageReset } from './usage-resets.js'
 
 const creditAmountSchema = z.number().int().min(MIN_TOP_UP_CENTS).max(MAX_TOP_UP_CENTS)
 const checkoutInputSchema = z.object({
@@ -212,7 +213,7 @@ export function fiveHourLimitSummary(entitlements: FiveHourLimitInput) {
 export function usageLimitsResponse(
   entitlements: WeeklyLimitInput & FiveHourLimitInput & Pick<BillingEntitlements, 'plan'>,
   customLimits: ReturnType<typeof customLimitSummary>[],
-  { subscription = null, plans = null }: Partial<Pick<UsageLimits, 'subscription' | 'plans'>> = {},
+  { subscription = null, plans = null, weeklyResets }: Partial<Pick<UsageLimits, 'subscription' | 'plans' | 'weeklyResets'>> = {},
 ): UsageLimits {
   const bar = <T extends { remainingPercentage: number; availableBarPercentage: number; pendingBarPercentage: number; resetsAt: string | null }>(limit: T) => ({
     remainingPercentage: limit.remainingPercentage,
@@ -228,6 +229,7 @@ export function usageLimitsResponse(
     plans,
     weekly: weekly ? bar(weekly) : null,
     fiveHour: fiveHour ? bar(fiveHour) : null,
+    ...(weeklyResets ? { weeklyResets } : {}),
     custom: customLimits.map((limit) => ({
       ...bar(limit),
       id: limit.id,
@@ -290,10 +292,11 @@ export async function registerBillingRoutes(app: FastifyInstance): Promise<void>
       getApplicationSetting('billing'),
     ])
     const settings = parseBillingSettings(billingSettingValue)
-    const [dailySpend, sharedAllowance, customLimits] = await Promise.all([
+    const [dailySpend, sharedAllowance, customLimits, weeklyResets] = await Promise.all([
       loadDailySpend(readDb, { userId: user.id, role: user.role, weeklyLimitMicros: entitlements.weeklyLimitMicros }),
       poolBalance ? loadOwnerSharedAllowance(readDb, user.id, entitlements, settings) : Promise.resolve(null),
       loadCustomLimitSummaries(user.id, entitlements.plan),
+      loadUserUsageResetSummary(readDb, user.id, entitlements),
     ])
     const subscription = selectSummarySubscription(subscriptions, entitlements.subscriptionPlan)
     return {
@@ -307,6 +310,7 @@ export async function registerBillingRoutes(app: FastifyInstance): Promise<void>
       availablePoolBalanceMicros: poolBalance?.availableMicros ?? null,
       weekly: weeklyLimitSummary(entitlements),
       fiveHour: fiveHourLimitSummary(entitlements),
+      weeklyResets,
       // How much of this user's weekly usage pool members can still draw on.
       shared: sharedAllowance ? sharedAllowanceBar(sharedAllowance) : null,
       sharedWeeklyPercent: settings.fatSharedWeeklyPercent,
@@ -351,20 +355,42 @@ export async function registerBillingRoutes(app: FastifyInstance): Promise<void>
   // mobile config's `credits` capability allows, the iOS app also reads balances from /summary.
   app.get('/api/billing/limits', async (request) => {
     const user = requireUser(request)
+    const readDb = db as unknown as ReadDb
     const [entitlements, subscriptions, billingSettingValue] = await Promise.all([
       getBillingEntitlements(user.id),
       db.select().from(billingSubscriptions).where(eq(billingSubscriptions.userId, user.id))
         .orderBy(desc(billingSubscriptions.updatedAt)),
       getApplicationSetting('billing'),
     ])
+    const [customLimits, weeklyResets] = await Promise.all([
+      loadCustomLimitSummaries(user.id, entitlements.plan),
+      loadUserUsageResetSummary(readDb, user.id, entitlements),
+    ])
     return usageLimitsResponse(
       entitlements,
-      await loadCustomLimitSummaries(user.id, entitlements.plan),
+      customLimits,
       {
         subscription: usageLimitsSubscription(subscriptions, entitlements.subscriptionPlan),
         plans: usageLimitsPlans(parseBillingSettings(billingSettingValue)),
+        weeklyResets: {
+          availableCount: weeklyResets.availableCount,
+          nextExpiresAt: weeklyResets.nextExpiresAt,
+          canUse: weeklyResets.canUse,
+        },
       },
     )
+  })
+
+  app.post('/api/billing/usage-resets/use', {
+    config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+  }, async (request) => {
+    const user = requireUser(request)
+    if (request.adminChatAccess) {
+      throw new AppError(403, 'admin_chat_access_forbidden', 'Cannot use a weekly usage reset in admin chat view')
+    }
+    const { resetId } = z.object({ resetId: z.string().uuid().optional() }).parse(request.body ?? {})
+    const result = await useWeeklyUsageReset(user.id, { resetId })
+    return useWeeklyUsageResetResponseSchema.parse(result)
   })
 
   app.post('/api/billing/credit-quote', {

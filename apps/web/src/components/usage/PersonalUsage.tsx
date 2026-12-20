@@ -101,6 +101,16 @@ export function PersonalUsage({ identity }: { identity: ReactNode }) {
           className="w-full sm:w-60 sm:border-r sm:pr-6"
           weekly={billingQuery.data?.weekly ?? null}
           fiveHour={billingQuery.data?.fiveHour ?? null}
+          weeklyAction={billingQuery.data?.weeklyResets && billingQuery.data.weeklyResets.availableCount > 0 ? (
+            <Link
+              to="/billing"
+              className="mt-1 inline-block text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
+            >
+              {billingQuery.data.weeklyResets.availableCount === 1
+                ? ui("1 weekly reset available")
+                : ui("{{count}} weekly resets available", { count: billingQuery.data.weeklyResets.availableCount })}
+            </Link>
+          ) : undefined}
           custom={billingQuery.data?.customLimits}
         />
         <div className="text-right">

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import type { BillingSummary, CustomLimitSummary } from '@/lib/billing'
 import { formatBalance } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -10,6 +11,8 @@ const NO_CUSTOM_LIMITS: CustomLimitSummary[] = []
 interface SubscriptionUsageBarsProps {
   weekly: BillingSummary['weekly']
   fiveHour: BillingSummary['fiveHour']
+  /** Optional callout or action rendered directly below the weekly usage bar. */
+  weeklyAction?: ReactNode
   /** Shown only to Fat subscribers; not extra usage, just the part of weekly usage pool members can draw on. */
   shared?: BillingSummary['shared']
   sharedWeeklyPercent?: number
@@ -19,12 +22,18 @@ interface SubscriptionUsageBarsProps {
   className?: string
 }
 
-export function SubscriptionUsageBars({ weekly, fiveHour, shared = null, sharedWeeklyPercent, custom = NO_CUSTOM_LIMITS, compact = false, className }: SubscriptionUsageBarsProps) {
-  if (!weekly && !fiveHour && !shared && !custom.length) return null
+export function SubscriptionUsageBars({ weekly, fiveHour, weeklyAction, shared = null, sharedWeeklyPercent, custom = NO_CUSTOM_LIMITS, compact = false, className }: SubscriptionUsageBarsProps) {
+  if (!weekly && !fiveHour && !shared && !custom.length && !weeklyAction) return null
 
   return (
     <div className={cn(compact ? 'space-y-2.5' : 'space-y-4', className)}>
-      {weekly && <SubscriptionUsageBar label={ui("Weekly usage")} limit={weekly} compact={compact} showResetDate />}
+      {weekly && (
+        <div>
+          <SubscriptionUsageBar label={ui("Weekly usage")} limit={weekly} compact={compact} showResetDate />
+          {weeklyAction}
+        </div>
+      )}
+      {!weekly && weeklyAction}
       {fiveHour && <SubscriptionUsageBar label={ui("5-hour usage")} limit={fiveHour} compact={compact} />}
       {shared && <SubscriptionUsageBar
         label={ui("Shared usage")}

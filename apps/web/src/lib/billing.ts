@@ -91,6 +91,28 @@ export interface CustomLimitSummary {
   resetsAt: string | null
 }
 
+export interface WeeklyUsageResetItem {
+  id: string
+  expiresAt: string
+  note: string | null
+  createdAt: string
+}
+
+export interface WeeklyUsageResetsSummary {
+  availableCount: number
+  nextExpiresAt: string | null
+  canUse: boolean
+  resets: WeeklyUsageResetItem[]
+}
+
+export interface UseWeeklyUsageResetResult {
+  resetId: string
+  usedAt: string
+  weeklyResetsAt: string
+  availableCount: number
+  nextExpiresAt: string | null
+}
+
 export interface BillingSummary {
   plan: BillingPlan
   planOverridden: boolean
@@ -114,6 +136,8 @@ export interface BillingSummary {
     pendingBarPercentage: number
     resetsAt: string | null
   } | null
+  /** Available on-demand weekly usage resets. Older servers omit it. */
+  weeklyResets?: WeeklyUsageResetsSummary
   /** How much of this Fat subscriber's weekly usage pool members can still draw on; null when not sharing. */
   shared: {
     remainingPercentage: number
@@ -163,6 +187,13 @@ export interface BillingSummary {
 
 export function fetchBillingSummary(): Promise<BillingSummary> {
   return apiRequest<BillingSummary>('/api/billing/summary')
+}
+
+export function redeemWeeklyUsageReset(resetId?: string): Promise<UseWeeklyUsageResetResult> {
+  return apiRequest<UseWeeklyUsageResetResult>('/api/billing/usage-resets/use', {
+    method: 'POST',
+    body: resetId ? { resetId } : {},
+  })
 }
 
 /** Opens the payment provider's portal, where a subscription is managed. */
