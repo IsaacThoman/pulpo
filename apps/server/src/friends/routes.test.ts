@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { friendRequestAction, friendSearchRelationship, mutualFriendIdsForTargets, orderedPair } from './routes.js'
+import { escapeLikePattern, friendRequestAction, friendSearchRelationship, mutualFriendIdsForTargets, orderedPair } from './routes.js'
 
 describe('friend pair identity', () => {
   it('normalizes either request direction to the same pair', () => {
@@ -36,5 +36,12 @@ describe('friend pair identity', () => {
       ['target-a', ['friend-a', 'friend-b']],
       ['target-b', ['friend-a']],
     ])
+  })
+
+  it('escapes LIKE wildcard literals so %, _, and \\ match literally', () => {
+    expect(escapeLikePattern('alice')).toBe('%alice%')
+    expect(escapeLikePattern('100%_real\\user')).toBe('%100\\%\\_real\\\\user%')
+    expect(escapeLikePattern('foo_bar')).toBe('%foo\\_bar%')
+    expect(escapeLikePattern('50%off')).toBe('%50\\%off%')
   })
 })

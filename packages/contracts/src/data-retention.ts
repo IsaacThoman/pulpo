@@ -1,20 +1,13 @@
 import { z } from 'zod'
-import { CHAT_PRESET_ICON_NAMES } from './chat-preset-icons.generated.js'
+import { isLucideIconName } from './preset-icons.js'
+
+export { isLucideIconName } from './preset-icons.js'
 
 /** Application setting key holding the instance's data retention tags. */
 export const DATA_RETENTION_TAGS_SETTING_KEY = 'dataRetentionTags'
 /** Model override that hides the provider's data retention tag. */
 export const DATA_RETENTION_TAG_NONE = 'none'
 export const MAX_DATA_RETENTION_TAGS = 20
-
-let lucideIconNameSet: Set<string> | undefined
-
-/** Shared lazy lookup set for canonical Lucide icon names (used by both preset icons and data retention tags). */
-export function isLucideIconName(value: unknown): value is (typeof CHAT_PRESET_ICON_NAMES)[number] {
-  if (typeof value !== 'string') return false
-  lucideIconNameSet ??= new Set<string>(CHAT_PRESET_ICON_NAMES)
-  return lucideIconNameSet.has(value)
-}
 
 export const dataRetentionTagIdSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)
   .refine((id) => id !== DATA_RETENTION_TAG_NONE, 'This tag ID is reserved')

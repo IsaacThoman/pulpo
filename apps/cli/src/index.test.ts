@@ -1,11 +1,11 @@
 import { PassThrough } from 'node:stream'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { catalogIconContentType, createProgram, preflightModelBody } from './index.js'
 import { addContext, loadConfig, macosKeychainWriteCommand, resolveConnection } from './config.js'
-import { confirmExact, readSecret } from './io.js'
+import { confirmExact, readSecret, writeOutput } from './io.js'
 
 function commandNames(program: ReturnType<typeof createProgram>, group: string): string[] {
   return program.commands.find((command) => command.name() === group)?.commands.map((command) => command.name()) ?? []
@@ -147,5 +147,121 @@ describe('Pulpo CLI command surface', () => {
       }
       await rm(root, { recursive: true, force: true })
     }
+  })
+
+  it('reuses instance info without issuing a duplicate /info request', async () => {
+    const previous = { url: process.env.PULPO_URL, token: process.env.PULPO_TOKEN }
+    process.env.PULPO_URL = 'https://pulpo.example.test'
+    delete process.env.PULPO_TOKEN
+    const stdout = new PassThrough()
+    const info = vi.fn(async () => ({ managementApiVersion: 1, capabilities: ['catalog'] }))
+    try {
+      const program = createProgram(
+        { stdin: new PassThrough() as never, stdout, stderr: new PassThrough() },
+        { createClient: () => ({ info }) as never },
+      )
+      await program.parseAsync(['node', 'pulpo', 'instance', 'info', '--json'])
+      expect(info).toHaveBeenCalledTimes(1)
+      expect(JSON.parse(stdout.read().toString())).toEqual({ managementApiVersion: 1, capabilities: ['catalog'] })
+    } finally {
+      if (previous.url === undefined) delete process.env.PULPO_URL
+      else process.env.PULPO_URL = previous.url
+      if (previous.token === undefined) delete process.env.PULPO_TOKEN
+      else process.env.PULPO_TOKEN = previous.token
+    }
+  })
+
+  it('streams backup and export downloads and falls back to buffered download when needed', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pulpo-cli-download-test-'))
+    const previous = { url: process.env.PULPO_URL, token: process.env.PULPO_TOKEN }
+    process.env.PULPO_URL = 'https://pulpo.example.test'
+    process.env.PULPO_TOKEN = 'test-token'
+    try {
+      const streamOutput = join(root, 'backup.tar.gz')
+      const downloadStream = vi.fn(async () => ({
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([1, 2, 3, 4]))
+            controller.close()
+          },
+        }),
+        contentType: 'application/gzip',
+        filename: 'server-backup.tar.gz',
+      }))
+      const download = vi.fn()
+      const stdout1 = new PassThrough()
+      const streamedProgram = createProgram(
+        { stdin: new PassThrough() as never, stdout: stdout1, stderr: new PassThrough() },
+        {
+          createClient: () => ({
+            info: async () => ({ managementApiVersion: 1, capabilities: ['backups'] }),
+            downloadStream,
+            download,
+          }) as never,
+        },
+      )
+      await streamedProgram.parseAsync(['node', 'pulpo', 'backup', 'download', 'bak-1', '-o', streamOutput, '--json'])
+      expect(downloadStream).toHaveBeenCalledWith('/api/management/v1/backups/bak-1/download')
+      expect(download).not.toHaveBeenCalled()
+      expect(new Uint8Array(await readFile(streamOutput))).toEqual(new Uint8Array([1, 2, 3, 4]))
+      expect(JSON.parse(stdout1.read().toString())).toEqual({
+        id: 'bak-1',
+        output: streamOutput,
+        filename: 'server-backup.tar.gz',
+      })
+
+      const bufferedOutput = join(root, 'export.json')
+      const fallbackDownload = vi.fn(async () => ({
+        bytes: new Uint8Array([9, 8, 7]),
+        contentType: 'application/json',
+        filename: null,
+      }))
+      const stdout2 = new PassThrough()
+      const bufferedProgram = createProgram(
+        { stdin: new PassThrough() as never, stdout: stdout2, stderr: new PassThrough() },
+        {
+          createClient: () => ({
+            info: async () => ({ managementApiVersion: 1, capabilities: ['exports'] }),
+            download: fallbackDownload,
+          }) as never,
+        },
+      )
+      await bufferedProgram.parseAsync(['node', 'pulpo', 'export', 'download', 'exp-1', '-o', bufferedOutput, '--json'])
+      expect(fallbackDownload).toHaveBeenCalledWith('/api/management/v1/exports/exp-1/download')
+      expect(new Uint8Array(await readFile(bufferedOutput))).toEqual(new Uint8Array([9, 8, 7]))
+      expect(JSON.parse(stdout2.read().toString())).toEqual({
+        id: 'exp-1',
+        output: bufferedOutput,
+        filename: 'export.json',
+      })
+    } finally {
+      if (previous.url === undefined) delete process.env.PULPO_URL
+      else process.env.PULPO_URL = previous.url
+      if (previous.token === undefined) delete process.env.PULPO_TOKEN
+      else process.env.PULPO_TOKEN = previous.token
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('writes table output in a single stdout write call', () => {
+    const chunks: string[] = []
+    const stdout = new PassThrough()
+    const writeSpy = vi.spyOn(stdout, 'write').mockImplementation(((chunk: unknown) => {
+      chunks.push(String(chunk))
+      return true
+    }) as never)
+    writeOutput(
+      { stdin: new PassThrough() as never, stdout, stderr: new PassThrough() },
+      [{ id: '1', name: 'alpha' }, { id: '2', name: 'beta-longer' }],
+      false,
+    )
+    expect(writeSpy).toHaveBeenCalledTimes(1)
+    expect(chunks.join('')).toBe([
+      'id  name       ',
+      '--  -----------',
+      '1   alpha      ',
+      '2   beta-longer',
+      '',
+    ].join('\n'))
   })
 })

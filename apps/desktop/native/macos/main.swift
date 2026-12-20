@@ -123,7 +123,18 @@ final class Server: @unchecked Sendable {
       switch method {
       case "configure": result = try configure(params)
       case "permissions": result = Permissions.answer(prompt: params.bool("prompt") ?? false)
-      case "apps": result = ["apps": Apps.list(context)]
+      case "apps":
+        let filterPid: pid_t?
+        if params["pid"] != nil {
+          let rawPid = try params.requireInt("pid")
+          guard rawPid > 0, rawPid <= Int(Int32.max) else {
+            throw ControlError.invalidRequest("`pid` must be a valid process id.")
+          }
+          filterPid = pid_t(rawPid)
+        } else {
+          filterPid = nil
+        }
+        result = ["apps": Apps.list(context, pid: filterPid)]
       case "snapshot": result = try Snapshot.take(params: params, context: context)
       case "act": result = try Act.run(params: params, context: context)
       case "release":

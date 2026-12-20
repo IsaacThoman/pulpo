@@ -1,5 +1,6 @@
 import type { ComposerState } from '@pulpo/contracts'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { useShallow } from 'zustand/react/shallow'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -30,6 +31,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/stores/settings'
 import { apiRequest } from '@/lib/api'
+import { queryClient } from '@/lib/query-client'
 import { resolveDefaultModelId } from '@/lib/default-model'
 import { newChatLocationState, type NewChatLocationState } from '@/lib/new-chat-navigation'
 import { modelSubtitle } from '@/lib/catalog-model'
@@ -61,6 +63,18 @@ type SuggestedPrompt = {
   label?: string
   message?: string
   translationKey?: (typeof DEFAULT_SUGGESTED_PROMPTS)[number]['translationKey']
+}
+
+type SuggestedPromptConfig = {
+  enabled: boolean
+  count: number
+  prompts: SuggestedPrompt[]
+}
+
+const DEFAULT_PROMPT_CONFIG: SuggestedPromptConfig = {
+  enabled: true,
+  count: 4,
+  prompts: [...DEFAULT_SUGGESTED_PROMPTS],
 }
 
 
@@ -184,6 +198,7 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
   const [syncedAutoExpire, setSyncedAutoExpire] = useState<boolean | null>(null)
   const newChatAutoExpire = syncedAutoExpire ?? defaultNewChatAutoExpire
   const instanceReady = useAuth((s) => s.instanceReady)
+  const userId = useAuth((s) => s.user?.id)
   const userRole = useAuth((s) => s.user?.role)
   const networkReady = !isDesktopRuntime() || instanceReady
   const codexEnabled = useAuth((state) => state.codexEnabled)
@@ -208,11 +223,16 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
   const setDesktopTemporaryChat = useDesktopChrome((state) => state.setTemporaryChat)
   const [messageEdit, setMessageEdit] = useState<ComposerMessageEdit | null>(null)
   const [composerEditActive, setComposerEditActive] = useState(false)
-  const [promptConfig, setPromptConfig] = useState<{ enabled: boolean; count: number; prompts: SuggestedPrompt[] }>({
-    enabled: true,
-    count: 4,
-    prompts: [...DEFAULT_SUGGESTED_PROMPTS],
-  })
+  const isEmpty = !chat
+  const { data: remotePromptConfig } = useQuery({
+    queryKey: ['suggested-prompts'],
+    queryFn: ({ signal }) => apiRequest<SuggestedPromptConfig>('/api/interface/suggested-prompts', { signal }),
+    enabled: Boolean(networkReady && isEmpty && showPromptSuggestions),
+    staleTime: 10 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  }, queryClient)
+  const promptConfig = remotePromptConfig ?? DEFAULT_PROMPT_CONFIG
 
   const chatModelId = chat?.modelId
   const shouldApplyDefaultRef = useRef(!chatId && !routeModelId && !carriedModelId)
@@ -283,13 +303,6 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
     if (!chatId) { setSyncedAutoExpire(state.autoExpire) }
   }
 
-  useEffect(() => {
-    if (!networkReady) return
-    void apiRequest<{ enabled: boolean; count: number; prompts: SuggestedPrompt[] }>('/api/interface/suggested-prompts')
-      .then(setPromptConfig)
-      .catch(() => {})
-  }, [networkReady])
-
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
   useEffect(() => {
     setMessageEdit(null)
@@ -305,7 +318,6 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
   }, [])
   const openChat = useCallback((sourceChatId: string) => navigate(`/c/${sourceChatId}`), [navigate])
 
-  const isEmpty = !chat
   const effectiveNewChatAutoExpire = automaticChatExpiration !== 'disabled' && newChatAutoExpire
   const suggestions = useMemo(
     () => (showPromptSuggestions && promptConfig.enabled ? pickSuggestedPrompts(promptConfig.prompts.map((prompt) => {
@@ -387,7 +399,24 @@ export function ChatPage({ adminMode = false }: { adminMode?: boolean }) {
     }
     setSyncedAutoExpire(!expirationEnabled)
   }
+  // Leaving a loaded saved chat that disappears (e.g. trashed from the sidebar, Files, or another
+  // device) lands on a new chat instead of an unavailable-chat screen.
+  const loadedRouteChatIdRef = useRef<string | null>(null)
+  const chatRemoved = !adminMode && Boolean(userId && routeChatId) && !chat && loadedRouteChatIdRef.current === routeChatId
+  useEffect(() => {
+    if (!adminMode && userId && routeChatId && chat && !chat.temporary) {
+      loadedRouteChatIdRef.current = routeChatId
+    } else if (!userId || !routeChatId || loadedRouteChatIdRef.current !== routeChatId) {
+      loadedRouteChatIdRef.current = null
+    }
+  }, [adminMode, chat, routeChatId, userId])
+  useEffect(() => {
+    if (!chatRemoved) return
+    navigate('/', { replace: true, state: newChatLocationState(false, null) })
+  }, [chatRemoved, navigate])
+
   if (routeChatId && !chat && !adminMode) {
+    if (chatRemoved) return null
     if (userRole === 'admin' && adminAccessRequiredChatId === routeChatId) {
       return <div className="grid h-full place-items-center p-6"><div className="max-w-md space-y-3 text-center"><h2 className="text-lg font-semibold">{ui('Chat is not in your account')}</h2><p className="text-sm text-muted-foreground">{ui('If this is a user chat, open the administrator access gate.')}</p><button className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground" onClick={() => navigate(`/admin/chats/${routeChatId}`)}>{ui('Open with admin access')}</button></div></div>
     }

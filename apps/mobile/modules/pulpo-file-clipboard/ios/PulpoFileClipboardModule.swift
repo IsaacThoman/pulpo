@@ -19,12 +19,16 @@ public final class PulpoFileClipboardModule: Module {
 
     OnCreate {
       PulpoSwiftUIModifiers.register()
-      DispatchQueue.main.async { AccessibilityFrameRefresh.observeKeyboard() }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated { AccessibilityFrameRefresh.observeKeyboard() }
+      }
     }
 
     /// After a transform-driven move settles (the drawer), so hosted SwiftUI controls report where they are.
     Function("refreshAccessibilityFrames") {
-      DispatchQueue.main.async { AccessibilityFrameRefresh.refresh() }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated { AccessibilityFrameRefresh.refresh() }
+      }
     }
 
     AsyncFunction("copyFile") { (uri: URL) in
@@ -42,10 +46,14 @@ public final class PulpoFileClipboardModule: Module {
       saveImageToPhotos(uri, promise: promise)
     }
 
-    AsyncFunction("exportFile") { (uri: URL, name: String, promise: Promise) in
-      exportFile(uri, name: name, presenter: self.appContext?.utilities?.currentViewController(), promise: promise)
+    AsyncFunction("exportFile") { [weak self] (uri: URL, name: String, promise: Promise) in
+      exportFile(
+        uri,
+        name: name,
+        presenter: { [weak self] in self?.appContext?.utilities?.currentViewController() },
+        promise: promise
+      )
     }
-    .runOnQueue(DispatchQueue.main)
 
     View(StatusBarGradientView.self) {}
 

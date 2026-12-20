@@ -52,7 +52,54 @@ const icons = vi.hoisted(() => ({
   Zap: Symbol('Zap'),
 }));
 
-vi.mock('lucide-react-native', () => icons);
+vi.mock('lucide-react-native/icons/alarm-clock', () => ({ default: icons.AlarmClock }));
+vi.mock('lucide-react-native/icons/app-window', () => ({ default: icons.AppWindow }));
+vi.mock('lucide-react-native/icons/bell', () => ({ default: icons.Bell }));
+vi.mock('lucide-react-native/icons/bell-ring', () => ({ default: icons.BellRing }));
+vi.mock('lucide-react-native/icons/calendar', () => ({ default: icons.Calendar }));
+vi.mock('lucide-react-native/icons/camera', () => ({ default: icons.Camera }));
+vi.mock('lucide-react-native/icons/clipboard', () => ({ default: icons.Clipboard }));
+vi.mock('lucide-react-native/icons/contact', () => ({ default: icons.Contact }));
+vi.mock('lucide-react-native/icons/external-link', () => ({ default: icons.ExternalLink }));
+vi.mock('lucide-react-native/icons/file-diff', () => ({ default: icons.FileDiff }));
+vi.mock('lucide-react-native/icons/file-pen-line', () => ({ default: icons.FilePenLine }));
+vi.mock('lucide-react-native/icons/file-plus', () => ({ default: icons.FilePlus }));
+vi.mock('lucide-react-native/icons/file-text', () => ({ default: icons.FileText }));
+vi.mock('lucide-react-native/icons/folder-down', () => ({ default: icons.FolderDown }));
+vi.mock('lucide-react-native/icons/folder-input', () => ({ default: icons.FolderInput }));
+vi.mock('lucide-react-native/icons/folder-open', () => ({ default: icons.FolderOpen }));
+vi.mock('lucide-react-native/icons/folder-plus', () => ({ default: icons.FolderPlus }));
+vi.mock('lucide-react-native/icons/folder-search', () => ({ default: icons.FolderSearch }));
+vi.mock('lucide-react-native/icons/folder-up', () => ({ default: icons.FolderUp }));
+vi.mock('lucide-react-native/icons/globe', () => ({ default: icons.Globe }));
+vi.mock('lucide-react-native/icons/heart-pulse', () => ({ default: icons.HeartPulse }));
+vi.mock('lucide-react-native/icons/house', () => ({ default: icons.Home }));
+vi.mock('lucide-react-native/icons/hourglass', () => ({ default: icons.Hourglass }));
+vi.mock('lucide-react-native/icons/image', () => ({ default: icons.Image }));
+vi.mock('lucide-react-native/icons/keyboard', () => ({ default: icons.Keyboard }));
+vi.mock('lucide-react-native/icons/list', () => ({ default: icons.List }));
+vi.mock('lucide-react-native/icons/map-pin', () => ({ default: icons.MapPin }));
+vi.mock('lucide-react-native/icons/message-square', () => ({ default: icons.MessageSquare }));
+vi.mock('lucide-react-native/icons/mouse', () => ({ default: icons.Mouse }));
+vi.mock('lucide-react-native/icons/mouse-pointer-click', () => ({ default: icons.MousePointerClick }));
+vi.mock('lucide-react-native/icons/move', () => ({ default: icons.Move }));
+vi.mock('lucide-react-native/icons/music', () => ({ default: icons.Music }));
+vi.mock('lucide-react-native/icons/navigation', () => ({ default: icons.Navigation }));
+vi.mock('lucide-react-native/icons/paperclip', () => ({ default: icons.Paperclip }));
+vi.mock('lucide-react-native/icons/phone', () => ({ default: icons.Phone }));
+vi.mock('lucide-react-native/icons/phone-call', () => ({ default: icons.PhoneCall }));
+vi.mock('lucide-react-native/icons/mic-signal', () => ({ default: icons.Podcast }));
+vi.mock('lucide-react-native/icons/search', () => ({ default: icons.Search }));
+vi.mock('lucide-react-native/icons/settings', () => ({ default: icons.Settings }));
+vi.mock('lucide-react-native/icons/share-2', () => ({ default: icons.Share2 }));
+vi.mock('lucide-react-native/icons/smartphone', () => ({ default: icons.Smartphone }));
+vi.mock('lucide-react-native/icons/terminal', () => ({ default: icons.Terminal }));
+vi.mock('lucide-react-native/icons/text-cursor-input', () => ({ default: icons.TextCursorInput }));
+vi.mock('lucide-react-native/icons/timer', () => ({ default: icons.Timer }));
+vi.mock('lucide-react-native/icons/trash-2', () => ({ default: icons.Trash2 }));
+vi.mock('lucide-react-native/icons/user-plus', () => ({ default: icons.UserPlus }));
+vi.mock('lucide-react-native/icons/wrench', () => ({ default: icons.Wrench }));
+vi.mock('lucide-react-native/icons/zap', () => ({ default: icons.Zap }));
 
 describe('toolActivityPresentation', () => {
   it.each([

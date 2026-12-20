@@ -245,6 +245,13 @@ describe('usage limits for native apps', () => {
     expect(plans).toEqual({ storageLimitBytes: { baby: 2_147_483_648, eight: 10_737_418_240, fat: 26_843_545_600 }, fatSharedWeeklyPercent: 50 })
     expect(usageLimitsResponse({ ...entitlements, plan: 'baby', weeklyRemainingPercentage: null, fiveHourRemainingPercentage: null, fiveHourResetAt: null }, [], { plans }).plans).toEqual(plans)
   })
+
+  it('includes available weekly usage resets without balances or prices', () => {
+    const weeklyResets = { availableCount: 2, nextExpiresAt: '2026-12-01T23:59:59.000Z', canUse: true }
+    const limits = usageLimitsResponse(entitlements, [], { weeklyResets })
+    expect(limits.weeklyResets).toEqual(weeklyResets)
+    expect(JSON.stringify(limits)).not.toMatch(/micros|balance|cents/i)
+  })
 })
 
 describe('usage limits subscription', () => {

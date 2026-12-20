@@ -5,6 +5,7 @@ import { db } from '../database/client.js'
 import { chats, fileNodes, fileVersions, userPreferences } from '../database/schema.js'
 import { bumpAccountRevisions, publishScopedStateChanges, type AccountRevisionChange } from '../friends/sync.js'
 import { AppError, notFound } from '../lib/errors.js'
+import { mapWithConcurrency } from '../lib/concurrency.js'
 import { newId } from '../lib/ids.js'
 import { getBlobStore } from '../storage/index.js'
 import { resolveFileAccess, type FileExecutor, type FileNodeRow } from './access.js'
@@ -153,7 +154,7 @@ export async function availableName(executor: FileExecutor, userId: string, pare
 export async function listFolder(userId: string, parentId: string | null): Promise<FileListing> {
   const folder = parentId ? await liveNode(db, userId, parentId) : null
   if (folder && folder.kind !== 'folder') throw notFound('Folder')
-  const [ancestors, children] = await Promise.all([
+  const [ancestors, children, chatItems] = await Promise.all([
     folder ? ancestorsOf(db, userId, folder) : Promise.resolve([]),
     // Pending uploads stay private to the uploading session until confirmed.
     db.select().from(fileNodes).where(and(
@@ -162,8 +163,8 @@ export async function listFolder(userId: string, parentId: string | null): Promi
       isNull(fileNodes.trashedAt),
       eq(fileNodes.status, 'ready'),
     )).orderBy(desc(sql`${fileNodes.kind} = 'folder'`), asc(sql`lower(${fileNodes.name})`)),
+    listFolderChats(db, userId, folder),
   ])
-  const chatItems = await listFolderChats(db, userId, folder)
   return { folder: folder && toFileNode(folder), ancestors: ancestors.map(toFileNode), children: [...await toFileNodes(db, userId, children), ...chatItems] }
 }
 
@@ -491,7 +492,7 @@ export async function purgeNodesInTx(tx: DatabaseTransaction, userId: string, ro
     .where(and(eq(fileVersions.userId, userId), inArray(fileVersions.nodeId, [...ids])))
   const keys = [...rows.flatMap((row) => row.key ?? []), ...versions.map((version) => version.key)]
   if (deferredKeys) deferredKeys.push(...keys)
-  else for (const key of keys) await getBlobStore().delete(key)
+  else await mapWithConcurrency(keys, 8, (key) => getBlobStore().delete(key))
   // Children, document state, update logs, versions, and change rows cascade from their nodes.
   await tx.delete(fileNodes).where(and(eq(fileNodes.ownerUserId, userId), inArray(fileNodes.id, rootIds)))
   return rows.filter((row) => row.kind === 'doc').map((row) => row.id)

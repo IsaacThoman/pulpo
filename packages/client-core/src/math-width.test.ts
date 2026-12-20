@@ -47,4 +47,10 @@ describe('estimateInlineMathWidth', () => {
     expect(estimateInlineMathWidth('\\begin{matrix} a & b')).toBeGreaterThan(1)
     expect(estimateInlineMathWidth('\\')).toBeGreaterThanOrEqual(0)
   })
+
+  it('handles deeply nested bare braces in linear time without stacking across groups', () => {
+    const nested = '{'.repeat(1_500) + 'x' + '}'.repeat(1_500)
+    expect(estimateInlineMathWidth(nested)).toBeCloseTo(estimateInlineMathWidth('x'))
+    expect(estimateInlineMathWidth('{x_1}^2')).toBeCloseTo(0.55 + 0.5 * 0.7 + 0.5 * 0.7)
+  })
 })

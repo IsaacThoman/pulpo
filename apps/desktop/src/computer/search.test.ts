@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { compileGlob as compileGlobForTest, createLineMatcher, findFiles, globMatcher, grepFiles, SEARCH_TIME_BUDGET_MS } from './search'
+import { compileGlob as compileGlobForTest, createLineMatcher, findFiles, globMatcher, grepFiles, searchableText, SEARCH_TIME_BUDGET_MS } from './search'
 
 describe('globMatcher', () => {
   it('matches like ripgrep --glob', () => {
@@ -101,9 +101,32 @@ describe('globMatcher', () => {
 describe('createLineMatcher', () => {
   it('matches regular expressions and fixed strings per line', () => {
     expect(createLineMatcher('fo+')('foo\r\nbar\nfooo', 10)).toEqual([{ line: 1, text: 'foo' }, { line: 3, text: 'fooo' }])
+    expect(createLineMatcher('foo$')('foo\r\nbar\r\nfoo', 10)).toEqual([{ line: 1, text: 'foo' }, { line: 3, text: 'foo' }])
+    expect(createLineMatcher('^foo$')('x\r\nfoo\r\ny', 10)).toEqual([{ line: 2, text: 'foo' }])
     expect(createLineMatcher('a.b', { fixed: true })('axb\na.b', 10)).toEqual([{ line: 2, text: 'a.b' }])
+    expect(createLineMatcher('foo', { fixed: true })('foo foo\r\nbar\r\nfoo', 10)).toEqual([{ line: 1, text: 'foo foo' }, { line: 3, text: 'foo' }])
+    expect(createLineMatcher('FOO', { fixed: true, ignoreCase: true })('alpha\r\nfoo bar\nFOO', 10)).toEqual([{ line: 2, text: 'foo bar' }, { line: 3, text: 'FOO' }])
+    expect(createLineMatcher('a\nb', { fixed: true })('a\nb', 10)).toEqual([])
     expect(createLineMatcher('HELLO', { ignoreCase: true })('hello', 10)).toEqual([{ line: 1, text: 'hello' }])
     expect(createLineMatcher('x')('x\nx\nx', 2)).toHaveLength(2)
+  })
+
+  it('probes binary headers before reading larger files', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'pulpo-probe-'))
+    try {
+      const largeBin = path.join(dir, 'large.bin')
+      const binPayload = Buffer.alloc(16_384, 65)
+      binPayload[100] = 0
+      await writeFile(largeBin, binPayload)
+      await expect(searchableText(largeBin)).resolves.toBeNull()
+
+      const largeText = path.join(dir, 'large.txt')
+      const textPayload = 'line\n'.repeat(2_000)
+      await writeFile(largeText, textPayload)
+      await expect(searchableText(largeText)).resolves.toBe(textPayload)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('refuses invalid patterns and stops catastrophic ones', () => {

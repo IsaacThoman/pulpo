@@ -1,16 +1,20 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 import { createElement, type ReactNode } from 'react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { UsageLimits } from '@pulpo/contracts'
-const mocks = vi.hoisted(() => ({ platform: 'ios', usageLimits: vi.fn(), credits: vi.fn(() => false) }))
+const mocks = vi.hoisted(() => ({ platform: 'ios', usageLimits: vi.fn(), useWeeklyUsageReset: vi.fn(), alert: vi.fn(), credits: vi.fn(() => false) }))
 const { passthrough } = vi.hoisted(() => ({ passthrough: ({ children }: { children?: unknown }) => children }))
 vi.mock('react-native', () => ({
+  Alert: { alert: mocks.alert },
   Platform: { get OS() { return mocks.platform } },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
   Text: ({ children }: { children: ReactNode }) => createElement('span', null, children),
   View: ({ children, accessibilityLabel, accessibilityValue }: { children?: ReactNode; accessibilityLabel?: string; accessibilityValue?: { text?: string } }) => createElement('div', { 'aria-label': accessibilityLabel, 'aria-valuetext': accessibilityValue?.text }, children),
+}))
+vi.mock('../../platform/AppPressable', () => ({
+  AppPressable: ({ children, onPress, disabled: isDisabled }: { children?: ReactNode; onPress?: () => void; disabled?: boolean }) => createElement('button', { onClick: onPress, disabled: isDisabled }, children),
 }))
 vi.mock('@expo/ui/swift-ui', () => ({
   Section: ({ title, children, footer }: { title: string; children: ReactNode; footer?: ReactNode }) => createElement('section', { 'aria-label': title }, children, footer),
@@ -20,8 +24,8 @@ vi.mock('@expo/ui/swift-ui', () => ({
   ProgressView: ({ value }: { value: number }) => createElement('progress', { value }),
   HStack: passthrough, VStack: passthrough, Spacer: () => null,
 }))
-vi.mock('@expo/ui/swift-ui/modifiers', () => Object.fromEntries(['accessibilityElement', 'accessibilityLabel', 'accessibilityValue', 'font', 'foregroundStyle', 'monospacedDigit', 'tint'].map(name => [name, vi.fn()])))
-vi.mock('../../api/client', () => ({ mobileApi: { usageLimits: mocks.usageLimits } }))
+vi.mock('@expo/ui/swift-ui/modifiers', () => Object.fromEntries(['accessibilityElement', 'accessibilityLabel', 'accessibilityValue', 'disabled', 'font', 'foregroundStyle', 'monospacedDigit', 'tint'].map(name => [name, vi.fn()])))
+vi.mock('../../api/client', () => ({ mobileApi: { usageLimits: mocks.usageLimits, useWeeklyUsageReset: mocks.useWeeklyUsageReset } }))
 vi.mock('../../store/session', () => ({ useSessionStore: (selector: (state: unknown) => unknown) => selector({ instanceUrl: 'https://pulpo.test', user: { id: 'user' } }) }))
 vi.mock('../../mockup5/src/theme', () => ({ useAppTheme: () => ({ secondary: 'gray', text: 'black', green: 'green', orange: 'orange', blue: 'blue', fillStrong: 'gray', separator: 'gray' }) }))
 vi.mock('../../mockup5/src/components/PrototypeUI', () => ({
@@ -92,4 +96,26 @@ it('adds credits to the iOS form where the app shows them', async () => {
   mount()
   await screen.findByText('Pulpo Eight')
   expect(screen.getByText('Credits sections')).toBeTruthy()
+})
+
+it.each(['ios', 'android'])('shows and redeems an available usage reset on %s', async platform => {
+  mocks.platform = platform
+  mocks.usageLimits.mockResolvedValue({
+    ...limits,
+    weeklyResets: { availableCount: 1, nextExpiresAt: '2026-12-01T23:59:59.000Z', canUse: true },
+  })
+  mocks.useWeeklyUsageReset.mockResolvedValue({
+    resetId: '00000000-0000-0000-0000-000000000001',
+    usedAt: '2026-11-05T12:00:00.000Z',
+    weeklyResetsAt: '2026-11-09T00:00:00.000Z',
+    availableCount: 0,
+    nextExpiresAt: null,
+  })
+  mount()
+  expect(await screen.findByText(/1 usage reset available/)).toBeTruthy()
+  fireEvent.click(screen.getByText('Reset usage'))
+  expect(mocks.alert).toHaveBeenCalledWith('Reset usage?', expect.stringContaining('100% left'), expect.any(Array))
+  const buttons = mocks.alert.mock.calls[0]?.[2] as Array<{ text: string; onPress?: () => void }>
+  buttons.find(b => b.text === 'Reset usage')?.onPress?.()
+  await waitFor(() => expect(mocks.useWeeklyUsageReset).toHaveBeenCalledTimes(1))
 })

@@ -38,8 +38,8 @@ vi.mock('react-native-reanimated', async () => {
     Easing: { linear: 'linear', bezier: (...points: number[]) => `bezier(${points.join(',')})` },
   }
 })
-vi.mock('lucide-react-native', () => ({
-  Loader2: ({ color, size }: { color: string; size: number }) => createElement('svg', { 'data-icon': 'loader', 'data-color': color, 'data-size': size }),
+vi.mock('lucide-react-native/icons/loader-circle', () => ({
+  default: ({ color, size }: { color: string; size: number }) => createElement('svg', { 'data-icon': 'loader', 'data-color': color, 'data-size': size }),
 }))
 import { PULSE_CYCLE_MS, PulsingIcon, SPINNER_REVOLUTION_MS, SpinningLoader } from './SpinningLoader'
 

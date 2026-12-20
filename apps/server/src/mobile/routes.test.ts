@@ -36,6 +36,25 @@ vi.mock('../auth/service.js', () => ({
 import { DOC_SCHEMA_VERSION } from '@pulpo/client-core/doc-schema'
 import { registerMobileRoutes } from './routes.js'
 
+function mockMobileConfigDb(settings: { auth?: unknown; dictation?: unknown; webTools?: unknown } = {}) {
+  const settingsRows = [
+    ...(settings.auth !== undefined ? [{ key: 'auth', value: settings.auth }] : []),
+    ...(settings.dictation !== undefined ? [{ key: 'dictation', value: settings.dictation }] : []),
+    ...(settings.webTools !== undefined ? [{ key: 'webTools', value: settings.webTools }] : []),
+  ]
+  let call = 0
+  mocks.select.mockImplementation(() => {
+    const index = call++
+    const rows = index === 0 ? [{ id: 'user' }] : settingsRows
+    const chain = Object.assign(Promise.resolve(rows), {
+      from: () => chain,
+      where: () => chain,
+      limit: async () => rows,
+    })
+    return chain
+  })
+}
+
 describe('mobile dictation capability', () => {
   afterEach(() => { mocks.config = {} })
 
@@ -51,12 +70,7 @@ describe('mobile dictation capability', () => {
       PULPO_DICTATION_WHISPER_URL: 'https://whisper.example.ts.net',
       PULPO_DICTATION_WHISPER_TOKEN: 'token',
     } : {}
-    const values = [[{ id: 'user' }], [{ value: {} }], settings ? [{ value: settings }] : [], []]
-    mocks.select.mockImplementation(() => {
-      const rows = values.shift()
-      const chain = { from: () => chain, where: () => chain, limit: async () => rows }
-      return chain
-    })
+    mockMobileConfigDb({ auth: {}, dictation: settings })
     let handler!: () => Promise<unknown>
     await registerMobileRoutes({
       get: (path: string, callback: () => Promise<unknown>) => { if (path === '/api/mobile/config') handler = callback },
@@ -71,12 +85,7 @@ describe('mobile Files capability', () => {
     [{}, true],
     [{ filesEnabled: false }, false],
   ])('advertises Files and the document schema version (%j)', async (auth, enabled) => {
-    const values = [[{ id: 'user' }], [{ value: auth }], [], []]
-    mocks.select.mockImplementation(() => {
-      const rows = values.shift()
-      const chain = { from: () => chain, where: () => chain, limit: async () => rows }
-      return chain
-    })
+    mockMobileConfigDb({ auth })
     let handler!: () => Promise<unknown>
     await registerMobileRoutes({
       get: (path: string, callback: () => Promise<unknown>) => { if (path === '/api/mobile/config') handler = callback },
@@ -92,12 +101,7 @@ describe('mobile Files capability', () => {
     [{}, { extractEnabled: true, encryptedKagiApiKey: 'configured' }, true],
     [{ filesEnabled: false }, { extractEnabled: true, encryptedKagiApiKey: 'configured' }, false],
   ])('advertises Import from URL only when Files is on and a page extractor is set up (%j, %j)', async (auth, webTools, urlImport) => {
-    const values = [[{ id: 'user' }], [{ value: auth }], [], webTools ? [{ value: webTools }] : []]
-    mocks.select.mockImplementation(() => {
-      const rows = values.shift()
-      const chain = { from: () => chain, where: () => chain, limit: async () => rows }
-      return chain
-    })
+    mockMobileConfigDb({ auth, webTools })
     let handler!: () => Promise<unknown>
     await registerMobileRoutes({
       get: (path: string, callback: () => Promise<unknown>) => { if (path === '/api/mobile/config') handler = callback },
@@ -110,12 +114,7 @@ describe('mobile Files capability', () => {
 describe('mobile usage limits capability', () => {
   it.each([true, false])('advertises plan usage limits only when billing is enabled (%s)', async (billingEnabled) => {
     mocks.billingEnabled = billingEnabled
-    const values = [[{ id: 'user' }], [{ value: {} }], [], []]
-    mocks.select.mockImplementation(() => {
-      const rows = values.shift()
-      const chain = { from: () => chain, where: () => chain, limit: async () => rows }
-      return chain
-    })
+    mockMobileConfigDb({ auth: {} })
     let handler!: () => Promise<unknown>
     await registerMobileRoutes({
       get: (path: string, callback: () => Promise<unknown>) => { if (path === '/api/mobile/config') handler = callback },
@@ -142,12 +141,7 @@ describe('mobile credits capability', () => {
   ])('lets the app show credits only with billing and the native switch on (%o)', async ({ billingEnabled, nativeCredits, expected }) => {
     mocks.billingEnabled = billingEnabled
     mocks.config = { NATIVE_CREDITS_ENABLED: nativeCredits }
-    const values = [[{ id: 'user' }], [{ value: {} }], [], []]
-    mocks.select.mockImplementation(() => {
-      const rows = values.shift()
-      const chain = { from: () => chain, where: () => chain, limit: async () => rows }
-      return chain
-    })
+    mockMobileConfigDb({ auth: {} })
     let handler!: () => Promise<unknown>
     await registerMobileRoutes({
       get: (path: string, callback: () => Promise<unknown>) => { if (path === '/api/mobile/config') handler = callback },
@@ -159,12 +153,7 @@ describe('mobile credits capability', () => {
 
 describe('mobile App Store billing capability', () => {
   async function capabilities() {
-    const values = [[{ id: 'user' }], [{ value: {} }], [], []]
-    mocks.select.mockImplementation(() => {
-      const rows = values.shift()
-      const chain = { from: () => chain, where: () => chain, limit: async () => rows }
-      return chain
-    })
+    mockMobileConfigDb({ auth: {} })
     let handler!: () => Promise<{ capabilities: Record<string, unknown> }>
     await registerMobileRoutes({
       get: (path: string, callback: () => Promise<{ capabilities: Record<string, unknown> }>) => { if (path === '/api/mobile/config') handler = callback },

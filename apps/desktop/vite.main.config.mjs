@@ -1,5 +1,5 @@
 import { defineConfig } from 'vite'
 
-export default defineConfig({
-  build: { sourcemap: true },
-})
+export default defineConfig(({ command }) => ({
+  build: { sourcemap: command === 'serve' },
+}))

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuth } from '@/stores/auth'
 import { mergeServerChatDetails, useChat, type ServerChat } from '@/stores/chat'
 import { apiRequest } from '@/lib/api'
+import { chatById } from '@/lib/chat-index'
 import { historyUrl } from '@/lib/chat-history'
 import { queryClient } from '@/lib/query-client'
 
@@ -9,7 +10,7 @@ const requests = new Map<string, Promise<void>>()
 
 export function useChatHistory(chatId: string, ready = true) {
   const userId = useAuth(state => state.user?.id)
-  const history = useChat(state => state.chats.find(chat => chat.id === chatId)?.history)
+  const history = useChat(state => chatById(state.chats, chatId)?.history)
   const scope = `${userId}:${chatId}:${history?.leafId}`
   const activeScope = useRef(scope)
   activeScope.current = scope

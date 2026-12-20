@@ -1,12 +1,12 @@
 import { revokeDeletedSnapshots } from '../shares/cleanup.js'
-import { historyPageQuery, loadHistoryPage } from '../chats/history-page.js'
+import { historyPageQuery, loadActiveScopedChatTurns, loadHistoryPage, normalizeSiblingInput } from '../chats/history-page.js'
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { computerSelectionSchema, editMessageSchema, idSchema, phoneSelectionSchema, timeZoneSchema } from '@pulpo/contracts'
 import { billingUserForRequest, requireUser } from '../auth/service.js'
 import { db } from '../database/client.js'
-import { chats, requestLogs, responses, usageEvents, users } from '../database/schema.js'
+import { chats, requestLogs, responses, users } from '../database/schema.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { cascadeDeletionIds, hasOtherResponseVersion, leafAfterDeletion, newestDescendantId } from './branching.js'
@@ -34,6 +34,41 @@ async function ownedResponse(userId: string, id: string) {
       accessibleChatCondition(now),
     )).limit(1)
   if (row) return row.response
+  const [owned] = await db.select({ temporary: chats.temporary, expiresAt: chats.expiresAt })
+    .from(responses)
+    .innerJoin(chats, eq(chats.id, responses.chatId))
+    .where(and(eq(responses.id, responseId), eq(responses.userId, userId), isNull(chats.deletedAt)))
+    .limit(1)
+  if (owned && temporaryChatIsExpired(owned, now)) {
+    throw new AppError(410, 'temporary_chat_expired', 'This temporary chat has expired and cannot be recovered')
+  }
+  throw notFound('Message')
+}
+
+async function ownedResponseMeta(userId: string, id: string) {
+  const responseId = id.endsWith(':input') ? id.slice(0, -6) : id
+  const now = new Date()
+  const [row] = await db.select({
+    id: responses.id,
+    chatId: responses.chatId,
+    parentResponseId: responses.parentResponseId,
+    userMessageId: responses.userMessageId,
+    input: sql<unknown>`case when ${responses.userMessageId} is null then ${responses.input} else null end`,
+  }).from(responses)
+    .innerJoin(chats, eq(chats.id, responses.chatId))
+    .where(and(
+      eq(responses.id, responseId),
+      eq(responses.userId, userId),
+      isNull(responses.deletedAt),
+      isNull(chats.deletedAt),
+      accessibleChatCondition(now),
+    )).limit(1)
+  if (row) {
+    return {
+      ...row,
+      input: normalizeSiblingInput(row.userMessageId, row.input),
+    }
+  }
   const [owned] = await db.select({ temporary: chats.temporary, expiresAt: chats.expiresAt })
     .from(responses)
     .innerJoin(chats, eq(chats.id, responses.chatId))
@@ -252,25 +287,26 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
   app.post('/api/messages/:id/activate', async (request) => {
     const user = requireUser(request)
     const { id } = request.params as { id: string }
-    const selected = await ownedResponse(user.id, id)
+    const selected = await ownedResponseMeta(user.id, id)
     const query = request.query as { historyLimit?: string }
     const pageLimit = query.historyLimit === undefined ? undefined : historyPageQuery.parse(query).historyLimit
-    const { turns, leafId } = await db.transaction(async tx => {
+    const leafId = await db.transaction(async tx => {
       await tx.select({ id: chats.id }).from(chats).where(eq(chats.id, selected.chatId)).for('update')
-      const turns = pageLimit ? [] : await tx.select().from(responses).where(and(
+      // Project only lightweight topology inside FOR UPDATE; avoid loading multi-MB TOASTed outputs under lock.
+      const graph = await tx.select({
+        id: responses.id,
+        parentResponseId: responses.parentResponseId,
+      }).from(responses).where(and(
         eq(responses.chatId, selected.chatId),
         eq(responses.userId, user.id),
         isNull(responses.deletedAt),
       )).orderBy(asc(responses.createdAt), asc(responses.id))
-      const graph = pageLimit ? await tx.select({ id: responses.id, parentResponseId: responses.parentResponseId })
-        .from(responses).where(and(eq(responses.chatId, selected.chatId), eq(responses.userId, user.id), isNull(responses.deletedAt)))
-        .orderBy(asc(responses.createdAt), asc(responses.id)) : turns
       if (!graph.some(turn => turn.id === selected.id)) throw notFound('Response')
-      const leafId = newestDescendantId(graph, selected.id)
+      const resolvedLeafId = newestDescendantId(graph, selected.id)
       const now = new Date()
       const [updatedChat] = await tx.update(chats).set({
-        activeResponseId: leafId, activeBranchLeafId: leafId, updatedAt: now,
-        workspaceScopeId: sql`case when coalesce(${chats.activeBranchLeafId}, ${chats.activeResponseId}) is distinct from ${leafId}::uuid then gen_random_uuid() else ${chats.workspaceScopeId} end`,
+        activeResponseId: resolvedLeafId, activeBranchLeafId: resolvedLeafId, updatedAt: now,
+        workspaceScopeId: sql`case when coalesce(${chats.activeBranchLeafId}, ${chats.activeResponseId}) is distinct from ${resolvedLeafId}::uuid then gen_random_uuid() else ${chats.workspaceScopeId} end`,
       })
         .where(and(
           eq(chats.id, selected.chatId),
@@ -281,38 +317,43 @@ export async function registerMessageRoutes(app: FastifyInstance): Promise<void>
       if (!updatedChat) {
         throw new AppError(410, 'temporary_chat_expired', 'This temporary chat has expired and cannot be recovered')
       }
-      return { turns, leafId }
+      return resolvedLeafId
     })
     if (pageLimit) {
       await bumpRevision(user.id, selected.chatId)
       await scheduleChatIndex(selected.chatId, user.id, 'branch-activation')
       return { activeBranchLeafId: leafId, ...await loadHistoryPage(selected.chatId, user.id, leafId, pageLimit) }
     }
-    const costRows = turns.length ? await db.select({
-      responseId: usageEvents.responseId,
-      costMicros: usageEvents.costMicros,
-      inferenceReferenceCostMicros: usageEvents.inferenceReferenceCostMicros,
-      subscriptionCoveredMicros: sql<number>`${usageEvents.weeklyCostMicros} + ${usageEvents.sharedCostMicros} + ${usageEvents.customCostMicros}`,
-    }).from(usageEvents).where(inArray(usageEvents.responseId, turns.map((response) => response.id))) : []
-    const usageCostsByResponseId = new Map(costRows.flatMap((row) => (
-      row.responseId ? [[row.responseId, {
-        costMicros: Number(row.costMicros),
-        inferenceReferenceCostMicros: Number(row.inferenceReferenceCostMicros),
-        subscriptionCoveredMicros: Number(row.subscriptionCoveredMicros),
-      }] as const] : []
-    )))
+    const { allTurns, usageCostsByResponseId } = await loadActiveScopedChatTurns(selected.chatId, leafId)
     await bumpRevision(user.id, selected.chatId)
     await scheduleChatIndex(selected.chatId, user.id, 'branch-activation')
-    return toPublicBranchActivation(turns, leafId, usageCostsByResponseId)
+    return toPublicBranchActivation(allTurns, leafId, usageCostsByResponseId)
   })
 
   app.delete('/api/messages/:id', async (request, reply) => {
     const user = requireUser(request)
     const { id } = request.params as { id: string }
-    const original = await ownedResponse(user.id, id)
+    const original = await ownedResponseMeta(user.id, id)
     const cancelling = await db.transaction(async (tx) => {
-      const [chat] = await tx.select().from(chats).where(and(eq(chats.id, original.chatId), eq(chats.userId, user.id))).for('update')
-      const turns = await tx.select().from(responses).where(and(eq(responses.chatId, original.chatId), eq(responses.userId, user.id), isNull(responses.deletedAt))).orderBy(asc(responses.createdAt), asc(responses.id))
+      const [chat] = await tx.select({
+        activeBranchLeafId: chats.activeBranchLeafId,
+        activeResponseId: chats.activeResponseId,
+      }).from(chats).where(and(eq(chats.id, original.chatId), eq(chats.userId, user.id))).for('update')
+      const rawTurns = await tx.select({
+        id: responses.id,
+        parentResponseId: responses.parentResponseId,
+        userMessageId: responses.userMessageId,
+        status: responses.status,
+        input: sql<unknown>`case when ${responses.userMessageId} is null then ${responses.input} else null end`,
+      }).from(responses).where(and(
+        eq(responses.chatId, original.chatId),
+        eq(responses.userId, user.id),
+        isNull(responses.deletedAt),
+      )).orderBy(asc(responses.createdAt), asc(responses.id))
+      const turns = rawTurns.map((turn) => ({
+        ...turn,
+        input: normalizeSiblingInput(turn.userMessageId, turn.input),
+      }))
       const deletingUserMessage = id.endsWith(':input')
       if (!deletingUserMessage && !hasOtherResponseVersion(turns, original)) {
         throw new AppError(409, 'last_response_version', 'The only version of a response cannot be deleted')

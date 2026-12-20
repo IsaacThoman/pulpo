@@ -1,9 +1,10 @@
 import argon2 from 'argon2'
-import { and, asc, eq, gte, ne, sql } from 'drizzle-orm'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { and, asc, eq, gte, inArray, ne, sql } from 'drizzle-orm'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { createApiKeySchema, updateApiKeySchema } from '@pulpo/contracts'
 import { db } from '../database/client.js'
-import { apiKeyModelPermissions, apiKeys, applicationSettings, modelPresetChoices, modelPresets, models, usageEvents, users } from '../database/schema.js'
+import { apiKeyModelPermissions, apiKeys, modelPresetChoices, modelPresets, models, usageEvents, users } from '../database/schema.js'
 import { AppError, unauthorized } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { randomToken } from '../lib/crypto.js'
@@ -12,14 +13,72 @@ import { requireUser, serializeUser } from '../auth/service.js'
 import { createRedis } from '../redis.js'
 import { getConfig } from '../config.js'
 import { parseAuthSettings } from '../settings/application-settings.js'
+import { getApplicationSetting } from '../settings/cache.js'
 import { modelPermissionAllows } from './model-permissions.js'
 import { apiKeyOwnerCanSpend } from './access.js'
 import { CODEX_PROVIDER_ID, isCodexModelId } from '../codex/constants.js'
 import { modelAccessibleToUserCondition } from '../catalog/model-access.js'
 
+const API_KEY_PROOF_CACHE_MAX = 2_048
+const API_KEY_LAST_USED_THROTTLE_MS = 5 * 60 * 1_000
+const API_KEY_TOUCH_CACHE_MAX = 10_000
+
+// Process-ephemeral key binds cached proofs to this process; key status, user status, and scopes
+// are ALWAYS queried live from Postgres on every request.
+const processProofKey = randomBytes(32)
+const verifiedSecretProofs = new Map<string, Buffer>()
+const recentApiKeyTouches = new Map<string, number>()
+
+function secretProof(secret: string): Buffer {
+  return createHmac('sha256', processProofKey).update(secret).digest()
+}
+
+function recordApiKeyTouch(keyId: string, nowMs: number): void {
+  recentApiKeyTouches.delete(keyId)
+  recentApiKeyTouches.set(keyId, nowMs)
+  if (recentApiKeyTouches.size > API_KEY_TOUCH_CACHE_MAX) {
+    const oldestKey = recentApiKeyTouches.keys().next().value
+    if (oldestKey !== undefined) recentApiKeyTouches.delete(oldestKey)
+  }
+}
+
+/**
+ * Pure deterministic proof check for `(secretHash, secret)`. Must only be called AFTER
+ * loading the live key/user row from Postgres so disabled/deleted/rotated keys fail immediately.
+ */
+export async function verifyApiKeySecret(
+  secretHash: string,
+  secret: string,
+  verifyArgon2: (hash: string, candidate: string) => Promise<boolean> = argon2.verify,
+): Promise<boolean> {
+  const candidate = secretProof(secret)
+  const cached = verifiedSecretProofs.get(secretHash)
+  if (cached) {
+    if (cached.length === candidate.length && timingSafeEqual(cached, candidate)) {
+      verifiedSecretProofs.delete(secretHash)
+      verifiedSecretProofs.set(secretHash, cached)
+      return true
+    }
+    return false
+  }
+  if (!(await verifyArgon2(secretHash, secret))) return false
+  if (verifiedSecretProofs.size >= API_KEY_PROOF_CACHE_MAX) {
+    const oldestHash = verifiedSecretProofs.keys().next().value
+    if (oldestHash !== undefined) verifiedSecretProofs.delete(oldestHash)
+  }
+  verifiedSecretProofs.set(secretHash, candidate)
+  return true
+}
+
+/** @internal Test helper to reset in-memory secret proof and lastUsedAt throttle caches. */
+export function resetApiKeyAuthCachesForTests(): void {
+  verifiedSecretProofs.clear()
+  recentApiKeyTouches.clear()
+}
+
 async function assertApiKeysEnabled(): Promise<void> {
-  const [setting] = await db.select().from(applicationSettings).where(eq(applicationSettings.key, 'auth')).limit(1)
-  if (!parseAuthSettings(setting?.value).apiKeysEnabled) throw new AppError(403, 'api_keys_disabled', 'API keys are disabled by the administrator', 'permission_error')
+  const setting = await getApplicationSetting('auth')
+  if (!parseAuthSettings(setting).apiKeysEnabled) throw new AppError(403, 'api_keys_disabled', 'API keys are disabled by the administrator', 'permission_error')
 }
 
 export async function authenticateApiKey(request: FastifyRequest, requiredScope: 'responses' | 'models') {
@@ -32,16 +91,27 @@ export async function authenticateApiKey(request: FastifyRequest, requiredScope:
     : typeof headerKey === 'string' && headerKey.startsWith('sk-pulpo-') ? headerKey : undefined
   if (!secret) throw unauthorized('Invalid API key')
   const prefix = secret.split('.', 1)[0]
+  // Always query key and user status live from Postgres so revocation/blocking is immediate.
   const [row] = await db
     .select({ key: apiKeys, user: users })
     .from(apiKeys)
     .innerJoin(users, eq(apiKeys.userId, users.id))
     .where(and(eq(apiKeys.prefix, prefix!), eq(apiKeys.status, 'active')))
     .limit(1)
-  if (!row || !apiKeyOwnerCanSpend(row.user) || !(await argon2.verify(row.key.secretHash, secret))) throw unauthorized('Invalid API key')
+  if (!row || !apiKeyOwnerCanSpend(row.user) || !(await verifyApiKeySecret(row.key.secretHash, secret))) throw unauthorized('Invalid API key')
   const scopes = row.key.scopes as string[]
   if (!scopes.includes(requiredScope)) throw new AppError(403, 'scope_missing', `API key lacks the ${requiredScope} scope`, 'permission_error')
-  await db.update(apiKeys).set({ lastUsedAt: new Date() }).where(eq(apiKeys.id, row.key.id))
+  const nowMs = Date.now()
+  const lastUsedMs = Math.max(
+    row.key.lastUsedAt?.getTime() ?? 0,
+    recentApiKeyTouches.get(row.key.id) ?? 0,
+  )
+  if (nowMs - lastUsedMs > API_KEY_LAST_USED_THROTTLE_MS) {
+    recordApiKeyTouch(row.key.id, nowMs)
+    void db.update(apiKeys).set({ lastUsedAt: new Date(nowMs) }).where(eq(apiKeys.id, row.key.id)).catch((error) => {
+      console.warn('[api-keys] failed to update apiKey lastUsedAt', error)
+    })
+  }
   request.apiKeyId = row.key.id
   request.user = serializeUser(row.user)
   return row.key
@@ -88,20 +158,51 @@ export async function registerApiKeyRoutes(app: FastifyInstance): Promise<void> 
   app.addHook('onClose', async () => { await redis.quit() })
   app.get('/api/api-keys', async (request) => {
     const user = requireUser(request)
-    const [setting] = await db.select().from(applicationSettings).where(eq(applicationSettings.key, 'auth')).limit(1)
-    const enabled = parseAuthSettings(setting?.value).apiKeysEnabled
-    const rows = await db.select().from(apiKeys).where(eq(apiKeys.userId, user.id))
+    const [authSetting, rows] = await Promise.all([
+      getApplicationSetting('auth'),
+      db.select().from(apiKeys).where(eq(apiKeys.userId, user.id)),
+    ])
+    const enabled = parseAuthSettings(authSetting).apiKeysEnabled
+    if (!rows.length) return { enabled, data: [] }
+    const keyIds = rows.map((row) => row.id)
     const monthStart = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1))
-    return { enabled, data: await Promise.all(rows.map(async ({ secretHash: _, ...row }) => {
-      const allowedModels = await db.select({ modelId: apiKeyModelPermissions.modelId }).from(apiKeyModelPermissions).where(eq(apiKeyModelPermissions.apiKeyId, row.id))
-      const [[lifetime], [monthly]] = await Promise.all([
-        db.select({ total: sql<number>`coalesce(sum(${usageEvents.costMicros}), 0)::bigint` })
-          .from(usageEvents).where(eq(usageEvents.apiKeyId, row.id)),
-        db.select({ total: sql<number>`coalesce(sum(${usageEvents.costMicros}), 0)::bigint` })
-          .from(usageEvents).where(and(eq(usageEvents.apiKeyId, row.id), gte(usageEvents.createdAt, monthStart))),
-      ])
-      return { ...row, allowedModels: allowedModels.map((item) => item.modelId), spentThisMonthMicros: Number(monthly?.total ?? 0), spentLifetimeMicros: Number(lifetime?.total ?? 0) }
-    })) }
+    const [permissionRows, spendRows] = await Promise.all([
+      db.select({
+        apiKeyId: apiKeyModelPermissions.apiKeyId,
+        modelId: apiKeyModelPermissions.modelId,
+      }).from(apiKeyModelPermissions).where(inArray(apiKeyModelPermissions.apiKeyId, keyIds)),
+      db.select({
+        apiKeyId: usageEvents.apiKeyId,
+        lifetime: sql<number>`coalesce(sum(${usageEvents.costMicros}), 0)::bigint`,
+        monthly: sql<number>`coalesce(sum(${usageEvents.costMicros}) filter (where ${gte(usageEvents.createdAt, monthStart)}), 0)::bigint`,
+      }).from(usageEvents)
+        .where(inArray(usageEvents.apiKeyId, keyIds))
+        .groupBy(usageEvents.apiKeyId),
+    ])
+    const modelsByKey = new Map<string, string[]>()
+    for (const item of permissionRows) {
+      const list = modelsByKey.get(item.apiKeyId)
+      if (list) list.push(item.modelId)
+      else modelsByKey.set(item.apiKeyId, [item.modelId])
+    }
+    const spendByKey = new Map(spendRows.flatMap((row) => (
+      row.apiKeyId ? [[row.apiKeyId, {
+        monthly: Number(row.monthly ?? 0),
+        lifetime: Number(row.lifetime ?? 0),
+      }] as const] : []
+    )))
+    return {
+      enabled,
+      data: rows.map(({ secretHash: _, ...row }) => {
+        const spend = spendByKey.get(row.id)
+        return {
+          ...row,
+          allowedModels: modelsByKey.get(row.id) ?? [],
+          spentThisMonthMicros: spend?.monthly ?? 0,
+          spentLifetimeMicros: spend?.lifetime ?? 0,
+        }
+      }),
+    }
   })
 
   app.get('/api/api-keys/:id/models', async (request) => {

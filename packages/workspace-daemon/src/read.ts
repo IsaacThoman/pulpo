@@ -138,7 +138,7 @@ export async function readTextFile(path: string, rawArgs: ReadArguments): Promis
 
   const lineLimitReached = () => args.limit !== null && rendered.length >= args.limit
 
-  const finishLine = (): boolean => {
+  const finishLine = (lineContent: string = currentLine, truncated: boolean = currentLineTruncated): boolean => {
     lineNumber += 1
     if (lineNumber < args.offset) {
       currentLine = ''
@@ -152,8 +152,8 @@ export async function readTextFile(path: string, rawArgs: ReadArguments): Promis
       nextOffset = lineNumber
       return true
     }
-    const suffix = currentLineTruncated ? `... [line truncated at ${READ_MAX_LINE_CHARACTERS} characters]` : ''
-    const line = `${lineNumber}: ${currentLine}${suffix}`
+    const suffix = truncated ? `... [line truncated at ${READ_MAX_LINE_CHARACTERS} characters]` : ''
+    const line = `${lineNumber}: ${lineContent}${suffix}`
     const bytes = Buffer.byteLength(line, 'utf8') + (rendered.length ? 1 : 0)
     if (renderedBytes + bytes > READ_CONTENT_BYTES) {
       stopReason = 'byte_limit'
@@ -162,7 +162,7 @@ export async function readTextFile(path: string, rawArgs: ReadArguments): Promis
     }
     rendered.push(line)
     renderedBytes += bytes
-    if (currentLineTruncated) longLines += 1
+    if (truncated) longLines += 1
     currentLine = ''
     currentCharacters = 0
     currentLineTruncated = false
@@ -170,27 +170,102 @@ export async function readTextFile(path: string, rawArgs: ReadArguments): Promis
     return false
   }
 
+  const appendSegment = (segment: string): void => {
+    if (currentLineTruncated || segment.length === 0) return
+    const remaining = READ_MAX_LINE_CHARACTERS - currentCharacters
+    if (segment.length <= remaining) {
+      let surrogatePairs = 0
+      for (let i = 0; i < segment.length; i += 1) {
+        const code = segment.charCodeAt(i)
+        if (code >= 0xd800 && code <= 0xdbff && i + 1 < segment.length) {
+          const next = segment.charCodeAt(i + 1)
+          if (next >= 0xdc00 && next <= 0xdfff) {
+            surrogatePairs += 1
+            i += 1
+          }
+        }
+      }
+      currentLine += segment
+      currentCharacters += segment.length - surrogatePairs
+      return
+    }
+    let i = 0
+    let count = 0
+    while (i < segment.length && count < remaining) {
+      const cp = segment.codePointAt(i)!
+      i += cp > 0xffff ? 2 : 1
+      count += 1
+    }
+    currentLine += segment.slice(0, i)
+    currentCharacters += count
+    if (i < segment.length) currentLineTruncated = true
+  }
+
   const processText = (text: string): boolean => {
-    for (const character of text) {
-      if (character === '\0') throw new Error('Cannot read binary file as UTF-8 text')
+    const len = text.length
+    if (len === 0) return false
+    const nulIndex = text.includes('\0') ? text.indexOf('\0') : -1
+    let nextLf = text.indexOf('\n')
+    let nextCr = text.indexOf('\r')
+    let pos = 0
+
+    while (pos < len) {
+      if (nulIndex === pos) throw new Error('Cannot read binary file as UTF-8 text')
       if (previousWasCarriageReturn) {
         previousWasCarriageReturn = false
-        if (character === '\n') continue
+        if (text.charCodeAt(pos) === 10 /* '\n' */) {
+          pos += 1
+          continue
+        }
       }
       if (lineLimitReached() && !currentLineOpen) {
         stopReason = 'line_limit'
         nextOffset = lineNumber + 1
         return true
       }
-      if (character === '\r' || character === '\n') {
-        if (finishLine()) return true
-        previousWasCarriageReturn = character === '\r'
+
+      if (nextLf !== -1 && nextLf < pos) nextLf = text.indexOf('\n', pos)
+      if (nextCr !== -1 && nextCr < pos) nextCr = text.indexOf('\r', pos)
+      let breakPos: number
+      if (nextLf === -1) breakPos = nextCr
+      else if (nextCr === -1) breakPos = nextLf
+      else breakPos = nextLf < nextCr ? nextLf : nextCr
+
+      const segmentEnd = breakPos === -1 ? len : breakPos
+      if (nulIndex !== -1 && nulIndex >= pos && nulIndex <= (breakPos === -1 ? len - 1 : breakPos)) {
+        throw new Error('Cannot read binary file as UTF-8 text')
+      }
+
+      // Fast-skip lines before `offset` without slicing or allocating strings.
+      if (lineNumber + 1 < args.offset) {
+        if (breakPos !== -1) {
+          lineNumber += 1
+          currentLineOpen = false
+          previousWasCarriageReturn = text.charCodeAt(breakPos) === 13 /* '\r' */
+          pos = breakPos + 1
+          continue
+        }
+        currentLineOpen = true
+        return false
+      }
+
+      if (breakPos !== -1) {
+        const segmentLen = segmentEnd - pos
+        const isCr = text.charCodeAt(breakPos) === 13 /* '\r' */
+        if (!currentLineOpen && segmentLen <= READ_MAX_LINE_CHARACTERS) {
+          if (finishLine(segmentLen === 0 ? '' : text.slice(pos, segmentEnd), false)) return true
+        } else {
+          if (segmentLen > 0) appendSegment(text.slice(pos, segmentEnd))
+          if (finishLine()) return true
+        }
+        previousWasCarriageReturn = isCr
+        pos = breakPos + 1
         continue
       }
+
       currentLineOpen = true
-      if (currentCharacters < READ_MAX_LINE_CHARACTERS) currentLine += character
-      else currentLineTruncated = true
-      currentCharacters += 1
+      appendSegment(pos === 0 ? text : text.slice(pos))
+      return false
     }
     return false
   }

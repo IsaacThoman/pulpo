@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { queryClient } from '@/lib/query-client'
 import { isDesktopRuntime, runtimeInstanceUrl, runtimeSessionToken } from '@/lib/runtime'
+import { chatById } from '@/lib/chat-index'
 import { useChat, type ServerChat } from '@/stores/chat'
 import { useUploadOutbox } from '@/stores/upload-outbox'
 import {
@@ -97,7 +98,7 @@ export function AdminChatPage() {
   const savedUploadState = useRef<ReturnType<typeof useUploadOutbox.getState> | null>(null)
   const cleanupTimer = useRef<number | null>(null)
   const socketRef = useRef<PulpoSocket | null>(null)
-  const chat = useChat((state) => state.chats.find((item) => item.id === chatId) ?? null)
+  const chat = useChat((state) => chatById(state.chats, chatId) ?? null)
   const [folders, setFolders] = useState<Array<{ id: string; name: string }>>([])
   const streamingIds = useChat((state) => state.streamingIds)
 

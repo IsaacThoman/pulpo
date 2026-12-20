@@ -11,14 +11,16 @@ const PREFETCH_STALE_TIME_MS = 60_000
 export function prefetchChat(chatId: string): void {
   const userId = useAuth.getState().user?.id
   if (!userId || !chatId) return
-  void hydrateCachedChat(userId, chatId)
-  const key = ['chat', userId, chatId] as const
-  void queryClient.prefetchQuery({
-    queryKey: key,
-    queryFn: async ({ signal }) => {
-      const incoming = await apiRequest<ServerChat>(historyUrl(chatId), { signal })
-      return mergeServerChatDetails(queryClient.getQueryData<ServerChat>(key), incoming)
-    },
-    staleTime: PREFETCH_STALE_TIME_MS,
-  })
+  void (async () => {
+    await hydrateCachedChat(userId, chatId)
+    const key = ['chat', userId, chatId] as const
+    await queryClient.prefetchQuery({
+      queryKey: key,
+      queryFn: async ({ signal }) => {
+        const incoming = await apiRequest<ServerChat>(historyUrl(chatId), { signal })
+        return mergeServerChatDetails(queryClient.getQueryData<ServerChat>(key), incoming)
+      },
+      staleTime: PREFETCH_STALE_TIME_MS,
+    })
+  })()
 }

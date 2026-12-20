@@ -10,21 +10,11 @@ import {
 import { useSearchAppearance } from './appearance'
 import { consumeCallback, pulpoOrigin, setPulpoOrigin, startSignIn } from './auth'
 import { firstResultQuery, resolveBang, unknownBang, type CustomBang } from './bangs'
-import { Calculator } from './Calculator'
-import { ClockAnswer } from './ClockAnswer'
-import { CoinFlip } from './CoinFlip'
-import { CurrencyAnswer } from './CurrencyAnswer'
 import { parseCurrencyQuery } from './currency'
-import { DevToolAnswer } from './DevToolAnswer'
-import { DiceAnswer } from './DiceAnswer'
-import { DictionaryAnswer } from './DictionaryAnswer'
 import { instantAnswer } from './instant-answer'
 import { categories, homeLocation, isDirectVertical, lensSelection, localMapSearch, MAX_QUERY_LENGTH, parseSearchLocation, recentNewsQuery, safeHttpUrl, searchPath, searchScopes, withoutSiteOperators, type SearchLocation } from './navigation'
-import { PlacesAnswer, PlacesLocation } from './PlacesAnswer'
 import { placeIntent } from './places'
 import { categoryProviderChoice, compatibleProviders, providerOrder, searchRegion, type DomainRule, type Preferences } from './preferences'
-import { QuickAnswer } from './QuickAnswer'
-import { ReusableImageControls } from './ReusableImageControls'
 import { shorterReusableImageQuery, type ReusableImageFilters } from './reusable-images'
 import { firstVisibleResultUrl, resultEntries, visibleEntries } from './result-order'
 import { useRecentQueries } from './recent-queries'
@@ -32,8 +22,6 @@ import { Results } from './Results'
 import { SearchBox } from './SearchBox'
 import { SearchFilters } from './SearchFilters'
 import type { Panel } from './Settings'
-import { TimerAnswer } from './TimerAnswer'
-import { UnitConversion } from './UnitConversion'
 import { parseClockLocation, useClockAnswer } from './use-clock'
 import { useCollections } from './use-collections'
 import { useCurrencyQuote } from './use-currency'
@@ -43,7 +31,6 @@ import { useMoreResults } from './use-more-results'
 import { usePlaces } from './use-places'
 import { useSearch } from './use-search'
 import { useSearchPreferences } from './use-search-preferences'
-import { WeatherAnswer } from './WeatherAnswer'
 import { useWeatherAlerts, useWeatherAnswer, weatherLocation } from './weather'
 
 const Modal = lazy(() => import('./Settings').then(module => ({ default: module.Modal })))
@@ -53,6 +40,20 @@ const BrowserSetup = lazy(() => import('./Settings').then(module => ({ default: 
 const Shortcuts = lazy(() => import('./Settings').then(module => ({ default: module.Shortcuts })))
 const LensEditor = lazy(() => import('./LensEditor').then(module => ({ default: module.LensEditor })))
 const CollectionsPanel = lazy(() => import('./CollectionsPanel').then(module => ({ default: module.CollectionsPanel })))
+const Calculator = lazy(() => import('./Calculator').then(module => ({ default: module.Calculator })))
+const UnitConversion = lazy(() => import('./UnitConversion').then(module => ({ default: module.UnitConversion })))
+const DevToolAnswer = lazy(() => import('./DevToolAnswer').then(module => ({ default: module.DevToolAnswer })))
+const CoinFlip = lazy(() => import('./CoinFlip').then(module => ({ default: module.CoinFlip })))
+const DiceAnswer = lazy(() => import('./DiceAnswer').then(module => ({ default: module.DiceAnswer })))
+const TimerAnswer = lazy(() => import('./TimerAnswer').then(module => ({ default: module.TimerAnswer })))
+const ClockAnswer = lazy(() => import('./ClockAnswer').then(module => ({ default: module.ClockAnswer })))
+const DictionaryAnswer = lazy(() => import('./DictionaryAnswer').then(module => ({ default: module.DictionaryAnswer })))
+const WeatherAnswer = lazy(() => import('./WeatherAnswer').then(module => ({ default: module.WeatherAnswer })))
+const CurrencyAnswer = lazy(() => import('./CurrencyAnswer').then(module => ({ default: module.CurrencyAnswer })))
+const PlacesAnswer = lazy(() => import('./PlacesAnswer').then(module => ({ default: module.PlacesAnswer })))
+const PlacesLocation = lazy(() => import('./PlacesAnswer').then(module => ({ default: module.PlacesLocation })))
+const QuickAnswer = lazy(() => import('./QuickAnswer').then(module => ({ default: module.QuickAnswer })))
+const ReusableImageControls = lazy(() => import('./ReusableImageControls').then(module => ({ default: module.ReusableImageControls })))
 
 const smiley = new URL('../../web/public/pulpo-smiley.png', import.meta.url).href
 const labels = { web: 'Web', images: 'Images', news: 'News', videos: 'Videos', podcasts: 'Podcasts', academic: 'Academic', discussions: 'Discussions' } as const
@@ -944,16 +945,20 @@ export function App({ callback }: { callback: Callback }) {
               {user && preferencesReady && config?.quickAnswer && view.category === 'web' && !bang && !unrecognizedBang && !luckyQuery && !view.invalidDateRange
                 && ((!showAnswer && !answerPending) || view.query.endsWith('?'))
                 && quickAnswerReady && (
-                <QuickAnswer key={user.id + '\n' + view.query} query={view.query}
-                  automatic={submittedQuestion === view.query} onAutomaticStart={consumeSubmittedQuestion} pulpoOrigin={pulpoOrigin} account={account}
-                  sources={answerSources} config={config} grounded={config.quickAnswer.mode === 'grounded' && Boolean(answerSources?.length)}
-                  fastModelName={config.quickAnswer.fastModelName} modelName={config.quickAnswer.modelName} onHighlightSource={highlightSource} />
+                <Suspense fallback={null}>
+                  <QuickAnswer key={user.id + '\n' + view.query} query={view.query}
+                    automatic={submittedQuestion === view.query} onAutomaticStart={consumeSubmittedQuestion} pulpoOrigin={pulpoOrigin} account={account}
+                    sources={answerSources} config={config} grounded={config.quickAnswer.mode === 'grounded' && Boolean(answerSources?.length)}
+                    fastModelName={config.quickAnswer.fastModelName} modelName={config.quickAnswer.modelName} onHighlightSource={highlightSource} />
+                </Suspense>
               )}
             </div>
             {view.category === 'images' && !!user && config?.reusableImages && (
               <div className="image-tools">
-                <ReusableImageControls active={!!reuse} filters={reuse ?? {}}
-                  onToggle={() => changeReusableImages(reuse ? undefined : {})} onFilters={changeReusableImages} />
+                <Suspense fallback={null}>
+                  <ReusableImageControls active={!!reuse} filters={reuse ?? {}}
+                    onToggle={() => changeReusableImages(reuse ? undefined : {})} onFilters={changeReusableImages} />
+                </Suspense>
                 <div className="image-refinement-slot" ref={setImageToolbar} />
               </div>
             )}
@@ -976,24 +981,36 @@ export function App({ callback }: { callback: Callback }) {
                 <button className="secondary-button" onClick={() => go({ ...view, invalidDateRange: undefined })}>Clear date range</button>
               </section>
             ) : localAnswer?.label === 'Calculator' ? (
-              <Calculator key={view.query} initialExpression={localAnswer.expression}
-                onSearchWeb={query => go({ ...view, query, web: true })} />
+              <Suspense fallback={null}>
+                <Calculator key={view.query} initialExpression={localAnswer.expression}
+                  onSearchWeb={query => go({ ...view, query, web: true })} />
+              </Suspense>
             ) : localAnswer?.label === 'Coin flip' ? (
-              <CoinFlip key={view.query} coins={localAnswer.coins} onSearchWeb={() => go({ ...view, web: true })} />
+              <Suspense fallback={null}>
+                <CoinFlip key={view.query} coins={localAnswer.coins} onSearchWeb={() => go({ ...view, web: true })} />
+              </Suspense>
             ) : localAnswer?.label === 'Unit conversion' ? (
-              <UnitConversion key={view.query} initialConversion={localAnswer.conversion}
-                onConvert={onSearch} onSearchWeb={query => go({ ...view, query, web: true })} />
+              <Suspense fallback={null}>
+                <UnitConversion key={view.query} initialConversion={localAnswer.conversion}
+                  onConvert={onSearch} onSearchWeb={query => go({ ...view, query, web: true })} />
+              </Suspense>
             ) : localAnswer?.label === 'Developer tool' ? (
               <div className="specialty-widget dev-tool-widget" data-tool={localAnswer.devTool.kind}>
-                <DevToolAnswer key={view.query} tool={localAnswer.devTool} onSearchWeb={searchWeb} />
+                <Suspense fallback={null}>
+                  <DevToolAnswer key={view.query} tool={localAnswer.devTool} onSearchWeb={searchWeb} />
+                </Suspense>
               </div>
             ) : localAnswer?.label === 'Timer' ? (
               <div className="specialty-widget timer-widget">
-                <TimerAnswer key={view.query} timer={localAnswer.timer} onSearchWeb={searchWeb} />
+                <Suspense fallback={null}>
+                  <TimerAnswer key={view.query} timer={localAnswer.timer} onSearchWeb={searchWeb} />
+                </Suspense>
               </div>
             ) : localAnswer?.label === 'Dice' ? (
               <div className="specialty-widget dice-widget">
-                <DiceAnswer key={view.query} dice={localAnswer.dice} onSearchWeb={searchWeb} />
+                <Suspense fallback={null}>
+                  <DiceAnswer key={view.query} dice={localAnswer.dice} onSearchWeb={searchWeb} />
+                </Suspense>
               </div>
             ) : localAnswer ? (
               <section className="answer instant-answer" aria-label={localAnswer.label}>
@@ -1003,26 +1020,38 @@ export function App({ callback }: { callback: Callback }) {
                 <button className="text-button" onClick={() => go({ ...view, web: true })}>Search the web</button>
               </section>
             ) : showClock ? (
-              <ClockAnswer answer={clock} onSelectLocation={place => onSearch('time in ' + place)} onWeb={searchWeb} />
+              <Suspense fallback={null}>
+                <ClockAnswer answer={clock} onSelectLocation={place => onSearch('time in ' + place)} onWeb={searchWeb} />
+              </Suspense>
             ) : showDictionary && dictionaryEntries ? (
-              <DictionaryAnswer key={view.query} entry={dictionaryEntries[0]} onQuery={word => onSearch('define ' + word)} onWeb={searchWeb} />
+              <Suspense fallback={null}>
+                <DictionaryAnswer key={view.query} entry={dictionaryEntries[0]} onQuery={word => onSearch('define ' + word)} onWeb={searchWeb} />
+              </Suspense>
             ) : showForecast ? (
-              <WeatherAnswer response={forecast} alerts={alerts} onLocation={place => onSearch('weather in ' + place)}
-                webExpanded={forecast.status === 'forecast' ? webAlongsideAnswer : undefined}
-                onWeb={forecast.status === 'forecast' ? toggleAnswerWeb : () => go({ ...view, web: true })} />
+              <Suspense fallback={null}>
+                <WeatherAnswer response={forecast} alerts={alerts} onLocation={place => onSearch('weather in ' + place)}
+                  webExpanded={forecast.status === 'forecast' ? webAlongsideAnswer : undefined}
+                  onWeb={forecast.status === 'forecast' ? toggleAnswerWeb : () => go({ ...view, web: true })} />
+              </Suspense>
             ) : showCurrency ? (
-              <CurrencyAnswer key={view.query} quote={currencyQuote} query={currencyQuery} onConvert={onSearch} onWeb={() => go({ ...view, web: true })} />
+              <Suspense fallback={null}>
+                <CurrencyAnswer key={view.query} quote={currencyQuote} query={currencyQuery} onConvert={onSearch} onWeb={() => go({ ...view, web: true })} />
+              </Suspense>
             ) : showUnavailableForecast ? (
               <p className="answer-notice">
                 {forecast.place ? `No forecast is available for ${[forecast.place.name, forecast.place.admin, forecast.place.country].filter(Boolean).join(', ')}`
                   : 'No forecast is available'}, so these are web results.
               </p>
             ) : choosePlaceLocation ? (
-              <PlacesLocation onLocation={area => onSearch([choosePlaceLocation.term, choosePlaceLocation.connector, area,
-                localIntent?.openNow ? 'open now' : ''].filter(Boolean).join(' '))} onWeb={() => go({ ...view, web: true })} />
+              <Suspense fallback={null}>
+                <PlacesLocation onLocation={area => onSearch([choosePlaceLocation.term, choosePlaceLocation.connector, area,
+                  localIntent?.openNow ? 'open now' : ''].filter(Boolean).join(' '))} onWeb={() => go({ ...view, web: true })} />
+              </Suspense>
             ) : showPlaces && places ? (
-              <PlacesAnswer key={view.query} response={places} openNow={!!localIntent?.openNow}
-                webExpanded={webAlongsideAnswer} onWeb={toggleAnswerWeb} onSearchArea={({ lat, lng }) => searchArea(lat, lng)} />
+              <Suspense fallback={null}>
+                <PlacesAnswer key={view.query} response={places} openNow={!!localIntent?.openNow}
+                  webExpanded={webAlongsideAnswer} onWeb={toggleAnswerWeb} onSearchArea={({ lat, lng }) => searchArea(lat, lng)} />
+              </Suspense>
             ) : placesUnavailable ? (
               <p className="answer-notice">Showing web results while Places is unavailable.</p>
             ) : placesError && placesError.status !== 401 ? (

@@ -13,13 +13,14 @@ import {
 } from '@pulpo/contracts'
 import { DOC_SCHEMA_VERSION } from '@pulpo/client-core/doc-schema'
 import { db } from '../database/client.js'
-import { applicationSettings, passwordCredentials, users } from '../database/schema.js'
+import { passwordCredentials, users } from '../database/schema.js'
 import { getWhisperConnection } from '../dictation/whisper.js'
 import { getConfig } from '../config.js'
 import { acceptedAppStoreEnvironments } from '../billing/app-store.js'
 import { AppError, unauthorized } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { dictationProviderConfigured, parseAuthSettings, parseDictationSettings, parseWebToolsSettings } from '../settings/application-settings.js'
+import { getApplicationSetting, getApplicationSettings } from '../settings/cache.js'
 import { webExtractAvailable } from '../agent/web-tools.js'
 import { newUserStorageLimit } from '../billing/storage-entitlements.js'
 import { insertNewAccountPreferences } from '../settings/new-account-defaults.js'
@@ -48,17 +49,13 @@ export async function registerMobileRoutes(app: FastifyInstance): Promise<void> 
 
   app.get('/api/mobile/config', async () => {
     const config = getConfig()
-    const [[existingUser], [setting], [dictationSetting], [webToolsSetting]] = await Promise.all([
+    const [[existingUser], settingsMap] = await Promise.all([
       db.select({ id: users.id }).from(users).limit(1),
-      db.select({ value: applicationSettings.value }).from(applicationSettings)
-        .where(eq(applicationSettings.key, 'auth')).limit(1),
-      db.select({ value: applicationSettings.value }).from(applicationSettings)
-        .where(eq(applicationSettings.key, 'dictation')).limit(1),
-      db.select({ value: applicationSettings.value }).from(applicationSettings)
-        .where(eq(applicationSettings.key, 'webTools')).limit(1),
+      getApplicationSettings(['auth', 'dictation', 'webTools']),
     ])
-    const auth = parseAuthSettings(setting?.value)
-    const dictation = parseDictationSettings(dictationSetting?.value)
+    const auth = parseAuthSettings(settingsMap.get('auth'))
+    const dictation = parseDictationSettings(settingsMap.get('dictation'))
+    const webToolsSetting = settingsMap.get('webTools')
     return mobileConfigSchema.parse({
       mobileApiVersion: 1,
       instance: { name: config.INSTANCE_NAME, version: config.PULPO_VERSION, publicUrl: config.PUBLIC_URL },
@@ -89,7 +86,7 @@ export async function registerMobileRoutes(app: FastifyInstance): Promise<void> 
           enabled: auth.filesEnabled,
           docSchemaVersion: DOC_SCHEMA_VERSION,
           // As /api/auth/settings tells the web client (urlImportEnabled).
-          urlImport: auth.filesEnabled && webExtractAvailable(parseWebToolsSettings(webToolsSetting?.value)),
+          urlImport: auth.filesEnabled && webExtractAvailable(parseWebToolsSettings(webToolsSetting)),
         },
         appStoreBilling: acceptedAppStoreEnvironments(config).length
           ? {
@@ -184,9 +181,7 @@ export async function registerMobileRoutes(app: FastifyInstance): Promise<void> 
 
   app.post('/api/mobile/auth/signup', async (request, reply) => {
     const input = nativeSignupInputSchema.parse(request.body)
-    const [setting] = await db.select().from(applicationSettings)
-      .where(eq(applicationSettings.key, 'auth')).limit(1)
-    const auth = parseAuthSettings(setting?.value)
+    const auth = parseAuthSettings(await getApplicationSetting('auth'))
     if (!auth.signupEnabled) throw new AppError(403, 'signup_disabled', 'New signups are disabled')
     const userId = newId()
     await db.transaction(async (tx) => {

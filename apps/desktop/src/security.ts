@@ -22,7 +22,12 @@ export function rendererCsp(pathname: string): string {
 export function rendererAssetHeaders(pathname: string): Record<string, string> {
   if (pathname === SANDBOX_PATH) return { 'Cache-Control': 'no-cache' }
   // The sandbox's opaque origin fetches module chunks in CORS mode.
-  if (pathname.startsWith('/assets/')) return { 'Access-Control-Allow-Origin': '*' }
+  if (pathname.startsWith('/assets/')) {
+    return {
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+    }
+  }
   return {}
 }
 

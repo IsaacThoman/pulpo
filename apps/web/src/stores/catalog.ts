@@ -1,4 +1,4 @@
-import { DEFAULT_MODEL_WARNING_DISMISS_DAYS, UNKNOWN_MODEL_ID } from '@pulpo/contracts'
+import { DEFAULT_MODEL_WARNING_DISMISS_DAYS, UNKNOWN_MODEL_ID } from '@pulpo/contracts/constants'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { Model } from '@/lib/types'

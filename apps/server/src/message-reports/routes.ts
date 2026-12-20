@@ -10,19 +10,16 @@ import {
 import { requireAdmin, requireUser } from '../auth/service.js'
 import { accessibleChatCondition } from '../chats/temporary.js'
 import { db } from '../database/client.js'
-import { applicationSettings, auditEvents, chats, messageReports, responses, users } from '../database/schema.js'
+import { auditEvents, chats, messageReports, responses, users } from '../database/schema.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { responseInputText } from '../messages/input.js'
 import { assistantOutputText } from '../responses/output-text.js'
 import { parseAuthSettings } from '../settings/application-settings.js'
+import { getApplicationSetting } from '../settings/cache.js'
 
 export async function messageReportsEnabled(): Promise<boolean> {
-  const [setting] = await db.select({ value: applicationSettings.value })
-    .from(applicationSettings)
-    .where(eq(applicationSettings.key, 'auth'))
-    .limit(1)
-  return parseAuthSettings(setting?.value).messageReportsEnabled
+  return parseAuthSettings(await getApplicationSetting('auth')).messageReportsEnabled
 }
 
 async function assertMessageReportsEnabled(): Promise<void> {

@@ -535,6 +535,12 @@ export const chats = pgTable('chats', {
   index('chats_title_search_idx').using('gin', sql`to_tsvector('simple', ${table.title})`),
   index('chats_expiry_idx').on(table.expiresAt)
     .where(sql`${table.expiresAt} is not null and ${table.deletedAt} is null and ${table.purgeStartedAt} is null`),
+  index('chats_user_live_updated_idx').on(table.userId, table.updatedAt.desc())
+    .where(sql`${table.deletedAt} is null and not ${table.temporary}`),
+  index('chats_user_files_root_idx').on(table.userId)
+    .where(sql`${table.inFilesRoot} and ${table.deletedAt} is null and not ${table.temporary}`),
+  index('chats_user_folder_live_idx').on(table.userId, table.folderId)
+    .where(sql`${table.deletedAt} is null and not ${table.temporary}`),
 ])
 
 export const responses = pgTable('responses', {
@@ -593,6 +599,8 @@ export const responses = pgTable('responses', {
     .where(sql`${table.status} in ('queued', 'in_progress') and ${table.deletedAt} is null`),
   index('responses_chat_parent_active_idx').on(table.chatId, table.parentResponseId)
     .where(sql`${table.deletedAt} is null`),
+  index('responses_chat_lineage_active_idx').on(table.chatId, table.userId, table.parentResponseId, table.id)
+    .where(sql`${table.deletedAt} is null`),
   index('responses_parent_response_id_idx').on(table.parentResponseId),
   index('responses_chat_created_id_active_idx').on(table.chatId, table.createdAt, table.id)
     .where(sql`${table.deletedAt} is null`),
@@ -630,6 +638,7 @@ export const queuedMessages = pgTable('queued_messages', {
 }, (table) => [
   uniqueIndex('queued_messages_chat_position_unique').on(table.chatId, table.position),
   index('queued_messages_chat_status_idx').on(table.chatId, table.status, table.position),
+  index('queued_messages_user_idx').on(table.userId),
 ])
 
 export const responseItems = pgTable('response_items', {
@@ -661,7 +670,11 @@ export const chatShares = pgTable('chat_shares', {
   expiresAt: timestamp('expires_at', { withTimezone: true }),
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [uniqueIndex('share_token_unique').on(table.tokenHash)])
+}, (table) => [
+  uniqueIndex('share_token_unique').on(table.tokenHash),
+  index('chat_shares_chat_idx').on(table.chatId),
+  index('chat_shares_user_idx').on(table.userId, table.createdAt),
+])
 
 /** A user's report of a message, which shares its chat with administrators. */
 export const messageReports = pgTable('message_reports', {
@@ -745,7 +758,10 @@ export const agentRuns = pgTable('agent_runs', {
   startedAt: timestamp('started_at', { withTimezone: true }),
   completedAt: timestamp('completed_at', { withTimezone: true }),
   ...timestamps,
-}, (table) => [uniqueIndex('agent_runs_response_unique').on(table.responseId)])
+}, (table) => [
+  uniqueIndex('agent_runs_response_unique').on(table.responseId),
+  index('agent_runs_workspace_lease_idx').on(table.workspaceLeaseId).where(sql`${table.workspaceLeaseId} is not null`),
+])
 
 export const toolExecutions = pgTable('tool_executions', {
   id: uuid('id').primaryKey(),
@@ -856,7 +872,10 @@ export const ocrAttempts = pgTable('ocr_attempts', {
   responsePayload: losslessJson('response_payload'),
   durationMs: integer('duration_ms'),
   ...timestamps,
-}, (table) => [index('ocr_attempts_retained_idx').on(table.requestLogId, table.id).where(sql`${table.requestPayload} is not null or ${table.responsePayload} is not null`)])
+}, (table) => [
+  index('ocr_attempts_retained_idx').on(table.requestLogId, table.id).where(sql`${table.requestPayload} is not null or ${table.responsePayload} is not null`),
+  index('ocr_attempts_log_idx').on(table.requestLogId),
+])
 
 export const ocrCacheEntries = pgTable('ocr_cache_entries', {
   checksum: text('checksum').primaryKey(),
@@ -1049,7 +1068,9 @@ export const fileDocs = pgTable('file_docs', {
   schemaVersion: integer('schema_version').notNull(),
   lastEditedAt: timestamp('last_edited_at', { withTimezone: true }).notNull().defaultNow(),
   ...timestamps,
-})
+}, (table) => [
+  index('file_docs_pending_edited_idx').on(table.lastEditedAt).where(sql`${table.pendingUpdates} > 0`),
+])
 
 /** Append-only Yjs updates awaiting compaction. Loading a doc merges `state` with every remaining row. */
 export const fileDocUpdates = pgTable('file_doc_updates', {
@@ -1226,7 +1247,10 @@ export const apiKeys = pgTable('api_keys', {
   lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
   disabledAt: timestamp('disabled_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [uniqueIndex('api_key_prefix_unique').on(table.prefix)])
+}, (table) => [
+  uniqueIndex('api_key_prefix_unique').on(table.prefix),
+  index('api_keys_user_idx').on(table.userId),
+])
 
 export const managementTokens = pgTable('management_tokens', {
   id: uuid('id').primaryKey(),
@@ -1783,6 +1807,53 @@ export const customLimitSpend = pgTable('custom_limit_spend', {
 }, (table) => [
   index('custom_limit_spend_allowance_idx').on(table.limitId, table.ownerUserId, table.createdAt),
   check('custom_limit_spend_amount_check', sql`${table.spentMicros} >= 0`),
+])
+
+/**
+ * Admin grant records for on-demand weekly usage limit resets. Each grant targets
+ * either a single user or everyone in one or more subscription plan groups, and
+ * materializes individual redeemable rows in `billing_usage_resets`.
+ */
+export const billingUsageResetGrants = pgTable('billing_usage_reset_grants', {
+  id: uuid('id').primaryKey(),
+  target: text('target').notNull(),
+  plans: jsonb('plans').$type<string[]>().notNull().default([]),
+  targetUserId: uuid('target_user_id').references(() => users.id, { onDelete: 'set null' }),
+  quantityPerUser: integer('quantity_per_user').notNull().default(1),
+  recipientCount: integer('recipient_count').notNull().default(0),
+  note: text('note'),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index('billing_usage_reset_grants_created_idx').on(table.createdAt),
+  check('billing_usage_reset_grants_target_check', sql`${table.target} in ('user', 'plans')`),
+  check('billing_usage_reset_grants_quantity_check', sql`${table.quantityPerUser} >= 1`),
+  check('billing_usage_reset_grants_recipient_count_check', sql`${table.recipientCount} >= 0`),
+])
+
+/**
+ * Individual on-demand weekly usage limit resets held by a user. Redeeming one clears
+ * the user's current weekly usage period to zero without changing the next reset time.
+ */
+export const billingUsageResets = pgTable('billing_usage_resets', {
+  id: uuid('id').primaryKey(),
+  grantId: uuid('grant_id').references(() => billingUsageResetGrants.id, { onDelete: 'set null' }),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  usedWeeklyPeriodStart: timestamp('used_weekly_period_start', { withTimezone: true }),
+  clearedSpentMicros: bigint('cleared_spent_micros', { mode: 'number' }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  revokedBy: uuid('revoked_by').references(() => users.id, { onDelete: 'set null' }),
+  createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+  note: text('note'),
+  ...timestamps,
+}, (table) => [
+  index('billing_usage_resets_user_active_idx').on(table.userId, table.expiresAt).where(sql`${table.usedAt} is null and ${table.revokedAt} is null`),
+  index('billing_usage_resets_grant_idx').on(table.grantId),
+  check('billing_usage_resets_cleared_check', sql`${table.clearedSpentMicros} is null or ${table.clearedSpentMicros} >= 0`),
+  check('billing_usage_resets_terminal_check', sql`not (${table.usedAt} is not null and ${table.revokedAt} is not null)`),
 ])
 
 export const dailyUsageRollups = pgTable('daily_usage_rollups', {

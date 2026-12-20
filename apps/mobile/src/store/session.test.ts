@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   runSafariPasskeyAuthentication: vi.fn(),
   configureApi: vi.fn(),
   clearNamespace: vi.fn(async () => []),
+  setValue: vi.fn(),
   runAccountCleanups: vi.fn(async (_namespace: string) => undefined),
   deleteToken: vi.fn(async (_key: string) => undefined),
 }))
@@ -57,9 +58,7 @@ vi.mock('../data/database', () => ({
     }
     return result
   }),
-  setValue: vi.fn(async (namespace: string, key: string, value: unknown) => {
-    mocks.values.set(`${namespace}:${key}`, value)
-  }),
+  setValue: mocks.setValue,
 }))
 vi.mock('../auth/passkeys', () => ({
   canUseNativePasskeys: mocks.canUseNativePasskeys,
@@ -151,6 +150,9 @@ beforeEach(() => {
   mocks.meWithToken.mockReset()
   mocks.logoutWithToken.mockReset().mockResolvedValue(undefined)
   mocks.clearNamespace.mockReset().mockResolvedValue([])
+  mocks.setValue.mockReset().mockImplementation(async (namespace: string, key: string, value: unknown) => {
+    mocks.values.set(`${namespace}:${key}`, value)
+  })
   useSessionStore.setState({
     status: 'hydrating', instanceUrl, token: null, user: null, accounts: [], addAccountReturnId: null, config: null, error: null, firstRun: false,
   })
@@ -172,6 +174,26 @@ describe('local-first session hydration', () => {
 
     expect(useSessionStore.getState()).toMatchObject({ status: 'authenticated', user: cachedUser })
     expect(mocks.me).toHaveBeenCalledOnce()
+  })
+
+  it('triggers zero SQLite WAL writes on a cached cold launch when session pointers are unchanged', async () => {
+    const cachedUser = user('11111111-1111-4111-8111-111111111111', 'Cached Isaac')
+    const namespace = `${instanceUrl}|${cachedUser.id}`
+    const remembered = { instance: { name: 'Pulpo' }, capabilities: { files: { enabled: true, docSchemaVersion: 2 } } }
+    mocks.values.set('global:activeSessionNamespace', namespace)
+    mocks.values.set('global:knownNamespaces', [namespace])
+    mocks.values.set('global:signedInAccounts', { instanceUrl, userIds: [cachedUser.id] })
+    mocks.values.set(`global:config:${instanceUrl}`, remembered)
+    mocks.values.set(`${namespace}:user`, cachedUser)
+    mocks.me.mockReturnValue(deferred<{ user: User }>().promise)
+    mocks.config.mockReturnValue(deferred<never>().promise)
+    mocks.setValue.mockClear()
+
+    await useSessionStore.getState().hydrate()
+    await Promise.resolve()
+
+    expect(useSessionStore.getState()).toMatchObject({ status: 'authenticated', user: cachedUser, config: remembered })
+    expect(mocks.setValue).not.toHaveBeenCalled()
   })
 
   it('migrates a single legacy cached account and never guesses between multiple accounts', async () => {

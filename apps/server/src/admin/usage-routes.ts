@@ -1,5 +1,5 @@
 import { registerDiagnosticRoutes } from './diagnostic-routes.js'
-import { and, asc, desc, eq, gt, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { requireAdmin } from '../auth/service.js'
@@ -252,8 +252,16 @@ export async function registerAdminUsageRoutes(app: FastifyInstance): Promise<vo
       .leftJoin(responses, eq(workspaceLeases.responseId, responses.id))
       .orderBy(desc(workspaceLeases.createdAt)).limit(200)
     const leaseIds = rows.map((row) => row.lease.id)
-    const runs = leaseIds.length ? await db.select().from(agentRuns).where(inArray(agentRuns.workspaceLeaseId, leaseIds)).orderBy(desc(agentRuns.createdAt)) : []
-    const latestRun = new Map<string, typeof agentRuns.$inferSelect>()
+    const runs = leaseIds.length
+      ? await db.select({
+        workspaceLeaseId: agentRuns.workspaceLeaseId,
+        status: agentRuns.status,
+        modelTurns: agentRuns.modelTurns,
+        toolCalls: agentRuns.toolCalls,
+        startedAt: agentRuns.startedAt,
+      }).from(agentRuns).where(inArray(agentRuns.workspaceLeaseId, leaseIds)).orderBy(desc(agentRuns.createdAt))
+      : []
+    const latestRun = new Map<string, (typeof runs)[number]>()
     for (const run of runs) if (run.workspaceLeaseId && !latestRun.has(run.workspaceLeaseId)) latestRun.set(run.workspaceLeaseId, run)
     const [settingsRow] = await db.select().from(applicationSettings).where(eq(applicationSettings.key, 'agent')).limit(1)
     const settings = parseAgentSettings(settingsRow?.value)
@@ -374,10 +382,21 @@ export async function registerAdminUsageRoutes(app: FastifyInstance): Promise<vo
     const { id } = z.object({ id: z.uuid() }).parse(request.params)
     const [call] = await db.select().from(generationAttempts).where(eq(generationAttempts.id, id)).limit(1)
     if (!call) throw notFound('Model call')
-    const [log] = await db.select().from(requestLogs).where(eq(requestLogs.id, call.requestLogId)).limit(1)
-    const ocr = await db.select().from(ocrAttempts).where(eq(ocrAttempts.requestLogId, call.requestLogId)).orderBy(asc(ocrAttempts.createdAt))
-    const [agentRun] = log ? await db.select().from(agentRuns).where(eq(agentRuns.responseId, log.responseId)).limit(1) : []
+    const { requestPayload: _reqPayload, responsePayload: _resPayload, ...requestLogSummaryColumns } = getTableColumns(requestLogs)
+    const [log] = await db.select(requestLogSummaryColumns).from(requestLogs).where(eq(requestLogs.id, call.requestLogId)).limit(1)
+    const includeOcrPayloads = Boolean(log && detailedPayloadCaptureIsActive(log))
+    const { requestPayload: _ocrReqPayload, responsePayload: _ocrResPayload, ...ocrScalarColumns } = getTableColumns(ocrAttempts)
+    const [ocr, agentRunRows] = await Promise.all([
+      includeOcrPayloads
+        ? db.select().from(ocrAttempts).where(eq(ocrAttempts.requestLogId, call.requestLogId)).orderBy(asc(ocrAttempts.createdAt))
+        : db.select(ocrScalarColumns).from(ocrAttempts).where(eq(ocrAttempts.requestLogId, call.requestLogId)).orderBy(asc(ocrAttempts.createdAt))
+          .then((rows) => rows.map((attempt) => ({ ...attempt, requestPayload: null, responsePayload: null }))),
+      log
+        ? db.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.responseId, log.responseId)).limit(1)
+        : Promise.resolve([]),
+    ])
+    const agentRun = agentRunRows[0]
     const tools = agentRun ? await db.select().from(toolExecutions).where(eq(toolExecutions.agentRunId, agentRun.id)).orderBy(asc(toolExecutions.createdAt)) : []
-    return { call, request: log ? { ...log, requestPayload: undefined, responsePayload: undefined } : null, ocrAttempts: ocr.map((attempt) => log && detailedPayloadCaptureIsActive(log) ? attempt : { ...attempt, requestPayload: null, responsePayload: null }), toolExecutions: tools }
+    return { call, request: log ? { ...log, requestPayload: undefined, responsePayload: undefined } : null, ocrAttempts: ocr, toolExecutions: tools }
   })
 }

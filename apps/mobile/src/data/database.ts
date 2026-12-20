@@ -2,8 +2,10 @@ import { shelfComposerCheckpoint, type ComposerCheckpoint, type ShelfHandoff, ty
 import * as SQLite from 'expo-sqlite'
 import {
   MOBILE_DATABASE_VERSION,
+  MOBILE_FAST_OPEN_PRAGMAS,
   MOBILE_SCHEMA,
   MIGRATE_CHAT_DETAILS_V4,
+  MIGRATE_FILE_DOCS_INDEX_V5,
   attachmentEvictionPlan,
   cacheNamespace,
   orderOutbox,
@@ -30,17 +32,28 @@ let outboxCountsInitialized = false
 
 export async function mobileDatabase(): Promise<SQLite.SQLiteDatabase> {
   databasePromise ??= SQLite.openDatabaseAsync('pulpo-mobile.db').then(async (database) => {
-    await database.execAsync(MOBILE_SCHEMA)
-    const current = await database.getFirstAsync<{ version: number }>(
-      'SELECT version FROM migrations WHERE version = ?', MOBILE_DATABASE_VERSION,
-    )
-    if (!current) {
-      await database.withTransactionAsync(async () => {
-        await database.execAsync(MIGRATE_CHAT_DETAILS_V4)
-        await database.runAsync('INSERT INTO migrations(version, applied_at) VALUES (?, ?)', MOBILE_DATABASE_VERSION, Date.now())
-      })
-      const namespaces = await database.getAllAsync<{ namespace: string }>('SELECT DISTINCT namespace FROM chat_details')
-      for (const { namespace } of namespaces) await trimOpenedChatDetailsInDatabase(database, namespace, 50)
+    const versionRow = await database.getFirstAsync<{ user_version: number }>('PRAGMA user_version')
+    if (versionRow?.user_version === MOBILE_DATABASE_VERSION) {
+      await database.execAsync(MOBILE_FAST_OPEN_PRAGMAS)
+    } else {
+      await database.execAsync(MOBILE_SCHEMA)
+      const appliedRows = await database.getAllAsync<{ version: number }>('SELECT version FROM migrations')
+      const applied = new Set(appliedRows.map((row) => row.version))
+      if (!applied.has(4)) {
+        await database.withTransactionAsync(async () => {
+          await database.execAsync(MIGRATE_CHAT_DETAILS_V4)
+          await database.runAsync('INSERT INTO migrations(version, applied_at) VALUES (?, ?)', 4, Date.now())
+        })
+        const namespaces = await database.getAllAsync<{ namespace: string }>('SELECT DISTINCT namespace FROM chat_details')
+        for (const { namespace } of namespaces) await trimOpenedChatDetailsInDatabase(database, namespace, 50)
+      }
+      if (!applied.has(MOBILE_DATABASE_VERSION)) {
+        await database.withTransactionAsync(async () => {
+          await database.execAsync(MIGRATE_FILE_DOCS_INDEX_V5)
+          await database.runAsync('INSERT INTO migrations(version, applied_at) VALUES (?, ?)', MOBILE_DATABASE_VERSION, Date.now())
+        })
+      }
+      await database.execAsync(`PRAGMA user_version = ${MOBILE_DATABASE_VERSION};`)
     }
     const outboxRows = await database.getAllAsync<{ namespace: string }>('SELECT DISTINCT namespace FROM outbox')
     nonEmptyOutboxNamespaces.clear()
@@ -368,14 +381,18 @@ async function reconcileCachedChatScopeInternal(
 ): Promise<void> {
   await withDatabase(async (database) => {
     if (cacheIncoming) await cacheChatsInDatabase(database, namespace, chats)
-    const rows = await database.getAllAsync<{ chat_id: string; payload: string; updated_at: number }>(
-      'SELECT chat_id, payload, updated_at FROM chat_cache WHERE namespace = ? ORDER BY updated_at DESC', namespace,
-    )
-    const removedIds = cachedChatIdsToRemove(
-      rows.map((row) => JSON.parse(row.payload) as ServerChat),
-      new Set(chats.map((chat) => chat.id)),
-      scope,
-    )
+    const incomingIds = new Set(chats.map((chat) => chat.id))
+    const removedIds = scope === 'all'
+      ? (await database.getAllAsync<{ chat_id: string }>(
+        'SELECT chat_id FROM chat_cache WHERE namespace = ?', namespace,
+      )).flatMap((row) => incomingIds.has(row.chat_id) ? [] : [row.chat_id])
+      : cachedChatIdsToRemove(
+        (await database.getAllAsync<{ chat_id: string; deleted_at: string | null }>(
+          "SELECT chat_id, json_extract(payload, '$.deletedAt') AS deleted_at FROM chat_cache WHERE namespace = ?", namespace,
+        )).map((row) => ({ id: row.chat_id, deletedAt: row.deleted_at })),
+        incomingIds,
+        scope,
+      )
     if (removedIds.length) {
       await database.withTransactionAsync(async () => {
         for (const chatId of removedIds) {

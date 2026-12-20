@@ -1,16 +1,15 @@
 import { z } from 'zod'
+import { TRASH_RETENTION_VALUES } from './constants.js'
 import { fileNodeIdsSchema, fileNodeSchema } from './files.js'
 
-/**
- * How long trashed items stay recoverable. One setting covers chats and Files items; Files items
- * are kept at least `MIN_FILE_TRASH_RETENTION_MS`, so "No retention" only applies to chats.
- */
-export const TRASH_RETENTION_VALUES = ['instant', '24h', '7d', '30d', '90d', 'indefinite'] as const
-export const trashRetentionSchema = z.enum(TRASH_RETENTION_VALUES)
-export type TrashRetention = z.infer<typeof trashRetentionSchema>
-export const DEFAULT_TRASH_RETENTION: TrashRetention = '30d'
+export {
+  DEFAULT_TRASH_RETENTION,
+  MIN_FILE_TRASH_RETENTION_MS,
+  TRASH_RETENTION_VALUES,
+  type TrashRetention,
+} from './constants.js'
 
-export const MIN_FILE_TRASH_RETENTION_MS = 24 * 60 * 60 * 1_000
+export const trashRetentionSchema = z.enum(TRASH_RETENTION_VALUES)
 
 /**
  * One entry in the account's trash: a Files item, or a chat (`kind: 'chat'`). Trashed folders are

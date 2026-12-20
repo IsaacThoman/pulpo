@@ -213,6 +213,7 @@ describe('app control', () => {
     await h.control.act(h.session, view('TextEdit', 'Untitled'), 210_000)
     const state = await h.control.act(h.session, click({ element: 1 }), 210_000)
     expect(h.asked.find((request) => request.method === 'act')!.params).toEqual({ pid: 500, windowId: 12, action: { type: 'click', button: 'left', count: 1, element: 1 } })
+    expect(h.asked.filter((request) => request.method === 'apps').at(-1)!.params).toEqual({ pid: 500 })
     expect(state).toMatchObject({ window: 'Untitled', note: 'Pressed the Save button' })
     // A click in a window named outright must be one the agent was shown.
     expect(await refusal(h.control.act(h.session, { ...click(), window: 'Notes' }, 210_000))).toMatchObject({ code: 'invalid_request' })

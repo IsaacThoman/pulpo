@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import {
   Database,
   LayoutGrid,
+  Loader2,
   Lock,
   FileSearch,
   ScrollText,
@@ -22,12 +23,13 @@ import { AgentSection } from './sections-agent'
 import { PersonalizationSection } from './sections-personalization'
 import { InviteCodesSection } from './sections-invites'
 import { DictationSection } from './sections-dictation'
-import { EpisodicMemorySection } from './sections-episodic-memory'
 import { BannersSection } from './sections-banners'
 import { ColorThemesSection } from './sections-color-themes'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/stores/auth'
 import { ui } from '@/i18n/ui'
+
+const EpisodicMemorySection = lazy(() => import('./sections-episodic-memory').then((module) => ({ default: module.EpisodicMemorySection })))
 
 const SECTIONS = [
   { id: 'general', label: "General", icon: SlidersHorizontal, component: GeneralSection },
@@ -80,7 +82,9 @@ export function AdminSettingsPage() {
         <div className="min-w-0 flex-1">
           {/* Section cards use h3 titles; this keeps the outline h1 (Admin panel) → h2 → h3. */}
           <h2 className="sr-only">{ui(current.label)}</h2>
-          <CurrentSection />
+          <Suspense fallback={<div className="grid h-40 place-items-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>}>
+            <CurrentSection />
+          </Suspense>
         </div>
       </div>
     </div>

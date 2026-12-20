@@ -292,6 +292,7 @@ async function runAgentGeneration(record: {
     if (typeof db.execute === 'function') {
       const cteRows = await db.execute<{
         id: string
+        parent_response_id: string | null
         compaction_strategy: string | null
         maybe_user_messages_compaction: boolean
         has_agent_messages: boolean
@@ -304,14 +305,12 @@ async function runAgentGeneration(record: {
             case
               when r.compaction_strategy is not null then (r.compaction_strategy in ('user_messages', 'agent_user_messages'))
               else (r.output like '%"pulpo_compaction"%' and r.output like '%"user_messages"%' and r.output like '%"completed"%')
-            end as maybe_user_messages_compaction,
-            1 as depth,
-            array[r.id] as path
+            end as maybe_user_messages_compaction
           from responses r
           where r.id = ${record.response.parentResponseId}::uuid
             and r.chat_id = ${record.response.chatId}::uuid
             and r.deleted_at is null
-          union all
+          union
           select
             p.id,
             p.parent_response_id,
@@ -319,17 +318,15 @@ async function runAgentGeneration(record: {
             case
               when p.compaction_strategy is not null then (p.compaction_strategy in ('user_messages', 'agent_user_messages'))
               else (p.output like '%"pulpo_compaction"%' and p.output like '%"user_messages"%' and p.output like '%"completed"%')
-            end as maybe_user_messages_compaction,
-            l.depth + 1,
-            l.path || p.id
+            end as maybe_user_messages_compaction
           from lineage l
           join responses p on p.id = l.parent_response_id
           where p.chat_id = ${record.response.chatId}::uuid
             and p.deleted_at is null
-            and not (p.id = any(l.path))
         )
         select
           l.id,
+          l.parent_response_id,
           l.compaction_strategy,
           l.maybe_user_messages_compaction,
           case
@@ -339,9 +336,11 @@ async function runAgentGeneration(record: {
           end as has_agent_messages
         from lineage l
         left join agent_runs ar on ar.response_id = l.id
-        order by l.depth desc
       `)
-      const meta = [...cteRows]
+      const meta = lineageFromLeaf(
+        [...cteRows].map((row) => ({ ...row, parentResponseId: row.parent_response_id, input: [] })),
+        record.response.parentResponseId,
+      )
       if (meta.some((row) => row.compaction_strategy === 'user_messages' || row.compaction_strategy === 'agent_user_messages')) {
         lineageCompacted = true
       } else {
@@ -494,11 +493,28 @@ async function runAgentGeneration(record: {
       (modelId) => isModelSticky(redis, modelId),
     )
   }
+  type ActivePricing = Awaited<ReturnType<typeof getActivePricing>>
+  const activePricingCache = new Map<string, Promise<ActivePricing>>()
+  const cachedActivePricing = (modelId: string): Promise<ActivePricing> => {
+    let pending = activePricingCache.get(modelId)
+    if (!pending) {
+      pending = getActivePricing(modelId).catch((error: unknown) => {
+        activePricingCache.delete(modelId)
+        throw error
+      })
+      activePricingCache.set(modelId, pending)
+    }
+    return pending
+  }
+  let persistedActualModelId: string | null = record.response.actualModelId ?? null
+  let persistedPricingVersionId: string | null = record.response.pricingVersionId ?? null
   const initialRuntime = await resolveStickyRuntimeIndex(0)
   let activeIndex = initialRuntime.index; let active = runtimes[activeIndex]!
   if (initialRuntime.stickyUsed) {
-    const pricing = await getActivePricing(active.model.id)
+    const pricing = await cachedActivePricing(active.model.id)
     await db.update(responses).set({ actualModelId: active.model.id, pricingVersionId: pricing.id }).where(eq(responses.id, responseId))
+    persistedActualModelId = active.model.id
+    persistedPricingVersionId = pricing.id
     await db.update(requestLogs).set({ stickyFallbackUsed: true, fallbackUsed: true, currentModelId: active.model.id, updatedAt: new Date() }).where(eq(requestLogs.id, requestLog.id))
     await publishAdminUsage(requestLog.id, true)
   }
@@ -553,7 +569,6 @@ async function runAgentGeneration(record: {
   const turnRuntime = new Map<number, { runtime: RuntimeModel; index: number }>()
   const turnAttemptIds = new Map<number, string>()
   const turnOutputStarted = new Set<number>()
-  type ActivePricing = Awaited<ReturnType<typeof getActivePricing>>
   const turnPricing = new Map<number, ActivePricing>()
   const turnProviderCosts = new Map<number, () => Promise<number | undefined>>()
   const turnRequestPayloads = new Map<number, unknown>()
@@ -628,16 +643,20 @@ async function runAgentGeneration(record: {
   const archivedDisplayMessages: AgentMessage[] = [...resumedDisplay?.archivedMessages ?? []]
   // Whether agent.state.messages holds this run's prompt; a resumed run then continues instead of prompting again.
   let promptRecorded = resumedDisplay?.promptRecorded ?? false
-  let lastSnapshotAt = 0
+  let lastSnapshotAt = Date.now()
+  let hasSnapshot = false
   let emissionQueue = Promise.resolve()
-  const emit = (type: string, payload: Record<string, unknown>, persist?: (projection: ResponseSnapshot) => Promise<void>): Promise<void> => {
+  const emit = (type: string, payload: unknown, persist?: (projection: ResponseSnapshot) => Promise<void>): Promise<void> => {
     const emission = emissionQueue.then(async () => {
       const next = projectNextAgentResponseEvent(streamProjection, {
         type,
         payload,
         emittedAt: new Date().toISOString(),
       })
-      await persist?.(next.projection)
+      if (persist) {
+        await publishResponseEvent.flush?.()
+        await persist(next.projection)
+      }
       await publishResponseEvent(next.event)
       streamProjection = next.projection
     })
@@ -647,6 +666,7 @@ async function runAgentGeneration(record: {
   for (const item of staleFilesPermissionItems) await emit('pulpo.agent.files_permission', item)
   if (recallItem && !memory.reusedRecall) {
     await emit('pulpo.recall.completed', recallItem)
+    await publishResponseEvent.flush?.()
     await db.update(responses).set({
       status: 'in_progress',
       output: streamProjection.output,
@@ -665,8 +685,10 @@ async function runAgentGeneration(record: {
     refreshBeforeNextTurn = true
     currentRetryAttempt = 1
     if (agent) agent.state.model = active.piModel
-    const pricing = await getActivePricing(active.model.id)
+    const pricing = await cachedActivePricing(active.model.id)
     await db.update(responses).set({ actualModelId: active.model.id, pricingVersionId: pricing.id }).where(eq(responses.id, responseId))
+    persistedActualModelId = active.model.id
+    persistedPricingVersionId = pricing.id
     await db.update(requestLogs).set({
       fallbackUsed: true,
       stickyFallbackUsed: resolved.stickyUsed ? true : undefined,
@@ -710,6 +732,11 @@ async function runAgentGeneration(record: {
     const nextStatus = terminal ?? 'in_progress'
     const nextError = errorMessage ? { message: errorMessage } : record.response.error
     latestPersistedOutput = checkpoint.output
+    if (terminal === 'failed' || terminal === 'cancelled') {
+      await publishResponseEvent.flush?.({ terminal: true }).catch(() => undefined)
+    } else {
+      await publishResponseEvent.flush?.(terminal ? { terminal: true } : undefined)
+    }
     await db.update(responses).set({
       status: nextStatus,
       incompleteDetails: terminal === 'incomplete' ? { reason: 'max_output_tokens' } : null,
@@ -738,14 +765,15 @@ async function runAgentGeneration(record: {
       error: nextError,
       updatedAt: now.toISOString(),
     }, routing)
+    hasSnapshot = true
     lastSnapshotAt = Date.now()
   }
   if (stalePhoneConfirmationItems.length) {
     for (const item of stalePhoneConfirmationItems) await emit('pulpo.agent.phone_confirmation', item)
     await snapshot()
   }
-  const snapshotIfDue = async () => {
-    if (agentSnapshotIsDue(lastSnapshotAt, Date.now(), config.RESPONSE_SNAPSHOT_INTERVAL_MS)) await snapshot()
+  const snapshotIfDue = async (allowImmediate = false) => {
+    if (agentSnapshotIsDue(allowImmediate && !hasSnapshot ? 0 : lastSnapshotAt, Date.now(), config.RESPONSE_SNAPSHOT_INTERVAL_MS)) await snapshot()
   }
   const currentCostMicros = () => accruedCostMicros + accruedToolCostMicros + sidecarCostMicros + (
     workspaceReadyAtMs !== undefined && settings.billWorkspaces
@@ -780,7 +808,7 @@ async function runAgentGeneration(record: {
     else compactionItems.push(item)
     const publicItem = sanitizeOutputForClient([item])[0] as Record<string, unknown>
     await emit('pulpo.compaction.updated', publicItem)
-    await snapshotIfDue()
+    await snapshotIfDue(true)
   }
   /**
    * Codex models are trained on the bare compacted head; others get it labeled as already handled.
@@ -1023,7 +1051,7 @@ async function runAgentGeneration(record: {
       ...details,
     }
     await emit(`pulpo.agent.workspace.${state}`, workspaceItem)
-    await snapshotIfDue()
+    await snapshotIfDue(true)
   }
   const manager: AgentWorkspace | undefined = phoneOnly ? undefined : computerDescribed && computerSession
     ? new ComputerWorkspace({
@@ -1038,7 +1066,7 @@ async function runAgentGeneration(record: {
     Object.assign(item, { status: 'running', startedAt: startedAt.toISOString() })
     await db.update(toolExecutions).set({ workspaceLeaseId: manager?.leaseId, status: 'running', startedAt, updatedAt: startedAt }).where(and(eq(toolExecutions.agentRunId, runId), eq(toolExecutions.operationId, operationId)))
     await emit('pulpo.agent.tool.started', item)
-    await snapshotIfDue()
+    await snapshotIfDue(true)
   }
   const webOperations = serialOperations()
   const webProviderExecutions = new Map<string, WebProviderExecution>()
@@ -1100,7 +1128,7 @@ async function runAgentGeneration(record: {
     }
     attachmentItems.set(operationId, item)
     await emit('pulpo.agent.attachment.created', item)
-    await snapshotIfDue()
+    await snapshotIfDue(true)
     return stored
   }
   // `pulpo files` commands from bash, answered with the chat's scope as it is when each arrives.
@@ -1115,7 +1143,7 @@ async function runAgentGeneration(record: {
       if (!count && !fileChangesItem) return
       fileChangesItem = { type: 'pulpo_file_changes', id: 'file-changes', count }
       await emit('pulpo.agent.files.changed', { ...fileChangesItem })
-      await snapshotIfDue()
+      await snapshotIfDue(true)
     },
     // Holds the command while the user decides; the answer route records the grant itself.
     requestPermission: !canAskToBrowseFiles ? undefined : async ({ command, path }, signal) => {
@@ -1154,7 +1182,7 @@ async function runAgentGeneration(record: {
       if (!totals.applied && !totals.suggested && !computerChangesItem) return
       computerChangesItem = buildComputerChangesItem(responseId, computerSession.sessionId, totals)
       await emit('pulpo.agent.computer.changed', { ...computerChangesItem })
-      await snapshotIfDue()
+      await snapshotIfDue(true)
     },
   }) : undefined
   const relay = routeRelayRequests(computerFolderRelay, filesRelay)
@@ -1198,11 +1226,15 @@ async function runAgentGeneration(record: {
     agentAbortReason ??= 'response_timeout'
     agent.abort()
   }, settings.responseTimeoutSeconds * 1000)
-  const cancellationTimer = setInterval(() => void isCancellationRequested(responseId).then((cancelled) => {
-    if (!cancelled) return
-    agentAbortReason ??= 'cancellation'
-    agent.abort()
-  }), 500)
+  abortTimer.unref()
+  const cancellationTimer = setInterval(() => {
+    void isCancellationRequested(responseId).then((cancelled) => {
+      if (!cancelled) return
+      agentAbortReason ??= 'cancellation'
+      agent.abort()
+    }).catch(() => undefined)
+  }, 500)
+  cancellationTimer.unref()
   const initialParameters = resolveAgentModelParameters(active.model, record.response.parameters)
   let firstTokenTimeout: FirstTokenTimeout | undefined
   const attemptTools = (context: GenerationContext) => toolsDisabled ? [] : [
@@ -1281,7 +1313,7 @@ async function runAgentGeneration(record: {
       const contextLimit = hardContextLimit(active.model.contextWindow)
       if (contextTokens > contextLimit) throw new Error(contextOverflowErrorMessage(contextTokens, contextLimit))
       const resolvedParameters = resolveAgentModelParameters(active.model, record.response.parameters, options?.reasoning)
-      const pricing = await getActivePricing(active.model.id)
+      const pricing = await cachedActivePricing(active.model.id)
       const reservation = await resizeBudgetReservation({
         responseId,
         accruedCostMicros: accruedCostMicros + accruedToolCostMicros + sidecarCostMicros + workspaceHoldMicrosAmount,
@@ -1370,14 +1402,26 @@ async function runAgentGeneration(record: {
     } else if (event.type === 'message_start' && event.message.role === 'assistant') {
       if (!modelTurnStartedAt.has(modelTurns)) modelTurnStartedAt.set(modelTurns, Date.now())
       const attemptId = newId()
-      const pricing = turnPricing.get(modelTurns) ?? await getActivePricing(active.model.id)
+      const pricing = turnPricing.get(modelTurns) ?? await cachedActivePricing(active.model.id)
       turnRuntime.set(modelTurns, { runtime: active, index: activeIndex })
       turnAttemptIds.set(modelTurns, attemptId)
       turnPricing.set(modelTurns, pricing)
       turnRetryAttempts.set(modelTurns, currentRetryAttempt)
-      await db.insert(generationAttempts).values({ id: attemptId, requestLogId: requestLog.id, modelId: active.model.id, upstreamModelId: active.model.upstreamModelId, source: 'agent', purpose: 'generation', fallbackFromModelId: activeIndex ? runtimes[activeIndex - 1]!.model.id : null, retryAttempt: currentRetryAttempt, turnNumber: modelTurns, status: 'in_progress' })
-      await db.update(responses).set({ actualModelId: active.model.id, pricingVersionId: pricing.id }).where(eq(responses.id, responseId))
-      await db.update(requestLogs).set({ status: 'in_progress', currentModelId: active.model.id, currentRetryAttempt, currentTurnNumber: modelTurns, fallbackUsed: activeIndex > 0, updatedAt: new Date() }).where(eq(requestLogs.id, requestLog.id))
+      const shouldUpdateResponseModel = persistedActualModelId !== active.model.id || persistedPricingVersionId !== pricing.id
+      const writes: Promise<unknown>[] = [
+        db.insert(generationAttempts).values({ id: attemptId, requestLogId: requestLog.id, modelId: active.model.id, upstreamModelId: active.model.upstreamModelId, source: 'agent', purpose: 'generation', fallbackFromModelId: activeIndex ? runtimes[activeIndex - 1]!.model.id : null, retryAttempt: currentRetryAttempt, turnNumber: modelTurns, status: 'in_progress' }),
+        db.update(requestLogs).set({ status: 'in_progress', currentModelId: active.model.id, currentRetryAttempt, currentTurnNumber: modelTurns, fallbackUsed: activeIndex > 0, updatedAt: new Date() }).where(eq(requestLogs.id, requestLog.id)),
+      ]
+      if (shouldUpdateResponseModel) {
+        writes.push(
+          db.update(responses).set({ actualModelId: active.model.id, pricingVersionId: pricing.id }).where(eq(responses.id, responseId))
+            .then(() => {
+              persistedActualModelId = active.model.id
+              persistedPricingVersionId = pricing.id
+            }),
+        )
+      }
+      await Promise.all(writes)
     } else if (event.type === 'message_update') {
       const update = event.assistantMessageEvent
       const substantiveOutput = agentStreamEventHasSubstantiveOutput(update)
@@ -1412,7 +1456,7 @@ async function runAgentGeneration(record: {
       const completedRuntime = turnRuntime.get(completedTurnNumber) ?? { runtime: active, index: activeIndex }
       const turnUsage = { inputTokens: message.usage.input + message.usage.cacheRead + message.usage.cacheWrite, cachedInputTokens: message.usage.cacheRead, cacheWriteTokens: message.usage.cacheWrite, outputTokens: message.usage.output, reasoningTokens: message.usage.reasoning ?? 0, totalTokens: message.usage.totalTokens }
       usage = { inputTokens: usage.inputTokens + turnUsage.inputTokens, cachedInputTokens: usage.cachedInputTokens + turnUsage.cachedInputTokens, cacheWriteTokens: usage.cacheWriteTokens + turnUsage.cacheWriteTokens, outputTokens: usage.outputTokens + turnUsage.outputTokens, reasoningTokens: usage.reasoningTokens + turnUsage.reasoningTokens, totalTokens: usage.totalTokens + turnUsage.totalTokens }
-      const pricing = turnPricing.get(completedTurnNumber) ?? await getActivePricing(completedRuntime.runtime.model.id)
+      const pricing = turnPricing.get(completedTurnNumber) ?? await cachedActivePricing(completedRuntime.runtime.model.id)
       const configuredTurnCost = calculateCostMicros(turnUsage, pricing)
       const providerTurnCost = completedRuntime.runtime.model.useProviderCost
         ? await turnProviderCosts.get(completedTurnNumber)?.()
@@ -1494,7 +1538,7 @@ async function runAgentGeneration(record: {
       toolItems.set(event.toolCallId, item)
       await db.insert(toolExecutions).values({ id: newId(), agentRunId: runId, operationId: event.toolCallId, toolName: event.toolName, arguments: {}, status: 'queued' }).onConflictDoNothing()
       await emit('pulpo.agent.tool.queued', item)
-      await snapshotIfDue()
+      await snapshotIfDue(true)
     } else if (event.type === 'tool_execution_update') {
       const item = toolItems.get(event.toolCallId); const delta = truncateUtf8(toolResultText(event.partialResult), settings.maxToolOutputBytes)
       if (item) item.output = delta
@@ -1541,13 +1585,18 @@ async function runAgentGeneration(record: {
         await tx.update(responses).set({ output: projection.output, lastSequence: projection.sequence, updatedAt: new Date() })
           .where(eq(responses.id, responseId))
       }) : undefined)
-      accruedToolCostMicros = await readToolCost()
+      if (event.toolName === 'generate_image') {
+        accruedToolCostMicros = await readToolCost()
+      } else {
+        accruedToolCostMicros += billedCostMicros
+      }
       webProviderExecutions.delete(event.toolCallId)
       if (manager?.continuedWithoutAgent) disableAgentTools()
-      await snapshotIfDue()
+      await snapshotIfDue(true)
     }
-    // Persist agent_runs.context at turn/tool boundaries instead of mid-token updates.
-    if (event.type !== 'message_update' && event.type !== 'tool_execution_update') {
+    // Persist agent_runs.context only when durable message history changes (user prompt,
+    // assistant message with tool calls before execution, and completed tool results).
+    if (event.type === 'message_end') {
       await persistRunContext(true)
     }
   }
@@ -1563,7 +1612,7 @@ async function runAgentGeneration(record: {
       requestInput: record.response.input,
       maxOutputTokens: Math.min(active.model.minimumOutputReservationTokens, publicOutputTokenLimit(active.model.maxOutputTokens, record.response.parameters as Record<string, unknown>).max_output_tokens),
       minimumOutputReservationTokens: active.model.minimumOutputReservationTokens,
-      pricing: await getActivePricing(active.model.id),
+      pricing: await cachedActivePricing(active.model.id),
     })
     await emit('pulpo.agent.started', { runId })
     // A compaction cut short by a crash never finishes; close it before the run goes on.
@@ -1598,6 +1647,7 @@ async function runAgentGeneration(record: {
       agent.state.model = active.piModel
       skipMessageCount = resumedMessages.length
     }
+    lastSnapshotAt = Date.now()
     if (existingRun && resumedRunContinues({ promptRecorded }, resumedMessages.length, skipMessageCount)) {
       // A crash mid-tool saves the tool-call message last; pi-agent-core cannot continue from it.
       const resumable = resumableAgentMessages(agent.state.messages, Date.now(), toolItems)
@@ -1694,7 +1744,7 @@ async function runAgentGeneration(record: {
     await persistResponseItems(responseId, latestPersistedOutput)
     const terminalContext = runContext()
     await db.update(agentRuns).set({ status: 'completed', context: terminalContext, hasMessages: terminalContext.messages.length > 0, modelTurns, toolCalls, completedAt: new Date(), updatedAt: new Date() }).where(eq(agentRuns.id, runId))
-    const finalResponder = lastResponder ?? { runtime: active, pricing: await getActivePricing(active.model.id) }
+    const finalResponder = lastResponder ?? { runtime: active, pricing: await cachedActivePricing(active.model.id) }
     await db.update(responses).set({ actualModelId: finalResponder.runtime.model.id, pricingVersionId: finalResponder.pricing.id }).where(eq(responses.id, responseId))
     const postTasks: PostResponseTaskResult = terminalStatus === 'completed'
       ? await runPostResponseTasks(record, finalResponder.runtime, latestPersistedOutput, requestLog.id)
@@ -1754,7 +1804,7 @@ async function runAgentGeneration(record: {
     await snapshot(status, errorMessage)
     const failedContext = runContext()
     await db.update(agentRuns).set({ status, error: errorMessage, context: failedContext, hasMessages: failedContext.messages.length > 0, completedAt: new Date(), updatedAt: new Date() }).where(eq(agentRuns.id, runId))
-    const finalResponder = lastResponder ?? { runtime: active, pricing: await getActivePricing(active.model.id) }
+    const finalResponder = lastResponder ?? { runtime: active, pricing: await cachedActivePricing(active.model.id) }
     await db.update(responses).set({ actualModelId: finalResponder.runtime.model.id, pricingVersionId: finalResponder.pricing.id }).where(eq(responses.id, responseId))
     const workspaceElapsedMs = workspaceReadyAtMs !== undefined && settings.billWorkspaces ? Date.now() - workspaceReadyAtMs : 0
     workspaceCostMicros = workspaceUsageMicros(workspaceElapsedMs, settings.workspacePricePerMinuteMicros)

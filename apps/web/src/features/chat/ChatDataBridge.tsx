@@ -16,6 +16,7 @@ import type {
 } from '@pulpo/contracts'
 import { mergeRevisionInvalidation, type RevisionInvalidationBatch } from '@pulpo/client-core'
 import { apiRequest, ApiError } from '@/lib/api'
+import { chatById } from '@/lib/chat-index'
 import { hydrateCachedChat, localAccountKey, localDb } from '@/lib/local-first/database'
 import { flushOutbox } from '@/lib/local-first/outbox'
 import { queryClient } from '@/lib/query-client'
@@ -91,7 +92,7 @@ export function ChatDataBridge() {
     previousRouteChatIdRef.current = routeChatId
     if (previousRouteChatId && previousRouteChatId !== routeChatId) {
       const { chats, abandonTemporaryChat } = useChat.getState()
-      if (chats.some((chat) => chat.id === previousRouteChatId && chat.temporary)) {
+      if (chatById(chats, previousRouteChatId)?.temporary) {
         abandonTemporaryChat(previousRouteChatId)
       }
     }
@@ -116,7 +117,7 @@ export function ChatDataBridge() {
     if (chatId && chatQuery.error instanceof ApiError) {
       const { code, status } = chatQuery.error
       const { chats, markTemporaryExpired } = useChat.getState()
-      if (code === 'temporary_chat_expired' || (routeChatId && status === 404 && chats.some((chat) => chat.id === chatId && chat.temporary))) {
+      if (code === 'temporary_chat_expired' || (routeChatId && status === 404 && chatById(chats, chatId)?.temporary)) {
         markTemporaryExpired(chatId)
       }
     }
@@ -146,9 +147,12 @@ export function ChatDataBridge() {
 
     let eventFrame: number | undefined
     let eventFrameIsRaf = false
+    let lastEventFlushAt = 0
     let cursorTimer: number | undefined
     let revisionTimer: number | undefined
     let disposed = false
+    const STREAM_EVENT_COALESCE_MS = 33
+    const HIDDEN_EVENT_COALESCE_MS = 50
     const accountScope = localAccountKey(userId)
     const pendingQueryKeys = new Map<string, string[]>()
     let pendingRevision: RevisionInvalidationBatch | undefined
@@ -169,7 +173,7 @@ export function ChatDataBridge() {
     const rememberCursor = (responseId: string, sequence: number) => {
       const state = useChat.getState()
       const responseChatId = state.responseChatIds[responseId]
-      if (responseChatId && state.chats.some((chat) => chat.id === responseChatId && chat.temporary)) {
+      if (responseChatId && chatById(state.chats, responseChatId)?.temporary) {
         pendingCursors.delete(responseId)
         void localDb.responseCursors.delete(`${currentTabId}:${responseId}`)
         return
@@ -219,12 +223,20 @@ export function ChatDataBridge() {
         !current || event.sequence > current.sequence ? event : current, undefined as ResponseEvent | undefined)
       if (latest) rememberCursor(latest.responseId, latest.sequence)
     }
+    const cancelScheduledEventFlush = () => {
+      if (eventFrame === undefined) return
+      if (eventFrameIsRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(eventFrame)
+      else window.clearTimeout(eventFrame)
+      eventFrame = undefined
+      eventFrameIsRaf = false
+    }
     const flushEventBatches = (responseId?: string) => {
       if (!responseId) {
         eventFrame = undefined
         eventFrameIsRaf = false
       }
       const responseIds = responseId ? [responseId] : [...pendingEvents.keys()]
+      let appliedAny = false
       for (const id of responseIds) {
         const events = pendingEvents.get(id)
         if (!events) continue
@@ -232,20 +244,29 @@ export function ChatDataBridge() {
         const { ready, pending } = takeContiguousResponseEvents(events, currentSequence)
         if (pending.length) pendingEvents.set(id, pending)
         else pendingEvents.delete(id)
-        if (ready.length) applyEventBatch(ready)
+        if (ready.length) {
+          applyEventBatch(ready)
+          appliedAny = true
+        }
       }
+      if (appliedAny) lastEventFlushAt = Date.now()
+      if (pendingEvents.size === 0) cancelScheduledEventFlush()
     }
     const queueEvent = (event: ResponseEvent) => {
       const events = pendingEvents.get(event.responseId)
       if (events) events.push(event)
       else pendingEvents.set(event.responseId, [event])
       if (eventFrame === undefined) {
-        if (typeof requestAnimationFrame === 'function' && document.visibilityState !== 'hidden') {
+        const hidden = document.visibilityState === 'hidden'
+        const interval = hidden ? HIDDEN_EVENT_COALESCE_MS : STREAM_EVENT_COALESCE_MS
+        const elapsed = Date.now() - lastEventFlushAt
+        const remaining = interval - elapsed
+        if (!hidden && remaining <= 0 && typeof requestAnimationFrame === 'function') {
           eventFrameIsRaf = true
           eventFrame = requestAnimationFrame(() => flushEventBatches())
         } else {
           eventFrameIsRaf = false
-          eventFrame = window.setTimeout(() => flushEventBatches(), 50)
+          eventFrame = window.setTimeout(() => flushEventBatches(), Math.max(remaining, hidden ? HIDDEN_EVENT_COALESCE_MS : 1))
         }
       }
     }

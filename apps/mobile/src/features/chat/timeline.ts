@@ -293,8 +293,9 @@ export function filesPermissionLabel(item: FilesPermissionItem, live: boolean): 
 
 /** The request a reply is waiting on, while the user can still answer it. */
 export function pendingFilesPermission(output: readonly unknown[] | undefined, inProgress: boolean, now = Date.now()): FilesPermissionItem | undefined {
-  if (!inProgress) return undefined
-  for (const item of [...output ?? []].reverse()) {
+  if (!inProgress || !output?.length) return undefined
+  for (let i = output.length - 1; i >= 0; i -= 1) {
+    const item = output[i]
     if ((item as { type?: unknown } | null)?.type !== 'pulpo_files_permission') continue
     const parsed = filesPermissionItemSchema.safeParse(item)
     if (parsed.success && parsed.data.status === 'awaiting_decision' && Date.parse(parsed.data.expires_at) > now) return parsed.data
@@ -335,8 +336,9 @@ export function phoneConfirmationLabel(item: PhoneConfirmationItem, live: boolea
 
 /** The phone tool confirmation a reply is waiting on, while the user can still answer it. */
 export function pendingPhoneConfirmation(output: readonly unknown[] | undefined, inProgress: boolean, now = Date.now()): PhoneConfirmationItem | undefined {
-  if (!inProgress) return undefined
-  for (const item of [...output ?? []].reverse()) {
+  if (!inProgress || !output?.length) return undefined
+  for (let i = output.length - 1; i >= 0; i -= 1) {
+    const item = output[i]
     if ((item as { type?: unknown } | null)?.type !== 'pulpo_phone_confirmation') continue
     const parsed = phoneConfirmationItemSchema.safeParse(item)
     if (parsed.success && phoneConfirmationIsLive(parsed.data, true, now)) return parsed.data
@@ -354,8 +356,9 @@ function promptedRequest<T extends { status: string }>(
   type: string,
   parse: (item: unknown) => { success: true; data: T } | { success: false },
 ): T | undefined {
-  if (!inProgress) return undefined
-  for (const item of [...output ?? []].reverse()) {
+  if (!inProgress || !output?.length) return undefined
+  for (let i = output.length - 1; i >= 0; i -= 1) {
+    const item = output[i]
     if ((item as { type?: unknown } | null)?.type !== type) continue
     const parsed = parse(item)
     if (!parsed.success) continue

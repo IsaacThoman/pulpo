@@ -1,6 +1,6 @@
 import { protectTranscriptRequest } from '../data/transcriptResidency'
 import { nativeUsageErrorMessage } from '../features/usage-limits/errors'
-import { billingHandoffResponseSchema, CLIENT_FEATURES_HEADER, clientFeaturesHeaderValue, CLIENT_PLATFORM_HEADER, creditSummarySchema, type BillingHandoffDestination, signupPromoResponseSchema, usageLimitsSchema } from '@pulpo/contracts'
+import { billingHandoffResponseSchema, CLIENT_FEATURES_HEADER, clientFeaturesHeaderValue, CLIENT_PLATFORM_HEADER, creditSummarySchema, type BillingHandoffDestination, signupPromoResponseSchema, usageLimitsSchema, useWeeklyUsageResetResponseSchema } from '@pulpo/contracts'
 import type { NativeDevice, DeviceSessionList, MobileConfig, NativeAuthResponse, PasskeyAuthenticationResponse, PasskeyCeremony, PasskeyList, PasskeyRegistrationResponse, PasskeySummary, TwoFactorEnrollment, TwoFactorRecoveryCodes, TwoFactorStatus, UsageVisibility, User } from '@pulpo/contracts'
 import type { MobileModel, ServerChat, ServerDeletedChat, ServerFolder } from '../types'
 
@@ -192,6 +192,7 @@ export const mobileApi = {
   }),
   /** Plan usage limits as percentages, without balances or prices. */
   usageLimits: () => apiRequest<unknown>('/api/billing/limits').then((value) => usageLimitsSchema.parse(value)),
+  useWeeklyUsageReset: () => apiRequest<unknown>('/api/billing/usage-resets/use', { method: 'POST', body: {} }).then((value) => useWeeklyUsageResetResponseSchema.parse(value)),
   /** Credit balances and auto top-up state; shown only where `capabilities.credits` allows (features/credits). */
   creditSummary: () => apiRequest<unknown>('/api/billing/summary').then((value) => creditSummarySchema.parse(value)),
   signupPromo: () => apiRequest<unknown>('/api/billing/signup-promo').then((value) => signupPromoResponseSchema.parse(value).offer),

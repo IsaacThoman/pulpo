@@ -3,6 +3,27 @@ import { extension } from './extension-api'
 import { bangNavigationRule, destinationUrl, hostPattern, parseOrigin } from './instance'
 import { readLocalOrigin, readSettings, refreshPreferences } from './storage'
 
+let cachedSettings: ReturnType<typeof readSettings> | undefined
+
+function invalidateSettings() {
+  cachedSettings = undefined
+}
+
+function getSettings() {
+  if (!cachedSettings) {
+    const pending = readSettings()
+    cachedSettings = pending
+    void pending.catch(() => {
+      if (cachedSettings === pending) cachedSettings = undefined
+    })
+  }
+  return cachedSettings
+}
+
+extension.storage.onChanged?.addListener((_changes, areaName) => {
+  if (!areaName || areaName === 'local' || areaName === 'sync') invalidateSettings()
+})
+
 let ruleUpdate = Promise.resolve<unknown>(undefined)
 function queueRuleUpdate(update: () => Promise<unknown>) {
   const pending = ruleUpdate.then(update)
@@ -37,6 +58,7 @@ async function changeOrigin(value: string) {
   await installRule(origin)
   try {
     await extension.storage.local.set({ origin: origin.origin })
+    invalidateSettings()
   } catch (error) {
     await installRule(previous)
     throw error
@@ -46,10 +68,13 @@ async function changeOrigin(value: string) {
 
 const refreshes = new Map<string, ReturnType<typeof refreshPreferences>>()
 async function refreshAccount() {
-  const current = await readSettings()
+  const current = await getSettings()
   const pending = refreshes.get(current.origin)
   if (pending) return pending
-  const refresh = refreshPreferences(current).finally(() => { refreshes.delete(current.origin) })
+  const refresh = refreshPreferences(current).finally(() => {
+    refreshes.delete(current.origin)
+    invalidateSettings()
+  })
   refreshes.set(current.origin, refresh)
   return refresh
 }
@@ -84,7 +109,7 @@ function escapeDescription(description: string) {
 const omnibox = extension.omnibox
 omnibox?.setDefaultSuggestion({ description: 'Search with Pulpo or type ! to find a shortcut' })
 omnibox?.onInputChanged.addListener((text, suggest) => {
-  void readSettings().then(({ bangs }) => {
+  void getSettings().then(({ bangs }) => {
     suggest(bangSuggestions(text, bangs).map(({ bang, content }) => ({
       content,
       description: escapeDescription('!' + bang.trigger + ' · ' + bang.name),
@@ -92,7 +117,7 @@ omnibox?.onInputChanged.addListener((text, suggest) => {
   })
 })
 omnibox?.onInputEntered.addListener((text, disposition) => {
-  void readSettings().then(({ origin, bangs }) => {
+  void getSettings().then(({ origin, bangs }) => {
     const url = destinationUrl(origin, text.trim(), bangs)
     return disposition === 'currentTab'
       ? extension.tabs.update({ url })

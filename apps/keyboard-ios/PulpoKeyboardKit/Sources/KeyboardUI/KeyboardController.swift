@@ -415,6 +415,7 @@ public final class KeyboardController: NSObject {
       if bridge?.pendingRequest == request { bridge?.pendingRequest = nil }
       finishDictation()
     }
+    inKeyboard.releaseIfIdle()
     rootView.keys.cancelAllTouches()
     rootView.emoji?.cancelInteractions()
     // The keyboard reappears on the letters.
@@ -695,7 +696,7 @@ public final class KeyboardController: NSObject {
         pendingEmojiPresentation = true
         return
       }
-      let panel = EmojiPanelView(style: rootView.style, catalog: catalog, history: emojiHistory)
+      let panel = EmojiPanelView(style: rootView.style, catalog: catalog, history: emojiHistory, alreadyFiltered: true)
       panel.delegate = self
       if rootView.emojiOffset > 0 { panel.scrollOffset = rootView.emojiOffset }
       rootView.insertSubview(panel, belowSubview: rootView.dictation)

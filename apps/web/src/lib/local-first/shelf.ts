@@ -8,6 +8,10 @@ import { saveComposerDraft, type PersistedDraftAttachment } from './composer-dra
 
 import { webShelves as shelves } from './shelf-registry'
 export { clearWebShelves } from './shelf-registry'
+
+const SHELF_SYNC_COALESCE_MS = 2_000
+const shelfForceSync = new WeakMap<ShelfSync, () => void>()
+
 export function shelfDraftAttachments(attachments: ShelfAttachment[]): PersistedDraftAttachment[] {
   return attachments.map((a) => ({ localId: a.localId, serverId: a.id, name: a.name, mimeType: a.mimeType,
     size: a.size, status: a.id ? 'ready' : 'uploading', file: a.source instanceof Blob ? a.source : undefined }))
@@ -28,12 +32,22 @@ export function webShelf(userId: string): ShelfSync {
     tail = result.then(() => undefined, () => undefined)
     return result
   }
+  let hasPendingOps = false
+  let inFlightHydrate: Promise<void> | null = null
+  let inFlightSync: Promise<void> | null = null
+  let lastSyncedAt = 0
+  let forceNextSync = false
   shelf = new ShelfSync({
     uuid: () => crypto.randomUUID(),
     replayLock: (work) => typeof navigator !== 'undefined' && navigator.locks ? navigator.locks.request(`${key}:replay`, work) : work(),
     lock: (work) => typeof navigator !== 'undefined' && navigator.locks ? navigator.locks.request(key, work) : localLock(work),
-    load: async () => (await localDb.kv.get(key))?.value as ShelfCheckpoint | undefined ?? null,
+    load: async () => {
+      const checkpoint = (await localDb.kv.get(key))?.value as ShelfCheckpoint | undefined ?? null
+      hasPendingOps = Boolean(checkpoint?.operations.length)
+      return checkpoint
+    },
     save: async (checkpoint: ShelfCheckpoint, handoff?: ShelfHandoff) => {
+      hasPendingOps = checkpoint.operations.length > 0
       await localDb.transaction('rw', localDb.kv, localDb.drafts, async () => {
         await localDb.kv.put({ key, value: checkpoint, updatedAt: Date.now() })
         if (handoff) {
@@ -48,7 +62,11 @@ export function webShelf(userId: string): ShelfSync {
         }
       })
     },
-    read: () => request<ShelfSnapshot>('/api/shelved-drafts'),
+    read: async () => {
+      const snapshot = await request<ShelfSnapshot>('/api/shelved-drafts')
+      lastSyncedAt = Date.now()
+      return snapshot
+    },
     mutate: (body) => request<ShelfSnapshot>('/api/shelved-drafts', { method: 'POST', body }),
     release: async (attachments) => {
       const drafts = await localDb.drafts.where('userId').equals(account).toArray()
@@ -74,16 +92,45 @@ export function webShelf(userId: string): ShelfSync {
       }
     },
   })
+  const rawHydrate = shelf.hydrate.bind(shelf)
+  shelf.hydrate = () => {
+    if (inFlightHydrate) return inFlightHydrate
+    const work = rawHydrate().finally(() => {
+      if (inFlightHydrate === work) inFlightHydrate = null
+    })
+    inFlightHydrate = work
+    return work
+  }
+  const rawSync = shelf.sync.bind(shelf)
+  shelf.sync = () => {
+    if (!forceNextSync && !hasPendingOps) {
+      if (inFlightSync) return inFlightSync
+      if (lastSyncedAt > 0 && Date.now() - lastSyncedAt < SHELF_SYNC_COALESCE_MS) {
+        return Promise.resolve()
+      }
+    }
+    forceNextSync = false
+    const work = rawSync().finally(() => {
+      if (inFlightSync === work) inFlightSync = null
+    })
+    inFlightSync = work
+    return work
+  }
+  shelfForceSync.set(shelf, () => {
+    forceNextSync = true
+    void shelf!.sync()
+  })
   shelves.set(account, shelf)
   return shelf
 }
 export function bindWebShelfSocket(userId: string, socket: Socket<ServerToClientEvents, ClientToServerEvents>): () => void {
   const shelf = webShelf(userId)
   const sync = () => { void shelf.sync() }
-  const changed = (event: { scopes?: string[] }) => { if (!event.scopes?.length || event.scopes.includes('shelved-drafts')) sync() }
+  const forceSync = () => { (shelfForceSync.get(shelf) ?? sync)() }
+  const changed = (event: { scopes?: string[] }) => { if (!event.scopes?.length || event.scopes.includes('shelved-drafts')) forceSync() }
   const foreground = () => { if (document.visibilityState === 'visible') sync() }
   socket.on('connect', sync); socket.on('account.revision', changed)
-  window.addEventListener('online', sync); document.addEventListener('visibilitychange', foreground)
+  window.addEventListener('online', forceSync); document.addEventListener('visibilitychange', foreground)
   void shelf.hydrate().then(sync).catch(() => undefined)
-  return () => { socket.off('connect', sync); socket.off('account.revision', changed); window.removeEventListener('online', sync); document.removeEventListener('visibilitychange', foreground) }
+  return () => { socket.off('connect', sync); socket.off('account.revision', changed); window.removeEventListener('online', forceSync); document.removeEventListener('visibilitychange', foreground) }
 }

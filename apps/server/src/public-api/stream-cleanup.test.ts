@@ -36,4 +36,16 @@ describe('public response stream cleanup', () => {
     expect(subscriber.disconnect).toHaveBeenCalledTimes(1)
     expect(reply.end).toHaveBeenCalledTimes(1)
   })
+
+  it('supports shared multiplexer unsubscribe handles idempotently', () => {
+    const subscriber = { unsubscribe: vi.fn(async () => undefined) }
+    const reply = { writableEnded: false, end: vi.fn() }
+    const close = createStreamCloser(subscriber, reply)
+
+    close()
+    close()
+
+    expect(subscriber.unsubscribe).toHaveBeenCalledTimes(1)
+    expect(reply.end).toHaveBeenCalledTimes(1)
+  })
 })

@@ -1556,10 +1556,94 @@ public final class KeyboardEngine {
     }).reversed())
     let words = phrase.split(separator: " ")
     guard !words.isEmpty else { return }
-    for start in max(0, words.count - 8)..<words.count {
-      let query = String(phrase[words[start].startIndex...])
-      guard query.count <= 80,
-            let emoji = emojiSuggester.suggestions(for: query, limit: 1).first else { continue }
+    let tailStart = max(0, words.count - 8)
+    let tailWords = words[tailStart...]
+    let tailSlice = phrase[tailWords.first!.startIndex...]
+
+    // Fast path when the trailing phrase is already clean lowercase single-spaced ASCII.
+    var cleanASCII = true
+    var prevSpace = false
+    for byte in tailSlice.utf8 {
+      if byte == 0x20 {
+        if prevSpace { cleanASCII = false; break }
+        prevSpace = true
+      } else if byte >= 97 && byte <= 122 {
+        prevSpace = false
+      } else {
+        cleanASCII = false; break
+      }
+    }
+
+    var normPhrase = ""
+    var normOffsets: [Int] = []
+    var foldedPhrase = ""
+    var foldedOffsets: [Int] = []
+    var tailIsSearchText = true
+    if !cleanASCII {
+      tailIsSearchText = EmojiSuggester.isSearchText(String(tailSlice))
+      var normParts: [String] = []
+      normParts.reserveCapacity(tailWords.count)
+      var foldedParts: [String] = []
+      foldedParts.reserveCapacity(tailWords.count)
+      for word in tailWords {
+        let s = String(word)
+        normParts.append(EmojiSuggester.normalized(s))
+        foldedParts.append(EmojiSuggester.foldedName(s))
+      }
+      normPhrase.reserveCapacity(tailSlice.utf8.count)
+      normOffsets = Array(repeating: 0, count: tailWords.count)
+      var pending: [Int] = []
+      for (i, part) in normParts.enumerated() {
+        if part.isEmpty {
+          pending.append(i)
+        } else {
+          if !normPhrase.isEmpty { normPhrase.append(" ") }
+          let byteOffset = normPhrase.utf8.count
+          normPhrase.append(part)
+          for p in pending { normOffsets[p] = byteOffset }
+          pending.removeAll(keepingCapacity: true)
+          normOffsets[i] = byteOffset
+        }
+      }
+      for p in pending { normOffsets[p] = normPhrase.utf8.count }
+
+      foldedPhrase.reserveCapacity(tailSlice.utf8.count)
+      foldedOffsets = Array(repeating: 0, count: tailWords.count)
+      pending.removeAll(keepingCapacity: true)
+      for (i, part) in foldedParts.enumerated() {
+        if part.isEmpty {
+          pending.append(i)
+        } else {
+          if !foldedPhrase.isEmpty { foldedPhrase.append(" ") }
+          let byteOffset = foldedPhrase.utf8.count
+          foldedPhrase.append(part)
+          for p in pending { foldedOffsets[p] = byteOffset }
+          pending.removeAll(keepingCapacity: true)
+          foldedOffsets[i] = byteOffset
+        }
+      }
+      for p in pending { foldedOffsets[p] = foldedPhrase.utf8.count }
+    }
+
+    for offset in 0..<tailWords.count {
+      let wordStart = words[tailStart + offset].startIndex
+      let rawSlice = phrase[wordStart...]
+      let charCount = cleanASCII ? rawSlice.utf8.count : rawSlice.count
+      guard charCount <= 80 else { continue }
+      let normKey: Substring
+      let foldedKey: Substring
+      let isSearch: Bool
+      if cleanASCII {
+        normKey = rawSlice
+        foldedKey = rawSlice
+        isSearch = true
+      } else {
+        normKey = normPhrase[normPhrase.utf8.index(normPhrase.startIndex, offsetBy: normOffsets[offset])...]
+        foldedKey = foldedPhrase[foldedPhrase.utf8.index(foldedPhrase.startIndex, offsetBy: foldedOffsets[offset])...]
+        isSearch = tailIsSearchText || EmojiSuggester.isSearchText(String(rawSlice))
+      }
+      guard let emoji = emojiSuggester.firstSuggestion(normalizedKey: normKey, foldedName: foldedKey, isSearchText: isSearch) else { continue }
+      let query = String(rawSlice)
       let value = emojiHistory?.preferred(for: emoji) ?? emoji.value
       let suggestion = Suggestion(text: value, kind: .emoji, accessibilityLabel: "\(emoji.name) emoji")
       if storedSuggestions.slots.count < 3 {
@@ -1567,7 +1651,7 @@ public final class KeyboardEngine {
       } else if let index = storedSuggestions.slots.indices.reversed().first(where: {
         storedSuggestions.slots[$0].kind != .literal && !storedSuggestions.slots[$0].isAutocorrection && $0 != 1
       }) {
-        guard emojiMayReplace(emoji, slot: index, query: query, matcher: emojiSuggester) else { continue }
+        guard emojiMayReplace(emoji, slot: index, query: query, normalizedKey: normKey, foldedName: foldedKey, isSearchText: isSearch, matcher: emojiSuggester) else { continue }
         storedSuggestions.slots[index] = suggestion
       } else { return }
       offeredEmoji = OfferedEmoji(value: value, query: query, before: current,
@@ -1579,7 +1663,7 @@ public final class KeyboardEngine {
 
   /// Whether a matched emoji may take a word's place in a full strip. Space
   /// never applies an emoji, so the word it displaces is the cost.
-  private func emojiMayReplace(_ emoji: Emoji, slot index: Int, query: String, matcher: EmojiSuggester) -> Bool {
+  private func emojiMayReplace(_ emoji: Emoji, slot index: Int, query: String, normalizedKey: Substring, foldedName: Substring, isSearchText: Bool, matcher: EmojiSuggester) -> Bool {
     // Everyday words also occur in emoji names and keywords ("face with steam
     // from nose", "sign of the horns", "love-you gesture"). They rarely ask for
     // an emoji, and their slot predicts or completes the next word.
@@ -1589,7 +1673,7 @@ public final class KeyboardEngine {
       return lexicon.unigramLogProbability(id) > Self.commonWordLogProbability
     }
     let words = query.split(separator: " ")
-    if matcher.suggestions(for: query, limit: 1, prefixes: false).first == emoji {
+    if matcher.firstSuggestion(normalizedKey: normalizedKey, foldedName: foldedName, isSearchText: isSearchText, prefixes: false) == emoji {
       return words.contains { !isCommon($0) }
     }
     // Nearly every three-letter prefix starts some emoji keyword ("tha" ->

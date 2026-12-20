@@ -2,6 +2,267 @@ import { Lexer, type Token } from 'marked'
 import { SPEECH_REQUEST_MAX_INPUT_LENGTH, type PublicSpeechModel } from '@pulpo/contracts'
 import { SPEECH_MIME_TYPES, joinSpeechAudio, speechFileName, type SpeechAudioFile, type SpeechAudioFormat } from './speech-file.js'
 
+const SPEECH_URL_RE = /https?:\/\/[^\s<>]+/gi
+const SPEECH_THEMATIC_BREAK_RE = /^[ ]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/
+const SPEECH_PREFIX_RE = /^(?:[ ]{0,3}(?:#{1,6}(?:[ \t]+|$)|(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$))|>[ \t]?)/
+
+function speechMatchFenceOpen(line: string): { marker: number; count: number } | null {
+  let i = 0
+  let indent = 0
+  while (i < line.length && (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)) {
+    indent += line.charCodeAt(i) === 9 ? 4 : 1
+    i += 1
+  }
+  if (indent > 3 || i >= line.length) return null
+  const ch = line.charCodeAt(i)
+  if (ch !== 96 /* '`' */ && ch !== 126 /* '~' */) return null
+  let count = 0
+  while (i < line.length && line.charCodeAt(i) === ch) {
+    count += 1
+    i += 1
+  }
+  if (count < 3) return null
+  if (ch === 96) {
+    for (let k = i; k < line.length; k += 1) {
+      if (line.charCodeAt(k) === 96) return null
+    }
+  }
+  return { marker: ch, count }
+}
+
+function speechMatchFenceClose(line: string, marker: number, minCount: number): boolean {
+  let i = 0
+  let indent = 0
+  while (i < line.length && (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)) {
+    indent += line.charCodeAt(i) === 9 ? 4 : 1
+    i += 1
+  }
+  if (indent > 3 || i >= line.length) return false
+  let count = 0
+  while (i < line.length && line.charCodeAt(i) === marker) {
+    count += 1
+    i += 1
+  }
+  if (count < minCount) return false
+  while (i < line.length) {
+    const ch = line.charCodeAt(i)
+    if (ch !== 32 && ch !== 9 && ch !== 13) return false
+    i += 1
+  }
+  return true
+}
+
+function speechLeadingIndent(line: string): number {
+  let indent = 0
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line.charCodeAt(i)
+    if (ch === 32) indent += 1
+    else if (ch === 9) indent += 4
+    else break
+  }
+  return indent
+}
+
+function isSpeechWhitespace(codePoint: number): boolean {
+  if (codePoint === 0x20 || codePoint === 0x09 || codePoint === 0x0a || codePoint === 0x0d || codePoint === 0x0b || codePoint === 0x0c) return true
+  if (codePoint < 0x80) return false
+  return codePoint === 0xa0
+    || codePoint === 0x1680
+    || (codePoint >= 0x2000 && codePoint <= 0x200a)
+    || codePoint === 0x2028
+    || codePoint === 0x2029
+    || codePoint === 0x202f
+    || codePoint === 0x205f
+    || codePoint === 0x3000
+    || codePoint === 0xfeff
+}
+
+function hasVisibleWordChar(text: string): boolean {
+  for (let i = 0; i < text.length;) {
+    const cp = text.codePointAt(i)!
+    if (
+      (cp >= 48 && cp <= 57)
+      || (cp >= 65 && cp <= 90)
+      || (cp >= 97 && cp <= 122)
+      || (cp >= 0xc0 && !isSpeechWhitespace(cp))
+    ) {
+      return true
+    }
+    i += cp > 0xffff ? 2 : 1
+  }
+  return false
+}
+
+function hasNonWhitespace(text: string): boolean {
+  for (let i = 0; i < text.length;) {
+    const cp = text.codePointAt(i)!
+    if (!isSpeechWhitespace(cp)) return true
+    i += cp > 0xffff ? 2 : 1
+  }
+  return false
+}
+
+function tokensHaveSpeechText(tokens: Token[]): boolean {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!
+    if (token.type === 'code' || token.type === 'image' || token.type === 'html' || token.type === 'hr') continue
+    if (token.type === 'space' || token.type === 'br') continue
+    if (token.type === 'list') {
+      const items = token.items as Array<{ tokens: Token[] }>
+      for (let j = 0; j < items.length; j += 1) {
+        if (tokensHaveSpeechText(items[j]!.tokens)) return true
+      }
+      continue
+    }
+    if (token.type === 'table') {
+      if (token.header.length >= 2) return true
+      const rows = [token.header, ...token.rows] as Array<Array<{ tokens: Token[] }>>
+      for (let r = 0; r < rows.length; r += 1) {
+        const row = rows[r]!
+        for (let c = 0; c < row.length; c += 1) {
+          if (tokensHaveSpeechText(row[c]!.tokens)) return true
+        }
+      }
+      continue
+    }
+    if ('tokens' in token && token.tokens) {
+      if (tokensHaveSpeechText(token.tokens)) return true
+      continue
+    }
+    if ('text' in token && typeof token.text === 'string' && hasNonWhitespace(token.text)) return true
+  }
+  return false
+}
+
+function hasSpeechTextFallback(markdown: string): boolean {
+  // When no URL scheme can appear, short-circuit the token walk without concatenating strings.
+  if (!markdown.includes('://') && !markdown.includes(':\\/')) {
+    return tokensHaveSpeechText(Lexer.lex(markdown))
+  }
+  return Boolean(speechText(markdown))
+}
+
+/**
+ * Fast predicate equivalent to `Boolean(speechText(markdown))` with early exit on the first
+ * speakable non-URL text outside code fences, images, HTML blocks, and thematic breaks.
+ */
+export function hasSpeechText(markdown: string): boolean {
+  if (!markdown) return false
+
+  let pos = 0
+  let fence: { marker: number; count: number } | null = null
+  let prevLineBlank = true
+
+  while (pos < markdown.length) {
+    let lineEnd = markdown.indexOf('\n', pos)
+    const nextPos = lineEnd === -1 ? markdown.length : lineEnd + 1
+    if (lineEnd === -1) lineEnd = markdown.length
+    if (lineEnd > pos && markdown.charCodeAt(lineEnd - 1) === 13) lineEnd -= 1
+    const line = markdown.slice(pos, lineEnd)
+    pos = nextPos
+
+    if (fence) {
+      if (speechMatchFenceClose(line, fence.marker, fence.count)) {
+        fence = null
+        prevLineBlank = true
+      }
+      continue
+    }
+
+    if (!hasNonWhitespace(line)) {
+      prevLineBlank = true
+      continue
+    }
+
+    const indent = speechLeadingIndent(line)
+    if (prevLineBlank && indent >= 4) {
+      // Indented code block; stays in code mode while blank/indented lines continue.
+      continue
+    }
+
+    const opened = speechMatchFenceOpen(line)
+    if (opened) {
+      fence = opened
+      continue
+    }
+
+    if (SPEECH_THEMATIC_BREAK_RE.test(line)) {
+      prevLineBlank = true
+      continue
+    }
+
+    const trimmedStart = line.trimStart()
+    // HTML blocks and link reference definitions can span lines and suppress subsequent lines.
+    if (trimmedStart.startsWith('<') || trimmedStart.startsWith('[')) {
+      return hasSpeechTextFallback(markdown)
+    }
+
+    // Strip leading blockquote / heading / list prefix to inspect plain prose on this line.
+    let body = line
+    let hadContainer = false
+    while (true) {
+      const match = SPEECH_PREFIX_RE.exec(body)
+      if (!match) break
+      if (match[0].includes('>') || !match[0].includes('#')) hadContainer = true
+      body = body.slice(match[0].length)
+      if (match[0].includes('#')) break
+    }
+
+    const bodyTrimmed = body.trimStart()
+    if (!bodyTrimmed) {
+      if (hadContainer) return hasSpeechTextFallback(markdown)
+      prevLineBlank = true
+      continue
+    }
+
+    // Container lines starting a nested fence, indented code, HTML, or reference def need full lexing.
+    if (
+      hadContainer
+      && (speechLeadingIndent(body) >= 4 || bodyTrimmed.startsWith('<') || bodyTrimmed.startsWith('[') || speechMatchFenceOpen(body))
+    ) {
+      return hasSpeechTextFallback(markdown)
+    }
+
+    // Any line containing HTML, images, links, or URL schemes is checked carefully or falls back to exact lexing.
+    if (
+      body.includes('<')
+      || body.includes('!')
+      || body.includes('[')
+      || body.includes('://')
+      || body.includes(':\\/')
+    ) {
+      if (!body.includes('://') && !body.includes(':\\/')) {
+        const stopIdx = Math.min(
+          body.includes('<') ? body.indexOf('<') : body.length,
+          body.includes('!') ? body.indexOf('!') : body.length,
+          body.includes('[') ? body.indexOf('[') : body.length,
+        )
+        if (stopIdx > 0 && hasVisibleWordChar(body.slice(0, stopIdx))) return true
+      } else if (
+        !body.includes('<')
+        && !body.includes('!')
+        && !body.includes('[')
+        && !body.includes('*')
+        && !body.includes('_')
+        && !body.includes('`')
+        && !body.includes('\\')
+        && !body.includes('~')
+        && hasVisibleWordChar(body.replace(SPEECH_URL_RE, ''))
+      ) {
+        return true
+      }
+      return hasSpeechTextFallback(markdown)
+    }
+
+    if (hasVisibleWordChar(body)) return true
+
+    // Punctuation-only line (e.g. setext underline, escape, or empty table row) needs exact lexing.
+    return hasSpeechTextFallback(markdown)
+  }
+
+  return false
+}
+
 /** Only visible message markdown enters speech; callers never pass reasoning or tools. */
 export function speechText(markdown: string): string {
   const walk = (tokens: Token[]): string => tokens.map(token => {
@@ -12,7 +273,7 @@ export function speechText(markdown: string): string {
     if (token.type === 'space' || token.type === 'br') return '\n'
     return 'text' in token ? token.text : ''
   }).join('')
-  return walk(Lexer.lex(markdown)).replace(/https?:\/\/[^\s<>]+/gi, '').replace(/\n{3,}/g, '\n\n').trim()
+  return walk(Lexer.lex(markdown)).replace(SPEECH_URL_RE, '').replace(/\n{3,}/g, '\n\n').trim()
 }
 
 /** The start of the spoken text on one line, to name a reading in the system's now-playing controls. */

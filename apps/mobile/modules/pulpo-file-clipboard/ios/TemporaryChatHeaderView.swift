@@ -147,9 +147,10 @@ private struct TemporaryChatHeaderContent: View {
           .font(.system(size: 18))
           .opacity(model.leadingAction == "expiration" ? 1 : 0)
 
-        ProgressView()
-          .controlSize(.small)
-          .opacity(model.leadingAction == "save" && model.saving ? 1 : 0)
+        if model.leadingAction == "save" && model.saving {
+          ProgressView()
+            .controlSize(.small)
+        }
       }
       // The button's label names it; the stacked icons and spinner are decorative.
       .accessibilityHidden(true)

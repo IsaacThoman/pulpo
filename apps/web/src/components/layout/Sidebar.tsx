@@ -1,7 +1,7 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react'
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react'
 import { Virtuoso, type ListProps } from 'react-virtuoso'
 import { useTranslation } from '@/i18n/useAppTranslation'
-import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Link, NavLink, UNSAFE_NavigationContext, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   Archive,
@@ -44,8 +44,9 @@ import type { FileNode, SidebarFolder, SidebarState } from '@pulpo/contracts'
 import { cn } from '@/lib/utils'
 import { reorderList } from '@/lib/model-order'
 import { useChat } from '@/stores/chat'
-import { selectSidebarSummaryVersion } from '@/lib/chat-index'
+import { chatById, selectSidebarSummaryVersion } from '@/lib/chat-index'
 import { prefetchChat } from '@/lib/chat-prefetch'
+import { useRealtimeSocket } from '@/lib/realtime-socket'
 import { useAuth } from '@/stores/auth'
 import { useSettings, type ChatSortMode } from '@/stores/settings'
 import { CHAT_TIME_GROUPS, chatTimeGroup, type ChatTimeGroup } from '@/lib/format'
@@ -157,12 +158,6 @@ function folderListId(folderId: string): DropList {
   return `folder:${folderId}`
 }
 
-/** The ids of a list's rows, top to bottom, as the sidebar shows them. */
-function listRowIds(list: DropList, root: ParentNode = document): string[] {
-  const rows = Array.from(root.querySelectorAll<HTMLElement>('[data-drag-list]')).filter((row) => row.dataset.dragList === list)
-  return [...new Set(rows.map((row) => row.dataset.dragId ?? ''))].filter(Boolean)
-}
-
 /** Which half of `row` a pointer at `y` is over, so whether a drop there goes before or after it. */
 function rowEdge(row: Element, y: number): 'before' | 'after' {
   const rect = row.getBoundingClientRect()
@@ -189,17 +184,19 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
   /** The selected items a row drags along when it is one of several selected, in sidebar order. */
   groupOf: (id: string) => SidebarDragItem[] | null
 }) {
+  const optionsRef = useRef({ canEnter, folderOfList, groupOf })
+  optionsRef.current = { canEnter, folderOfList, groupOf }
   const [dragId, setDragId] = useState<string | null>(null)
   const [dragKind, setDragKind] = useState<DragKind | null>(null)
   const [dragList, setDragList] = useState<DropList | null>(null)
   const [drop, setDropState] = useState<DropHint | null>(null)
   // Drops commit whatever the last dragover showed, so read it synchronously.
   const dropRef = useRef<DropHint | null>(null)
-  const setDrop = (next: DropHint | null) => {
+  const setDrop = useCallback((next: DropHint | null) => {
     if (sameDropHint(dropRef.current, next)) return
     dropRef.current = next
     setDropState(next)
-  }
+  }, [])
   const dragIdRef = useRef<string | null>(null)
   const dragKindRef = useRef<DragKind | null>(null)
   const dragListRef = useRef<DropList | null>(null)
@@ -207,7 +204,7 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
   const groupRef = useRef<SidebarDragItem[] | null>(null)
   const [dragGroup, setDragGroup] = useState<readonly string[] | null>(null)
 
-  const clearDrag = () => {
+  const clearDrag = useCallback(() => {
     // Browsers send no click after a drag, so the flag only needs to outlive this event.
     window.setTimeout(() => { didDragRef.current = false }, 0)
     dragIdRef.current = null
@@ -219,14 +216,14 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
     setDragKind(null)
     setDragList(null)
     setDrop(null)
-  }
+  }, [setDrop])
 
   /** `item` lets folders in Files take the drag too. */
-  const startDrag = (kind: DragKind, id: string, e: DragEvent, list?: DropList, item?: Pick<FileNode, 'id' | 'kind' | 'name' | 'parentId'>) => {
+  const startDrag = useCallback((kind: DragKind, id: string, e: DragEvent, list?: DropList, item?: Pick<FileNode, 'id' | 'kind' | 'name' | 'parentId'>) => {
     // Nested rows (a chat inside a folder) must not also start their folder's drag.
     e.stopPropagation()
     didDragRef.current = false
-    const group = groupOf(id)
+    const group = optionsRef.current.groupOf(id)
     groupRef.current = group
     setDragGroup(group && group.map((member) => member.id))
     dragIdRef.current = id
@@ -240,32 +237,36 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
     e.dataTransfer.setData('application/x-pulpo-drag', kind)
     const items = group ?? (item ? [item] : [])
     if (items.length) writeSidebarItems(e.dataTransfer, items)
-  }
+  }, [])
 
   /** Whether `id` is the dragged row or one of the selected items dragged with it. */
-  const isDragged = (id: string) => groupRef.current ? groupRef.current.some((member) => member.id === id) : id === dragIdRef.current
+  const isDragged = useCallback((id: string) => (
+    groupRef.current ? groupRef.current.some((member) => member.id === id) : id === dragIdRef.current
+  ), [])
   /** Whether everything dragged may go in `folderId`. */
-  const fitsIn = (folderId: string) => (groupRef.current?.map((member) => member.id) ?? [dragIdRef.current!]).every((id) => canEnter(id, folderId))
+  const fitsIn = useCallback((folderId: string) => (
+    (groupRef.current?.map((member) => member.id) ?? [dragIdRef.current!]).every((id) => optionsRef.current.canEnter(id, folderId))
+  ), [])
 
-  const acceptMove = (e: DragEvent) => {
+  const acceptMove = useCallback((e: DragEvent) => {
     e.preventDefault()
     e.stopPropagation()
     e.dataTransfer.dropEffect = 'move'
     didDragRef.current = true
-  }
+  }, [])
 
   /** Anything can be pinned, or go in any folder that is not inside it. */
-  const canPlaceIn = (list: DropList) => {
+  const canPlaceIn = useCallback((list: DropList) => {
     const kind = dragKindRef.current
     const id = dragIdRef.current
     if (!kind || !id) return false
     if (list === 'pinned') return true
-    const folderId = folderOfList(list)
+    const folderId = optionsRef.current.folderOfList(list)
     return Boolean(folderId) && fitsIn(folderId!)
-  }
+  }, [fitsIn])
 
   /** Shows the slot nearest the pointer among `list`'s rows inside the element handling the drag. */
-  const snapToList = (e: DragEvent<HTMLElement>, list: DropList) => {
+  const snapToList = useCallback((e: DragEvent<HTMLElement>, list: DropList) => {
     // Selected rows dragged together leave the list while they move.
     const rows = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[data-drag-list]'))
       .filter((row) => row.dataset.dragList === list && !(groupRef.current && isDragged(row.dataset.dragId ?? '')))
@@ -289,13 +290,13 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
     setDrop(slot < rows.length
       ? { kind: 'row', list, id: ids[slot]!, edge: 'before' }
       : { kind: 'row', list, id: ids.at(-1)!, edge: 'after' })
-  }
+  }, [isDragged, setDrop])
 
   /**
    * A folder's header. The middle files the dragged item into the folder (at its top); with
    * `row`, the edges place it beside the folder in the list the folder is in (see folderRowEdge).
    */
-  const onFolderDragOver = (folderId: string, e: DragEvent<HTMLElement>, row?: { list: DropList; id: string }) => {
+  const onFolderDragOver = useCallback((folderId: string, e: DragEvent<HTMLElement>, row?: { list: DropList; id: string }) => {
     const kind = dragKindRef.current
     const id = dragIdRef.current
     if (!kind || !id) return
@@ -310,10 +311,10 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
     if ((row && isDragged(row.id)) || dragListRef.current === folderListId(folderId) || !fitsIn(folderId)) return
     acceptMove(e)
     setDrop({ kind: 'folder-target', folderId })
-  }
+  }, [acceptMove, canPlaceIn, fitsIn, isDragged, setDrop])
 
   /** An open folder's contents: rows of that folder reorder within it; anything else goes into it. */
-  const onFolderBodyDragOver = (folderId: string, e: DragEvent<HTMLElement>) => {
+  const onFolderBodyDragOver = useCallback((folderId: string, e: DragEvent<HTMLElement>) => {
     const kind = dragKindRef.current
     const id = dragIdRef.current
     if (!kind || !id) return
@@ -326,19 +327,19 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
     if (!fitsIn(folderId)) return
     acceptMove(e)
     setDrop({ kind: 'folder-target', folderId })
-  }
+  }, [acceptMove, fitsIn, setDrop, snapToList])
 
-  const onRowDragOver = (list: DropList, id: string, e: DragEvent<HTMLElement>) => {
+  const onRowDragOver = useCallback((list: DropList, id: string, e: DragEvent<HTMLElement>) => {
     if (!dragIdRef.current || isDragged(id) || !canPlaceIn(list)) return
     acceptMove(e)
     setDrop({ kind: 'row', list, id, edge: rowEdge(e.currentTarget, e.clientY) })
-  }
+  }, [acceptMove, canPlaceIn, isDragged, setDrop])
 
   /**
    * Everywhere a row or folder does not claim the drag (gaps, headers, empty space), snap to the
    * nearest slot at the top level of the sidebar, or in the pinned list for a drag into its area.
    */
-  const onSidebarDragOver = (e: DragEvent<HTMLElement>, zones: { pinnedBottom?: number }) => {
+  const onSidebarDragOver = useCallback((e: DragEvent<HTMLElement>, zones: { pinnedBottom?: number }) => {
     const kind = dragKindRef.current
     if (!kind || !dragIdRef.current) return
     acceptMove(e)
@@ -348,7 +349,7 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
       return
     }
     snapToList(e, list)
-  }
+  }, [acceptMove, canPlaceIn, setDrop, snapToList])
 
   /**
    * Where items dragged in from the Files browser would land with the pointer over `element`,
@@ -356,15 +357,15 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
    * its row, into a folder from its middle or open contents, or the nearest slot at the top level
    * or in the pinned list.
    */
-  const filesDropHint = (aside: HTMLElement, element: Element, y: number, nodes: readonly FileNode[]): DropHint | null => {
+  const filesDropHint = useCallback((aside: HTMLElement, element: Element, y: number, nodes: readonly FileNode[]): DropHint | null => {
     if (nodes.some((node) => node.systemRole)) return null
     const ids = new Set(nodes.map((node) => node.id))
     const fits = (folderId: string | null) => Boolean(folderId)
-      && nodes.every((node) => canEnter(node.id, folderId!))
+      && nodes.every((node) => optionsRef.current.canEnter(node.id, folderId!))
     const beside = (row: HTMLElement, edge: 'before' | 'after' | null): DropHint | null => {
       const list = row.dataset.dragList as DropList | undefined
       const id = row.dataset.dragId
-      if (!edge || !list || !id || ids.has(id) || (list !== 'pinned' && !fits(folderOfList(list)))) return null
+      if (!edge || !list || !id || ids.has(id) || (list !== 'pinned' && !fits(optionsRef.current.folderOfList(list)))) return null
       return { kind: 'row', list, id, edge }
     }
     const folderRow = element.closest<HTMLElement>('[data-folder-row]')
@@ -377,7 +378,7 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
     const body = element.closest<HTMLElement>('[data-folder-body]')
     if (body) return fits(body.dataset.folderBody!) ? { kind: 'folder-target', folderId: body.dataset.folderBody! } : null
     const list: DropList = element.closest('[data-pinned-zone]') ? 'pinned' : 'loose'
-    if (list === 'loose' && !fits(folderOfList('loose'))) return null
+    if (list === 'loose' && !fits(optionsRef.current.folderOfList('loose'))) return null
     const rows = Array.from(aside.querySelectorAll<HTMLElement>('[data-drag-list]'))
       .filter((candidate) => candidate.dataset.dragList === list && !ids.has(candidate.dataset.dragId ?? ''))
     if (rows.length === 0) return list === 'loose' ? { kind: 'loose-target' } : null
@@ -388,15 +389,15 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
     return slot < 0
       ? { kind: 'row', list, id: rows.at(-1)!.dataset.dragId!, edge: 'after' }
       : { kind: 'row', list, id: rows[slot]!.dataset.dragId!, edge: 'before' }
-  }
+  }, [])
 
-  const onSidebarDragLeave = (e: DragEvent<HTMLElement>) => {
+  const onSidebarDragLeave = useCallback((e: DragEvent<HTMLElement>) => {
     // Leaving the sidebar cancels the drop, so stop showing where it would land.
     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrop(null)
-  }
+  }, [setDrop])
 
   /** Drop-line props for a row in `list`. */
-  const rowLines = (list: DropList, id: string, kind: DragKind) => {
+  const rowLines = useCallback((list: DropList, id: string, kind: DragKind) => {
     const isDragging = dragGroup ? dragGroup.includes(id) : dragKind === kind && dragId === id
     const rowDrop = drop?.kind === 'row' && drop.list === list && drop.id === id && !isDragging
     return {
@@ -404,9 +405,18 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
       showLineBefore: Boolean(rowDrop && drop?.kind === 'row' && drop.edge === 'before'),
       showLineAfter: Boolean(rowDrop && drop?.kind === 'row' && drop.edge === 'after'),
     }
-  }
+  }, [dragGroup, dragId, dragKind, drop])
 
-  return {
+  const actions = useMemo(() => ({
+    didDragRef,
+    startDrag,
+    clearDrag,
+    onFolderDragOver,
+    onFolderBodyDragOver,
+    onRowDragOver,
+  }), [clearDrag, onFolderBodyDragOver, onFolderDragOver, onRowDragOver, startDrag])
+
+  return useMemo(() => ({
     dragId,
     dragKind,
     dragList,
@@ -416,6 +426,7 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
     dragKindRef,
     dragListRef,
     groupRef,
+    actions,
     clearDrag,
     startDrag,
     onFolderDragOver,
@@ -427,10 +438,27 @@ function useSidebarDrag({ canEnter, folderOfList, groupOf }: {
     dropRef,
     setDrop,
     filesDropHint,
-  }
+  }), [
+    actions,
+    clearDrag,
+    dragId,
+    dragKind,
+    dragList,
+    drop,
+    filesDropHint,
+    onFolderBodyDragOver,
+    onFolderDragOver,
+    onRowDragOver,
+    onSidebarDragLeave,
+    onSidebarDragOver,
+    rowLines,
+    setDrop,
+    startDrag,
+  ])
 }
 
 type SidebarDrag = ReturnType<typeof useSidebarDrag>
+type SidebarDragActions = SidebarDrag['actions']
 
 function DropLines({
   active,
@@ -727,26 +755,37 @@ export const ChatRow = memo(function ChatRow({
   draggable: canDrag = false,
   droppable: canDrop = false,
   dragList,
+  sourceList,
   dragId,
   dragging = false,
   showLineBefore = false,
   showLineAfter = false,
   onDragStart,
   onDragOver,
+  onChatDragStart,
+  onChatDragOver,
   onDrop,
   onDragEnd,
   didDragRef,
   selection,
+  selected,
+  onSelectClick,
+  onSelectContextMenu,
 }: {
   chat: Chat
   active: boolean
   shiftHeld?: boolean
   selection?: RowSelection
+  selected?: boolean
+  onSelectClick?: (id: string, event: ReactMouseEvent) => boolean
+  onSelectContextMenu?: (id: string, event: ReactMouseEvent) => boolean
   onNavigate?: () => void
   draggable?: boolean
   droppable?: boolean
   /** Identifies the reorderable list this row belongs to, for sidebar-wide drop snapping. */
   dragList?: string
+  /** Logical list this row belongs to even when reordering is disabled (e.g. recent sort). */
+  sourceList?: DropList
   /** The id the row stands for in its list; the chat's own id unless it is, e.g., a shortcut. */
   dragId?: string
   dragging?: boolean
@@ -754,12 +793,15 @@ export const ChatRow = memo(function ChatRow({
   showLineAfter?: boolean
   onDragStart?: (e: DragEvent) => void
   onDragOver?: (e: DragEvent<HTMLElement>) => void
+  onChatDragStart?: (chat: Chat, list: DropList | undefined, e: DragEvent) => void
+  onChatDragOver?: (list: DropList, id: string, e: DragEvent<HTMLElement>) => void
   onDrop?: (e: DragEvent) => void
   onDragEnd?: () => void
   didDragRef?: { current: boolean }
 }) {
   const { t } = useTranslation()
-  const navigate = useNavigate()
+  // Read navigator without subscribing to LocationContext so route switches never bypass ChatRow's memo.
+  const { navigator } = useContext(UNSAFE_NavigationContext)
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const prefetchTimerRef = useRef<number | null>(null)
@@ -797,19 +839,28 @@ export const ChatRow = memo(function ChatRow({
 
   const statusId = useId()
   const status = generating ? ui("Generating…") : chat.expiresAt !== null ? ui("Set to expire") : null
+  const isSelected = selected ?? selection?.selected ?? false
+  const selectable = Boolean(selection || onSelectClick || onSelectContextMenu)
+  const effectiveDragStart = !canDrag
+    ? undefined
+    : onDragStart ?? (onChatDragStart ? (e: DragEvent) => onChatDragStart(chat, sourceList ?? (dragList as DropList | undefined), e) : undefined)
+  const effectiveDragOver = onDragOver
+    ? (canDrop || canDrag ? onDragOver : undefined)
+    : (canDrop && dragList && onChatDragOver ? (e: DragEvent<HTMLElement>) => onChatDragOver(dragList as DropList, dragId ?? chat.id, e) : undefined)
 
   return (
     <div
       data-drag-list={dragList}
       data-drag-id={dragList ? dragId ?? chat.id : undefined}
-      data-sidebar-select={selection ? chat.id : undefined}
+      data-sidebar-select={selectable ? chat.id : undefined}
       draggable={canDrag && !renaming}
-      onDragStart={canDrag ? onDragStart : undefined}
-      onDragOver={canDrop || canDrag ? onDragOver : undefined}
+      onDragStart={effectiveDragStart}
+      onDragOver={effectiveDragOver}
       onDrop={canDrop || canDrag ? onDrop : undefined}
       onDragEnd={canDrag ? onDragEnd : undefined}
       onContextMenu={(event) => {
-        if (renaming || selection?.onContextMenu(event)) return
+        if (renaming) return
+        if (selection ? selection.onContextMenu(event) : onSelectContextMenu?.(chat.id, event)) return
         event.preventDefault()
         setMenuPoint({ x: event.clientX, y: event.clientY })
       }}
@@ -818,7 +869,7 @@ export const ChatRow = memo(function ChatRow({
         active
           ? 'bg-sidebar-accent text-sidebar-accent-foreground'
           : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/60',
-        selection?.selected && SELECTED_ROW,
+        isSelected && SELECTED_ROW,
         canDrag && 'active:cursor-grabbing',
         dragging && 'opacity-40',
       )}
@@ -847,12 +898,12 @@ export const ChatRow = memo(function ChatRow({
             e.preventDefault()
             return
           }
-          if (selection?.onClick(e)) return
+          if (selection ? selection.onClick(e) : onSelectClick?.(chat.id, e)) return
           const modified = e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0
           if (modified) {
             if (!isDesktopRuntime()) return
             e.preventDefault()
-            navigate(`/c/${chat.id}`)
+            navigator.push(`/c/${chat.id}`)
           }
           onNavigate?.()
         }}
@@ -931,17 +982,36 @@ export const ChatRow = memo(function ChatRow({
   && prev.draggable === next.draggable
   && prev.droppable === next.droppable
   && prev.dragList === next.dragList
+  && prev.sourceList === next.sourceList
   && prev.dragId === next.dragId
   && prev.dragging === next.dragging
   && prev.showLineBefore === next.showLineBefore
   && prev.showLineAfter === next.showLineAfter
-  && prev.selection?.selected === next.selection?.selected
+  && (prev.selected ?? prev.selection?.selected ?? false) === (next.selected ?? next.selection?.selected ?? false)
+  && prev.onSelectClick === next.onSelectClick
+  && prev.onSelectContextMenu === next.onSelectContextMenu
   && prev.onNavigate === next.onNavigate
   && prev.onDragStart === next.onDragStart
   && prev.onDragOver === next.onDragOver
+  && prev.onChatDragStart === next.onChatDragStart
+  && prev.onChatDragOver === next.onChatDragOver
   && prev.onDrop === next.onDrop
   && prev.onDragEnd === next.onDragEnd
 ))
+
+const EMPTY_ITEMS: FileNode[] = []
+const EMPTY_CHATS: Chat[] = []
+
+interface LogicalTree {
+  pinnedEntries: SidebarEntry[]
+  rootEntries: SidebarEntry[]
+  rootGroups: { group: ChatTimeGroup | null; entries: SidebarEntry[] }[]
+  folderEntries: Map<string, { chats: Chat[]; entries: SidebarEntry[] }>
+  inFolders: Map<string, Chat[]>
+  expanded: Record<string, boolean>
+  userId: string | undefined
+  hasSidebar: boolean
+}
 
 /** Shared props for everything the sidebar's folder tree renders. */
 interface TreeProps {
@@ -949,8 +1019,11 @@ interface TreeProps {
   sidebar?: SidebarState
   chatsByFolder: ReadonlyMap<string, Chat[]>
   chatId?: string
+  scrollContainer: HTMLDivElement | null
+  logicalTreeRef: RefObject<LogicalTree>
   onNavigate: () => void
   drag: SidebarDrag
+  onChatDragStart: (chat: Chat, list: DropList | undefined, e: DragEvent) => void
   onDrop: (e: DragEvent) => void
   onNewFolder: (parentId: string) => void
   /** A folder just created from the sidebar, which opens for renaming once it appears. */
@@ -958,12 +1031,11 @@ interface TreeProps {
   onNewFolderNamed: () => void
   /** Opens the empty-space menu for an open folder. */
   onSpaceMenu: (event: ReactMouseEvent, folderId: string) => void
-  /** The multi-selection as it concerns the row for `id`. */
-  selection: (id: string) => RowSelection
+  selectedIds: ReadonlySet<string>
+  onSelectClick: (id: string, event: ReactMouseEvent) => boolean
+  onSelectContextMenu: (id: string, event: ReactMouseEvent) => boolean
   go: (path: string) => void
 }
-
-type LoadedTreeProps = TreeProps & { sidebar: SidebarState }
 
 /** Where a row sits: the list it can be reordered in, if its list is in manual order. */
 interface RowPlacement {
@@ -1255,8 +1327,8 @@ function SelectionMenuContent({ ids, sidebar, onDone }: { ids: string[]; sidebar
   // Files and folders among the selection can be given a color and icon; chats are left out.
   const styled = ids.flatMap((id) => findSidebarItem(id) ?? []).filter(hasAppearance)
   // Pins whatever is not pinned yet; once everything is, unpins it all.
-  const chats = new Map(useChat.getState().chats.map((chat) => [chat.id, chat]))
-  const pinning = ids.some((id) => !(chats.get(id)?.pinned ?? findSidebarItem(id)?.pinned))
+  const allChats = useChat.getState().chats
+  const pinning = ids.some((id) => !(chatById(allChats, id)?.pinned ?? findSidebarItem(id)?.pinned))
   return (
     <DropdownMenuContent side="bottom" align="start" sideOffset={2} className="w-52">
       <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">{uit`${ids.length} selected`}</DropdownMenuLabel>
@@ -1300,7 +1372,37 @@ function PointerMenu({ point, onClose, children }: { point: { x: number; y: numb
 }
 
 /** A file, or a shortcut to a file or chat, in the sidebar. Opens the way it does from Files. */
-const SidebarItemRow = memo(function SidebarItemRow({ node, list, reorderable, sidebar, chatId, drag, onDrop, onNewFolder, go, ...props }: LoadedTreeProps & RowPlacement & { node: FileNode }) {
+const SidebarItemRow = memo(function SidebarItemRow({
+  node,
+  list,
+  reorderable,
+  sidebar,
+  active,
+  selected,
+  dragging,
+  showLineBefore,
+  showLineAfter,
+  dragActions,
+  onDrop,
+  onNewFolder,
+  onSelectClick,
+  onSelectContextMenu,
+  go,
+}: RowPlacement & {
+  node: FileNode
+  sidebar: SidebarState
+  active: boolean
+  selected: boolean
+  dragging: boolean
+  showLineBefore: boolean
+  showLineAfter: boolean
+  dragActions: SidebarDragActions
+  onDrop: (e: DragEvent) => void
+  onNewFolder: (parentId: string) => void
+  onSelectClick: (id: string, event: ReactMouseEvent) => boolean
+  onSelectContextMenu: (id: string, event: ReactMouseEvent) => boolean
+  go: (path: string) => void
+}) {
   const { t } = useTranslation()
   const filesEnabled = useAuth((state) => state.filesEnabled)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -1310,9 +1412,6 @@ const SidebarItemRow = memo(function SidebarItemRow({ node, list, reorderable, s
   const splitAvailable = useSidePanel((state) => state.splitAvailable)
   const path = itemPath(node)
   const besideId = fileTargetId(node)
-  const lines = drag.rowLines(list, node.id, 'item')
-  const active = node.kind === 'shortcut' && node.target?.kind === 'chat' && node.target.id === chatId
-  const selection = props.selection(node.id)
   const menu = (atPointer: boolean) => (
     <ItemMenu node={node} sidebar={sidebar} atPointer={atPointer} onRename={() => setRenaming(true)} onNewFolder={onNewFolder} go={go} />
   )
@@ -1322,12 +1421,12 @@ const SidebarItemRow = memo(function SidebarItemRow({ node, list, reorderable, s
       data-drag-id={reorderable ? node.id : undefined}
       data-sidebar-select={node.id}
       draggable={!renaming}
-      onDragStart={(e) => drag.startDrag('item', node.id, e, list, node)}
-      onDragEnd={drag.clearDrag}
-      onDragOver={reorderable ? (e) => drag.onRowDragOver(list, node.id, e) : undefined}
+      onDragStart={(e) => dragActions.startDrag('item', node.id, e, list, node)}
+      onDragEnd={dragActions.clearDrag}
+      onDragOver={reorderable ? (e) => dragActions.onRowDragOver(list, node.id, e) : undefined}
       onDrop={onDrop}
       onContextMenu={(event) => {
-        if (renaming || selection.onContextMenu(event)) return
+        if (renaming || onSelectContextMenu(node.id, event)) return
         event.preventDefault()
         setMenuPoint({ x: event.clientX, y: event.clientY })
       }}
@@ -1335,12 +1434,12 @@ const SidebarItemRow = memo(function SidebarItemRow({ node, list, reorderable, s
       className={cn(
         'group relative flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors',
         active ? 'bg-sidebar-accent text-sidebar-accent-foreground' : 'text-sidebar-foreground/80 hover:bg-sidebar-accent/60',
-        selection.selected && SELECTED_ROW,
-        lines.dragging && 'opacity-40',
+        selected && SELECTED_ROW,
+        dragging && 'opacity-40',
         !path && 'opacity-60',
       )}
     >
-      <DropLines active before={lines.showLineBefore} after={lines.showLineAfter} />
+      <DropLines active before={showLineBefore} after={showLineAfter} />
       <FileNodeIcon node={node} className="size-4" />
       {renaming ? (
         <InlineTitleInput value={node.name} label={t('common.rename')} onCommit={(next) => void renameSidebarItem(node.id, next)} onDone={() => setRenaming(false)} />
@@ -1350,12 +1449,12 @@ const SidebarItemRow = memo(function SidebarItemRow({ node, list, reorderable, s
           aria-current={active ? 'page' : undefined}
           className="min-w-0 flex-1 cursor-[inherit] truncate text-left outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring"
           onClick={(event) => {
-            if (drag.didDragRef.current) {
-              drag.didDragRef.current = false
+            if (dragActions.didDragRef.current) {
+              dragActions.didDragRef.current = false
               return
             }
             // Shortcuts to trashed items cannot open, but can still be selected.
-            if (selection.onClick(event) || !path) return
+            if (onSelectClick(node.id, event) || !path) return
             if (event.altKey && besideId && splitAvailable) openBeside({ kind: 'file', id: besideId }, goMain)
             else go(path)
           }}
@@ -1382,10 +1481,11 @@ const SidebarItemRow = memo(function SidebarItemRow({ node, list, reorderable, s
 })
 
 /** One item of a folder, whatever it is, at its place in the folder's list. */
-function SidebarEntryRow({ entry, list, reorderable, ...props }: TreeProps & RowPlacement & { entry: SidebarEntry }) {
-  const { drag, chatId, onNavigate, onDrop } = props
+function SidebarEntryRow({ entry, list, reorderable, treeProps }: RowPlacement & { entry: SidebarEntry; treeProps: TreeProps }) {
+  const { drag, chatId, onNavigate, onDrop, onChatDragStart, selectedIds, onSelectClick, onSelectContextMenu } = treeProps
   if (entry.kind === 'chat') {
     const chat = entry.chat
+    const lines = drag.rowLines(list, chat.id, 'chat')
     return (
       <ChatRow
         chat={chat}
@@ -1395,62 +1495,92 @@ function SidebarEntryRow({ entry, list, reorderable, ...props }: TreeProps & Row
         // Rows in recent order cannot be rearranged, so drags over them fall through to the
         // sidebar handler, which targets the top of the list as a whole.
         droppable={reorderable}
-        {...drag.rowLines(list, chat.id, 'chat')}
+        dragging={lines.dragging}
+        showLineBefore={lines.showLineBefore}
+        showLineAfter={lines.showLineAfter}
         didDragRef={drag.didDragRef}
         dragList={reorderable ? list : undefined}
-        onDragStart={(e) => drag.startDrag('chat', chat.id, e, list, chatDragItem(chat, props.sidebar))}
-        onDragOver={reorderable ? (e) => drag.onRowDragOver(list, chat.id, e) : undefined}
+        sourceList={list}
+        onChatDragStart={onChatDragStart}
+        onChatDragOver={reorderable ? drag.onRowDragOver : undefined}
         onDrop={reorderable ? onDrop : undefined}
         onDragEnd={drag.clearDrag}
-        selection={props.selection(chat.id)}
+        selected={selectedIds.has(chat.id)}
+        onSelectClick={onSelectClick}
+        onSelectContextMenu={onSelectContextMenu}
       />
     )
   }
   const node = entry.node
-  const { sidebar } = props
+  const { sidebar } = treeProps
   if (!sidebar) return null
   if (node.kind === 'folder') {
-    return <SidebarFolderNode folder={{ id: node.id, name: node.name, systemRole: node.systemRole ?? null }} node={node} list={list} reorderable={reorderable} {...props} sidebar={sidebar} />
+    return <SidebarFolderNode node={node} list={list} reorderable={reorderable} sidebar={sidebar} treeProps={treeProps} />
   }
   // A shortcut to a folder opens in place, like the folder itself.
   if (node.kind === 'shortcut' && node.target?.kind === 'folder' && node.target.available) {
-    const target = { id: node.target.id, name: node.name, systemRole: node.target.systemRole }
-    return <SidebarFolderNode folder={target} node={node} shortcut={node} list={list} reorderable={reorderable} {...props} sidebar={sidebar} />
+    return <SidebarFolderNode node={node} isShortcut list={list} reorderable={reorderable} sidebar={sidebar} treeProps={treeProps} />
   }
-  return <SidebarItemRow node={node} list={list} reorderable={reorderable} {...props} sidebar={sidebar} />
+  const lines = drag.rowLines(list, node.id, 'item')
+  const active = node.kind === 'shortcut' && node.target?.kind === 'chat' && node.target.id === chatId
+  return (
+    <SidebarItemRow
+      node={node}
+      list={list}
+      reorderable={reorderable}
+      sidebar={sidebar}
+      active={active}
+      selected={selectedIds.has(node.id)}
+      dragging={lines.dragging}
+      showLineBefore={lines.showLineBefore}
+      showLineAfter={lines.showLineAfter}
+      dragActions={drag.actions}
+      onDrop={onDrop}
+      onNewFolder={treeProps.onNewFolder}
+      onSelectClick={onSelectClick}
+      onSelectContextMenu={onSelectContextMenu}
+      go={treeProps.go}
+    />
+  )
 }
 
 /**
  * A Files folder in the sidebar and, once open, its items (chats included) in their shared order.
  * Things dragged onto it move into it, and so do items dragged here from Files.
- * With `shortcut`, this is a shortcut to the folder: it opens the folder, but dragging, renaming,
+ * With `isShortcut`, this is a shortcut to the folder: it opens the folder, but dragging, renaming,
  * and deleting act on the shortcut.
  */
-const SidebarFolderNode = memo(function SidebarFolderNode({ folder, node, shortcut, list, reorderable, ...props }: LoadedTreeProps & RowPlacement & {
-  folder: { id: string; name: string; systemRole: SidebarFolder['systemRole'] }
+const SidebarFolderNode = memo(function SidebarFolderNode({ node, isShortcut = false, list, reorderable, sidebar, treeProps }: RowPlacement & {
   /** The Files item this row is: the folder, or the shortcut to it. */
   node: FileNode
-  shortcut?: FileNode
+  isShortcut?: boolean
+  sidebar: SidebarState
+  treeProps: TreeProps
 }) {
   const { t } = useTranslation()
   const filesEnabled = useAuth((state) => state.filesEnabled)
-  const { sidebar, chatsByFolder, drag, onDrop, onNewFolder, newFolderId, onNewFolderNamed, go } = props
+  const { chatsByFolder, scrollContainer, logicalTreeRef, drag, onDrop, onNewFolder, newFolderId, onNewFolderNamed, onSpaceMenu, selectedIds, onSelectClick, onSelectContextMenu, go } = treeProps
+  const shortcut = isShortcut ? node : undefined
+  const folder: { id: string; name: string; systemRole: SidebarFolder['systemRole'] } = shortcut && shortcut.target
+    ? { id: shortcut.target.id, name: shortcut.name, systemRole: shortcut.target.systemRole }
+    : { id: node.id, name: node.name, systemRole: node.systemRole ?? null }
   // A shortcut opens independently of the folder it points at.
   const expansionKey = shortcut ? `shortcut:${shortcut.id}` : folder.id
   const expanded = useFolderExpansion((state) => state.expanded[expansionKey] ?? false)
   const setExpanded = useFolderExpansion((state) => state.setExpanded)
-  const items = useSidebarItems(folder.id, expanded).data ?? []
+  const items = useSidebarItems(folder.id, expanded).data ?? EMPTY_ITEMS
   const [renamingState, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   // A new folder starts out renaming, as in Files.
   const renaming = renamingState || (!shortcut && newFolderId === folder.id)
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
-  const chats = chatsByFolder.get(folder.id) ?? []
+  const chats = chatsByFolder.get(folder.id) ?? EMPTY_CHATS
   const contentsList = folderListId(folder.id)
   const dragged = shortcut ? { kind: 'item' as const, id: shortcut.id } : folder.systemRole ? null : { kind: 'folder' as const, id: folder.id }
   const rowId = dragged?.id ?? folder.id
   // Built-in folders cannot be moved or trashed, so they are not selectable either.
-  const selection = dragged ? props.selection(rowId) : undefined
+  const selectable = Boolean(dragged)
+  const selected = selectable && selectedIds.has(rowId)
   const lines = drag.rowLines(list, rowId, dragged?.kind ?? 'folder')
   const dropHighlight = drag.drop?.kind === 'folder-target' && drag.drop.folderId === folder.id
   const FolderGlyph = folder.systemRole === 'archive' ? Archive : FolderIcon
@@ -1458,7 +1588,13 @@ const SidebarFolderNode = memo(function SidebarFolderNode({ folder, node, shortc
   const menu = (atPointer: boolean) => (
     <ItemMenu node={menuNode} folder sidebar={sidebar} atPointer={atPointer} onRename={() => setRenaming(true)} onNewFolder={onNewFolder} go={go} />
   )
-  const entries = sidebarEntries(chats, items)
+  const entries = useMemo(() => sidebarEntries(chats, items), [chats, items])
+  if (expanded) logicalTreeRef.current.folderEntries.set(folder.id, { chats, entries })
+  const virtualFolderRows = useMemo<VirtualSidebarRow[] | null>(() => (
+    expanded && entries.length >= SIDEBAR_VIRTUALIZE_THRESHOLD
+      ? entries.map((entry) => ({ kind: 'entry', id: entry.id, entry }))
+      : null
+  ), [entries, expanded])
 
   return (
     <div>
@@ -1472,15 +1608,15 @@ const SidebarFolderNode = memo(function SidebarFolderNode({ folder, node, shortc
         onDrop={onDrop}
         data-folder-row={folder.id}
         data-folder-open={expanded || undefined}
-        data-sidebar-select={selection ? rowId : undefined}
+        data-sidebar-select={selectable ? rowId : undefined}
         onContextMenu={(event) => {
-          if (renaming || selection?.onContextMenu(event)) return
+          if (renaming || (selectable && onSelectContextMenu(rowId, event))) return
           event.preventDefault()
           setMenuPoint({ x: event.clientX, y: event.clientY })
         }}
         className={cn(
           'group relative flex items-center rounded-lg text-sm text-sidebar-foreground/85 hover:bg-sidebar-accent/70',
-          selection?.selected && SELECTED_ROW,
+          selected && SELECTED_ROW,
           dragged && 'active:cursor-grabbing',
           lines.dragging && 'opacity-40',
           dropHighlight && 'bg-sidebar-accent ring-1 ring-foreground/20',
@@ -1512,7 +1648,7 @@ const SidebarFolderNode = memo(function SidebarFolderNode({ folder, node, shortc
                   drag.didDragRef.current = false
                   return
                 }
-                if (selection?.onClick(event)) return
+                if (selectable && onSelectClick(rowId, event)) return
                 setExpanded(expansionKey, !expanded)
               }}
             >
@@ -1542,14 +1678,25 @@ const SidebarFolderNode = memo(function SidebarFolderNode({ folder, node, shortc
         <div
           className="ml-4 space-y-0.5 border-l border-sidebar-border pl-2"
           data-folder-body={folder.id}
-          onContextMenu={(event) => props.onSpaceMenu(event, folder.id)}
+          onContextMenu={(event) => onSpaceMenu(event, folder.id)}
           onDragOver={(e) => drag.onFolderBodyDragOver(folder.id, e)}
           onDrop={onDrop}
         >
           {entries.length > 0 && (
-            <ul role="list" aria-label={shortcut?.name ?? folder.name} className="space-y-0.5">
-              {entries.map((entry) => <li key={entry.id}><SidebarEntryRow entry={entry} list={contentsList} reorderable {...props} /></li>)}
-            </ul>
+            virtualFolderRows && scrollContainer ? (
+              <VirtualSidebarList
+                rows={virtualFolderRows}
+                list={contentsList}
+                scrollContainer={scrollContainer}
+                ariaLabel={shortcut?.name ?? folder.name}
+                reorderable
+                treeProps={treeProps}
+              />
+            ) : (
+              <ul role="list" aria-label={shortcut?.name ?? folder.name} className="space-y-0.5">
+                {entries.map((entry) => <li key={entry.id}><SidebarEntryRow entry={entry} list={contentsList} reorderable treeProps={treeProps} /></li>)}
+              </ul>
+            )
           )}
           {entries.length === 0 && (
             <div className={cn('rounded-md px-2 py-1 text-xs text-muted-foreground', dropHighlight && 'bg-sidebar-accent/80 text-foreground')}>
@@ -1567,6 +1714,7 @@ const SIDEBAR_VIRTUALIZE_THRESHOLD = 60
 function collectSelectableIds(
   entries: SidebarEntry[],
   inFolders: Map<string, Chat[]>,
+  folderEntries: Map<string, { chats: Chat[]; entries: SidebarEntry[] }>,
   expanded: Record<string, boolean>,
   queryClient: QueryClient,
   userId: string | undefined,
@@ -1593,9 +1741,12 @@ function collectSelectableIds(
       }
       if (expanded[node.id] && !visitedFolders.has(node.id)) {
         visitedFolders.add(node.id)
-        const folderChats = inFolders.get(node.id) ?? []
-        const folderItems = queryClient.getQueryData<FileNode[]>(sidebarItemsKey(userId, node.id)) ?? []
-        collectSelectableIds(sidebarEntries(folderChats, folderItems), inFolders, expanded, queryClient, userId, hasSidebar, seen, result, visitedFolders)
+        const folderChats = inFolders.get(node.id) ?? EMPTY_CHATS
+        const cached = folderEntries.get(node.id)
+        const childEntries = cached && cached.chats === folderChats
+          ? cached.entries
+          : sidebarEntries(folderChats, queryClient.getQueryData<FileNode[]>(sidebarItemsKey(userId, node.id)) ?? EMPTY_ITEMS)
+        collectSelectableIds(childEntries, inFolders, folderEntries, expanded, queryClient, userId, hasSidebar, seen, result, visitedFolders)
       }
       continue
     }
@@ -1607,9 +1758,12 @@ function collectSelectableIds(
       const expansionKey = `shortcut:${node.id}`
       if (expanded[expansionKey] && !visitedFolders.has(expansionKey)) {
         visitedFolders.add(expansionKey)
-        const folderChats = inFolders.get(node.target.id) ?? []
-        const folderItems = queryClient.getQueryData<FileNode[]>(sidebarItemsKey(userId, node.target.id)) ?? []
-        collectSelectableIds(sidebarEntries(folderChats, folderItems), inFolders, expanded, queryClient, userId, hasSidebar, seen, result, visitedFolders)
+        const folderChats = inFolders.get(node.target.id) ?? EMPTY_CHATS
+        const cached = folderEntries.get(node.target.id)
+        const childEntries = cached && cached.chats === folderChats
+          ? cached.entries
+          : sidebarEntries(folderChats, queryClient.getQueryData<FileNode[]>(sidebarItemsKey(userId, node.target.id)) ?? EMPTY_ITEMS)
+        collectSelectableIds(childEntries, inFolders, folderEntries, expanded, queryClient, userId, hasSidebar, seen, result, visitedFolders)
       }
       continue
     }
@@ -1620,21 +1774,56 @@ function collectSelectableIds(
   }
 }
 
+type VirtualSidebarRow =
+  | { kind: 'heading'; id: string; group: ChatTimeGroup; first: boolean }
+  | { kind: 'entry'; id: string; entry: SidebarEntry }
+
+interface VirtualSidebarContext {
+  list: DropList
+  reorderable: boolean
+  listIdBase?: string
+  treeProps: TreeProps
+  t: ReturnType<typeof useTranslation>['t']
+}
+
+function renderVirtualSidebarRow(_index: number, row: VirtualSidebarRow, context: VirtualSidebarContext) {
+  if (row.kind === 'heading') {
+    return (
+      <div
+        id={context.listIdBase ? `${context.listIdBase}-${row.group}` : undefined}
+        className={cn('px-2 pb-1 pt-1 text-[11px] font-medium text-muted-foreground', !row.first && 'mt-3')}
+      >
+        {context.t(`sidebar.groups.${row.group}`)}
+      </div>
+    )
+  }
+  return (
+    <div role="listitem" className="pb-0.5">
+      <SidebarEntryRow entry={row.entry} list={context.list} reorderable={context.reorderable} treeProps={context.treeProps} />
+    </div>
+  )
+}
+
 const VirtualSidebarList = memo(function VirtualSidebarList({
-  entries,
+  rows,
+  list,
   scrollContainer,
   ariaLabel,
   ariaLabelledBy,
+  listIdBase,
   reorderable,
   treeProps,
 }: {
-  entries: SidebarEntry[]
+  rows: VirtualSidebarRow[]
+  list: DropList
   scrollContainer: HTMLDivElement
   ariaLabel?: string
   ariaLabelledBy?: string
+  listIdBase?: string
   reorderable: boolean
   treeProps: TreeProps
 }) {
+  const { t } = useTranslation()
   const components = useMemo(() => ({
     List: ({ style, children, ...listProps }: ListProps) => (
       <div {...listProps} role="list" aria-label={ariaLabel} aria-labelledby={ariaLabelledBy} style={style}>
@@ -1642,24 +1831,25 @@ const VirtualSidebarList = memo(function VirtualSidebarList({
       </div>
     ),
   }), [ariaLabel, ariaLabelledBy])
+  const context = useMemo<VirtualSidebarContext>(
+    () => ({ list, reorderable, listIdBase, treeProps, t }),
+    [list, listIdBase, reorderable, t, treeProps],
+  )
 
   return (
-    <Virtuoso
-      data={entries}
+    <Virtuoso<VirtualSidebarRow, VirtualSidebarContext>
+      data={rows}
+      context={context}
       customScrollParent={scrollContainer}
-      computeItemKey={(_index, entry) => entry.id}
+      computeItemKey={(_index, row) => row.id}
       overscan={200}
       components={components}
-      itemContent={(_index, entry) => (
-        <div role="listitem" className="pb-0.5">
-          <SidebarEntryRow entry={entry} list="loose" reorderable={reorderable} {...treeProps} />
-        </div>
-      )}
+      itemContent={renderVirtualSidebarRow}
     />
   )
 })
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   collapsed,
   mobile,
   mobileOpen,
@@ -1685,8 +1875,10 @@ export function Sidebar({
   const recentOrder = useSettings((s) => s.chatSortMode === 'recent')
   // Numeric summary revision ignores streaming token updates so Sidebar never re-renders at 20-60 Hz.
   const chatSummaryVersion = useChat(selectSidebarSummaryVersion)
-  void chatSummaryVersion
-  const chats = useChat.getState().chats.filter((chat) => !chat.temporary)
+  const chats = useMemo(() => {
+    void chatSummaryVersion
+    return useChat.getState().chats.filter((chat) => !chat.temporary)
+  }, [chatSummaryVersion])
   const activeTemporaryChatId = useChat((state) => state.activeTemporaryChatId)
   const composerModelId = useChat((state) => state.composerModelId)
   const sidebar = useSidebarState().data
@@ -1695,6 +1887,7 @@ export function Sidebar({
   const user = useAuth((s) => s.user)
   const instanceReady = useAuth((s) => s.instanceReady)
   const networkReady = !isDesktopRuntime() || instanceReady
+  const socketConnected = useRealtimeSocket((s) => s.connected)
   const pendingSocialCount = usePendingSocialCount()
   const { pathname } = useLocation()
   // People opens your profile but covers its tabs and everyone's profiles, so it stays current across them.
@@ -1706,8 +1899,8 @@ export function Sidebar({
     queryKey: ['billing', user?.id],
     queryFn: fetchBillingSummary,
     enabled: Boolean(networkReady && billingEnabled && user?.id && user.role !== 'pending'),
-    staleTime: 0,
-    refetchOnWindowFocus: 'always',
+    staleTime: socketConnected ? 5 * 60_000 : 15_000,
+    refetchOnWindowFocus: !socketConnected,
   })
   const billingPlan = billingEnabled ? billingQuery.data?.plan : undefined
   const sidebarPins = useSettings((s) => s.sidebarPins)
@@ -1723,39 +1916,74 @@ export function Sidebar({
   useShiftHeldAttribute(asideRef)
   const listIdBase = useId()
   const trashOps = useTrashOperations()
-  const folderOfList = (list: DropList): string | null => {
+  const sidebarRef = useRef(sidebar)
+  sidebarRef.current = sidebar
+  const trashOpsRef = useRef(trashOps)
+  trashOpsRef.current = trashOps
+  const folderOfList = useCallback((list: DropList): string | null => {
     if (list === 'pinned') return null
-    if (list === 'loose') return sidebar?.chatsFolderId ?? null
+    if (list === 'loose') return sidebarRef.current?.chatsFolderId ?? null
     return list.slice('folder:'.length)
-  }
+  }, [])
   // Rows selected with Cmd/Ctrl- and Shift-clicks, to drag, move, or trash together as in Files.
   const [selection, setSelection] = useState<FileSelection>(EMPTY_SELECTION)
   const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number; ids: string[] } | null>(null)
-  const logicalTreeRef = useRef<{
-    pinnedEntries: SidebarEntry[]
-    rootGroups: { group: ChatTimeGroup | null; entries: SidebarEntry[] }[]
-    inFolders: Map<string, Chat[]>
-    expanded: Record<string, boolean>
-    userId: string | undefined
-    hasSidebar: boolean
-  }>({ pinnedEntries: [], rootGroups: [], inFolders: new Map(), expanded: {}, userId: undefined, hasSidebar: false })
+  const logicalTreeRef = useRef<LogicalTree>({
+    pinnedEntries: [],
+    rootEntries: [],
+    rootGroups: [],
+    folderEntries: new Map(),
+    inFolders: new Map(),
+    expanded: {},
+    userId: undefined,
+    hasSidebar: false,
+  })
   /** The selectable rows, top to bottom, derived from logical sidebar entries so virtualized off-screen rows stay selectable. */
   const selectableIds = useCallback(() => {
-    const { pinnedEntries: pinned, rootGroups: groups, inFolders: folderChats, expanded, userId, hasSidebar } = logicalTreeRef.current
+    const { pinnedEntries: pinned, rootGroups: groups, inFolders: folderChats, folderEntries, expanded, userId, hasSidebar } = logicalTreeRef.current
     const seen = new Set<string>()
     const result: string[] = []
-    collectSelectableIds(pinned, folderChats, expanded, queryClient, userId, hasSidebar, seen, result)
+    collectSelectableIds(pinned, folderChats, folderEntries, expanded, queryClient, userId, hasSidebar, seen, result)
     for (const { entries } of groups) {
-      collectSelectableIds(entries, folderChats, expanded, queryClient, userId, hasSidebar, seen, result)
+      collectSelectableIds(entries, folderChats, folderEntries, expanded, queryClient, userId, hasSidebar, seen, result)
     }
     return result
   }, [queryClient])
+  /** Logical row IDs for `list`, preserving off-screen rows while lists stay virtualized during drag. */
+  const logicalListRowIds = useCallback((list: DropList): string[] => {
+    const tree = logicalTreeRef.current
+    let entries: SidebarEntry[]
+    if (list === 'pinned') {
+      entries = tree.pinnedEntries
+    } else if (list === 'loose') {
+      entries = tree.rootEntries
+    } else {
+      const folderId = list.slice('folder:'.length)
+      const folderChats = tree.inFolders.get(folderId) ?? EMPTY_CHATS
+      const cached = tree.folderEntries.get(folderId)
+      if (cached && cached.chats === folderChats) {
+        entries = cached.entries
+      } else {
+        const folderItems = queryClient.getQueryData<FileNode[]>(sidebarItemsKey(tree.userId, folderId)) ?? EMPTY_ITEMS
+        entries = sidebarEntries(folderChats, folderItems)
+      }
+    }
+    const seen = new Set<string>()
+    const ids: string[] = []
+    for (const entry of entries) {
+      if (entry.id && !seen.has(entry.id)) {
+        seen.add(entry.id)
+        ids.push(entry.id)
+      }
+    }
+    return ids
+  }, [queryClient])
   /** The selected rows still shown, in sidebar order. */
-  const selectedIds = () => selectableIds().filter((id) => selection.ids.has(id))
-  const dragItem = (id: string): SidebarDragItem | undefined => {
-    const chat = chats.find((candidate) => candidate.id === id)
-    return chat ? chatDragItem(chat, sidebar) : findSidebarItem(id)
-  }
+  const selectedIds = useCallback(() => selectableIds().filter((id) => selectionStateRef.current.selection.ids.has(id)), [selectableIds])
+  const dragItem = useCallback((id: string): SidebarDragItem | undefined => {
+    const chat = chatById(useChat.getState().chats, id)
+    return chat ? chatDragItem(chat, sidebarRef.current) : findSidebarItem(id)
+  }, [])
   const selectionStateRef = useRef({ selection, chatId, sidebar })
   selectionStateRef.current = { selection, chatId, sidebar }
   const handleSelectClick = useCallback((id: string, event: ReactMouseEvent) => {
@@ -1784,11 +2012,6 @@ export function Sidebar({
     if (current.ids.size) setSelection(EMPTY_SELECTION)
     return false
   }, [selectableIds])
-  const rowSelection = (id: string): RowSelection => ({
-    selected: selection.ids.has(id),
-    onClick: (event) => handleSelectClick(id, event),
-    onContextMenu: (event) => handleSelectContextMenu(id, event),
-  })
   useEffect(() => {
     if (!selection.ids.size) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1808,29 +2031,62 @@ export function Sidebar({
     }
   }, [selection])
   const drag = useSidebarDrag({
-    canEnter: (id, folderId) => !isWithin(sidebar, folderId, id),
+    canEnter: (id, folderId) => !isWithin(sidebarRef.current, folderId, id),
     folderOfList,
     groupOf: (id) => {
-      if (!selection.ids.has(id) || selection.ids.size < 2) return null
+      const current = selectionStateRef.current.selection
+      if (!current.ids.has(id) || current.ids.size < 2) return null
       const items = selectedIds().flatMap((selected) => dragItem(selected) ?? [])
       return items.length > 1 ? items : null
     },
   })
+  const { clearDrag, startDrag, setDrop, dropRef, dragIdRef, dragKindRef, dragListRef, groupRef } = drag
   const pinnedZoneRef = useRef<HTMLDivElement>(null)
   const openSidebarLabel = t('sidebar.expand')
 
-  const ensureFolderExpanded = (folderId: string) => setFolderExpanded(folderId, true)
+  const ensureFolderExpanded = useCallback((folderId: string) => setFolderExpanded(folderId, true), [setFolderExpanded])
+
+  /** Saves the order of a folder's list or the pinned list; listed items from elsewhere join it. */
+  const placeInList = useCallback((list: DropList, ids: string[], incoming?: FileNode[]): boolean => {
+    if (list === 'pinned') {
+      void orderPinnedItems(ids, incoming)
+      return true
+    }
+    const folderId = folderOfList(list)
+    if (!folderId) return false
+    void orderSidebarItems(folderId, ids, incoming)
+    return true
+  }, [folderOfList])
+
+  /** Puts `ids` together, in their order, at a drop line. */
+  const placeAtLine = useCallback((hint: Extract<DropHint, { kind: 'row' }>, ids: readonly string[], incoming?: FileNode[]): boolean => {
+    const rest = logicalListRowIds(hint.list).filter((id) => !ids.includes(id))
+    const at = rest.indexOf(hint.id) + (hint.edge === 'after' ? 1 : 0)
+    return placeInList(hint.list, [...rest.slice(0, at), ...ids, ...rest.slice(at)], incoming)
+  }, [logicalListRowIds, placeInList])
+
+  /** Drops several selected rows together, in their order, where the sidebar showed. */
+  const dropGroup = useCallback((hint: DropHint, ids: string[]) => {
+    if (hint.kind !== 'row') {
+      const folderId = hint.kind === 'folder-target' ? hint.folderId : null
+      void moveSidebarSelection(ids, folderId, { unpin: true })
+      if (folderId) ensureFolderExpanded(folderId)
+      return
+    }
+    if (ids.includes(hint.id)) return
+    placeAtLine(hint, ids)
+  }, [ensureFolderExpanded, placeAtLine])
 
   /** Every drop commits exactly what the drop line or highlight showed, wherever the pointer is. */
-  const handleDrop = (e: DragEvent) => {
+  const handleDrop = useCallback((e: DragEvent) => {
     e.preventDefault()
     e.stopPropagation()
-    const hint = drag.dropRef.current
-    const from = drag.dragIdRef.current
-    const kind = drag.dragKindRef.current
-    const sourceList = drag.dragListRef.current
-    const group = drag.groupRef.current
-    drag.clearDrag()
+    const hint = dropRef.current
+    const from = dragIdRef.current
+    const kind = dragKindRef.current
+    const sourceList = dragListRef.current
+    const group = groupRef.current
+    clearDrag()
     if (!hint || !from || !kind) return
     if (group) {
       dropGroup(hint, group.map((member) => member.id))
@@ -1849,55 +2105,28 @@ export function Sidebar({
     }
     if (hint.id === from) return
     // Chats, folders, files, and shortcuts share one order in each folder and in the pinned list.
-    const ids = listRowIds(hint.list).filter((id) => id !== from)
+    const ids = logicalListRowIds(hint.list).filter((id) => id !== from)
     placeInList(hint.list, reorderList([...ids, from], from, hint.id, hint.edge))
-  }
+  }, [clearDrag, dragIdRef, dragKindRef, dragListRef, dropGroup, dropRef, ensureFolderExpanded, groupRef, logicalListRowIds, placeInList])
 
-  /** Saves the order of a folder's list or the pinned list; listed items from elsewhere join it. */
-  const placeInList = (list: DropList, ids: string[], incoming?: FileNode[]): boolean => {
-    if (list === 'pinned') {
-      void orderPinnedItems(ids, incoming)
-      return true
-    }
-    const folderId = folderOfList(list)
-    if (!folderId) return false
-    void orderSidebarItems(folderId, ids, incoming)
-    return true
-  }
-
-  /** Puts `ids` together, in their order, at a drop line. */
-  const placeAtLine = (hint: Extract<DropHint, { kind: 'row' }>, ids: readonly string[], incoming?: FileNode[]): boolean => {
-    const rest = listRowIds(hint.list).filter((id) => !ids.includes(id))
-    const at = rest.indexOf(hint.id) + (hint.edge === 'after' ? 1 : 0)
-    return placeInList(hint.list, [...rest.slice(0, at), ...ids, ...rest.slice(at)], incoming)
-  }
-
-  /** Drops several selected rows together, in their order, where the sidebar showed. */
-  const dropGroup = (hint: DropHint, ids: string[]) => {
-    if (hint.kind !== 'row') {
-      const folderId = hint.kind === 'folder-target' ? hint.folderId : null
-      void moveSidebarSelection(ids, folderId, { unpin: true })
-      if (folderId) ensureFolderExpanded(folderId)
-      return
-    }
-    if (ids.includes(hint.id)) return
-    placeAtLine(hint, ids)
-  }
+  const handleChatDragStart = useCallback((chat: Chat, list: DropList | undefined, e: DragEvent) => {
+    startDrag('chat', chat.id, e, list, chatDragItem(chat, sidebarRef.current))
+  }, [startDrag])
 
   /**
    * Restores items dragged out of the trash into the folder shown, then puts them at the spot shown.
    * The pinned list is not a folder: there they come back where they were, and are pinned.
    */
-  const restoreFromTrash = async (nodes: FileNode[], hint: DropHint) => {
-    const parentId = hint.kind === 'folder-target' ? hint.folderId : hint.kind === 'loose-target' ? sidebar?.chatsFolderId ?? null : folderOfList(hint.list)
-    const restored = await trashOps.restore(nodes, parentId ? { parentId } : undefined)
+  const restoreFromTrash = useCallback(async (nodes: FileNode[], hint: DropHint) => {
+    const parentId = hint.kind === 'folder-target' ? hint.folderId : hint.kind === 'loose-target' ? sidebarRef.current?.chatsFolderId ?? null : folderOfList(hint.list)
+    const restored = await trashOpsRef.current.restore(nodes, parentId ? { parentId } : undefined)
     if (restored?.length && hint.kind === 'row') placeAtLine(hint, restored.map((node) => node.id), restored)
-  }
+  }, [folderOfList, placeAtLine])
 
   /** Places items dragged in from the Files browser where the sidebar showed (see useItemDrag). */
-  const dropFromFiles = (nodes: FileNode[]): boolean => {
-    const hint = drag.dropRef.current
-    drag.setDrop(null)
+  const dropFromFiles = useCallback((nodes: FileNode[]): boolean => {
+    const hint = dropRef.current
+    setDrop(null)
     if (!hint) return false
     if (nodes.some((node) => node.trashedAt)) {
       void restoreFromTrash(nodes, hint)
@@ -1911,7 +2140,7 @@ export function Sidebar({
     }
     // Several items stay together, in their order, at the spot shown.
     return placeAtLine(hint, ids, nodes)
-  }
+  }, [dropRef, placeAtLine, restoreFromTrash, setDrop])
   const filesZone = useRef({ dropFromFiles, drag })
   filesZone.current = { dropFromFiles, drag }
   useEffect(() => registerItemDropZone({
@@ -1927,20 +2156,22 @@ export function Sidebar({
     leave: () => filesZone.current.drag.setDrop(null),
   }), [])
 
-  const go = (path: string) => {
-    navigate(path)
+  const navigateRef = useRef(navigate)
+  navigateRef.current = navigate
+  const go = useCallback((path: string) => {
+    navigateRef.current(path)
     onNavigate()
-  }
+  }, [onNavigate])
   // Files reopens as it was left, in its active tab; from inside Files it goes to My files.
   const filesTarget = useFilesNavTarget()
 
   // Right-clicking empty space: rows and folders open their own menus first (preventing this).
   const [spaceMenu, setSpaceMenu] = useState<SpaceMenu | null>(null)
-  const openSpaceMenu = (event: ReactMouseEvent, folderId: string | null) => {
-    if (event.defaultPrevented || !sidebar) return
+  const openSpaceMenu = useCallback((event: ReactMouseEvent, folderId: string | null) => {
+    if (event.defaultPrevented || !sidebarRef.current) return
     event.preventDefault()
     setSpaceMenu({ x: event.clientX, y: event.clientY, folderId })
-  }
+  }, [])
   const uploadInput = useRef<HTMLInputElement>(null)
   const uploadTarget = useRef<string | null>(null)
   const [importTarget, setImportTarget] = useState<string | null>(null)
@@ -1957,57 +2188,99 @@ export function Sidebar({
   }, [collapsed])
 
   // The sidebar is the Chats folder: its chats, folders, files, and shortcuts, as one list.
-  const rootItems = useSidebarItems(sidebar?.chatsFolderId).data ?? []
+  const rootItems = useSidebarItems(sidebar?.chatsFolderId).data ?? EMPTY_ITEMS
+  const pinnedItems = sidebar?.pinnedItems ?? EMPTY_ITEMS
   // Pinned chats and Files items share one order above it, wherever they are in Files.
-  const pinnedEntries = sidebarEntries(chats.filter((c) => c.pinned), sidebar?.pinnedItems ?? [])
+  const pinnedEntries = useMemo(
+    () => sidebarEntries(chats.filter((c) => c.pinned), pinnedItems),
+    [chats, pinnedItems],
+  )
   // Chats filed in folders show inside them; chats in folders the sidebar does not show stay in Files.
-  const { inFolders, loose } = sidebarChatGroups(chats)
+  const { inFolders, loose } = useMemo(() => sidebarChatGroups(chats), [chats])
   /**
    * Creates an untitled folder and renames it in place, as in Files. The server picks a free name,
    * so renaming starts once the folder is listed under its final name.
    */
-  const newFolder = (parentId?: string) => {
+  const newFolder = useCallback((parentId?: string) => {
     void createSidebarFolder(ui("Untitled folder"), parentId).then((node) => { if (node) setNewFolderId(node.id) })
-  }
-  const treeProps: TreeProps = {
+  }, [])
+  const handleNewFolderNamed = useCallback(() => setNewFolderId(null), [])
+  const treeProps = useMemo<TreeProps>(() => ({
     sidebar,
     chatsByFolder: inFolders,
     chatId,
+    scrollContainer,
+    logicalTreeRef,
     onNavigate,
     drag,
+    onChatDragStart: handleChatDragStart,
     onDrop: handleDrop,
-    onNewFolder: (parentId: string) => newFolder(parentId),
+    onNewFolder: newFolder,
     newFolderId,
-    onNewFolderNamed: () => setNewFolderId(null),
-    onSpaceMenu: (event, folderId) => openSpaceMenu(event, folderId),
-    selection: rowSelection,
+    onNewFolderNamed: handleNewFolderNamed,
+    onSpaceMenu: openSpaceMenu,
+    selectedIds: selection.ids,
+    onSelectClick: handleSelectClick,
+    onSelectContextMenu: handleSelectContextMenu,
     go,
-  }
-  // Recent order lists the top level by last activity under time headings; the manual order stays saved underneath.
-  const rootEntries = sidebarEntries(loose, rootItems, recentOrder)
-  const rootGroups: { group: ChatTimeGroup | null; entries: SidebarEntry[] }[] = []
-  if (recentOrder) {
-    const byGroup = new Map<ChatTimeGroup, SidebarEntry[]>()
-    for (const entry of rootEntries) {
-      const group = chatTimeGroup(entry.updatedAt)
-      if (!byGroup.has(group)) byGroup.set(group, [])
-      byGroup.get(group)!.push(entry)
-    }
-    for (const group of CHAT_TIME_GROUPS) {
-      const entries = byGroup.get(group)
-      if (entries) rootGroups.push({ group, entries })
-    }
-  } else if (rootEntries.length > 0) {
-    rootGroups.push({ group: null, entries: rootEntries })
-  }
-  logicalTreeRef.current = {
-    pinnedEntries,
-    rootGroups,
+  }), [
+    chatId,
+    drag,
+    go,
+    handleChatDragStart,
+    handleDrop,
+    handleNewFolderNamed,
+    handleSelectClick,
+    handleSelectContextMenu,
     inFolders,
-    expanded: expandedFolders,
-    userId: user?.id,
-    hasSidebar: Boolean(sidebar),
-  }
+    newFolder,
+    newFolderId,
+    onNavigate,
+    openSpaceMenu,
+    scrollContainer,
+    selection.ids,
+    sidebar,
+  ])
+  // Recent order lists the top level by last activity under time headings; the manual order stays saved underneath.
+  const rootEntries = useMemo(() => sidebarEntries(loose, rootItems, recentOrder), [loose, recentOrder, rootItems])
+  const rootGroups = useMemo(() => {
+    const groups: { group: ChatTimeGroup | null; entries: SidebarEntry[] }[] = []
+    if (recentOrder) {
+      const byGroup = new Map<ChatTimeGroup, SidebarEntry[]>()
+      for (const entry of rootEntries) {
+        const group = chatTimeGroup(entry.updatedAt)
+        if (!byGroup.has(group)) byGroup.set(group, [])
+        byGroup.get(group)!.push(entry)
+      }
+      for (const group of CHAT_TIME_GROUPS) {
+        const entries = byGroup.get(group)
+        if (entries) groups.push({ group, entries })
+      }
+    } else if (rootEntries.length > 0) {
+      groups.push({ group: null, entries: rootEntries })
+    }
+    return groups
+  }, [recentOrder, rootEntries])
+  const virtualRootRows = useMemo<VirtualSidebarRow[] | null>(() => {
+    if (rootEntries.length < SIDEBAR_VIRTUALIZE_THRESHOLD) return null
+    if (!recentOrder) {
+      return rootEntries.map((entry) => ({ kind: 'entry', id: entry.id, entry }))
+    }
+    const rows: VirtualSidebarRow[] = []
+    for (let i = 0; i < rootGroups.length; i += 1) {
+      const { group, entries } = rootGroups[i]!
+      if (group) rows.push({ kind: 'heading', id: `group:${group}`, group, first: i === 0 })
+      for (const entry of entries) rows.push({ kind: 'entry', id: entry.id, entry })
+    }
+    return rows
+  }, [recentOrder, rootEntries, rootGroups])
+  logicalTreeRef.current.pinnedEntries = pinnedEntries
+  logicalTreeRef.current.rootEntries = rootEntries
+  logicalTreeRef.current.rootGroups = rootGroups
+  logicalTreeRef.current.inFolders = inFolders
+  logicalTreeRef.current.expanded = expandedFolders
+  logicalTreeRef.current.userId = user?.id
+  logicalTreeRef.current.hasSidebar = Boolean(sidebar)
   const toggleChatSortMode = () => setSetting('chatSortMode', recentOrder ? 'default' : 'recent')
 
   const sidebarContentTransition = !transitions
@@ -2277,7 +2550,7 @@ export function Sidebar({
                 </div>
                 <ul role="list" aria-labelledby={`${listIdBase}-pinned`} className="space-y-0.5">
                   {pinnedEntries.map((entry) => (
-                    <li key={entry.id}><SidebarEntryRow entry={entry} list="pinned" reorderable {...treeProps} /></li>
+                    <li key={entry.id}><SidebarEntryRow entry={entry} list="pinned" reorderable treeProps={treeProps} /></li>
                   ))}
                 </ul>
               </div>
@@ -2316,23 +2589,24 @@ export function Sidebar({
                   <TooltipContent side="right">{t('sidebar.newFolder')}</TooltipContent>
                 </Tooltip>
               </div>
-              {rootGroups.map(({ group, entries }) => (
-                <div key={group ?? 'default'} className={cn(group && group !== rootGroups[0]!.group && 'mt-3')}>
-                  {group && (
-                    <div id={`${listIdBase}-${group}`} className="px-2 pb-1 pt-1 text-[11px] font-medium text-muted-foreground">
-                      {t(`sidebar.groups.${group}`)}
-                    </div>
-                  )}
-                  {entries.length >= SIDEBAR_VIRTUALIZE_THRESHOLD && scrollContainer && !recentOrder && !drag.dragKind ? (
-                    <VirtualSidebarList
-                      entries={entries}
-                      scrollContainer={scrollContainer}
-                      ariaLabel={group ? undefined : ui("Chats")}
-                      ariaLabelledBy={group ? `${listIdBase}-${group}` : undefined}
-                      reorderable={!recentOrder}
-                      treeProps={treeProps}
-                    />
-                  ) : (
+              {virtualRootRows && scrollContainer ? (
+                <VirtualSidebarList
+                  rows={virtualRootRows}
+                  list="loose"
+                  scrollContainer={scrollContainer}
+                  ariaLabel={ui("Chats")}
+                  listIdBase={listIdBase}
+                  reorderable={!recentOrder}
+                  treeProps={treeProps}
+                />
+              ) : (
+                rootGroups.map(({ group, entries }) => (
+                  <div key={group ?? 'default'} className={cn(group && group !== rootGroups[0]!.group && 'mt-3')}>
+                    {group && (
+                      <div id={`${listIdBase}-${group}`} className="px-2 pb-1 pt-1 text-[11px] font-medium text-muted-foreground">
+                        {t(`sidebar.groups.${group}`)}
+                      </div>
+                    )}
                     <ul
                       role="list"
                       aria-labelledby={group ? `${listIdBase}-${group}` : undefined}
@@ -2340,12 +2614,12 @@ export function Sidebar({
                       className="space-y-0.5"
                     >
                       {entries.map((entry) => (
-                        <li key={entry.id}><SidebarEntryRow entry={entry} list="loose" reorderable={!recentOrder} {...treeProps} /></li>
+                        <li key={entry.id}><SidebarEntryRow entry={entry} list="loose" reorderable={!recentOrder} treeProps={treeProps} /></li>
                       ))}
                     </ul>
-                  )}
-                </div>
-              ))}
+                  </div>
+                ))
+              )}
               {drag.dragKind !== null && drag.dragList !== 'loose' && (
                 <div className="mt-1 px-2 py-2 text-xs text-muted-foreground">
                   {rootEntries.length === 0 ? t('sidebar.dropHere') : ui("Drop here to move to the top")}
@@ -2477,4 +2751,4 @@ export function Sidebar({
       />
     </aside>
   )
-}
+})

@@ -4,6 +4,9 @@ export type FencedSegment<T extends string> =
 
 /** Split only top-level fences, leaving examples nested in other code blocks untouched. */
 export function splitFencedBlocks<T extends string>(markdown: string, languages: readonly T[]): FencedSegment<T>[] {
+  if (!markdown.includes('```') && !markdown.includes('~~~')) {
+    return markdown.trim() ? [{ kind: 'markdown', text: markdown }] : []
+  }
   const lower = markdown.toLowerCase()
   if (!languages.some((language) => lower.includes(language))) {
     return markdown.trim() ? [{ kind: 'markdown', text: markdown }] : []

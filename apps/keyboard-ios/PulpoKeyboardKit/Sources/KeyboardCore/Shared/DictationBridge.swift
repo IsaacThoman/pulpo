@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// The app's dictation status, written for the keyboard to read.
 public struct DictationState: Codable, Equatable, Sendable {
@@ -58,18 +61,27 @@ public final class DictationBridge: @unchecked Sendable {
 
   private let directory: URL
   private let defaults: UserDefaults?
+  private let stateURL: URL
+  private let commandURL: URL
+  private let levelsURL: URL
+  public let recordingURL: URL
+  private let levelsQueue = DispatchQueue(label: "com.isaacthoman.pulpo.keyboard.dictation.levels", qos: .utility)
+  private let levelsLock = NSLock()
+  private var pendingLevels: [Float]?
+  private var writingLevels = false
+  private var cachedLevelsStamp: (sec: Int, nsec: Int, size: Int64)?
+  private var cachedLevels: [Float] = []
 
   public init?(containerURL: URL? = AppGroup.containerURL, defaults: UserDefaults? = AppGroup.defaults) {
     guard let containerURL else { return nil }
     directory = containerURL.appendingPathComponent("Dictation", isDirectory: true)
     self.defaults = defaults
+    stateURL = directory.appendingPathComponent("state.json")
+    commandURL = directory.appendingPathComponent("command.json")
+    levelsURL = directory.appendingPathComponent("levels.bin")
+    recordingURL = directory.appendingPathComponent("recording.m4a")
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
   }
-
-  private var stateURL: URL { directory.appendingPathComponent("state.json") }
-  private var commandURL: URL { directory.appendingPathComponent("command.json") }
-  private var levelsURL: URL { directory.appendingPathComponent("levels.bin") }
-  public var recordingURL: URL { directory.appendingPathComponent("recording.m4a") }
 
   private static let encoder: JSONEncoder = {
     let encoder = JSONEncoder()
@@ -111,15 +123,60 @@ public final class DictationBridge: @unchecked Sendable {
 
   // MARK: Levels
 
-  /// Recent input levels in 0...1, oldest first.
+  /// Recent input levels in 0...1, oldest first. Coalesced off the main thread
+  /// without atomic temp-file/rename churn at 20 Hz.
   public func writeLevels(_ levels: [Float]) {
-    let data = levels.withUnsafeBufferPointer { Data(buffer: $0) }
-    try? data.write(to: levelsURL, options: .atomic)
+    let shouldDispatch: Bool = levelsLock.withLock {
+      pendingLevels = levels
+      if writingLevels { return false }
+      writingLevels = true
+      return true
+    }
+    guard shouldDispatch else { return }
+    levelsQueue.async { [self] in
+      while true {
+        let next: [Float]? = levelsLock.withLock {
+          let value = pendingLevels
+          pendingLevels = nil
+          if value == nil { writingLevels = false }
+          return value
+        }
+        guard let next else { return }
+        writeLevelsDirectly(next)
+      }
+    }
+  }
+
+  private func writeLevelsDirectly(_ levels: [Float]) {
+    let fd = open(levelsURL.path, O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR)
+    guard fd >= 0 else { return }
+    defer { close(fd) }
+    let byteCount = levels.count * MemoryLayout<Float>.size
+    if byteCount > 0 {
+      _ = levels.withUnsafeBytes { bytes in
+        bytes.baseAddress.map { pwrite(fd, $0, byteCount, 0) }
+      }
+    }
+    _ = ftruncate(fd, off_t(byteCount))
   }
 
   public func readLevels() -> [Float] {
+    var info = stat()
+    guard stat(levelsURL.path, &info) == 0 else { return [] }
+    let stamp = (sec: info.st_mtimespec.tv_sec, nsec: info.st_mtimespec.tv_nsec, size: Int64(info.st_size))
+    if let cached: [Float] = levelsLock.withLock({
+      if let prev = cachedLevelsStamp, prev == stamp { return cachedLevels }
+      return nil
+    }) {
+      return cached
+    }
     guard let data = try? Data(contentsOf: levelsURL), data.count % MemoryLayout<Float>.size == 0 else { return [] }
-    return data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+    let values = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+    levelsLock.withLock {
+      cachedLevelsStamp = stamp
+      cachedLevels = values
+    }
+    return values
   }
 
   // MARK: Delivery

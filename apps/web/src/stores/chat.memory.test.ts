@@ -148,4 +148,70 @@ describe('chat memory lifecycle and summary decoupling', () => {
     expect(useUploadOutbox.getState().uploads).toEqual({})
     expect(revoke).toHaveBeenCalledWith('blob:http://localhost/test-preview')
   })
+
+  it('bounds completed accumulatedResponseSnapshots by the 8 MiB UTF-16 byte budget', () => {
+    const { applyResponseSnapshot } = useChat.getState()
+    const bigText = 'x'.repeat(2_000_000) // ~4 MiB in UTF-16 per snapshot
+    for (let i = 0; i < 6; i += 1) {
+      applyResponseSnapshot({
+        responseId: `big-${i}`,
+        status: 'completed',
+        sequence: i + 1,
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: bigText }] }],
+        usage: null,
+        error: null,
+        updatedAt: new Date(1_700_000_000_000 + i).toISOString(),
+      }, { invalidate: false })
+    }
+    // 8 MiB budget retains at most 2 ~4 MiB completed snapshots (far below the 24-entry count cap).
+    expect(getAccumulatedResponseSnapshotCount()).toBeLessThanOrEqual(2)
+  })
+
+  it('does not retain completed snapshots in accumulatedResponseSnapshots during setDetailedChat', () => {
+    const now = new Date(1_700_000_000_000).toISOString()
+    useChat.getState().setDetailedChat({
+      id: 'chat-history',
+      title: 'Long History',
+      modelId: 'model',
+      createdAt: now,
+      updatedAt: now,
+      pinned: false,
+      folderId: null,
+      sortOrder: 0,
+      tags: [],
+      temporary: false,
+      expiresAt: null,
+      expired: false,
+      activeResponseId: 'live-turn',
+      activeBranchLeafId: 'live-turn',
+      responses: [
+        {
+          id: 'done-turn',
+          parentResponseId: null,
+          modelId: 'model',
+          status: 'completed',
+          input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }],
+          output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'completed' }] }],
+          createdAt: now,
+          updatedAt: now,
+          branches: { user: null, assistant: null },
+          snapshot: snapshot('done-turn', 'completed', 5),
+        },
+        {
+          id: 'live-turn',
+          parentResponseId: 'done-turn',
+          modelId: 'model',
+          status: 'in_progress',
+          input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'next' }] }],
+          output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'streaming' }] }],
+          createdAt: now,
+          updatedAt: now,
+          branches: { user: null, assistant: null },
+          snapshot: snapshot('live-turn', 'in_progress', 6),
+        },
+      ],
+    } as unknown as Parameters<ReturnType<typeof useChat.getState>['setDetailedChat']>[0])
+
+    expect(getAccumulatedResponseSnapshotCount()).toBe(1)
+  })
 })

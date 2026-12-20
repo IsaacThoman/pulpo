@@ -53,6 +53,7 @@ const FILE_ACTION_CONTEXT: FileItemActionContext = {
 
 /** An uploaded file whose bytes can be fetched, to share or keep a copy of. */
 const readyFile = (node: FileNode) => node.kind === 'blob' && node.status === 'ready'
+const fileNodeKeyExtractor = (node: FileNode) => node.id
 
 interface SelectionAction {
   icon: string
@@ -431,20 +432,22 @@ export function FilesFolderScreen({ navigation, route }: Props) {
   }, [actionsFor, press, runAction, selecting, startSelection])
 
   const sortLabels = inTrash ? TRASH_SORT_LABELS : SORT_LABELS
-  const sortMenu: NativeStackHeaderItem = {
+  const hasItems = items.length > 0
+  const trashFolderId = trash?.folderId ?? null
+  const sortMenu = useMemo<NativeStackHeaderItem>(() => ({
     type: 'menu',
     label: 'More',
     icon: { type: 'sfSymbol', name: 'ellipsis' },
     menu: {
       items: [
-        { type: 'action', label: 'Select', icon: { type: 'sfSymbol', name: 'checkmark.circle' }, onPress: () => setSelecting(true), disabled: !items.length },
+        { type: 'action', label: 'Select', icon: { type: 'sfSymbol', name: 'checkmark.circle' }, onPress: () => setSelecting(true), disabled: !hasItems },
         ...(inTrash ? [{
           type: 'action',
           label: 'Empty Trash',
           icon: { type: 'sfSymbol', name: 'trash' },
           destructive: true,
           // A trashed folder's own contents may be empty while the trash is not.
-          disabled: !trash.folderId && !items.length,
+          disabled: !trashFolderId && !hasItems,
           onPress: confirmEmptyTrash,
         } as const] : []),
         {
@@ -464,8 +467,8 @@ export function FilesFolderScreen({ navigation, route }: Props) {
         },
       ],
     },
-  }
-  const addMenu: NativeStackHeaderItem = {
+  }), [confirmEmptyTrash, hasItems, inTrash, setSort, sort, sortLabels, trashFolderId])
+  const addMenu = useMemo<NativeStackHeaderItem>(() => ({
     type: 'menu',
     label: 'Add',
     icon: { type: 'sfSymbol', name: 'plus' },
@@ -487,7 +490,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
         },
       ],
     },
-  }
+  }), [importUrl, newDocument, newFolder, upload, urlImportEnabled])
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -509,7 +512,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
         // Nothing is added to the trash here: items are moved to it from where they are.
         : inTrash ? [sortMenu] : [addMenu, sortMenu],
     })
-  })
+  }, [addMenu, exitSelection, filesEnabled, folderId, inTrash, navigation, selecting, sortMenu, title])
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true)
@@ -519,6 +522,33 @@ export function FilesFolderScreen({ navigation, route }: Props) {
       setRefreshing(false)
     }
   }, [listing])
+
+  const showsSelectionBar = selecting && Platform.OS !== 'android'
+  // Android's screen already keeps clear of the bottom inset.
+  const bottomInset = Platform.OS === 'android' ? 0 : insets.bottom
+  // Automatic content adjustment covers only the top and bottom; iPhone Duo's vertical bar takes a side.
+  const leftInset = Platform.OS === 'android' ? 0 : insets.left
+  const rightInset = Platform.OS === 'android' ? 0 : insets.right
+  const listContentContainerStyle = useMemo(
+    () => ({ paddingLeft: leftInset, paddingRight: rightInset, paddingBottom: bottomInset + (showsSelectionBar ? 96 : 32) }),
+    [bottomInset, leftInset, rightInset, showsSelectionBar],
+  )
+  const itemCount = items.length
+  const renderFileItem = useCallback(({ item, index }: { item: FileNode; index: number }) => (
+    <FileRow
+      node={item}
+      actions={actionsFor(item)}
+      selecting={selecting}
+      selected={selected.has(item.id)}
+      busy={Boolean(downloads[item.id])}
+      last={index === itemCount - 1}
+      subtitle={inTrash ? trashItemSubtitle(item as TrashItem, now) : undefined}
+      opensFolder={inTrash ? item.kind === 'folder' : undefined}
+      onPress={press}
+      onAction={runAction}
+      onLongPress={longPress}
+    />
+  ), [actionsFor, downloads, inTrash, itemCount, longPress, now, press, runAction, selected, selecting])
 
   // Without Files, the trash still holds chats and drawer folders.
   if (!filesEnabled && !inTrash) {
@@ -594,7 +624,6 @@ export function FilesFolderScreen({ navigation, route }: Props) {
   ]
   const selectionTitle = selectedNodes.length ? `${selectedNodes.length} selected` : 'Select items'
   const iosSelectionActions = selectionActions.filter((action) => !action.androidOnly)
-  const showsSelectionBar = selecting && Platform.OS !== 'android'
   const sortActions: Action[] = (Object.keys(sortLabels) as FileSortKey[]).map((key) => ({
     id: key,
     label: sentenceCase(sortLabels[key]),
@@ -654,11 +683,6 @@ export function FilesFolderScreen({ navigation, route }: Props) {
     </View>
   )
 
-  // Android's screen already keeps clear of the bottom inset.
-  const bottomInset = Platform.OS === 'android' ? 0 : insets.bottom
-  // Automatic content adjustment covers only the top and bottom; iPhone Duo's vertical bar takes a side.
-  const leftInset = Platform.OS === 'android' ? 0 : insets.left
-  const rightInset = Platform.OS === 'android' ? 0 : insets.right
   const header = (
     <View>
       {listing.data?.offline ? (
@@ -713,11 +737,11 @@ export function FilesFolderScreen({ navigation, route }: Props) {
   ) : (
     <FlatList
       data={items}
-      keyExtractor={(node) => node.id}
+      keyExtractor={fileNodeKeyExtractor}
       contentInsetAdjustmentBehavior="automatic"
       keyboardDismissMode="on-drag"
       ListHeaderComponent={header}
-      contentContainerStyle={{ paddingLeft: leftInset, paddingRight: rightInset, paddingBottom: bottomInset + (showsSelectionBar ? 96 : 32) }}
+      contentContainerStyle={listContentContainerStyle}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { void onRefresh() }} colors={[theme.blue]} progressBackgroundColor={theme.elevated2} />}
       ListEmptyComponent={localUploads.length || pendingImports.length ? null : inTrash ? (
         <View style={styles.empty}>
@@ -737,21 +761,7 @@ export function FilesFolderScreen({ navigation, route }: Props) {
           ) : null}
         </View>
       )}
-      renderItem={({ item, index }) => (
-        <FileRow
-          node={item}
-          actions={actionsFor(item)}
-          selecting={selecting}
-          selected={selected.has(item.id)}
-          busy={Boolean(downloads[item.id])}
-          last={index === items.length - 1}
-          subtitle={inTrash ? trashItemSubtitle(item as TrashItem, now) : undefined}
-          opensFolder={inTrash ? item.kind === 'folder' : undefined}
-          onPress={press}
-          onAction={runAction}
-          onLongPress={longPress}
-        />
-      )}
+      renderItem={renderFileItem}
     />
   )
 

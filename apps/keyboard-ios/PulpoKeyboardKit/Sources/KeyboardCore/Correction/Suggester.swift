@@ -106,6 +106,10 @@ public final class Suggester {
   }
 
   public func candidates(for word: TypedWord, context: LanguageContext, rejected: Set<String> = []) -> [Candidate] {
+    candidates(for: word, context: context, scorer: model.scorer(for: context), rejected: rejected)
+  }
+
+  private func candidates(for word: TypedWord, context: LanguageContext, scorer contextScorer: LanguageModel.ContextScorer, rejected: Set<String> = []) -> [Candidate] {
     var byText: [String: Candidate] = [:]
     func add(_ candidate: Candidate) {
       guard !personal.isBlocked(candidate.text), !rejected.contains(candidate.text) else { return }
@@ -120,67 +124,87 @@ public final class Suggester {
     }
     let typed = word.text
     let typedKey = TextNormalizer.key(typed)
+    let typedUTF8Count = typedKey.utf8.count
     let result = corrector.search(word)
     for match in result.words {
       let flags = lexicon.flags(match.id)
       if flags.contains(.notAWord) { continue }
       let display = lexicon.display(match.id)
       if flags.contains(.neverSuggest), TextNormalizer.key(display) != typedKey { continue }
-      let logP = model.logProbability(of: display, id: match.id, in: context)
+      let logP = contextScorer.logProbability(of: display, id: match.id)
       add(Candidate(text: display, id: match.id, cost: match.cost, score: logP - match.cost, isCompletion: false))
     }
-    let bound = SpellCorrector.bound(forLength: typedKey.utf8.count)
+    let bound = SpellCorrector.bound(forLength: typedUTF8Count)
     if bound > 0 {
+      let typedFirstByte = typedKey.utf8.first
+      let typedASCIIFirst = typedFirstByte != nil && typedFirstByte! < 0x80
+      let typedFirstChar = typedASCIIFirst ? nil : typedKey.first
       let costOfKey = corrector.costEvaluator(for: word, bound: bound)
       for entry in personal.knownEntries {
-        let known = entry.text, knownKey = entry.key
-        guard abs(knownKey.utf8.count - typedKey.utf8.count) <= 2, knownKey.first == typedKey.first || knownKey.utf8.count > 3 else { continue }
+        let knownKey = entry.key
+        let knownUTF8Count = knownKey.utf8.count
+        guard abs(knownUTF8Count - typedUTF8Count) <= 2 else { continue }
+        if knownUTF8Count <= 3 {
+          if typedASCIIFirst {
+            guard knownKey.utf8.first == typedFirstByte else { continue }
+          } else {
+            guard knownKey.first == typedFirstChar else { continue }
+          }
+        }
         let cost = costOfKey(knownKey)
         guard cost <= bound else { continue }
-        let logP = model.logProbability(of: known, id: lexicon.id(of: known), in: context)
+        let known = entry.text
+        let logP = contextScorer.logProbability(of: known, id: lexicon.id(of: known))
         add(Candidate(text: known, id: nil, cost: cost, score: logP - cost, isCompletion: false))
       }
     }
-    if let shortcut = lexicon.shortcuts[typedKey], !shortcut.contains(" ") || typedKey.utf8.count > 3 {
+    if let shortcut = lexicon.shortcuts[typedKey], !shortcut.contains(" ") || typedUTF8Count > 3 {
       let id = lexicon.id(of: shortcut)
-      let logP = model.logProbability(of: shortcut, id: id, in: context)
+      let logP = contextScorer.logProbability(of: shortcut, id: id)
       add(Candidate(text: shortcut, id: id, cost: 0.8, score: logP - 0.8, isCompletion: false))
     }
-    for match in corrector.completions(of: result.prefixes, limit: 8, excluding: typedKey.utf8.count) {
+    for match in corrector.completions(of: result.prefixes, limit: 8, excluding: typedUTF8Count) {
       let display = lexicon.display(match.id)
-      let logP = model.logProbability(of: display, id: match.id, in: context)
+      let logP = contextScorer.logProbability(of: display, id: match.id)
       add(Candidate(text: display, id: match.id, cost: match.cost, score: logP - match.cost - Self.completionPenalty, isCompletion: true))
     }
     // Unigram-only trie pruning can omit a less frequent word that is strongly
     // predicted by the sentence. Add matching contextual continuations directly.
-    func addCompletion(_ display: String, id: Int?) {
-      let key = TextNormalizer.key(display)
-      guard key.count > typedKey.count, key.hasPrefix(typedKey) else { return }
-      if let id, lexicon.flags(id).contains(.neverSuggest) { return }
-      let logP = model.logProbability(of: display, id: id, in: context)
+    func addLexiconCompletion(_ id: Int) {
+      guard lexicon.keyLength(id) > typedUTF8Count,
+            lexicon.keyHasPrefix(id, typedKey.utf8),
+            !lexicon.flags(id).contains(.neverSuggest) else { return }
+      let display = lexicon.display(id)
+      let logP = contextScorer.logProbability(of: display, id: id)
       add(Candidate(text: display, id: id, cost: 0, score: logP - Self.completionPenalty, isCompletion: true))
     }
     if let history = context.history {
       for position in lexicon.successors(of: history) {
-        let id = lexicon.successor(at: position).id
-        addCompletion(lexicon.display(id), id: id)
+        addLexiconCompletion(lexicon.successor(at: position).id)
       }
     }
     if let history = context.trigram {
       for position in lexicon.trigramSuccessors(of: history) {
-        let id = lexicon.trigramSuccessor(at: position).id
-        addCompletion(lexicon.display(id), id: id)
+        addLexiconCompletion(lexicon.trigramSuccessor(at: position).id)
       }
     }
     let typedLength = typedKey.count
-    for entry in personal.knownEntries where entry.key.hasPrefix(typedKey) && entry.key.count > typedLength {
-      addCompletion(entry.text, id: lexicon.id(of: entry.text))
+    for entry in PersonalDictionary.entries(withKeyPrefix: typedKey, in: personal.knownEntries)
+    where entry.key.utf8.count > typedUTF8Count && entry.key.count > typedLength && entry.key.hasPrefix(typedKey) {
+      let id = lexicon.id(of: entry.text)
+      if let id, lexicon.flags(id).contains(.neverSuggest) { continue }
+      let logP = contextScorer.logProbability(of: entry.text, id: id)
+      add(Candidate(text: entry.text, id: id, cost: 0, score: logP - Self.completionPenalty, isCompletion: true))
     }
     // Conversations repeat their topic words. A dictionary word typed once is
     // already weighted by the personal model; offer it as a completion before
     // it becomes a valid personal spelling. Unknown one-off tokens stay out.
-    for entry in personal.usedEntries where entry.key.count > typedKey.count && entry.key.hasPrefix(typedKey) {
-      if let id = lexicon.id(of: entry.text) { addCompletion(entry.text, id: id) }
+    for entry in PersonalDictionary.entries(withKeyPrefix: typedKey, in: personal.usedEntries)
+    where entry.key.utf8.count > typedUTF8Count && entry.key.count > typedLength && entry.key.hasPrefix(typedKey) {
+      if let id = lexicon.id(of: entry.text), !lexicon.flags(id).contains(.neverSuggest) {
+        let logP = contextScorer.logProbability(of: entry.text, id: id)
+        add(Candidate(text: entry.text, id: id, cost: 0, score: logP - Self.completionPenalty, isCompletion: true))
+      }
     }
     return byText.values.sorted { $0.score != $1.score ? $0.score > $1.score : $0.text < $1.text }
   }
@@ -200,14 +224,15 @@ public final class Suggester {
     guard isCorrectable(typed) else { return SuggestionSet(slots: [Suggestion(text: typed, kind: .literal)]) }
 
     let valid = isValid(typed)
-    let ranked = candidates(for: word, context: context, rejected: rejected).map { candidate -> Candidate in
+    let contextScorer = model.scorer(for: context)
+    let ranked = candidates(for: word, context: context, scorer: contextScorer, rejected: rejected).map { candidate -> Candidate in
       var adjusted = candidate
       adjusted.text = Self.matchCase(of: typed, to: candidate.text)
       return adjusted
     }
     // Internal capitals usually identify a name, brand, or code identifier.
     let hasInternalCapitals = typed.dropFirst().contains(where: { $0.isUppercase }) && typed.contains(where: { $0.isLowercase })
-    let autocorrection = autocorrect && !rejected.contains(typed) && !hasInternalCapitals ? choose(from: ranked, word: word, valid: valid, context: context) : nil
+    let autocorrection = autocorrect && !rejected.contains(typed) && !hasInternalCapitals ? choose(from: ranked, word: word, valid: valid, context: context, scorer: contextScorer) : nil
 
     // Built best-first, then centered: the strongest candidate takes the middle slot.
     var ordered: [Suggestion] = []
@@ -245,7 +270,7 @@ public final class Suggester {
     return SuggestionSet(slots: SuggestionSet.centered(ordered), autocorrection: autocorrection?.text)
   }
 
-  private func choose(from ranked: [Candidate], word: TypedWord, valid: Bool, context: LanguageContext) -> Candidate? {
+  private func choose(from ranked: [Candidate], word: TypedWord, valid: Bool, context: LanguageContext, scorer contextScorer: LanguageModel.ContextScorer) -> Candidate? {
     let typed = word.text
     let typedKey = TextNormalizer.key(typed)
     if personal.isKnown(typed) || personal.isKnown(typed.lowercased()) { return nil }
@@ -292,10 +317,11 @@ public final class Suggester {
     // the stored backoff alone: "I has" and "think in" stay clearly unlikely, and
     // the margins below keep their meaning. Normalized omissions serve splits,
     // unknown words and the strip.
-    let protected = ranked.map { candidate -> Candidate in
+    let protected = ranked.compactMap { candidate -> Candidate? in
+      guard !candidate.isCompletion else { return nil }
       var rescored = candidate
-      rescored.score = model.logProbability(of: candidate.text, id: candidate.id, in: context, normalizingOmissions: false)
-        - candidate.cost - (candidate.isCompletion ? Self.completionPenalty : 0)
+      rescored.score = contextScorer.logProbability(of: candidate.text, id: candidate.id, normalizingOmissions: false)
+        - candidate.cost
       return rescored
     }.sorted { $0.score != $1.score ? $0.score > $1.score : $0.text < $1.text }
     // Context alone cannot distinguish intentional "too" from "to", or "play"
@@ -304,18 +330,18 @@ public final class Suggester {
     // alternatives are still available in the strip.
     let keyed = word.keyed
     guard let best = protected.first(where: { candidate in
-      guard !candidate.isCompletion, candidate.cost <= 3.3 else { return false }
+      guard candidate.cost <= 3.3 else { return false }
       return hasDirectedSubstitutions(keyed, target: TextNormalizer.key(candidate.text))
     }) else { return nil }
     // A weaker fallback must not win only because a stronger alternative has
     // no supporting touch evidence. That is uncertainty between explanations,
     // not positive evidence for the lower-ranked edit.
     let strongestAlternative = protected.first {
-      !$0.isCompletion && TextNormalizer.key($0.text) != typedKey
+      TextNormalizer.key($0.text) != typedKey
     }
     guard strongestAlternative?.text == best.text else { return nil }
-    let typedScore = protected.first { !$0.isCompletion && $0.text == typed }?.score
-      ?? protected.first { !$0.isCompletion && TextNormalizer.key($0.text) == typedKey }?.score
+    let typedScore = protected.first { $0.text == typed }?.score
+      ?? protected.first { TextNormalizer.key($0.text) == typedKey }?.score
       ?? model.logProbability(of: typed, id: lexicon.id(of: typed), in: .unknown)
     let normalized = typed.replacingOccurrences(of: "\u{2019}", with: "'")
     let literalCase = lexicon.words(forKey: typedKey).contains {
@@ -585,6 +611,7 @@ public final class Suggester {
     let length = TextNormalizer.key(part.text).count
     guard length >= 2 else { return nil }
     let bound = min(SpellCorrector.bound(forLength: length), Self.maximumSplitPartCost)
+    let contextScorer = model.scorer(for: context)
     var best: (text: String, id: Int?, cost: Double, score: Double)?
     for match in corrector.search(part, maximumCost: bound, prefixCost: 0).words {
       let flags = lexicon.flags(match.id)
@@ -592,7 +619,7 @@ public final class Suggester {
             lexicon.unigramLogProbability(match.id) >= Self.minimumSplitPartFamiliarity else { continue }
       let display = Self.matchCase(of: part.text, to: lexicon.display(match.id))
       guard !personal.isBlocked(display), TextNormalizer.key(display).count > 1 || ["a", "i"].contains(TextNormalizer.key(display)) else { continue }
-      let score = model.logProbability(of: display, id: match.id, in: context) - match.cost
+      let score = contextScorer.logProbability(of: display, id: match.id) - match.cost
       if score > best?.score ?? -.infinity { best = (display, match.id, match.cost, score) }
     }
     return best.map { ($0.text, $0.id, $0.cost) }

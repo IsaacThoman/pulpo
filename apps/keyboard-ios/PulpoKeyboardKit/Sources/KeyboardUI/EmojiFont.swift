@@ -97,6 +97,7 @@ final class EmojiImages {
   private var images: [String: (drawn: DrawnEmoji, used: Int)] = [:]
   private var uses = 0
   private var drawing: (size: CGSize, scale: CGFloat)?
+  private var cachedFormat: (scale: CGFloat, format: UIGraphicsImageRendererFormat)?
 
   init(pointSize: CGFloat, limit: Int) {
     self.pointSize = pointSize
@@ -122,18 +123,25 @@ final class EmojiImages {
     return drawn
   }
 
+  private func rendererFormat(for traits: UITraitCollection) -> UIGraphicsImageRendererFormat {
+    if let cached = cachedFormat, cached.scale == traits.displayScale { return cached.format }
+    let format = UIGraphicsImageRendererFormat(for: traits)
+    // A label draws emoji into an 8-bit sRGB backing store. The same format shows
+    // the same pixels on screen, where a wide-color display's default (16-bit
+    // extended range) differed by up to 11 levels and took twice the memory.
+    format.preferredRange = .standard
+    format.opaque = false
+    cachedFormat = (traits.displayScale, format)
+    return format
+  }
+
   private func draw(_ emoji: String, size: CGSize, traits: UITraitCollection) -> DrawnEmoji {
     // A scroll can draw a screenful at once; free each full-size box right away.
     autoreleasepool {
       label.frame = CGRect(origin: .zero, size: size)
       label.font = EmojiFont.ofSize(pointSize)
       label.text = emoji
-      let format = UIGraphicsImageRendererFormat(for: traits)
-      // A label draws emoji into an 8-bit sRGB backing store. The same format shows
-      // the same pixels on screen, where a wide-color display's default (16-bit
-      // extended range) differed by up to 11 levels and took twice the memory.
-      format.preferredRange = .standard
-      format.opaque = false
+      let format = rendererFormat(for: traits)
       let box = UIGraphicsImageRenderer(size: size, format: format).image { _ in label.drawText(in: label.bounds) }
       // Most of the box is clear; keeping only the drawn pixels saves about a third.
       guard let cgImage = box.cgImage, let ink = Self.drawnPixels(in: cgImage) else {
@@ -148,22 +156,52 @@ final class EmojiImages {
   /// The pixel rectangle around everything not fully transparent, or nil when
   /// nothing was drawn or the format isn't 8-bit premultiplied.
   private static func drawnPixels(in image: CGImage) -> CGRect? {
-    guard image.bitsPerPixel == 32, image.bitsPerComponent == 8,
+    let width = image.width, height = image.height
+    guard width > 0, height > 0, image.bitsPerPixel == 32, image.bitsPerComponent == 8,
           [.premultipliedFirst, .premultipliedLast].contains(image.alphaInfo),
           let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return nil }
     let raw = UnsafeRawPointer(bytes)
-    var minX = image.width, minY = image.height, maxX = -1, maxY = -1
-    for y in 0..<image.height {
-      let row = y * image.bytesPerRow
-      // A premultiplied pixel is fully transparent only when all its bytes are zero.
-      for x in 0..<image.width where raw.loadUnaligned(fromByteOffset: row + x * 4, as: UInt32.self) != 0 {
-        minX = min(minX, x)
-        maxX = max(maxX, x)
-        minY = min(minY, y)
-        maxY = y
+    let bytesPerRow = image.bytesPerRow
+
+    // A premultiplied pixel is fully transparent only when all its bytes are zero.
+    // Scan inward from all four edges to skip the dense interior of the glyph.
+    var minY = -1
+    topScan: for y in 0..<height {
+      let row = y * bytesPerRow
+      for x in 0..<width where raw.loadUnaligned(fromByteOffset: row + x * 4, as: UInt32.self) != 0 {
+        minY = y
+        break topScan
       }
     }
-    guard maxX >= minX else { return nil }
+    guard minY >= 0 else { return nil }
+
+    var maxY = minY
+    bottomScan: for y in stride(from: height - 1, through: minY, by: -1) {
+      let row = y * bytesPerRow
+      for x in 0..<width where raw.loadUnaligned(fromByteOffset: row + x * 4, as: UInt32.self) != 0 {
+        maxY = y
+        break bottomScan
+      }
+    }
+
+    var minX = width - 1
+    leftScan: for x in 0..<width {
+      let colOffset = x * 4
+      for y in minY...maxY where raw.loadUnaligned(fromByteOffset: y * bytesPerRow + colOffset, as: UInt32.self) != 0 {
+        minX = x
+        break leftScan
+      }
+    }
+
+    var maxX = minX
+    rightScan: for x in stride(from: width - 1, through: minX, by: -1) {
+      let colOffset = x * 4
+      for y in minY...maxY where raw.loadUnaligned(fromByteOffset: y * bytesPerRow + colOffset, as: UInt32.self) != 0 {
+        maxX = x
+        break rightScan
+      }
+    }
+
     return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
   }
 

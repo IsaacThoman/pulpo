@@ -126,6 +126,67 @@ private final class ContactEditorDelegate: NSObject, CNContactViewControllerDele
   }
 }
 
+private final class CachedDateFormatters: @unchecked Sendable {
+  static let shared = CachedDateFormatters()
+
+  private let lock = NSLock()
+  private let isoWithFraction: ISO8601DateFormatter
+  private let iso: ISO8601DateFormatter
+  private let localDateTime: DateFormatter
+  private let dateOnly: DateFormatter
+  private let isoOutput: ISO8601DateFormatter
+
+  private init() {
+    let isoWithFraction = ISO8601DateFormatter()
+    isoWithFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    self.isoWithFraction = isoWithFraction
+
+    let iso = ISO8601DateFormatter()
+    iso.formatOptions = [.withInternetDateTime]
+    self.iso = iso
+
+    let posixLocale = Locale(identifier: "en_US_POSIX")
+
+    let localDateTime = DateFormatter()
+    localDateTime.locale = posixLocale
+    localDateTime.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+    self.localDateTime = localDateTime
+
+    let dateOnly = DateFormatter()
+    dateOnly.locale = posixLocale
+    dateOnly.dateFormat = "yyyy-MM-dd"
+    self.dateOnly = dateOnly
+
+    let isoOutput = ISO8601DateFormatter()
+    isoOutput.formatOptions = [.withInternetDateTime]
+    self.isoOutput = isoOutput
+  }
+
+  func parse(_ raw: String) -> Date? {
+    lock.lock()
+    defer { lock.unlock() }
+    if let date = isoWithFraction.date(from: raw) { return date }
+    if let date = iso.date(from: raw) { return date }
+    let currentTimeZone = TimeZone.current
+    if localDateTime.timeZone != currentTimeZone {
+      localDateTime.timeZone = currentTimeZone
+      dateOnly.timeZone = currentTimeZone
+    }
+    if let date = localDateTime.date(from: raw) { return date }
+    return dateOnly.date(from: raw)
+  }
+
+  func formatIso(_ date: Date) -> String {
+    lock.lock()
+    defer { lock.unlock() }
+    let currentTimeZone = TimeZone.current
+    if isoOutput.timeZone != currentTimeZone {
+      isoOutput.timeZone = currentTimeZone
+    }
+    return isoOutput.string(from: date)
+  }
+}
+
 public final class PulpoDeviceToolsModule: Module {
   private let eventStore = EKEventStore()
   private let contactStore = CNContactStore()
@@ -658,7 +719,6 @@ public final class PulpoDeviceToolsModule: Module {
       return fail(code: "invalid_arguments", message: "Missing required argument: query.")
     }
     let limit = min(max(intArg(args, keys: ["limit"]) ?? 20, 1), 20)
-    let needle = query.lowercased()
 
     let keys: [CNKeyDescriptor] = [
       CNContactIdentifierKey as CNKeyDescriptor,
@@ -669,32 +729,62 @@ public final class PulpoDeviceToolsModule: Module {
       CNContactEmailAddressesKey as CNKeyDescriptor,
     ]
 
+    func displayName(for contact: CNContact) -> String {
+      [contact.givenName, contact.familyName]
+        .filter { !$0.isEmpty }
+        .joined(separator: " ")
+        .ifEmpty(contact.organizationName)
+    }
+
+    func serialize(_ contact: CNContact, fullName: String? = nil) -> [String: Any] {
+      let name = fullName ?? displayName(for: contact)
+      return [
+        "id": contact.identifier,
+        "name": name.isEmpty ? "(No name)" : name,
+        "phones": contact.phoneNumbers.map { $0.value.stringValue },
+        "emails": contact.emailAddresses.map { $0.value as String },
+      ]
+    }
+
     var results: [[String: Any]] = []
-    let request = CNContactFetchRequest(keysToFetch: keys)
-    request.sortOrder = .userDefault
+    let hasDigits = query.unicodeScalars.contains { CharacterSet.decimalDigits.contains($0) }
+    let hasLetters = query.unicodeScalars.contains { CharacterSet.letters.contains($0) }
+    let indexedPredicate: NSPredicate
+    if query.contains("@") {
+      indexedPredicate = CNContact.predicateForContacts(matchingEmailAddress: query)
+    } else if hasDigits && !hasLetters {
+      indexedPredicate = CNContact.predicateForContacts(matching: CNPhoneNumber(stringValue: query))
+    } else {
+      indexedPredicate = CNContact.predicateForContacts(matchingName: query)
+    }
 
     do {
-      try contactStore.enumerateContacts(with: request) { contact, stop in
-        let fullName = [contact.givenName, contact.familyName]
-          .filter { !$0.isEmpty }
-          .joined(separator: " ")
-          .ifEmpty(contact.organizationName)
-        let phones = contact.phoneNumbers.map { $0.value.stringValue }
-        let emails = contact.emailAddresses.map { $0.value as String }
+      let indexedRequest = CNContactFetchRequest(keysToFetch: keys)
+      indexedRequest.predicate = indexedPredicate
+      indexedRequest.sortOrder = .userDefault
+      try contactStore.enumerateContacts(with: indexedRequest) { contact, stop in
+        results.append(serialize(contact))
+        if results.count >= limit {
+          stop.pointee = true
+        }
+      }
 
-        let matches = fullName.lowercased().contains(needle)
-          || phones.contains { $0.lowercased().contains(needle) }
-          || emails.contains { $0.lowercased().contains(needle) }
+      // Fall back to substring scanning when the indexed lookup yields no matches
+      // (e.g. partial email domains, partial phone suffixes, or mid-word substrings).
+      if results.isEmpty {
+        let fallbackRequest = CNContactFetchRequest(keysToFetch: keys)
+        fallbackRequest.sortOrder = .userDefault
+        try contactStore.enumerateContacts(with: fallbackRequest) { contact, stop in
+          let fullName = displayName(for: contact)
+          let matches = fullName.range(of: query, options: .caseInsensitive) != nil
+            || contact.phoneNumbers.contains { $0.value.stringValue.range(of: query, options: .caseInsensitive) != nil }
+            || contact.emailAddresses.contains { ($0.value as String).range(of: query, options: .caseInsensitive) != nil }
 
-        if matches {
-          results.append([
-            "id": contact.identifier,
-            "name": fullName.isEmpty ? "(No name)" : fullName,
-            "phones": phones,
-            "emails": emails,
-          ])
-          if results.count >= limit {
-            stop.pointee = true
+          if matches {
+            results.append(serialize(contact, fullName: fullName))
+            if results.count >= limit {
+              stop.pointee = true
+            }
           }
         }
       }
@@ -1223,8 +1313,10 @@ public final class PulpoDeviceToolsModule: Module {
     charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
   )
 
+  private static let placeholderRegex = try? NSRegularExpression(pattern: "\\{\\{\\s*([a-zA-Z0-9_.-]+)\\s*\\}\\}")
+
   private func substitutePlaceholders(template: String, params: [String: Any]) -> String {
-    guard let regex = try? NSRegularExpression(pattern: "\\{\\{\\s*([a-zA-Z0-9_.-]+)\\s*\\}\\}") else {
+    guard let regex = Self.placeholderRegex else {
       return template
     }
     let nsString = template as NSString
@@ -1307,30 +1399,11 @@ public final class PulpoDeviceToolsModule: Module {
     guard let raw = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
       return nil
     }
-    let isoWithFraction = ISO8601DateFormatter()
-    isoWithFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let date = isoWithFraction.date(from: raw) { return date }
-
-    let iso = ISO8601DateFormatter()
-    iso.formatOptions = [.withInternetDateTime]
-    if let date = iso.date(from: raw) { return date }
-
-    let localDateTime = DateFormatter()
-    localDateTime.locale = Locale(identifier: "en_US_POSIX")
-    localDateTime.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
-    if let date = localDateTime.date(from: raw) { return date }
-
-    let dateOnly = DateFormatter()
-    dateOnly.locale = Locale(identifier: "en_US_POSIX")
-    dateOnly.dateFormat = "yyyy-MM-dd"
-    return dateOnly.date(from: raw)
+    return CachedDateFormatters.shared.parse(raw)
   }
 
   private func formatIso(_ date: Date) -> String {
-    let formatter = ISO8601DateFormatter()
-    formatter.timeZone = TimeZone.current
-    formatter.formatOptions = [.withInternetDateTime]
-    return formatter.string(from: date)
+    CachedDateFormatters.shared.formatIso(date)
   }
 }
 

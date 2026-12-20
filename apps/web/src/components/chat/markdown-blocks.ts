@@ -1,220 +1,81 @@
-const FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/
-const LIST_ITEM_RE = /^ {0,3}(?:[-*+]|\d+[.)])(?:\s|$)/
-const BLOCKQUOTE_RE = /^ {0,3}>/
-const BLANK_LINE_RE = /^[ \t]*$/
+import { splitMarkdownBlocks as coreSplitMarkdownBlocks, type MarkdownBlockSplit } from '@pulpo/client-core'
 
-/** Linear-time check for reference link or footnote definitions (including inside blockquotes/lists). */
-function isReferenceDefLine(line: string): boolean {
-  if (!line.includes(']:')) return false
-  let i = 0
-  const len = line.length
-  while (i < len) {
-    while (i < len && (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)) i++
-    if (i >= len) return false
-    const ch = line.charCodeAt(i)
-    if (ch === 91 /* '[' */) {
-      const close = line.indexOf(']', i + 1)
-      return close > i + 1 && line.charCodeAt(close + 1) === 58 /* ':' */
-    }
-    if (ch === 62 /* '>' */) {
-      i += 1
-      continue
-    }
-    if (ch === 45 /* '-' */ || ch === 42 /* '*' */ || ch === 43 /* '+' */) {
-      const next = line.charCodeAt(i + 1)
-      if (next === 32 || next === 9) {
-        i += 2
-        continue
-      }
-      return false
-    }
-    if (ch >= 48 && ch <= 57 /* '0'..'9' */) {
-      let d = i + 1
-      while (d < len && line.charCodeAt(d) >= 48 && line.charCodeAt(d) <= 57) d++
-      const sep = line.charCodeAt(d)
-      const after = line.charCodeAt(d + 1)
-      if ((sep === 46 /* '.' */ || sep === 41 /* ')' */) && (after === 32 || after === 9)) {
-        i = d + 2
-        continue
-      }
-      return false
-    }
-    return false
+export { type MarkdownBlockSplit }
+
+const FOOTNOTE_DEF_LINE_RE = /^ {0,3}\[\^[^\]]+\]:/
+const LINK_DEF_LINE_RE = /^ {0,3}\[(?!\^)[^\]]+\]:/
+const LIST_ITEM_LINE_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/
+const INDENTED_CONTINUATION_RE = /^(?: {2,}|\t)/
+const FENCE_LINE_RE = /^ {0,3}(?:`{3,}|~{3,})/
+
+function endsWithParagraphInterruptedList(block: string): boolean {
+  const firstNewline = block.indexOf('\n')
+  if (firstNewline === -1) return false
+  if (LIST_ITEM_LINE_RE.test(block.slice(0, firstNewline))) return false
+  if (FENCE_LINE_RE.test(block)) return false
+  const lines = block.slice(firstNewline + 1).split('\n')
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!
+    if (FENCE_LINE_RE.test(line)) return false
+    if (LIST_ITEM_LINE_RE.test(line)) return true
   }
   return false
 }
 
-interface OpenFence {
-  char: '`' | '~'
-  length: number
-}
-
-function parseOpeningFence(line: string): OpenFence | null {
-  const match = FENCE_OPEN_RE.exec(line)
-  if (!match) return null
-  const marker = match[2]!
-  const info = match[3] ?? ''
-  const char = marker[0] as '`' | '~'
-  // CommonMark: backtick fence info strings cannot contain backticks.
-  if (char === '`' && info.includes('`')) return null
-  return { char, length: marker.length }
-}
-
-function isClosingFence(line: string, fence: OpenFence): boolean {
-  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
-  if (!match) return false
-  const marker = match[1]!
-  return marker[0] === fence.char && marker.length >= fence.length
-}
-
-/** Counts unescaped occurrences of `\[` and `\]` on a single line. */
-function bracketMathDelta(line: string): number {
-  let delta = 0
-  for (let i = 0; i < line.length - 1; i++) {
-    if (line[i] !== '\\') continue
-    // Skip escaped backslashes like `\\[` (line breaks in LaTeX matrices).
-    let backslashes = 1
-    while (i > 0 && i - backslashes >= 0 && line[i - backslashes] === '\\') backslashes++
-    if (backslashes % 2 === 0) continue
-    const next = line[i + 1]
-    if (next === '[') delta++
-    else if (next === ']') delta--
-    i++
-  }
-  return delta
-}
-
-/** True when the document contains reference link or footnote definitions that can be referenced across blocks. */
-function hasDocumentWideDefinitions(lines: readonly string[]): boolean {
-  let fence: OpenFence | null = null
-  for (const line of lines) {
-    if (fence) {
-      if (isClosingFence(line, fence)) fence = null
-      continue
-    }
-    const opened = parseOpeningFence(line)
-    if (opened) {
-      fence = opened
-      continue
-    }
-    if (isReferenceDefLine(line)) return true
-  }
-  return false
+function startsWithListOrIndent(block: string): boolean {
+  const firstNewline = block.indexOf('\n')
+  const firstLine = firstNewline === -1 ? block : block.slice(0, firstNewline)
+  return LIST_ITEM_LINE_RE.test(firstLine) || INDENTED_CONTINUATION_RE.test(firstLine)
 }
 
 /**
- * Splits Markdown into independent top-level blocks so completed blocks can be memoized
- * during streaming while only the trailing block re-parses. Falls back to a single block
- * when the document contains reference-link or footnote definitions.
+ * Splits streaming or complete Markdown into completed top-level blocks (`stableBlocks`),
+ * the trailing active block (`tail`), and collected reference/footnote definitions (`definitions`).
  */
-export function splitMarkdownBlocks(content: string): string[] {
-  if (!content) return []
-  const lines = content.split('\n')
-  if (hasDocumentWideDefinitions(lines)) return [content]
-
-  const blocks: string[] = []
-  let current: string[] = []
-  let fence: OpenFence | null = null
-  let inDollarMath = false
-  let bracketMathDepth = 0
-  let inList = false
-  let inIndentedCode = false
-
-  const flush = () => {
-    if (current.length === 0) return
-    const text = current.join('\n')
-    if (text.trim().length > 0) blocks.push(text)
-    current = []
-    inList = false
-    inIndentedCode = false
+export function splitMarkdownBlocks(content: string): MarkdownBlockSplit {
+  const split = coreSplitMarkdownBlocks(content)
+  const total = split.stableBlocks.length + (split.tail ? 1 : 0)
+  if (total < 2) return split
+  const blocks = split.tail ? [...split.stableBlocks, split.tail] : split.stableBlocks
+  let merged: string[] | null = null
+  for (let i = 1; i < blocks.length; i += 1) {
+    const current = blocks[i]!
+    const prev = merged ? merged[merged.length - 1]! : blocks[i - 1]!
+    if (startsWithListOrIndent(current) && endsWithParagraphInterruptedList(prev)) {
+      if (!merged) merged = blocks.slice(0, i)
+      merged[merged.length - 1] = `${prev}\n\n${current}`
+    } else if (merged) {
+      merged.push(current)
+    }
   }
+  if (!merged) return split
+  if (!split.tail) return { stableBlocks: merged, tail: '', definitions: split.definitions }
+  const tail = merged.pop()!
+  return { stableBlocks: merged, tail, definitions: split.definitions }
+}
 
-  for (let i = 0; i < lines.length; i++) {
+/** Separates reference-link definitions from GFM footnote definitions so blocks only pull in what they reference. */
+export function splitMarkdownDefinitions(definitions: string): {
+  linkDefinitions: string
+  footnoteDefinitions: string
+} {
+  if (!definitions) return { linkDefinitions: '', footnoteDefinitions: '' }
+  if (!definitions.includes('[^')) return { linkDefinitions: definitions, footnoteDefinitions: '' }
+  const lines = definitions.split('\n')
+  const linkLines: string[] = []
+  const footnoteLines: string[] = []
+  let mode: 'link' | 'footnote' = 'link'
+  for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!
-
-    if (fence) {
-      current.push(line)
-      if (isClosingFence(line, fence)) {
-        fence = null
-        // Top-level fenced code blocks terminate cleanly even if prose follows without a blank line.
-        if (!inList && bracketMathDepth === 0 && !inDollarMath) flush()
-      }
-      continue
-    }
-
-    if (inDollarMath) {
-      current.push(line)
-      if (line.includes('$$')) inDollarMath = false
-      continue
-    }
-
-    if (bracketMathDepth > 0) {
-      current.push(line)
-      bracketMathDepth = Math.max(0, bracketMathDepth + bracketMathDelta(line))
-      continue
-    }
-
-    if (BLANK_LINE_RE.test(line)) {
-      if (current.length === 0) continue
-
-      let nextIndex = i + 1
-      while (nextIndex < lines.length && BLANK_LINE_RE.test(lines[nextIndex]!)) nextIndex++
-
-      // Preserve trailing blank lines on the active tail rather than prematurely splitting.
-      if (nextIndex >= lines.length) {
-        current.push(line)
-        continue
-      }
-
-      const nextLine = lines[nextIndex]!
-      if (inList && (/^(?:\t|  )/.test(nextLine) || LIST_ITEM_RE.test(nextLine))) {
-        current.push(line)
-        continue
-      }
-      if (inIndentedCode && /^(?:\t| {4})/.test(nextLine)) {
-        current.push(line)
-        continue
-      }
-
-      flush()
-      continue
-    }
-
-    const openedFence = parseOpeningFence(line)
-    if (openedFence) {
-      // A top-level fence interrupts an unquoted paragraph without needing a blank line.
-      if (current.length > 0 && !inList && !inIndentedCode && !BLOCKQUOTE_RE.test(current[0]!)) flush()
-      if (!inIndentedCode) {
-        fence = openedFence
-        current.push(line)
-        continue
-      }
-    }
-
-    if (current.length === 0) {
-      inList = LIST_ITEM_RE.test(line)
-      inIndentedCode = !inList && /^(?:\t| {4})/.test(line)
-    } else if (inIndentedCode && !/^(?:\t| {4})/.test(line)) {
-      inIndentedCode = false
-      if (LIST_ITEM_RE.test(line)) inList = true
-    } else if (!inIndentedCode && LIST_ITEM_RE.test(line)) {
-      inList = true
-    }
-
-    const trimmed = line.trimStart()
-    if (trimmed.startsWith('$$')) {
-      const afterOpen = trimmed.indexOf('$$', 2)
-      if (afterOpen === -1) inDollarMath = true
-    }
-
-    const delta = bracketMathDelta(line)
-    if (delta > 0) bracketMathDepth += delta
-
-    current.push(line)
+    if (FOOTNOTE_DEF_LINE_RE.test(line)) mode = 'footnote'
+    else if (LINK_DEF_LINE_RE.test(line)) mode = 'link'
+    if (mode === 'footnote') footnoteLines.push(line)
+    else linkLines.push(line)
   }
-
-  flush()
-  return blocks
+  return {
+    linkDefinitions: linkLines.join('\n').trim(),
+    footnoteDefinitions: footnoteLines.join('\n').trim(),
+  }
 }
 
 /** Fast check for whether a Markdown block could contain inline or display math delimiters. */
@@ -227,4 +88,34 @@ const PLAIN_TEXT_MARKDOWN_RE = /[*_`~[\]()<>#\\$|=&@^]|^\s*[-+]|^\s*\d+[.)]\s|^\
 /** True when `content` has no Markdown/GFM/math syntax and can render directly as paragraphs. */
 export function isPlainTextMarkdown(content: string): boolean {
   return !PLAIN_TEXT_MARKDOWN_RE.test(content)
+}
+
+export type HighlightTreeFn = typeof import('@/lib/syntax-highlight').highlightTree
+
+let cachedHighlightTree: HighlightTreeFn | null = null
+let pendingHighlightLoad: Promise<HighlightTreeFn> | null = null
+const highlightListeners = new Set<() => void>()
+
+export function subscribeSyntaxHighlight(listener: () => void): () => void {
+  highlightListeners.add(listener)
+  return () => { highlightListeners.delete(listener) }
+}
+
+export function getCachedHighlightTree(): HighlightTreeFn | null {
+  return cachedHighlightTree
+}
+
+/** Lazy-loads the syntax-highlight grammar bundle on first code-block encounter. */
+export function loadSyntaxHighlight(): Promise<HighlightTreeFn> {
+  if (cachedHighlightTree) return Promise.resolve(cachedHighlightTree)
+  if (pendingHighlightLoad) return pendingHighlightLoad
+  pendingHighlightLoad = import('@/lib/syntax-highlight').then((mod) => {
+    cachedHighlightTree = mod.highlightTree
+    for (const listener of highlightListeners) listener()
+    return cachedHighlightTree
+  }).catch((error: unknown) => {
+    pendingHighlightLoad = null
+    throw error
+  })
+  return pendingHighlightLoad
 }

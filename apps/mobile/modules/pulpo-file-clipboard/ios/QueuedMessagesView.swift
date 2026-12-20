@@ -16,22 +16,169 @@ struct QueuedMessageRow: Record {
 
 // Draw separators above entries so the queue never has a trailing row divider.
 private final class QueuedMessageCell: UITableViewCell {
+  private static let symbolConfiguration = UIImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+  private static let retryIcon = UIImage(systemName: "arrow.clockwise", withConfiguration: symbolConfiguration)
+  private static let deleteIcon = UIImage(systemName: "trash", withConfiguration: symbolConfiguration)
+  private static let editIcon = UIImage(systemName: "pencil", withConfiguration: symbolConfiguration)
+  private static let cancelEditIcon = UIImage(systemName: "xmark", withConfiguration: symbolConfiguration)
+  private static let restoreDraftIcon = UIImage(systemName: "arrow.uturn.backward", withConfiguration: symbolConfiguration)
+
   private let separator = UIView()
+  private let card = UIView()
+  private let contentLabel = UILabel()
+  private let detailLabel = UILabel()
+  private let labelsStack = UIStackView()
+  private let retryButton = UIButton(type: .system)
+  private let deleteButton = UIButton(type: .system)
+  private let editButton = UIButton(type: .system)
+  private let rowStack = UIStackView()
+
+  private var rowId = ""
+  private var onAction: ((String, String) -> Void)?
+
   var showsSeparator = false { didSet { separator.isHidden = !showsSeparator } }
 
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
+    selectionStyle = .none
+    backgroundColor = .clear
+
     separator.backgroundColor = .separator
     separator.isUserInteractionEnabled = false
+    separator.isHidden = true
     addSubview(separator)
+
+    card.layer.cornerRadius = 8
+    card.translatesAutoresizingMaskIntoConstraints = false
+    contentView.addSubview(card)
+
+    contentLabel.font = .preferredFont(forTextStyle: .subheadline)
+    contentLabel.adjustsFontForContentSizeCategory = true
+
+    detailLabel.font = .preferredFont(forTextStyle: .caption1)
+    detailLabel.adjustsFontForContentSizeCategory = true
+    detailLabel.numberOfLines = 0
+
+    labelsStack.axis = .vertical
+    labelsStack.spacing = 2
+    labelsStack.isAccessibilityElement = true
+    labelsStack.addArrangedSubview(contentLabel)
+    labelsStack.addArrangedSubview(detailLabel)
+
+    configureActionButton(retryButton, image: Self.retryIcon, action: #selector(handleRetry))
+    configureActionButton(deleteButton, image: Self.deleteIcon, action: #selector(handleDelete))
+    configureActionButton(editButton, image: Self.editIcon, action: #selector(handleEdit))
+    retryButton.isHidden = true
+
+    rowStack.alignment = .center
+    rowStack.translatesAutoresizingMaskIntoConstraints = false
+    rowStack.addArrangedSubview(labelsStack)
+    rowStack.addArrangedSubview(retryButton)
+    rowStack.addArrangedSubview(deleteButton)
+    rowStack.addArrangedSubview(editButton)
+    card.addSubview(rowStack)
+
+    var constraints = [
+      card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+      card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+      card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 0),
+      card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: 0),
+      rowStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 5),
+      rowStack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+      rowStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 4),
+      rowStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -4),
+    ]
+    for button in [retryButton, deleteButton, editButton] {
+      let width = button.widthAnchor.constraint(equalToConstant: 44)
+      let height = button.heightAnchor.constraint(equalToConstant: 44)
+      // Priority 999 avoids UISV-hiding constraint conflicts when retryButton is hidden.
+      width.priority = UILayoutPriority(999)
+      height.priority = UILayoutPriority(999)
+      constraints.append(width)
+      constraints.append(height)
+    }
+    NSLayoutConstraint.activate(constraints)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  private func configureActionButton(_ button: UIButton, image: UIImage?, action: Selector) {
+    button.setImage(image, for: .normal)
+    button.tintColor = .secondaryLabel
+    button.addTarget(self, action: action, for: .touchUpInside)
+  }
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    rowId = ""
+    onAction = nil
+    labelsStack.accessibilityCustomActions = nil
+  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     separator.frame = CGRect(x: 5, y: 0, width: max(0, bounds.width - 10), height: 1 / traitCollection.displayScale)
     bringSubviewToFront(separator)
+  }
+
+  func configure(
+    row: QueuedMessageRow,
+    rowIndex: Int,
+    accessibilityCustomActions: [UIAccessibilityCustomAction],
+    onAction: @escaping (String, String) -> Void
+  ) {
+    rowId = row.id
+    self.onAction = onAction
+
+    card.backgroundColor = row.status == "failed" ? UIColor.systemRed.withAlphaComponent(0.06)
+      : row.isEditing ? UIColor.tertiarySystemFill : .clear
+
+    contentLabel.textColor = row.isEditing ? .secondaryLabel : .label
+    contentLabel.numberOfLines = row.kind == "shelf" ? 2 : 0
+    contentLabel.text = row.content
+
+    detailLabel.textColor = row.status == "failed" ? .systemRed : .secondaryLabel
+    detailLabel.text = row.detail
+    detailLabel.isHidden = row.detail.isEmpty
+
+    labelsStack.accessibilityLabel = [row.content, row.detail].filter { !$0.isEmpty }.joined(separator: ", ")
+    labelsStack.accessibilityValue = row.status
+    labelsStack.accessibilityHint = row.canReorder ? "Touch and hold to reorder" : nil
+    labelsStack.accessibilityCustomActions = accessibilityCustomActions
+
+    let isShelf = row.kind == "shelf"
+
+    retryButton.isHidden = !row.canRetry
+    retryButton.isEnabled = true
+    retryButton.accessibilityLabel = isShelf
+      ? "Retry saving draft"
+      : "Retry queued message \(rowIndex + 1)"
+
+    deleteButton.isEnabled = row.canDelete
+    deleteButton.accessibilityLabel = isShelf
+      ? "Delete shelved draft"
+      : "Delete queued message \(rowIndex + 1)"
+
+    editButton.setImage(
+      isShelf ? Self.restoreDraftIcon : row.isEditing ? Self.cancelEditIcon : Self.editIcon,
+      for: .normal
+    )
+    editButton.isEnabled = row.canEdit
+    editButton.accessibilityLabel = isShelf
+      ? "Restore draft"
+      : row.isEditing ? "Cancel queued message edit" : "Edit queued message \(rowIndex + 1)"
+  }
+
+  @objc private func handleRetry() {
+    onAction?(rowId, "retry")
+  }
+
+  @objc private func handleDelete() {
+    onAction?(rowId, "delete")
+  }
+
+  @objc private func handleEdit() {
+    onAction?(rowId, "edit")
   }
 }
 
@@ -91,38 +238,9 @@ public final class QueuedMessagesView: ExpoView, UITableViewDataSource, UITableV
 
   public func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
     let row = rows[indexPath.row]
-    let cell = tableView.dequeueReusableCell(withIdentifier: "queue", for: indexPath)
-    (cell as? QueuedMessageCell)?.showsSeparator = indexPath.row > 0
-    cell.selectionStyle = .none
-    cell.backgroundColor = .clear
-    cell.contentView.subviews.forEach { $0.removeFromSuperview() }
-    let card = UIView()
-    card.backgroundColor = row.status == "failed" ? UIColor.systemRed.withAlphaComponent(0.06)
-      : row.isEditing ? UIColor.tertiarySystemFill : .clear
-    card.layer.cornerRadius = 8
-    card.translatesAutoresizingMaskIntoConstraints = false
-    cell.contentView.addSubview(card)
-    let text = UILabel()
-    text.font = .preferredFont(forTextStyle: .subheadline)
-    text.textColor = row.isEditing ? .secondaryLabel : .label
-    text.adjustsFontForContentSizeCategory = true
-    text.numberOfLines = row.kind == "shelf" ? 2 : 0
-    text.text = row.content
-    let detail = UILabel()
-    detail.font = .preferredFont(forTextStyle: .caption1)
-    detail.textColor = row.status == "failed" ? .systemRed : .secondaryLabel
-    detail.adjustsFontForContentSizeCategory = true
-    detail.numberOfLines = 0
-    detail.text = row.detail
-    detail.isHidden = row.detail.isEmpty
-    let labels = UIStackView(arrangedSubviews: [text, detail])
-    labels.axis = .vertical
-    labels.spacing = 2
-    labels.isAccessibilityElement = true
-    labels.accessibilityLabel = [row.content, row.detail].filter { !$0.isEmpty }.joined(separator: ", ")
-    labels.accessibilityValue = row.status
-    labels.accessibilityHint = row.canReorder ? "Touch and hold to reorder" : nil
-    labels.accessibilityCustomActions = [-1, 1].compactMap { offset in
+    let cell = tableView.dequeueReusableCell(withIdentifier: "queue", for: indexPath) as! QueuedMessageCell
+    cell.showsSeparator = indexPath.row > 0
+    let customActions = [-1, 1].compactMap { offset -> UIAccessibilityCustomAction? in
       let target = indexPath.row + offset
       guard row.canReorder, rows.indices.contains(target), rows[target].canReorder else { return nil }
       return UIAccessibilityCustomAction(name: offset < 0 ? "Move up" : "Move down") { [weak self] _ in
@@ -130,34 +248,13 @@ public final class QueuedMessagesView: ExpoView, UITableViewDataSource, UITableV
         return true
       }
     }
-    let stack = UIStackView(arrangedSubviews: [labels])
-    stack.alignment = .center
-    var actions = [("delete", "trash", row.canDelete), ("edit", row.kind == "shelf" ? "arrow.uturn.backward" : row.isEditing ? "xmark" : "pencil", row.canEdit)]
-    if row.canRetry { actions.insert(("retry", "arrow.clockwise", true), at: 0) }
-    for (action, symbol, enabled) in actions {
-      let button = UIButton(type: .system)
-      button.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .regular)), for: .normal)
-      button.tintColor = .secondaryLabel
-      button.isEnabled = enabled
-      button.accessibilityLabel = action == "edit" && row.isEditing ? "Cancel queued message edit" : "\(action.capitalized) queued message \(indexPath.row + 1)"
-      if row.kind == "shelf" { button.accessibilityLabel = action == "edit" ? "Restore draft" : action == "retry" ? "Retry saving draft" : "Delete shelved draft" }
-      button.addAction(UIAction { [weak self] _ in self?.onAction(["id": row.id, "action": action]) }, for: .touchUpInside)
-      button.widthAnchor.constraint(equalToConstant: 44).isActive = true
-      button.heightAnchor.constraint(equalToConstant: 44).isActive = true
-      stack.addArrangedSubview(button)
+    cell.configure(
+      row: row,
+      rowIndex: indexPath.row,
+      accessibilityCustomActions: customActions
+    ) { [weak self] id, action in
+      self?.onAction(["id": id, "action": action])
     }
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    card.addSubview(stack)
-    NSLayoutConstraint.activate([
-      card.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor),
-      card.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor),
-      card.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 0),
-      card.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: 0),
-      stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 5),
-      stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-      stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 4),
-      stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -4),
-    ])
     return cell
   }
 

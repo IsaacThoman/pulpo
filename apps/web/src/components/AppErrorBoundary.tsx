@@ -1,5 +1,4 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
-import { Button } from '@/components/ui/button'
 import { ui } from '@/i18n/ui'
 import { isChunkLoadError, isReloadingForStaleBuild, reloadForStaleBuild } from '@/lib/stale-build'
 
@@ -39,7 +38,13 @@ export class AppErrorBoundary extends Component<Props, State> {
           <p className="text-sm text-muted-foreground">
             {updated ? ui("Reload to get the latest version.") : ui("Reload the page to try again.")}
           </p>
-          <Button onClick={() => window.location.reload()}>{ui("Reload")}</Button>
+          <button
+            type="button"
+            className="inline-flex h-9 cursor-pointer items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-xs transition-all outline-none hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => window.location.reload()}
+          >
+            {ui("Reload")}
+          </button>
         </div>
       </div>
     )

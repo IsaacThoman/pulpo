@@ -5,12 +5,11 @@ import { ArrowLeft, Loader2, Server, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { browserSupportsWebAuthn, browserSupportsWebAuthnAutofill, cancelPasskeyCeremony } from '@/lib/passkeys'
 import { useAuth } from '@/stores/auth'
 import { isDesktopRuntime } from '@/lib/runtime'
 import { authReturnLoginState } from '@/lib/auth-return'
 import { ui } from '@/i18n/ui'
-import { SignedInAccountChooser } from '@/components/layout/AccountSwitcher'
+import { SignedInAccountChooser } from '@/components/layout/SignedInAccountChooser'
 import { AuthFormError, PasswordVisibilityToggle } from './auth-form'
 import { errorFieldProps } from './error-field-props'
 
@@ -37,19 +36,26 @@ export function LoginPage() {
   const [recoveryMode, setRecoveryMode] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
-  const passkeySupported = isDesktopRuntime() || browserSupportsWebAuthn()
+  const passkeySupported = isDesktopRuntime() || typeof PublicKeyCredential !== 'undefined'
 
   useEffect(() => {
     let active = true
+    let cancelCeremony: (() => void) | null = null
     if (isDesktopRuntime() || !passkeySupported || user || setupRequired !== false) return
-    void browserSupportsWebAuthnAutofill().then(async (supported) => {
+    void import('@/lib/passkeys').then(async ({ browserSupportsWebAuthn, browserSupportsWebAuthnAutofill, cancelPasskeyCeremony }) => {
+      if (!active || !browserSupportsWebAuthn()) return
+      const supported = await browserSupportsWebAuthnAutofill()
       if (!active || !supported) return
+      cancelCeremony = cancelPasskeyCeremony
       const result = await passkeyLogin(true)
       if (!active || !result.ok) return
       const currentUser = useAuth.getState().user
       navigate(currentUser?.role === 'pending' ? '/pending' : returnTo, { replace: returnTo !== '/' })
     })
-    return () => { active = false; cancelPasskeyCeremony() }
+    return () => {
+      active = false
+      cancelCeremony?.()
+    }
   }, [navigate, passkeyLogin, passkeySupported, setupRequired, user, returnTo])
 
   if (user?.role === 'pending') return <Navigate to="/pending" replace />

@@ -12,11 +12,13 @@ import android.provider.Settings
 import android.service.voice.VoiceInteractionService
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
+import android.util.Log
 import androidx.core.content.ContextCompat
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.pulpoassistant.panel.AssistantPanelController
+import expo.modules.pulpoassistant.panel.AssistantPanelState
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -96,7 +98,11 @@ class PulpoAssistantModule : Module() {
     // region Native assistant panel (see src/panel.ts)
 
     Function("setPanelState") { json: String ->
-      onMain { AssistantPanelController.setStateJson(json) }
+      val parsed = AssistantPanelState.parse(json) ?: run {
+        Log.w("PulpoAssistant", "Ignoring malformed panel state")
+        return@Function
+      }
+      onMain { AssistantPanelController.setState(parsed) }
     }
 
     Function("attachPanelController") {

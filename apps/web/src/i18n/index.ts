@@ -1,12 +1,10 @@
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import enUS from './locales/en-US'
-import esES from './locales/es-ES'
-import { loadSpanishUi } from './spanish-ui'
+import { loadSpanishCatalog, loadSpanishUi } from './spanish-ui'
 
 export const resources = {
   'en-US': { translation: enUS },
-  'es-ES': { translation: esES },
 } as const
 
 void i18n
@@ -20,11 +18,16 @@ void i18n
     returnNull: false,
   })
 
-// Ensure the lazy-loaded Spanish UI dictionary is ready before `languageChanged` triggers re-renders.
+// Ensure the lazy-loaded Spanish catalog and UI dictionary are ready before `languageChanged` triggers re-renders.
 const baseChangeLanguage = i18n.changeLanguage.bind(i18n)
 i18n.changeLanguage = ((lng?: string, callback?: Parameters<typeof i18n.changeLanguage>[1]) => {
   if (lng === 'es-ES') {
-    return loadSpanishUi().then(() => baseChangeLanguage(lng, callback))
+    const loadCatalog = i18n.hasResourceBundle('es-ES', 'translation')
+      ? Promise.resolve()
+      : loadSpanishCatalog().then((catalog) => {
+        i18n.addResourceBundle('es-ES', 'translation', catalog, true, true)
+      })
+    return Promise.all([loadSpanishUi(), loadCatalog]).then(() => baseChangeLanguage(lng, callback))
   }
   return baseChangeLanguage(lng, callback)
 }) as typeof i18n.changeLanguage

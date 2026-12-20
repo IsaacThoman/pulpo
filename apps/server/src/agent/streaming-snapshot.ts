@@ -10,6 +10,18 @@ type AgentResponseCheckpointOptions =
   | { terminal?: false }
   | { terminal: true; output: unknown[] }
 
+const FLAT_DELTA_EVENT_TYPES = new Set([
+  'response.output_text.delta',
+  'response.reasoning_summary_text.delta',
+])
+
+function cloneEventPayload(type: string, payload: unknown): unknown {
+  if (FLAT_DELTA_EVENT_TYPES.has(type) && payload !== null && typeof payload === 'object' && !Array.isArray(payload)) {
+    return { ...(payload as Record<string, unknown>) }
+  }
+  return structuredClone(payload)
+}
+
 export function projectNextAgentResponseEvent(
   current: ResponseSnapshot,
   input: AgentResponseEventInput,
@@ -18,7 +30,7 @@ export function projectNextAgentResponseEvent(
     responseId: current.responseId,
     sequence: current.sequence + 1,
     type: input.type,
-    payload: structuredClone(input.payload),
+    payload: cloneEventPayload(input.type, input.payload),
     emittedAt: input.emittedAt,
   }
   return {

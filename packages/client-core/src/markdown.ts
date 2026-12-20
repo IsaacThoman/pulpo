@@ -76,25 +76,30 @@ function isDigit(code: number): boolean {
   return code >= 48 /* '0' */ && code <= 57 /* '9' */
 }
 
-function closingInlineDollar(content: string, opening: number): number {
+function findClosingInlineDollar(content: string, opening: number): number {
   for (let cursor = opening + 1; cursor < content.length; cursor += 1) {
     const code = content.charCodeAt(cursor)
-    if (code === 10 || code === 13) return -1
+    if (code === 10 || code === 13) return -(cursor + 1)
     if (code !== 36 /* '$' */ || isEscaped(content, cursor)) continue
     if (content.charCodeAt(cursor - 1) === 36 || content.charCodeAt(cursor + 1) === 36) continue
     return cursor
   }
-  return -1
+  return -(content.length + 1)
 }
 
-const TABLE_ROW_START = /^[ \t]*\|/
 const TRAILING_PUNCTUATION_STICKY = /[,.;:!?]+/y
 
-/** Whether the line around `index` is a table row; `startsInTableRow` describes the line `content` starts within. */
-function isInTableRow(content: string, index: number, startsInTableRow: boolean): boolean {
-  const lineStart = content.lastIndexOf('\n', index - 1) + 1
-  if (lineStart === 0 && startsInTableRow) return true
-  return TABLE_ROW_START.test(content.slice(lineStart, index))
+function isLineStartTableRow(content: string, lineStart: number, limit: number): boolean {
+  let i = lineStart
+  while (i < limit) {
+    const code = content.charCodeAt(i)
+    if (code === 32 /* ' ' */ || code === 9 /* '\t' */) {
+      i += 1
+      continue
+    }
+    return code === 124 /* '|' */
+  }
+  return false
 }
 
 /**
@@ -121,6 +126,26 @@ function protectLiteralDollars(content: string, options: MathDelimiterOptions, s
   if (pos === -1) return content
   let result = ''
   let cursor = 0
+  // Cache line-level closing-dollar scan results so `$$$` runs and rejected candidates stay O(N).
+  let noClosingLineEnd = -1
+  let cachedClosing = -1
+  // Track lineStart monotonically when promoting wide inline math.
+  let lineStart = 0
+  let lineCheckedPos = 0
+  const isPosInTableRow = (index: number): boolean => {
+    while (lineCheckedPos < index) {
+      const nl = content.indexOf('\n', lineCheckedPos)
+      if (nl === -1 || nl >= index) {
+        lineCheckedPos = index
+        break
+      }
+      lineStart = nl + 1
+      lineCheckedPos = nl + 1
+    }
+    if (lineStart === 0 && startsInTableRow) return true
+    return isLineStartTableRow(content, lineStart, index)
+  }
+
   while (pos !== -1) {
     if (isEscaped(content, pos)) {
       pos = content.indexOf('$', pos + 1)
@@ -131,14 +156,28 @@ function protectLiteralDollars(content: string, options: MathDelimiterOptions, s
       continue
     }
     if (!isCurrencyDollar(content, pos)) {
-      const closing = closingInlineDollar(content, pos)
+      let closing: number
+      if (pos < noClosingLineEnd) {
+        closing = -1
+      } else if (pos < cachedClosing) {
+        closing = cachedClosing
+      } else {
+        const scanned = findClosingInlineDollar(content, pos)
+        if (scanned >= 0) {
+          closing = scanned
+          cachedClosing = scanned
+        } else {
+          closing = -1
+          noClosingLineEnd = -scanned - 1
+        }
+      }
       // Pandoc/LaTeX inline-math rule: a closing `$` cannot be followed immediately by a digit,
       // preventing an unescaped `$` (e.g. `$FOO` or `$200s`) from pairing with a later currency `($700+)`.
       if (closing !== -1 && !isDigit(content.charCodeAt(closing + 1))) {
         const tex = content.slice(pos + 1, closing)
         if (tex.length > 0 && tex.trim() === tex) {
           let next = closing + 1
-          if (promotesInlineMath(tex, options) && !isInTableRow(content, pos, startsInTableRow)) {
+          if (promotesInlineMath(tex, options) && !isPosInTableRow(pos)) {
             const promoted = promotedInlineMath(tex, content, next, options)
             result += content.slice(cursor, pos) + promoted.text
             cursor = next = promoted.end
@@ -170,16 +209,34 @@ function findUnescapedDelimiter(content: string, needle: string, from: number): 
 function normalizeInlineMath(content: string, options: MathDelimiterOptions): string {
   let open = findUnescapedDelimiter(content, '\\(', 0)
   if (open === -1) return protectLiteralDollars(content, options)
+  const checkTables = options.maxInlineMathWidth !== undefined
   let result = ''
   let cursor = 0
+  let lineStart = 0
+  let lineCheckedPos = 0
+  const advanceLineStart = (target: number): number => {
+    while (lineCheckedPos < target) {
+      const nl = content.indexOf('\n', lineCheckedPos)
+      if (nl === -1 || nl >= target) {
+        lineCheckedPos = target
+        break
+      }
+      lineStart = nl + 1
+      lineCheckedPos = nl + 1
+    }
+    return lineStart
+  }
   while (open !== -1) {
     const close = findUnescapedDelimiter(content, '\\)', open + 2)
     if (close === -1) break
     const raw = content.slice(open + 2, close)
     const tex = raw.trim().replace(/[ \t]*\r?\n[ \t]*/g, ' ')
     if (tex && !BLANK_LINE_PATTERN.test(raw)) {
-      result += protectLiteralDollars(content.slice(cursor, open), options, isInTableRow(content, cursor, false))
-      if (promotesInlineMath(tex, options) && !isInTableRow(content, open, false)) {
+      const cursorInTable = checkTables
+        ? isLineStartTableRow(content, advanceLineStart(cursor), cursor)
+        : false
+      result += protectLiteralDollars(content.slice(cursor, open), options, cursorInTable)
+      if (promotesInlineMath(tex, options) && !isLineStartTableRow(content, advanceLineStart(open), open)) {
         const promoted = promotedInlineMath(tex, content, close + 2, options)
         result += promoted.text
         cursor = promoted.end
@@ -191,7 +248,10 @@ function normalizeInlineMath(content: string, options: MathDelimiterOptions): st
     open = findUnescapedDelimiter(content, '\\(', close + 2)
   }
   if (cursor === 0) return protectLiteralDollars(content, options)
-  return result + protectLiteralDollars(content.slice(cursor), options, isInTableRow(content, cursor, false))
+  const tailInTable = checkTables
+    ? isLineStartTableRow(content, advanceLineStart(cursor), cursor)
+    : false
+  return result + protectLiteralDollars(content.slice(cursor), options, tailInTable)
 }
 
 function normalizeMathInProse(part: string, options: MathDelimiterOptions, style: DisplayMathStyle): string {

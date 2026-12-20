@@ -11,6 +11,26 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./constants": {
+      "types": "./dist/constants.d.ts",
+      "import": "./dist/constants.js",
+      "default": "./dist/constants.js"
+    },
+    "./preset-icons": {
+      "types": "./dist/preset-icons.d.ts",
+      "import": "./dist/preset-icons.js",
+      "default": "./dist/preset-icons.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "import": "./dist/runtime.js",
+      "default": "./dist/runtime.js"
+    },
+    "./color-themes": {
+      "types": "./dist/color-themes.d.ts",
+      "import": "./dist/color-themes.js",
+      "default": "./dist/color-themes.js"
+    },
     "./search": {
       "types": "./dist/search.d.ts",
       "import": "./dist/search.js"

@@ -22,7 +22,7 @@ vi.mock('../auth/service.js', () => ({
   billingUserForRequest: (request: FastifyRequest) => request.user,
 }))
 
-import { registerChatRoutes } from './routes.js'
+import { chatListInFlightDigest, formatChatListEtag, matchChatListIfNoneMatch, registerChatRoutes } from './routes.js'
 
 type Handler = (request: FastifyRequest) => Promise<unknown>
 
@@ -92,5 +92,36 @@ describe('chat update during admin chat access', () => {
 
     await expect((await chatHandler('patch'))(adminRequest))
       .rejects.toMatchObject({ statusCode: 403, code: 'forbidden' })
+  })
+})
+
+describe('chat list weak ETag matching', () => {
+  it('matches on same user, revision, and before earliest chat expiry, and misses on changes or expiry', () => {
+    const digest = chatListInFlightDigest([{ chatId: 'c2', id: 'r2' }, { chatId: 'c1', id: 'r1' }])
+    expect(digest).toBe(chatListInFlightDigest([{ chatId: 'c1', id: 'r1' }, { chatId: 'c2', id: 'r2' }]))
+    expect(digest).not.toBe(chatListInFlightDigest([]))
+
+    const etag = formatChatListEtag({
+      userId: 'user-a',
+      stateRevision: 7,
+      latestUpdatedAtMs: 1_700_000_000_000,
+      earliestExpiryMs: 1_700_000_060_000,
+      inFlightDigest: digest,
+    })
+
+    expect(matchChatListIfNoneMatch(etag, 'user-a', 7, 1_700_000_059_999)).toMatchObject({
+      stateRevision: 7,
+      latestUpdatedAtMs: 1_700_000_000_000,
+      earliestExpiryMs: 1_700_000_060_000,
+      inFlightDigest: digest,
+    })
+    // Expires at or after earliestExpiryMs so a stale 304 is impossible.
+    expect(matchChatListIfNoneMatch(etag, 'user-a', 7, 1_700_000_060_000)).toBeNull()
+    // Revision change invalidates ETag immediately.
+    expect(matchChatListIfNoneMatch(etag, 'user-a', 8, 1_700_000_050_000)).toBeNull()
+    // Different user never collides even with identical revision and timestamps.
+    expect(matchChatListIfNoneMatch(etag, 'user-b', 7, 1_700_000_050_000)).toBeNull()
+    // Comma-separated If-None-Match lists are supported.
+    expect(matchChatListIfNoneMatch(`"other", ${etag}`, 'user-a', 7, 1_700_000_050_000)?.raw).toBe(etag)
   })
 })

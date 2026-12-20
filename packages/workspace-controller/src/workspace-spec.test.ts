@@ -24,7 +24,10 @@ function pod(options: { hash?: string; memory?: string; image?: string } = {}): 
 
 describe('workspace pod compatibility', () => {
   it('uses the creation fingerprint when Kubernetes canonicalizes quantities', () => {
-    expect(podMatchesSpec(pod({ hash: workspaceSpecHash(spec), memory: '2Gi' }), spec)).toBe(true)
+    const hash = workspaceSpecHash(spec)
+    expect(podMatchesSpec(pod({ hash, memory: '2Gi' }), spec)).toBe(true)
+    expect(podMatchesSpec(pod({ hash, memory: '2Gi' }), spec, undefined, hash)).toBe(true)
+    expect(podMatchesSpec(pod({ hash, memory: '2Gi' }), spec, undefined, 'different-hash')).toBe(false)
   })
 
   it('rejects a fingerprint from a different desired spec', () => {

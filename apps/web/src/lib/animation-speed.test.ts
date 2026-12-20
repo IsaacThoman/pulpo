@@ -96,4 +96,70 @@ describe('animation speed', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('ignores routine streaming mutations inside .markdown-content and text-only nodes', async () => {
+    vi.resetModules()
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback))
+    let observerCallback: MutationCallback | null = null
+    const mutationObserverCtor = vi.fn(function MockMutationObserver(cb: MutationCallback) {
+      observerCallback = cb
+      return { observe: vi.fn(), disconnect: vi.fn() }
+    })
+    vi.stubGlobal('MutationObserver', mutationObserverCtor)
+    const getAnimations = vi.fn(() => [])
+    Object.defineProperty(document, 'getAnimations', { configurable: true, value: getAnimations })
+
+    const markdownRoot = document.createElement('div')
+    markdownRoot.className = 'markdown-content'
+    const paragraph = document.createElement('p')
+    const textNode = document.createTextNode('hello')
+    paragraph.append(textNode)
+    markdownRoot.append(paragraph)
+    const outside = document.createElement('div')
+    const animatedElement = document.createElement('div')
+    document.body.append(markdownRoot, outside)
+
+    try {
+      const mod = await import('./animation-speed')
+      mod.startAnimationSpeedController(2)
+      getAnimations.mockClear()
+      frames.length = 0
+
+      // Text-only or element mutations inside .markdown-content should not schedule getAnimations().
+      observerCallback!([
+        {
+          type: 'childList',
+          target: paragraph,
+          addedNodes: [document.createElement('span')] as unknown as NodeList,
+          removedNodes: [] as unknown as NodeList,
+        } as unknown as MutationRecord,
+        {
+          type: 'childList',
+          target: outside,
+          addedNodes: [document.createTextNode('plain text')] as unknown as NodeList,
+          removedNodes: [] as unknown as NodeList,
+        } as unknown as MutationRecord,
+      ], {} as MutationObserver)
+      expect(frames).toHaveLength(0)
+
+      // Adding an element outside .markdown-content still schedules re-timing.
+      observerCallback!([
+        {
+          type: 'childList',
+          target: outside,
+          addedNodes: [animatedElement] as unknown as NodeList,
+          removedNodes: [] as unknown as NodeList,
+        } as unknown as MutationRecord,
+      ], {} as MutationObserver)
+      expect(frames).toHaveLength(1)
+      frames[0]!(0)
+      expect(getAnimations).toHaveBeenCalledTimes(1)
+      mod.applyAnimationSpeed(1)
+    } finally {
+      markdownRoot.remove()
+      outside.remove()
+      vi.unstubAllGlobals()
+    }
+  })
 })

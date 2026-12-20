@@ -1,14 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { contrastRatio, flattenHex, mixHex, normalizeHex } from './color'
+import { parseVsCodeTheme, stripJsonc } from './color-theme-import'
 import {
   BUILT_IN_THEMES,
   colorThemeStylesheet,
   findColorTheme,
   paletteVariables,
-  parseVsCodeTheme,
   resolvePalette,
   resolveSyntax,
-  stripJsonc,
   THEME_ROLES,
   themeToVsCode,
   variantFromRoles,

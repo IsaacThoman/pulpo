@@ -102,14 +102,21 @@ export function cascadeDeletionIds(turns: BranchTurn[], selected: BranchTurn, in
         : inputSignature(turn.input) === inputSignature(selected.input)))
       .map((turn) => turn.id)
     : [selected.id])
-  let changed = true
-  while (changed) {
-    changed = false
-    for (const turn of turns) {
-      if (turn.parentResponseId && deleting.has(turn.parentResponseId) && !deleting.has(turn.id)) {
-        deleting.add(turn.id)
-        changed = true
-      }
+  const childrenByParent = new Map<string, string[]>()
+  for (const turn of turns) {
+    if (!turn.parentResponseId) continue
+    const children = childrenByParent.get(turn.parentResponseId)
+    if (children) children.push(turn.id)
+    else childrenByParent.set(turn.parentResponseId, [turn.id])
+  }
+  const queue = [...deleting]
+  for (let index = 0; index < queue.length; index += 1) {
+    const children = childrenByParent.get(queue[index]!)
+    if (!children) continue
+    for (const childId of children) {
+      if (deleting.has(childId)) continue
+      deleting.add(childId)
+      queue.push(childId)
     }
   }
   return deleting

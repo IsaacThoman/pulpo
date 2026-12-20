@@ -50,7 +50,7 @@ describe('search result presentation', () => {
     }
   })
 
-  it('puts supplied video metadata near the title and keeps player loading opt-in', () => {
+  it('puts supplied video metadata near the title and keeps player loading opt-in', async () => {
     const videos: SearchResponse = { ...data, results: [
       { url: 'https://www.youtube.com/watch?v=M7lc1UVf-VE', title: 'Adjust a rear derailleur', snippet: 'A workshop tutorial.',
         imageUrl: 'https://images.example.org/video.webp', creatorName: 'Park Tool', duration: '05:31', publishedAt: '2026-11-24' },
@@ -64,7 +64,7 @@ describe('search result presentation', () => {
     expect(first?.querySelector('.video-result-details')?.textContent).toContain('Park Tool')
     expect(first?.querySelector('.video-result-details .sr-only')?.textContent).toContain('Duration 05:31')
     expect(first?.querySelector('.video-result-details time')?.getAttribute('datetime')).toBe('2026-11-24')
-    expect(screen.getByRole('button', { name: 'Watch here: Adjust a rear derailleur' })).toBeDefined()
+    expect(await screen.findByRole('button', { name: 'Watch here: Adjust a rear derailleur' })).toBeDefined()
     expect(container.querySelector('iframe')).toBeNull()
     const unsourced = screen.getByRole('heading', { name: 'Workshop tips' }).closest('li')
     expect(unsourced?.querySelector('.video-result-details')).toBeNull()

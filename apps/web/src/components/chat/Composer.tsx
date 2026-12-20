@@ -45,7 +45,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useChat, type ResponseGenerationSelection } from '@/stores/chat'
-import { chatById } from '@/lib/chat-index'
+import { chatById, lastUnfinishedAssistantId, messageById } from '@/lib/chat-index'
+import { useShallow } from 'zustand/react/shallow'
 import { useSettings } from '@/stores/settings'
 import { chatOptionsFor, resolveSelections, useModelConfig } from '@/stores/modelConfig'
 import { getCatalogModel, useCatalog } from '@/stores/catalog'
@@ -262,10 +263,14 @@ export function Composer({
     if (!chatId) return null
     const chat = chatById(s.chats, chatId)
     if (!chat) return null
-    const unfinished = chat.messages.filter((message) => message.role === 'assistant' && !message.done)
-    return unfinished.find((message) => s.streamingIds.includes(message.id))?.id
-      ?? unfinished.at(-1)?.id
-      ?? null
+    for (let i = 0; i < s.streamingIds.length; i += 1) {
+      const id = s.streamingIds[i]!
+      const mappedChat = s.responseChatIds[id]
+      if (mappedChat && mappedChat !== chatId) continue
+      const message = messageById(chat.messages, id)
+      if (message && message.role === 'assistant' && !message.done) return id
+    }
+    return lastUnfinishedAssistantId(chat.messages)
   })
   const stopStreaming = useChat((s) => s.stopStreaming)
   const queuedMessages = useChat((s) => chatId
@@ -275,7 +280,33 @@ export function Composer({
   const reorderQueuedMessage = useChat((s) => s.reorderQueuedMessage)
   const deleteQueuedMessage = useChat((s) => s.deleteQueuedMessage)
   const editUserMessage = useChat((s) => s.editUserMessage)
-  const uploads = useUploadOutbox((s) => s.uploads)
+  const editingExisting = Boolean(messageEdit || editingQueueId)
+  const watchedUploadIds = useMemo(() => {
+    const ids = new Set<string>(attachmentIds)
+    const preservedIds = preservedDraftRef.current?.attachmentIds
+    if (preservedIds) {
+      for (let i = 0; i < preservedIds.length; i += 1) ids.add(preservedIds[i]!)
+    }
+    for (let i = 0; i < queuedMessages.length; i += 1) {
+      const messageAttachments = queuedMessages[i]!.attachments
+      for (let j = 0; j < messageAttachments.length; j += 1) {
+        const localUploadId = messageAttachments[j]!.localUploadId
+        if (localUploadId) ids.add(localUploadId)
+      }
+    }
+    return [...ids]
+    // editingExisting triggers recomputation when preservedDraftRef changes on edit begin/end.
+    // oxlint-disable-next-line react/exhaustive-deps -- preservedDraftRef is paired with editingExisting
+  }, [attachmentIds, editingExisting, queuedMessages])
+  const uploads = useUploadOutbox(useShallow((s) => {
+    const scoped: Record<string, UploadRecord> = {}
+    for (let i = 0; i < watchedUploadIds.length; i += 1) {
+      const id = watchedUploadIds[i]!
+      const record = s.uploads[id]
+      if (record) scoped[id] = record
+    }
+    return scoped
+  }))
   const addUploadFiles = useUploadOutbox((s) => s.addFiles)
   const addExistingAttachments = useUploadOutbox((s) => s.addExistingAttachments)
   const restoreDraftAttachments = useUploadOutbox((s) => s.restoreDraftAttachments)
@@ -318,7 +349,12 @@ export function Composer({
   const agentModeEnabled = draftAgentMode ?? defaultAgentMode
   const setAgentMode = (_id: string, enabled: boolean) => setDraftAgentMode(enabled)
   const agentAvailable = useCatalog((s) => s.agentAvailable)
-  const agentCapable = Boolean(getCatalogModel(modelId).agentEnabled)
+  const catalogModels = useCatalog((s) => s.models)
+  const catalogModel = useMemo(
+    () => catalogModels.find((candidate) => candidate.id === modelId) ?? getCatalogModel(modelId),
+    [catalogModels, modelId],
+  )
+  const agentCapable = Boolean(catalogModel.agentEnabled)
   const canUseAgent = agentAvailable && agentCapable
   const dictationEnabled = useAuth((s) => s.dictationEnabled)
   const filesEnabled = useAuth((s) => s.filesEnabled)
@@ -340,9 +376,10 @@ export function Composer({
   const desktopCanMutate = !isDesktopRuntime() || instanceReady
   uploadsRef.current = uploads
 
-  const options = chatOptionsFor(getCatalogModel(modelId), overrides)
-  const selections = resolveSelections(options, draftPresets[modelId] ?? generation[modelId])
-  const activePresets = options.presets.filter((p) => p.choices.length > 0)
+  const options = useMemo(() => chatOptionsFor(catalogModel, overrides), [catalogModel, overrides])
+  const modelPresetChoice = draftPresets[modelId] ?? generation[modelId]
+  const selections = useMemo(() => resolveSelections(options, modelPresetChoice), [options, modelPresetChoice])
+  const activePresets = useMemo(() => options.presets.filter((p) => p.choices.length > 0), [options])
 
   const [editAgentMode, setEditAgentMode] = useState(false)
   const activeAgentMode = messageEdit ? editAgentMode : agentModeEnabled
@@ -382,7 +419,6 @@ export function Composer({
   })
   const readyAttachments = attachments.filter((a) => a.status === 'ready' && a.id)
   const hasDraft = value.trim().length > 0 || attachments.length > 0
-  const editingExisting = Boolean(messageEdit || editingQueueId)
   const canSend = !handoffBusy && desktopCanMutate && dictationState === 'idle' && canSubmitComposerDraft({
     modelId,
     hasText: value.trim().length > 0,
@@ -579,7 +615,7 @@ export function Composer({
     if (previous === draftId) return
     if (userId) {
       const outgoing = { content: valueRef.current, attachmentIds: attachmentIdsRef.current,
-        attachments: persistedDraftAttachments(attachmentIdsRef.current, uploadsRef.current) }
+        attachments: persistedDraftAttachments(attachmentIdsRef.current, useUploadOutbox.getState().uploads) }
       rememberRuntimeComposerDraft(userId, previous, outgoing)
       void saveComposerDraft(userId, previous, outgoing)
     }
@@ -621,7 +657,7 @@ export function Composer({
       const preserved = preservedDraftRef.current
       const content = preserved?.value ?? valueRef.current
       const ids = preserved?.attachmentIds ?? attachmentIdsRef.current
-      const attachments = persistedDraftAttachments(ids, uploadsRef.current)
+      const attachments = persistedDraftAttachments(ids, useUploadOutbox.getState().uploads)
       rememberRuntimeComposerDraft(userId, draftId, { content, attachmentIds: ids, attachments })
       void saveComposerDraft(userId, draftId, { content, attachments })
 
@@ -739,7 +775,7 @@ export function Composer({
     const ids = preservedDraftRef.current?.attachmentIds ?? attachmentIdsRef.current
     const draft: PersistedComposerDraft = {
       content,
-      attachments: persistedDraftAttachments(ids, uploadsRef.current),
+      attachments: persistedDraftAttachments(ids, useUploadOutbox.getState().uploads),
     }
     rememberRuntimeComposerDraft(userId, draftId, { ...draft, attachmentIds: ids })
     void saveComposerDraft(userId, draftId, draft)
@@ -964,11 +1000,14 @@ export function Composer({
     }
   }
 
-  const shelfAttachments = (): ShelfAttachment[] => attachmentIdsRef.current.map((id) => {
-    const a = uploadsRef.current[id]
-    if (!a) throw new Error(ui('An attachment is unavailable'))
-    return { localId: a.localId, id: a.status === 'ready' ? a.id : undefined, name: a.name, mimeType: a.mimeType, size: a.size, source: a.file }
-  })
+  const shelfAttachments = (): ShelfAttachment[] => {
+    const liveUploads = useUploadOutbox.getState().uploads
+    return attachmentIdsRef.current.map((id) => {
+      const a = liveUploads[id]
+      if (!a) throw new Error(ui('An attachment is unavailable'))
+      return { localId: a.localId, id: a.status === 'ready' ? a.id : undefined, name: a.name, mimeType: a.mimeType, size: a.size, source: a.file }
+    })
+  }
   const runShelfAction = async (action: () => Promise<void>) => {
     if (shelfBusyRef.current || !showShelf || !draftHydrated || submitting || dictationState !== 'idle') return
     shelfBusyRef.current = true

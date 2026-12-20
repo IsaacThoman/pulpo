@@ -166,6 +166,25 @@ export function AppLayout() {
     setSettingsOpen(true)
   }, [])
   const settingsController = useMemo(() => ({ openSettings }), [openSettings])
+  const mobileRef = useRef(mobile)
+  mobileRef.current = mobile
+  const handleSidebarToggle = useCallback(() => {
+    if (mobileRef.current) setMobileOpen(false)
+    else toggleDesktopSidebarRef.current()
+  }, [])
+  const handleSidebarNavigate = useCallback(() => {
+    setMobileOpen(false)
+  }, [])
+  const handleSidebarOpenSearch = useCallback(() => {
+    setMobileOpen(false)
+    setSearchOpen(true)
+  }, [])
+  const handleSidebarOpenSettings = useCallback(() => {
+    setMobileOpen(false)
+    openSettings('general')
+  }, [openSettings])
+  const handleCloseSearch = useCallback(() => setSearchOpen(false), [])
+  const handleCloseSettings = useCallback(() => setSettingsOpen(false), [])
 
   useEffect(() => {
     const previousPath = previousPathRef.current
@@ -374,16 +393,10 @@ export function AppLayout() {
             mobile={mobile}
             mobileOpen={mobileOpen}
             transitions={sidebarTransitionsActive}
-            onToggle={() => mobile ? setMobileOpen(false) : toggleDesktopSidebar()}
-            onNavigate={() => setMobileOpen(false)}
-            onOpenSearch={() => {
-              setMobileOpen(false)
-              setSearchOpen(true)
-            }}
-            onOpenSettings={() => {
-              setMobileOpen(false)
-              openSettings('general')
-            }}
+            onToggle={handleSidebarToggle}
+            onNavigate={handleSidebarNavigate}
+            onOpenSearch={handleSidebarOpenSearch}
+            onOpenSettings={handleSidebarOpenSettings}
           />}
           {!adminChatView && !mobile && <SidebarResizeHandle
             width={sidebarWidth}
@@ -414,14 +427,14 @@ export function AppLayout() {
         {searchOpen && <Suspense fallback={null}>
           <SearchModal
             open={searchOpen}
-            onClose={() => setSearchOpen(false)}
+            onClose={handleCloseSearch}
           />
         </Suspense>}
         {settingsMounted && <Suspense fallback={null}>
           <SettingsModal
             open={settingsOpen}
             initialSection={settingsSection}
-            onClose={() => setSettingsOpen(false)}
+            onClose={handleCloseSettings}
           />
         </Suspense>}
       </TooltipProvider>

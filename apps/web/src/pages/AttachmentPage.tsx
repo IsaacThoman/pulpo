@@ -12,6 +12,7 @@ import { ui } from '@/i18n/ui'
 import { attachmentPreviewKind } from '@/lib/attachment-previews'
 import { formatBytes } from '@/lib/attachments'
 import { cn } from '@/lib/utils'
+import { chatById } from '@/lib/chat-index'
 import { useAuth } from '@/stores/auth'
 import { useChat } from '@/stores/chat'
 import { SplitViewButton } from '@/features/side-panel/AgentActions'
@@ -21,7 +22,7 @@ import { panelTabActions, type PanelContent } from '@/features/side-panel/store'
 
 /** The chat an attachment was sent in, when it is one of this account's chats. */
 function ChatLink({ chatId }: { chatId: string | null | undefined }) {
-  const title = useChat((state) => chatId ? state.chats.find((chat) => chat.id === chatId)?.title : undefined)
+  const title = useChat((state) => chatById(state.chats, chatId)?.title)
   if (!chatId || title === undefined) return <div className="h-4" />
   return (
     <Link to={`/c/${chatId}`} className="flex min-w-0 items-center gap-1 rounded px-1 text-xs text-muted-foreground hover:text-foreground">

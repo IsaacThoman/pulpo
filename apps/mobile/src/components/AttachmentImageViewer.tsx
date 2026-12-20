@@ -47,7 +47,7 @@ import Reanimated, {
   withTiming,
   type SharedValue,
 } from 'react-native-reanimated'
-import { RefreshCw } from 'lucide-react-native'
+import RefreshCw from 'lucide-react-native/icons/refresh-cw'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { GlassIconButton } from './GlassIconButton'
 import { fittedFullscreenImageFrame, type AttachmentPreviewFrame } from '../features/chat/attachmentPreviewPolicy'

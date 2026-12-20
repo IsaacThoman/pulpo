@@ -17,13 +17,18 @@ export function workspaceSpecHash(spec: WorkspaceSpec): string {
     .digest('hex')
 }
 
-export function podMatchesSpec(pod: k8s.V1Pod, spec: WorkspaceSpec, runtimeClassName?: string): boolean {
+export function podMatchesSpec(
+  pod: k8s.V1Pod,
+  spec: WorkspaceSpec,
+  runtimeClassName?: string,
+  specHash?: string,
+): boolean {
   if (runtimeClassName && pod.spec?.runtimeClassName !== runtimeClassName) return false
   const container = pod.spec?.containers[0]
   if (container?.image !== spec.imageDigest) return false
 
   const recordedHash = pod.metadata?.annotations?.[WORKSPACE_SPEC_HASH_ANNOTATION]
-  if (recordedHash) return recordedHash === workspaceSpecHash(spec)
+  if (recordedHash) return recordedHash === (specHash ?? workspaceSpecHash(spec))
 
   // Legacy pods have no fingerprint. Exact comparison intentionally replaces a
   // legacy pod once if Kubernetes canonicalized a quantity such as 2048Mi to 2Gi.

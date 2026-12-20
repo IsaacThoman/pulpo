@@ -130,6 +130,43 @@ describe('local status', () => {
     const { mirror } = await workspace()
     expect(await localStatus(mirror, { version: 1, files: {}, moved: {} })).toEqual({ modified: [], added: [], deleted: [], detached: [] })
   })
+
+  it('skips sha256File when stat matches persisted (size, mtimeMs) and re-hashes when metadata changes', async () => {
+    const { mirror, manifestPath, put } = await workspace()
+    const file = join(mirror, 'Projects/Cached.md')
+    await put(file, 'cached content')
+    const meta = await stat(file)
+    // Persist a sentinel sha256 with matching (size, mtimeMs): if hashing is skipped, file counts as unchanged.
+    await updateManifest(manifestPath, (m) => {
+      m.files[file] = { remote: 'Projects/Cached.md', nodeId: 'n1', version: 'v1', sha256: 'sentinel-sha', size: meta.size, mtimeMs: meta.mtimeMs }
+    })
+    const loaded = await readManifest(manifestPath)
+    expect(loaded.files[file]).toEqual({
+      remote: 'Projects/Cached.md', nodeId: 'n1', version: 'v1', sha256: 'sentinel-sha', size: meta.size, mtimeMs: meta.mtimeMs,
+    })
+    expect(await localStatus(mirror, loaded)).toEqual({ modified: [], added: [], deleted: [], detached: [] })
+    // Directory push skips unchanged stat-matched files; explicit named push reuses cached sha256 without re-hashing.
+    expect(await planItems({ mirrorRoot: mirror, manifest: loaded, locals: [join(mirror, 'Projects')], force: false })).toEqual([])
+    expect(await planItems({ mirrorRoot: mirror, manifest: loaded, locals: [file], force: false })).toEqual([
+      { local: file, remote: 'Projects/Cached.md', base: { nodeId: 'n1', version: 'v1' }, sha256: 'sentinel-sha' },
+    ])
+    // Changing size triggers re-hash and detects modification.
+    loaded.files[file]!.size = meta.size + 1
+    const changed = await localStatus(mirror, loaded)
+    expect(changed.modified.map((item) => [item.local, item.sha256])).toEqual([[file, sha('cached content')]])
+  })
+
+  it('preserves deterministic order while hashing many files concurrently', async () => {
+    const { mirror, put } = await workspace()
+    const expected: string[] = []
+    for (let i = 0; i < 20; i += 1) {
+      const remote = `Batch/file-${String(i).padStart(2, '0')}.txt`
+      await put(join(mirror, remote), `body-${i}`)
+      expected.push(remote)
+    }
+    const status = await localStatus(mirror, { version: 1, files: {}, moved: {} })
+    expect(status.added.map((item) => item.remote)).toEqual(expected)
+  })
 })
 
 describe('push selection', () => {

@@ -25,36 +25,118 @@ const MAX_FRAME_BYTES = 16 * 1024 * 1024
  * pipe cuts them. The boundary line is a header line like the others, so it needs no handling.
  */
 export class MultipartJpegParser {
-  private buffered: Buffer = Buffer.alloc(0)
+  private chunks: Buffer[] = []
+  private headIndex = 0
+  private bufferedBytes = 0
   /** The length of the part being read, once its headers are in. */
   private length: number | null = null
 
+  private compactChunksIfNeeded(): void {
+    if (this.headIndex >= this.chunks.length) {
+      this.chunks.length = 0
+      this.headIndex = 0
+    } else if (this.headIndex > 64) {
+      this.chunks = this.chunks.slice(this.headIndex)
+      this.headIndex = 0
+    }
+  }
+
+  private skipLeadingLineBreaks(): void {
+    while (this.headIndex < this.chunks.length) {
+      const head = this.chunks[this.headIndex]!
+      let start = 0
+      while (start < head.length && (head[start] === 0x0d || head[start] === 0x0a)) start += 1
+      if (start === 0) break
+      this.bufferedBytes -= start
+      if (start === head.length) {
+        this.headIndex += 1
+      } else {
+        this.chunks[this.headIndex] = head.subarray(start)
+        break
+      }
+    }
+    this.compactChunksIfNeeded()
+  }
+
+  private consume(bytes: number): void {
+    let remaining = bytes
+    while (remaining > 0 && this.headIndex < this.chunks.length) {
+      const head = this.chunks[this.headIndex]!
+      if (head.length <= remaining) {
+        remaining -= head.length
+        this.bufferedBytes -= head.length
+        this.headIndex += 1
+      } else {
+        this.chunks[this.headIndex] = head.subarray(remaining)
+        this.bufferedBytes -= remaining
+        remaining = 0
+      }
+    }
+    this.compactChunksIfNeeded()
+  }
+
+  private readFrame(bytes: number): Buffer {
+    const frame = Buffer.allocUnsafe(bytes)
+    let offset = 0
+    while (offset < bytes && this.headIndex < this.chunks.length) {
+      const head = this.chunks[this.headIndex]!
+      const take = Math.min(bytes - offset, head.length)
+      head.copy(frame, offset, 0, take)
+      offset += take
+      this.bufferedBytes -= take
+      if (take === head.length) {
+        this.headIndex += 1
+      } else {
+        this.chunks[this.headIndex] = head.subarray(take)
+      }
+    }
+    this.compactChunksIfNeeded()
+    return frame
+  }
+
+  private peekHeaderWindow(): Buffer {
+    const activeCount = this.chunks.length - this.headIndex
+    if (activeCount === 1) return this.chunks[this.headIndex]!
+    const windowSize = Math.min(this.bufferedBytes, MAX_HEADER_BYTES + HEADER_END.length)
+    const window = Buffer.allocUnsafe(windowSize)
+    let offset = 0
+    for (let i = this.headIndex; i < this.chunks.length && offset < windowSize; i += 1) {
+      const chunk = this.chunks[i]!
+      const take = Math.min(windowSize - offset, chunk.length)
+      chunk.copy(window, offset, 0, take)
+      offset += take
+    }
+    return window
+  }
+
   /** Throws when the stream is not one this can read; the caller stops it. */
   push(chunk: Buffer): Buffer[] {
-    this.buffered = this.buffered.length ? Buffer.concat([this.buffered, chunk]) : chunk
+    if (chunk.length > 0) {
+      this.chunks.push(chunk)
+      this.bufferedBytes += chunk.length
+    }
     const frames: Buffer[] = []
     for (;;) {
       if (this.length === null) {
         // The line break that ends the previous part's bytes.
-        let start = 0
-        while (start < this.buffered.length && (this.buffered[start] === 0x0d || this.buffered[start] === 0x0a)) start += 1
-        if (start) this.buffered = this.buffered.subarray(start)
-        const end = this.buffered.indexOf(HEADER_END)
+        this.skipLeadingLineBreaks()
+        if (this.bufferedBytes < HEADER_END.length) break
+        const head = this.peekHeaderWindow()
+        const end = head.indexOf(HEADER_END)
         if (end < 0) {
-          if (this.buffered.length > MAX_HEADER_BYTES) throw new Error('The screen stream sent a part without the end of its headers.')
+          if (this.bufferedBytes > MAX_HEADER_BYTES) throw new Error('The screen stream sent a part without the end of its headers.')
           break
         }
-        const headers = this.buffered.subarray(0, end).toString('latin1')
+        const headers = head.subarray(0, end).toString('latin1')
         const match = /^content-length:[ \t]*(\d+)[ \t]*$/im.exec(headers)
         if (!match) throw new Error('The screen stream sent a part without a Content-Length.')
         const length = Number(match[1])
         if (!Number.isSafeInteger(length) || length > MAX_FRAME_BYTES) throw new Error('The screen stream sent a part that is too large.')
         this.length = length
-        this.buffered = this.buffered.subarray(end + HEADER_END.length)
+        this.consume(end + HEADER_END.length)
       }
-      if (this.buffered.length < this.length) break
-      if (this.length > 0) frames.push(Buffer.from(this.buffered.subarray(0, this.length)))
-      this.buffered = this.buffered.subarray(this.length)
+      if (this.bufferedBytes < this.length) break
+      if (this.length > 0) frames.push(this.readFrame(this.length))
       this.length = null
     }
     return frames

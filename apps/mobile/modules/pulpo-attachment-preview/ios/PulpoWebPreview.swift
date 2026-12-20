@@ -89,9 +89,7 @@ private final class PulpoWebPreviewSourceViewController: UIViewController {
     textView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
     textView.textContainerInset = UIEdgeInsets(top: 16, left: 12, bottom: 24, right: 12)
     textView.accessibilityIdentifier = "pulpo-web-preview-source"
-    textView.text = source.count > maxSourceCharacters
-      ? String(source.prefix(maxSourceCharacters)) + "\n\n…"
-      : source
+    textView.text = source
     view = textView
   }
 }
@@ -99,7 +97,7 @@ private final class PulpoWebPreviewSourceViewController: UIViewController {
 final class PulpoWebPreviewViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
   var onDismiss: (() -> Void)?
   private let fileURL: URL
-  private let source: String
+  private let document: Data
   private let schemeHandler: PulpoWebPreviewSchemeHandler
   private lazy var webView = makeWebView()
   private var dialogCount = 0
@@ -111,7 +109,7 @@ final class PulpoWebPreviewViewController: UIViewController, WKNavigationDelegat
 
   init(document: Data, fileURL: URL, title: String, contentSecurityPolicy: String) {
     self.fileURL = fileURL
-    source = String(decoding: document, as: UTF8.self)
+    self.document = document
     schemeHandler = PulpoWebPreviewSchemeHandler(document: document, contentSecurityPolicy: contentSecurityPolicy)
     super.init(nibName: nil, bundle: nil)
     self.title = title
@@ -149,7 +147,8 @@ final class PulpoWebPreviewViewController: UIViewController, WKNavigationDelegat
       },
       UIAction(title: "View Source", image: UIImage(systemName: "chevron.left.forwardslash.chevron.right")) { [weak self] _ in
         guard let self else { return }
-        self.navigationController?.pushViewController(PulpoWebPreviewSourceViewController(source: self.source), animated: true)
+        let previewSource = Self.decodedSourcePreview(from: self.document)
+        self.navigationController?.pushViewController(PulpoWebPreviewSourceViewController(source: previewSource), animated: true)
       },
       UIAction(title: "Reload", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
         self?.reload()
@@ -190,6 +189,26 @@ final class PulpoWebPreviewViewController: UIViewController, WKNavigationDelegat
     webView.isInspectable = true
     #endif
     return webView
+  }
+
+  private static func decodedSourcePreview(from document: Data) -> String {
+    let truncatedByBytes = document.count > maxSourceCharacters
+    var sliceEnd = truncatedByBytes ? maxSourceCharacters : document.count
+    if truncatedByBytes {
+      // Walk back at most 3 bytes if the cutoff lands inside a multi-byte UTF-8 sequence.
+      let start = document.startIndex
+      var back = 0
+      while sliceEnd > 0, back < 3, (document[start + sliceEnd] & 0b1100_0000) == 0b1000_0000 {
+        sliceEnd -= 1
+        back += 1
+      }
+    }
+    let slice = document[document.startIndex..<(document.startIndex + sliceEnd)]
+    let decoded = String(decoding: slice, as: UTF8.self)
+    if decoded.count > maxSourceCharacters {
+      return String(decoded.prefix(maxSourceCharacters)) + "\n\n…"
+    }
+    return truncatedByBytes ? decoded + "\n\n…" : decoded
   }
 
   private func reload() {
