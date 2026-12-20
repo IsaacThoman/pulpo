@@ -34,7 +34,8 @@ const toasts = () => useFileToasts.getState().toasts
 function operations() {
   const client = new QueryClient()
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-  return renderHook(() => useFileOperations(), { wrapper }).result.current
+  const { result } = renderHook(() => useFileOperations(), { wrapper })
+  return Object.assign(result.current, { client })
 }
 
 beforeEach(() => {
@@ -49,10 +50,14 @@ afterEach(() => {
 describe('trashing from Files', () => {
   it('moves items to the trash and restores them on undo', async () => {
     const ops = operations()
+    const invalidate = vi.spyOn(ops.client, 'invalidateQueries')
     await act(() => ops.trash([chat, doc]))
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['chats', 'user'] })
     expect(toasts()).toEqual([expect.objectContaining({ message: 'Moved 2 items to the trash', undo: expect.any(Function) })])
+    invalidate.mockClear()
     await act(() => toasts()[0]!.undo!())
     expect(api.restoreFileNodes).toHaveBeenCalledWith(['trip', 'notes'])
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['chats', 'user'] })
   })
 
   it('says chats deleted right away are gone, offering undo only for the rest', async () => {

@@ -221,3 +221,74 @@ it('stays on a new chat started while the save is still finishing', async () => 
   await act(async () => {})
   expect(view.getByTestId('path').textContent).toBe('/')
 })
+
+it('navigates to a new chat when the currently opened chat is trashed', async () => {
+  const savedChat: Chat = { ...temporaryChat, title: 'Casual Greeting Exchange', temporary: false }
+  const otherChat: Chat = { ...savedChat, id: '00000000-0000-4000-8000-0000000000c2', title: 'Other chat' }
+  const createdAt = new Date().toISOString()
+  const detail: ServerChat = {
+    ...savedChat, createdAt, updatedAt: createdAt, expiresAt: null,
+    activeResponseId: null, activeBranchLeafId: null, responses: [],
+    history: { before: null, hasMore: false, offset: 0, leafId: null },
+  }
+  const otherSummary: ServerChat = {
+    id: otherChat.id, title: otherChat.title, modelId: model.id, pinned: false, folderId: null,
+    createdAt, updatedAt: createdAt, activeResponseId: null, activeBranchLeafId: null,
+  }
+  let trashed = false
+  useChat.setState({ chats: [savedChat, otherChat], activeTemporaryChatId: null })
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const path = String(input)
+    if (path === `/api/chats/${chatId}` && init?.method === 'DELETE') {
+      trashed = true
+      return new Response(null, { status: 204 })
+    }
+    if (path === '/api/chats') return json({ data: trashed ? [otherSummary] : [detail, otherSummary] })
+    if (path.startsWith(`/api/chats/${chatId}?`)) {
+      return trashed ? json({ error: { code: 'not_found' } }, 404) : json(detail)
+    }
+    return json({})
+  })
+  vi.spyOn(useCatalog.getState(), 'load').mockResolvedValue(undefined)
+
+  const view = openChatRoute()
+  await view.findByRole('heading', { name: 'Casual Greeting Exchange' })
+  expect(view.getByTestId('path').textContent).toBe(`/c/${chatId}`)
+
+  // Trashing a different chat keeps the opened chat active.
+  await act(async () => { await useChat.getState().deleteChat(otherChat.id) })
+  expect(view.getByTestId('path').textContent).toBe(`/c/${chatId}`)
+
+  // Trashing the currently opened chat navigates to a new chat instead of an error screen.
+  await act(async () => { await useChat.getState().deleteChat(chatId) })
+  await waitFor(() => expect(view.getByTestId('path').textContent).toBe('/'))
+  expect(view.queryByText('Unable to load this chat.')).toBeNull()
+  expect(view.getByRole('textbox')).toBeTruthy()
+})
+
+it('navigates to a new chat when the currently opened chat disappears on summary sync', async () => {
+  const savedChat: Chat = { ...temporaryChat, title: 'Synced Chat', temporary: false }
+  const createdAt = new Date().toISOString()
+  const detail: ServerChat = {
+    ...savedChat, createdAt, updatedAt: createdAt, expiresAt: null,
+    activeResponseId: null, activeBranchLeafId: null, responses: [],
+    history: { before: null, hasMore: false, offset: 0, leafId: null },
+  }
+  useChat.setState({ chats: [savedChat], activeTemporaryChatId: null })
+  vi.mocked(fetch).mockImplementation(async (input) => {
+    const path = String(input)
+    if (path === '/api/chats') return json({ data: [detail] })
+    if (path.startsWith(`/api/chats/${chatId}?`)) return json(detail)
+    return json({})
+  })
+  vi.spyOn(useCatalog.getState(), 'load').mockResolvedValue(undefined)
+
+  const view = openChatRoute()
+  await view.findByRole('heading', { name: 'Synced Chat' })
+  expect(view.getByTestId('path').textContent).toBe(`/c/${chatId}`)
+
+  act(() => { useChat.getState().replaceSummaries([], chatId) })
+  await waitFor(() => expect(view.getByTestId('path').textContent).toBe('/'))
+  expect(view.queryByText('Unable to load this chat.')).toBeNull()
+  expect(view.getByRole('textbox')).toBeTruthy()
+})
