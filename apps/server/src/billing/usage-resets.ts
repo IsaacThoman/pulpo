@@ -17,7 +17,7 @@ import { newId } from '../lib/ids.js'
 import { activePoolMembers, activePoolMembership } from '../pools/service.js'
 import { publishStateChange } from '../responses/events.js'
 import { loadBillingEntitlements, type BillingEntitlements } from './entitlements.js'
-import { resolvePlanEntitlement, type PaidBillingPlan } from './plans.js'
+import { FIVE_HOURS_MS, resolvePlanEntitlement, type PaidBillingPlan } from './plans.js'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type DbOrTx = typeof db | Transaction
@@ -247,15 +247,15 @@ export async function useWeeklyUsageReset(
     ))
 
     // Keep the active five-hour period's start timestamp intact so its reset clock does not change.
-    if (entitlements.fiveHourPeriodStart) {
-      await tx.update(fiveHourUsagePeriods).set({
-        spentMicros: 0,
-        updatedAt: now,
-      }).where(and(
-        eq(fiveHourUsagePeriods.userId, userId),
-        eq(fiveHourUsagePeriods.periodStart, entitlements.fiveHourPeriodStart),
-      ))
-    }
+    // Match by the active 5-hour cutoff rather than exact equality so microsecond-precision DB timestamps always match.
+    const fiveHourCutoff = new Date(now.getTime() - FIVE_HOURS_MS)
+    await tx.update(fiveHourUsagePeriods).set({
+      spentMicros: 0,
+      updatedAt: now,
+    }).where(and(
+      eq(fiveHourUsagePeriods.userId, userId),
+      gt(fiveHourUsagePeriods.periodStart, fiveHourCutoff),
+    ))
 
     // Shared pool usage is drawn from a Fat subscriber's weekly allowance, so reset it too.
     await tx.update(sharedAllowancePeriods).set({

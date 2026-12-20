@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { eq, inArray } from 'drizzle-orm'
+import { eq, inArray, sql } from 'drizzle-orm'
 import { db, queryClient } from '../database/client.js'
 import {
   auditEvents,
@@ -290,5 +290,33 @@ describe.skipIf(!enabled)('billing usage resets (postgres)', () => {
     const [sharedAfter] = await db.select().from(sharedAllowancePeriods)
       .where(eq(sharedAllowancePeriods.ownerUserId, ownerId))
     expect(sharedAfter?.spentMicros).toBe(0)
+  })
+
+  it('resets active five-hour periods even when Postgres stores microsecond precision', async () => {
+    const adminId = await createUser({ name: 'Admin' })
+    const userId = await createUser({ planOverride: 'fat', weeklyLimitMicros: 4_000_000, fiveHourLimitMicros: 1_500_000, name: 'Microsecond QA' })
+    const now = new Date()
+    const weekStart = utcWeekStart(now)
+
+    await db.insert(weeklyUsagePeriods).values({ userId, periodStart: weekStart, spentMicros: 2_000_000 })
+    await db.execute(sql`
+      INSERT INTO five_hour_usage_periods (user_id, period_start, spent_micros)
+      VALUES (${userId}, (now() - interval '90 minutes') + interval '123 microseconds', 1200000)
+    `)
+
+    const grant = await grantUsageResets({ actorUserId: adminId, target: 'user', userId, now })
+    grantIds.push(grant.id)
+
+    const before = await getBillingEntitlements(userId, now)
+    expect(before.fiveHourSpentMicros).toBe(1_200_000)
+    expect(before.fiveHourResetAt).not.toBeNull()
+
+    await useWeeklyUsageReset(userId, { now })
+
+    const after = await getBillingEntitlements(userId, now)
+    expect(after.weeklySpentMicros).toBe(0)
+    expect(after.fiveHourSpentMicros).toBe(0)
+    expect(after.fiveHourRemainingPercentage).toBe(100)
+    expect(after.fiveHourResetAt?.toISOString()).toBe(before.fiveHourResetAt?.toISOString())
   })
 })
