@@ -7842,8 +7842,8 @@ const ChatView = memo(function ChatView({
           () => ImagePicker.launchImageLibraryAsync({
             allowsMultipleSelection: true,
             mediaTypes: ['images'],
-            // Keep HEIC inputs compatible without applying an extra lossy JPEG encode.
-            quality: 1,
+            // Compress compatible JPEG exports so full-resolution phone photos don't balloon to 6–12 MB.
+            quality: 0.8,
             preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
             selectionLimit: remaining,
           }),
@@ -7891,7 +7891,7 @@ const ChatView = memo(function ChatView({
       pick: async () => {
         const result = await withPickerRecovery(
           { kind: 'composer', scope: activeDraftRef.current?.scope ?? '', source: 'camera' },
-          () => ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1 }),
+          () => ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.8 }),
         );
         return result.canceled ? null : result.assets[0] ?? null;
       },
