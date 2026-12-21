@@ -129,4 +129,31 @@ describe('settings dialog accessibility', () => {
     open('trash')
     expect(screen.getByRole('combobox', { name: 'Trash retention period' })).toBeTruthy()
   })
+
+  it('keeps the settings section nav vertically scrollable with Admin settings pinned below it', () => {
+    useAuth.setState({ user: { ...user, role: 'admin' } })
+    const scrollIntoView = vi.fn()
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = scrollIntoView
+    try {
+      open('about')
+      const dialog = screen.getByRole('dialog', { name: 'Settings' })
+      const nav = within(dialog).getByRole('navigation', { name: 'Settings sections' })
+      const sidebar = nav.parentElement!
+      const adminButton = within(dialog).getByRole('button', { name: 'Admin settings' })
+      const adminFooter = adminButton.parentElement!
+
+      expect(sidebar.className).toContain('sm:min-h-0')
+      expect(sidebar.className).toContain('sm:overflow-hidden')
+      expect(nav.className).toContain('sm:min-h-0')
+      expect(nav.className).toContain('sm:flex-1')
+      expect(nav.className).toContain('sm:overflow-y-auto')
+      expect(nav.className).not.toContain('sm:overflow-visible')
+      expect(nav.contains(adminButton)).toBe(false)
+      expect(adminFooter.className).toContain('shrink-0')
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView
+    }
+  })
 })

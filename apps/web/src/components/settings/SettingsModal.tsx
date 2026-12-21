@@ -406,6 +406,7 @@ export function SettingsModal({
     user?.profileColor && !PROFILE_COLORS.some((color) => color === user.profileColor),
   ))
   const avatarInputRef = useRef<HTMLInputElement>(null)
+  const lastScrolledSectionRef = useRef<SettingsSectionId | null>(null)
   const trashQuery = useQuery({
     queryKey: trashQueryKey(user?.id),
     queryFn: fetchTrash,
@@ -421,6 +422,7 @@ export function SettingsModal({
 
   useEffect(() => {
     if (open) setSection(initialSection === 'billing' && !billingEnabled ? 'general' : initialSection)
+    else lastScrolledSectionRef.current = null
   }, [billingEnabled, initialSection, open])
 
   // Reset drafts only when the saved name or color changes, so saving another
@@ -681,9 +683,12 @@ export function SettingsModal({
       <DialogContent aria-describedby={undefined} className="flex h-[min(680px,calc(100dvh-2rem))] max-h-[calc(100dvh-2rem)] w-full flex-col gap-0 overflow-hidden p-0 sm:h-[600px] sm:max-h-[85vh] sm:max-w-[calc(100%-2rem)] lg:max-w-3xl">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden sm:flex-row">
           {/* nav */}
-          <div className="flex w-full shrink-0 flex-col border-b bg-muted/30 p-2 sm:w-52 sm:border-r sm:border-b-0 sm:p-3">
-            <DialogTitle className="px-2 pb-1.5 pr-8 text-sm font-semibold sm:pb-2 sm:pr-2">{t('settings.title')}</DialogTitle>
-            <nav aria-label={ui("Settings sections")} className="settings-section-nav flex gap-1 overflow-x-auto pb-0.5 sm:block sm:space-y-0.5 sm:overflow-visible sm:pb-0">
+          <div className="flex w-full shrink-0 flex-col border-b bg-muted/30 p-2 sm:min-h-0 sm:w-52 sm:overflow-hidden sm:border-r sm:border-b-0 sm:p-3">
+            <DialogTitle className="shrink-0 px-2 pb-1.5 pr-8 text-sm font-semibold sm:pb-2 sm:pr-2">{t('settings.title')}</DialogTitle>
+            <nav
+              aria-label={ui("Settings sections")}
+              className="flex gap-1 overflow-x-auto pb-0.5 max-sm:[scrollbar-width:none] max-sm:[&::-webkit-scrollbar]:hidden sm:-mr-1.5 sm:block sm:min-h-0 sm:flex-1 sm:space-y-0.5 sm:overflow-x-hidden sm:overflow-y-auto sm:overscroll-y-contain sm:pr-1.5 sm:pb-0"
+            >
               {sections.filter((sec) => (
                 (sec.id !== 'api' || useAuth.getState().apiKeysEnabled)
                 && (sec.id !== 'billing' || billingEnabled)
@@ -692,6 +697,11 @@ export function SettingsModal({
               )).map((sec) => (
                 <button
                   key={sec.id}
+                  ref={section === sec.id ? (element) => {
+                    if (!element || !open || lastScrolledSectionRef.current === sec.id) return
+                    lastScrolledSectionRef.current = sec.id
+                    element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+                  } : undefined}
                   type="button"
                   aria-current={section === sec.id ? 'page' : undefined}
                   onClick={() => setSection(sec.id)}
@@ -708,15 +718,16 @@ export function SettingsModal({
               ))}
             </nav>
             {user?.role === 'admin' && (
-              <div className="mt-auto hidden border-t pt-3 sm:block">
+              <div className="mt-auto hidden shrink-0 border-t pt-3 sm:mt-2 sm:block">
                 <button
+                  type="button"
                   onClick={() => {
                     onClose()
                     navigate('/admin')
                   }}
                   className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
                 >
-                  <ShieldCheck className="size-4" /> {ui("Admin settings")} </button>
+                  <ShieldCheck className="size-4" aria-hidden /> {ui("Admin settings")} </button>
               </div>
             )}
           </div>
