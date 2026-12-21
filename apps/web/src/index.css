@@ -938,6 +938,7 @@ html[data-desktop="true"] .desktop-sidebar {
 
 html[data-desktop-os="win32"] .desktop-sidebar {
   border-right-width: 1px;
+  border-right-color: var(--sidebar-border);
 }
 
 html[data-desktop="true"] .desktop-sidebar::after {
@@ -948,6 +949,13 @@ html[data-desktop="true"] .desktop-sidebar::after {
   border-right: 1px solid var(--sidebar-border);
   content: '';
   pointer-events: none;
+}
+
+/* The unlayered `* { border-color }` reset outranks Tailwind's layered `border-sidebar-border`,
+   so color the top 54px border segments explicitly to match `.desktop-sidebar::after`. */
+html[data-desktop="true"] .desktop-sidebar-titlebar-expanded-border,
+html[data-desktop="true"] .desktop-sidebar-added-border {
+  border-right-color: var(--sidebar-border);
 }
 
 html[data-desktop-os="win32"] .desktop-sidebar::after {

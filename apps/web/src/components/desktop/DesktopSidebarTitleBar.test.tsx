@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { DesktopSidebarTitleBar } from './DesktopSidebarTitleBar'
@@ -102,5 +103,18 @@ describe('desktop sidebar title bar', () => {
     expect(renderToStaticMarkup(
       <DesktopSidebarTitleBar collapsed={false} transitions visible />,
     )).toBe('')
+  })
+
+  it('colors all expanded desktop sidebar border segments with --sidebar-border in unlayered CSS', () => {
+    const css = readFileSync(new URL('../../index.css', import.meta.url), 'utf8')
+    expect(css).toMatch(
+      /html\[data-desktop="true"\]\s+\.desktop-sidebar::after\s*\{[^}]*border-right:\s*1px solid var\(--sidebar-border\)/,
+    )
+    expect(css).toMatch(
+      /html\[data-desktop="true"\]\s+\.desktop-sidebar-titlebar-expanded-border,\s*html\[data-desktop="true"\]\s+\.desktop-sidebar-added-border\s*\{[^}]*border-right-color:\s*var\(--sidebar-border\)/,
+    )
+    expect(css).toMatch(
+      /html\[data-desktop-os="win32"\]\s+\.desktop-sidebar\s*\{[^}]*border-right-color:\s*var\(--sidebar-border\)/,
+    )
   })
 })
