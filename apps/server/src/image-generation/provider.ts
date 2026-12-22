@@ -1,7 +1,8 @@
 import sharp from 'sharp'
 import { IMAGE_GENERATION_MAX_BYTES, IMAGE_PROVIDER_CAPABILITIES, supportsMaiAutoAspectRatio, type ImageAspectRatio, type ImageModel } from '@pulpo/contracts'
 import { detectImageMime } from '../agent/images.js'
-import { parseImageUsage, type ImageUsage } from './pricing.js'
+import { googleGeminiModelPathId } from '../upstream/google-gemini.js'
+import { parseGeminiImageUsage, parseImageUsage, type ImageUsage } from './pricing.js'
 import { imageProviderError } from './provider-error.js'
 
 export class ImageGenerationError extends Error {}
@@ -100,10 +101,15 @@ interface ImageRequest {
   aspectRatio?: ImageAspectRatio
 }
 interface ImageAdapter {
-  path: (basePath: string, edit: boolean) => string
+  path: (basePath: string, edit: boolean, upstreamModelId?: string) => string
   request: (input: ImageRequest) => { headers: Record<string, string>; body: string | FormData }
   result: (payload: Record<string, unknown>) => { base64: unknown; metadata: ImageResultMetadata }
 }
+
+const GEMINI_POLICY_REASONS = new Set([
+  'SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII',
+  'IMAGE_SAFETY', 'IMAGE_PROHIBITED_CONTENT', 'IMAGE_RECITATION',
+])
 
 function imagesResult(payload: Record<string, unknown>) {
   const images = Array.isArray(payload.data) ? payload.data : []
@@ -159,6 +165,61 @@ const adapters: Record<ImageModel['adapter'], ImageAdapter> = {
       return { headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: input.model.upstreamModelId, prompt: input.prompt, ...options }) }
     },
     result: imagesResult,
+  },
+  'google-gemini': {
+    path: (path, _edit, upstreamModelId) => {
+      const modelId = googleGeminiModelPathId(upstreamModelId ?? '')
+      if (!modelId) throw new ImageGenerationError('Google Gemini image models require an upstream model ID')
+      if (modelId.includes('/')) throw new ImageGenerationError('Google Gemini upstream model ID must not include path segments')
+      return `${path || '/v1beta'}/models/${encodeURIComponent(modelId)}:generateContent`
+    },
+    request: input => {
+      const parts: Array<Record<string, unknown>> = [{ text: input.prompt }]
+      for (const reference of input.references) {
+        parts.push({ inlineData: { mimeType: reference.mimeType, data: Buffer.from(reference.data).toString('base64') } })
+      }
+      const generationConfig: Record<string, unknown> = { responseModalities: ['TEXT', 'IMAGE'] }
+      if (input.aspectRatio && input.aspectRatio !== 'auto') {
+        generationConfig.imageConfig = { aspectRatio: input.aspectRatio }
+      }
+      return {
+        headers: { 'x-goog-api-key': input.apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig }),
+      }
+    },
+    result: payload => {
+      const promptFeedback = object(payload.promptFeedback)
+      if (typeof promptFeedback.blockReason === 'string' && promptFeedback.blockReason) {
+        if (GEMINI_POLICY_REASONS.has(promptFeedback.blockReason)) {
+          throw new ImageGenerationError('Image provider explicitly rejected this request under its content policy; do not retry the same request')
+        }
+        throw new ImageGenerationError('Image provider rejected the request; no image was generated')
+      }
+      const candidates = Array.isArray(payload.candidates) ? payload.candidates.map(object) : []
+      const candidate = candidates[0]
+      if (!candidate) throw new ImageGenerationError('Image provider returned no completed image or refused the request')
+      const finishReason = typeof candidate.finishReason === 'string' ? candidate.finishReason : undefined
+      if (finishReason && GEMINI_POLICY_REASONS.has(finishReason)) {
+        throw new ImageGenerationError('Image provider explicitly rejected this request under its content policy; do not retry the same request')
+      }
+      if (finishReason && finishReason !== 'STOP') {
+        throw new ImageGenerationError(finishReason === 'NO_IMAGE' ? 'Image provider returned no completed image or refused the request' : 'Image provider did not complete generation')
+      }
+      const content = object(candidate.content)
+      const parts = Array.isArray(content.parts) ? content.parts.map(object).filter(part => part.thought !== true) : []
+      const images = parts.map(part => object(part.inlineData)).filter(data => typeof data.data === 'string' && data.data.length > 0)
+      if (images.length !== 1) throw new ImageGenerationError(images.length === 0 ? 'Image provider returned no completed image or refused the request' : 'Image provider did not return one generated image')
+      const text = parts.filter(part => typeof part.text === 'string').map(part => part.text as string).join('\n').trim().slice(0, 8000)
+      const usage = payload.usageMetadata ? parseGeminiImageUsage(payload.usageMetadata) : undefined
+      return {
+        base64: images[0]!.data,
+        metadata: {
+          text,
+          ...(typeof payload.responseId === 'string' && payload.responseId ? { upstreamResponseId: payload.responseId } : {}),
+          ...(usage ? { usage } : {}),
+        },
+      }
+    },
   },
   'openai-images': {
     path: (path, edit) => `${path || '/v1'}/images/${edit ? 'edits' : 'generations'}`,
@@ -224,10 +285,10 @@ const adapters: Record<ImageModel['adapter'], ImageAdapter> = {
   },
 }
 
-export function imageProviderEndpoint(baseUrl: string, adapter: ImageModel['adapter'], edit: boolean): string {
+export function imageProviderEndpoint(baseUrl: string, adapter: ImageModel['adapter'], edit: boolean, upstreamModelId?: string): string {
   const url = new URL(baseUrl)
   if (url.username || url.password || url.search || url.hash) throw new ImageGenerationError('Image provider URL must not include credentials, a query, or a fragment')
-  url.pathname = adapters[adapter].path(url.pathname.replace(/\/$/, ''), edit)
+  url.pathname = adapters[adapter].path(url.pathname.replace(/\/$/, ''), edit, upstreamModelId)
   return url.toString()
 }
 
@@ -248,7 +309,7 @@ export async function generateImage(input: {
   const { headers, body } = adapter.request({ ...input, references: normalizedReferences })
   let response: Response
   try {
-    response = await (input.fetch ?? fetch)(imageProviderEndpoint(input.baseUrl, model.adapter, references.length > 0), { method: 'POST', headers, body, signal, redirect: 'error' })
+    response = await (input.fetch ?? fetch)(imageProviderEndpoint(input.baseUrl, model.adapter, references.length > 0, model.upstreamModelId), { method: 'POST', headers, body, signal, redirect: 'error' })
   } catch {
     throw new ImageGenerationError(signal.aborted ? 'Image generation was cancelled or timed out' : 'Image provider connection failed; this request will not be retried automatically')
   }

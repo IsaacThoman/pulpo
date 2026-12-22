@@ -1,14 +1,116 @@
 import { describe, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
 import { readFile } from 'node:fs/promises'
-import { AZURE_MAI_IMAGE_PRESET, META_MUSE_IMAGE_PRESET, OPENAI_IMAGE_PRESET, OPENROUTER_IMAGE_PRESET, type ImageModel } from '@pulpo/contracts'
+import { AZURE_MAI_IMAGE_PRESET, GOOGLE_GEMINI_IMAGE_PRESET, META_MUSE_IMAGE_PRESET, OPENAI_IMAGE_PRESET, OPENROUTER_IMAGE_PRESET, type ImageModel } from '@pulpo/contracts'
 import { generateImage, imageProviderEndpoint, validateImageBytes } from './provider.js'
 const model = (meta = false): ImageModel => ({ ...(meta ? META_MUSE_IMAGE_PRESET : AZURE_MAI_IMAGE_PRESET), id: 'image', providerConnectionId: '11111111-1111-4111-8111-111111111111' })
 const png = () => sharp({ create: { width: 16, height: 16, channels: 3, background: '#f24' } }).png().toBuffer()
 const options = (meta = false) => ({ model: model(meta), baseUrl: meta ? 'https://api.meta.ai/v1' : 'https://example.services.ai.azure.com', apiKey: 'SECRET', prompt: 'A red fox', references: [], signal: new AbortController().signal })
+const geminiOptions = () => ({ ...options(), model: { ...model(), ...GOOGLE_GEMINI_IMAGE_PRESET }, baseUrl: 'https://generativelanguage.googleapis.com/v1beta' })
 const openaiOptions = () => ({ ...options(), model: { ...model(), ...OPENAI_IMAGE_PRESET }, baseUrl: 'https://api.openai.com/v1' })
 const openRouterOptions = () => ({ ...options(), model: { ...model(), ...OPENROUTER_IMAGE_PRESET }, baseUrl: 'https://openrouter.ai/api/v1' })
 describe('image providers', () => {
+  it('posts Google Gemini generations with x-goog-api-key, filters thought parts, and parses usage', async () => {
+    const data = await png()
+    const jpeg = await sharp(data).jpeg().toBuffer()
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      responseId: 'gemini-resp-1',
+      candidates: [{
+        finishReason: 'STOP',
+        content: {
+          role: 'model',
+          parts: [
+            { thought: true, text: 'private thought text' },
+            { thought: true, inlineData: { mimeType: 'image/png', data: data.toString('base64') } },
+            { text: 'Here is your red fox.' },
+            { inlineData: { mimeType: 'image/jpeg', data: jpeg.toString('base64') }, thoughtSignature: 'AAAA' },
+          ],
+        },
+      }],
+      usageMetadata: {
+        promptTokenCount: 11,
+        candidatesTokenCount: 1120,
+        thoughtsTokenCount: 624,
+        totalTokenCount: 1755,
+        promptTokensDetails: [{ modality: 'TEXT', tokenCount: 11 }],
+        candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: 1120 }],
+      },
+    }))
+    const result = await generateImage({ ...geminiOptions(), aspectRatio: '3:2', fetch: fetcher })
+    const [url, request] = fetcher.mock.calls[0]!
+    expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent')
+    expect(request).toMatchObject({ method: 'POST', redirect: 'error', headers: { 'x-goog-api-key': 'SECRET', 'Content-Type': 'application/json' } })
+    expect(request!.headers).not.toHaveProperty('Authorization')
+    expect(JSON.parse(String(request!.body))).toEqual({
+      contents: [{ role: 'user', parts: [{ text: 'A red fox' }] }],
+      generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: '3:2' } },
+    })
+    expect(result).toEqual({
+      data: jpeg,
+      mimeType: 'image/jpeg',
+      text: 'Here is your red fox.',
+      upstreamResponseId: 'gemini-resp-1',
+      usage: {
+        inputTokens: 11,
+        outputTokens: 1744,
+        totalTokens: 1755,
+        inputDetails: { textTokens: 11, imageTokens: 0 },
+        outputDetails: { textTokens: 624, imageTokens: 1120, reasoningTokens: 624 },
+      },
+    })
+    expect(JSON.stringify(result)).not.toContain('private thought')
+    expect(JSON.stringify(result)).not.toContain('thoughtSignature')
+  })
+  it('sends Google Gemini edits as inlineData parts, omits imageConfig for auto framing, and normalizes MPOs', async () => {
+    const data = await png()
+    const mpo = await readFile(new URL('./fixtures/oriented-mpo.jpg', import.meta.url))
+    const webp = await sharp(data).webp().toBuffer()
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ inlineData: { mimeType: 'image/png', data: data.toString('base64') } }] } }],
+    }))
+    const result = await generateImage({
+      ...geminiOptions(),
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      aspectRatio: 'auto',
+      references: [{ data: mpo, mimeType: 'image/jpeg' }, { data: webp, mimeType: 'image/webp' }],
+      fetch: fetcher,
+    })
+    const [url, request] = fetcher.mock.calls[0]!
+    expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent')
+    const body = JSON.parse(String(request!.body))
+    expect(body.generationConfig).toEqual({ responseModalities: ['TEXT', 'IMAGE'] })
+    expect(body.contents[0].parts).toHaveLength(3)
+    expect(body.contents[0].parts[0]).toEqual({ text: 'A red fox' })
+    expect(body.contents[0].parts[1].inlineData.mimeType).toBe('image/jpeg')
+    const sentJpeg = Buffer.from(body.contents[0].parts[1].inlineData.data, 'base64')
+    expect(sentJpeg.includes(Buffer.from('MPF\0'))).toBe(false)
+    expect(await sharp(sentJpeg).metadata()).toMatchObject({ width: 32, height: 64 })
+    expect(body.contents[0].parts[2].inlineData.mimeType).toBe('image/webp')
+    expect(result).toEqual({ data, mimeType: 'image/png', text: '' })
+  })
+  it.each([
+    ['https://generativelanguage.googleapis.com', 'gemini-nano-banana-3', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent'],
+    ['https://generativelanguage.googleapis.com/v1beta/', 'models/gemini-nano-banana-2.1', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-2.1:generateContent'],
+    ['https://proxy.example/gemini/v1beta', 'gemini-3.1-flash-image', 'https://proxy.example/gemini/v1beta/models/gemini-3.1-flash-image:generateContent'],
+  ])('resolves Google Gemini base URL %s and model %s', (baseUrl, upstreamModelId, expected) => {
+    expect(imageProviderEndpoint(baseUrl, 'google-gemini', false, upstreamModelId)).toBe(expected)
+  })
+  it('rejects missing or invalid Google Gemini model IDs and policy or incomplete responses', async () => {
+    const data = await png()
+    expect(() => imageProviderEndpoint('https://generativelanguage.googleapis.com/v1beta', 'google-gemini', false, 'models/')).toThrow('upstream model ID')
+    expect(() => imageProviderEndpoint('https://generativelanguage.googleapis.com/v1beta', 'google-gemini', false, 'google/gemini-nano-banana-3')).toThrow('path segments')
+    for (const [payload, pattern] of [
+      [{ promptFeedback: { blockReason: 'SAFETY' } }, 'content policy'],
+      [{ candidates: [{ finishReason: 'IMAGE_SAFETY' }] }, 'content policy'],
+      [{ candidates: [{ finishReason: 'NO_IMAGE', content: { parts: [{ text: 'Cannot draw that' }] } }] }, 'no completed image'],
+      [{ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [] } }] }, 'did not complete'],
+      [{ candidates: [{ finishReason: 'STOP', content: { parts: [{ inlineData: { mimeType: 'image/png', data: data.toString('base64') } }, { inlineData: { mimeType: 'image/png', data: data.toString('base64') } }] } }] }, 'one generated image'],
+    ] as const) {
+      await expect(generateImage({ ...geminiOptions(), fetch: async () => Response.json(payload) })).rejects.toThrow(pattern)
+    }
+    const invalidKeyFetch = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ error: { code: 400, status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } }, { status: 400 }))
+    await expect(generateImage({ ...geminiOptions(), fetch: invalidKeyFetch })).rejects.toThrow('credentials or access are invalid')
+  })
   it('posts OpenRouter generations to the dedicated Images API with bearer auth and the requested framing', async () => {
     const data = await png()
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: [{ b64_json: data.toString('base64') }], usage: { cost: 0.01 } }))

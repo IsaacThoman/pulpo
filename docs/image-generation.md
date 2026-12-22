@@ -14,7 +14,10 @@ same encrypted provider connections as chat and speech. Apply migration
    to GPT Image models. An existing OpenAI chat or speech connection can be reused.
    For OpenRouter, use `https://openrouter.ai/api/v1` and an OpenRouter API key.
    An existing OpenRouter chat connection can be reused.
-2. Add an image model. Choose **Azure MAI**, **Meta Muse**, **OpenAI Images**, or **OpenRouter Images**
+   For Google Gemini (Nano Banana), use
+   `https://generativelanguage.googleapis.com/v1beta` and a Google AI Studio API
+   key. An existing Google Gemini chat connection can be reused.
+2. Add an image model. Choose **Azure MAI**, **Google Gemini (Nano Banana)**, **Meta Muse**, **OpenAI Images**, or **OpenRouter Images**
    to populate a disabled preset. Set a stable local ID, display name, provider,
    and sort order.
 3. For MAI-Image-2.6-Flash, enter your deployed model's **deployment name**.
@@ -31,14 +34,18 @@ same encrypted provider connections as chat and speech. Apply migration
    OpenRouter Image API model ID to use another model. To switch an existing
    model to this API, select **OpenRouter Images**, review its preset and
    pricing fields, and re-enable it when ready.
+   Google Gemini defaults to `gemini-nano-banana-3` (**Nano Banana 3**); the
+   upstream model ID is editable (for example `gemini-nano-banana-2.1`,
+   `gemini-3.1-flash-image`, or `gemini-2.5-flash-image`).
 4. Optionally enable **Bill users for images** and choose **Per image** or
    **Per token**. These are Pulpo user prices, manually managed and independent
    of provider price changes. Billing is disabled by default.
    - Per image charges the configured USD amount per successfully saved image.
-   - OpenAI token pricing separates text input, cached text input, image input,
-     cached image input, text output, and image output. Rates are USD per million
-     tokens. The Flare preset includes published rates verified September 13,
-     2026; review them when changing the upstream model.
+   - OpenAI and Google Gemini token pricing separate text input, cached text
+     input, image input, cached image input, text output (including thinking
+     tokens on Gemini), and image output. Rates are USD per million tokens.
+     The Flare and Nano Banana 3 presets include published rates; review them
+     when changing the upstream model.
    - Meta token pricing uses combined input, cached input, and output rates.
      Enter each rate explicitly; zero is allowed. Output includes reasoning and
      is billed once, not again as a separate reasoning charge.
@@ -102,6 +109,15 @@ uses JSON at `/api/v1/images` for both generations and edits. Pulpo sends
 `aspect_ratio` to select framing and includes up to four PNG, JPEG, or WebP
 references as data URLs for edits. The selected model determines which
 reference formats and aspect ratios it accepts.
+
+The Google Gemini adapter calls `/v1beta/models/<model>:generateContent` with
+`x-goog-api-key` authentication and `responseModalities: ["TEXT", "IMAGE"]`.
+Explicit `1:1`, `3:2`, and `2:3` requests pass `imageConfig.aspectRatio`;
+`auto` leaves framing to the model. Edits attach up to four PNG, JPEG, or WebP
+references as `inlineData` parts. Thought parts are filtered out so internal
+reasoning never reaches the tool output, while `thoughtsTokenCount` and any
+non-image candidate tokens are billed at the text & thinking output token rate
+alongside image output tokens from `candidatesTokensDetails`.
 
 All adapters share the agent tool, encrypted provider connections,
 timeouts, image validation, workspace storage, and billing/recovery flow.

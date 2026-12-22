@@ -41,13 +41,15 @@ export const IMAGE_TOKEN_BILLING_UNAVAILABLE: Partial<Record<ImageModel['adapter
   'openrouter-images': 'OpenRouter Images uses per-image pricing in Pulpo.',
 }
 export function imageTokenRateKeys(adapter: ImageModel['adapter']): Array<keyof ImageTokenPrices> {
-  return adapter === 'openai-images' ? ['input', 'cachedInput', 'imageInput', 'cachedImageInput', 'output', 'imageOutput'] : ['input', 'cachedInput', 'output']
+  return adapter === 'openai-images' || adapter === 'google-gemini'
+    ? ['input', 'cachedInput', 'imageInput', 'cachedImageInput', 'output', 'imageOutput']
+    : ['input', 'cachedInput', 'output']
 }
 export function imageTokenRateLabel(adapter: ImageModel['adapter'], key: keyof ImageTokenPrices): string {
-  if (adapter === 'openai-images') {
+  if (adapter === 'openai-images' || adapter === 'google-gemini') {
     if (key === 'input') return 'Text input tokens'
     if (key === 'cachedInput') return 'Cached text input tokens'
-    if (key === 'output') return 'Text output tokens'
+    if (key === 'output') return adapter === 'google-gemini' ? 'Text & thinking output tokens' : 'Text output tokens'
   }
   return IMAGE_TOKEN_RATE_LABELS[key]
 }
@@ -55,7 +57,7 @@ export function imageTokenRateLabel(adapter: ImageModel['adapter'], key: keyof I
 export const imageModelSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,119}$/),
   providerConnectionId: z.uuid(),
-  adapter: z.enum(['azure-mai', 'meta-muse', 'openai-images', 'openrouter-images']),
+  adapter: z.enum(['azure-mai', 'google-gemini', 'meta-muse', 'openai-images', 'openrouter-images']),
   name: z.string().trim().min(1).max(120),
   upstreamModelId: z.string().trim().min(1).max(200),
   // Optional for existing model records. Azure deployment names can be arbitrary.
@@ -92,6 +94,12 @@ export const AZURE_MAI_IMAGE_PRESET = {
   billingUnit: 'images', tokenPrices: { ...DEFAULT_IMAGE_TOKEN_PRICES }, reservationMicros: 0,
   supportsAutoAspectRatio: true,
 } satisfies Omit<ImageModel, 'id' | 'providerConnectionId'>
+export const GOOGLE_GEMINI_IMAGE_PRESET = {
+  ...AZURE_MAI_IMAGE_PRESET, adapter: 'google-gemini', name: 'Nano Banana 3', upstreamModelId: 'gemini-nano-banana-3',
+  supportsAutoAspectRatio: false,
+  // Microdollars / 1M tokens, verified 2026-12-22: ai.google.dev/gemini-api/docs/pricing
+  tokenPrices: { input: 1_500_000, cachedInput: 150_000, imageInput: 1_500_000, cachedImageInput: 150_000, output: 7_500_000, imageOutput: 30_000_000 },
+} satisfies Omit<ImageModel, 'id' | 'providerConnectionId'>
 export const META_MUSE_IMAGE_PRESET = {
   ...AZURE_MAI_IMAGE_PRESET, adapter: 'meta-muse', name: 'Muse Image', upstreamModelId: 'muse-image-1.0', supportsAutoAspectRatio: false,
 } satisfies Omit<ImageModel, 'id' | 'providerConnectionId'>
@@ -108,6 +116,7 @@ export const OPENROUTER_IMAGE_PRESET = {
 
 export const IMAGE_MODEL_PRESETS = {
   'azure-mai': AZURE_MAI_IMAGE_PRESET,
+  'google-gemini': GOOGLE_GEMINI_IMAGE_PRESET,
   'meta-muse': META_MUSE_IMAGE_PRESET,
   'openai-images': OPENAI_IMAGE_PRESET,
   'openrouter-images': OPENROUTER_IMAGE_PRESET,
@@ -121,6 +130,7 @@ export const IMAGE_PROVIDER_CAPABILITIES: Record<ImageModel['adapter'], {
   supportsImageItemReplay: boolean
 }> = {
   'azure-mai': { maxReferenceImages: 1, inputMimeTypes: ['image/png', 'image/jpeg'], outputMimeTypes: ['image/png'], supportsImageItemReplay: false },
+  'google-gemini': { maxReferenceImages: 4, inputMimeTypes: ['image/png', 'image/jpeg', 'image/webp'], outputMimeTypes: ['image/png', 'image/jpeg', 'image/webp'], supportsImageItemReplay: false },
   'meta-muse': { maxReferenceImages: 4, inputMimeTypes: ['image/png', 'image/jpeg', 'image/webp'], outputMimeTypes: ['image/png', 'image/jpeg', 'image/webp'], supportsImageItemReplay: true },
   'openai-images': { maxReferenceImages: 4, inputMimeTypes: ['image/png', 'image/jpeg', 'image/webp'], outputMimeTypes: ['image/png'], supportsImageItemReplay: false },
   'openrouter-images': { maxReferenceImages: 4, inputMimeTypes: ['image/png', 'image/jpeg', 'image/webp'], outputMimeTypes: ['image/png', 'image/jpeg', 'image/webp'], supportsImageItemReplay: false },

@@ -9,6 +9,7 @@ import { ui } from '@/i18n/ui'
 
 const providerCopy: Record<ImageModel['adapter'], { label: string; help: string; modelLabel: string }> = {
   'azure-mai': { label: 'Azure MAI', help: 'Use your Foundry resource endpoint and API key. Enter the deployment name below.', modelLabel: 'Deployment name' },
+  'google-gemini': { label: 'Google Gemini (Nano Banana)', help: 'Use https://generativelanguage.googleapis.com/v1beta and a Google AI Studio API key.', modelLabel: 'Upstream model ID' },
   'meta-muse': { label: 'Meta Muse', help: 'Use https://api.meta.ai/v1 and a Meta Model API key.', modelLabel: 'Upstream model ID' },
   'openai-images': { label: 'OpenAI Images', help: 'Use https://api.openai.com/v1 and an OpenAI API key with access to GPT Image models.', modelLabel: 'Upstream model ID' },
   'openrouter-images': { label: 'OpenRouter Images', help: 'Use https://openrouter.ai/api/v1 and an OpenRouter API key. Enter an OpenRouter Image API model ID.', modelLabel: 'Upstream model ID' },

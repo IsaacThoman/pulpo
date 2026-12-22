@@ -19,7 +19,7 @@ describe('generate_image tool', () => {
     await expect(tool.execute('bad', { prompt: 'A fox', aspectRatio: 'invalid' })).rejects.toThrow('Invalid image generation arguments')
     expect(execute).toHaveBeenCalledTimes(1)
   })
-  it.each(['azure-mai', 'meta-muse', 'openai-images'] as const)('accepts path shorthand through the actual %s tool validator and executes canonical arguments', async adapter => {
+  it.each(['azure-mai', 'google-gemini', 'meta-muse', 'openai-images'] as const)('accepts path shorthand through the actual %s tool validator and executes canonical arguments', async adapter => {
     const execute = vi.fn().mockResolvedValue(fixture)
     const tool = createImageGenerationTools({ model: { ...fixture.model, ...IMAGE_MODEL_PRESETS[adapter] }, execute, onStarted: vi.fn() })[0]!
     const args = validateToolCall([tool], { type: 'toolCall', id: 'call', name: 'generate_image', arguments: { prompt: 'Edit', referenceImages: ['/workspace/photo.jpeg'] } })
@@ -36,7 +36,7 @@ describe('generate_image tool', () => {
     await expect(tool.execute('call', { prompt: 'Edit', referenceImages: ['https://example.com/image.png'] })).rejects.toThrow('Invalid image generation arguments')
     expect(execute).not.toHaveBeenCalled()
   })
-  it.each<[ImageModel['adapter'], number, boolean]>([['azure-mai', 1, false], ['meta-muse', 4, true], ['openai-images', 4, true]])('describes and limits references for %s', (adapter, maxItems, webp) => {
+  it.each<[ImageModel['adapter'], number, boolean]>([['azure-mai', 1, false], ['google-gemini', 4, true], ['meta-muse', 4, true], ['openai-images', 4, true]])('describes and limits references for %s', (adapter, maxItems, webp) => {
     const tool = createImageGenerationTools({ model: { ...fixture.model, ...IMAGE_MODEL_PRESETS[adapter] }, execute: vi.fn(), onStarted: vi.fn() })[0]!
     expect(tool.parameters).toMatchObject({ properties: { referenceImages: { maxItems } } })
     expect(tool.description).toContain(`up to ${maxItems} reference`)
