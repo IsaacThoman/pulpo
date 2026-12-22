@@ -51,7 +51,20 @@ import RefreshCw from 'lucide-react-native/icons/refresh-cw'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { GlassIconButton } from './GlassIconButton'
 import { fittedFullscreenImageFrame, type AttachmentPreviewFrame } from '../features/chat/attachmentPreviewPolicy'
-import { mountedPages, originTransform, pagerDragOffset, settledPage } from '../features/chat/imagePager'
+import {
+  classifyImageDrag,
+  fittedImageSize,
+  IMAGE_DRAG_DISMISS,
+  IMAGE_DRAG_PAGE,
+  IMAGE_DRAG_UNDECIDED,
+  IMAGE_DRAG_ZOOM_PAN,
+  IMAGE_TAP_MAX_DISTANCE,
+  IMAGE_ZOOM_THRESHOLD,
+  mountedPages,
+  originTransform,
+  pagerDragOffset,
+  settledPage,
+} from '../features/chat/imagePager'
 import { clampTransform, DOUBLE_TAP_ZOOM, pinchTransform, type Point, type ViewTransform } from '../features/workspace-screen/geometry'
 import { animateImageTransition, supportsNativeImageTransition } from '../native/attachmentPreview'
 
@@ -216,6 +229,7 @@ function ZoomableImage({
   const [error, setError] = useState<string | null>(null)
   const [retryRevision, setRetryRevision] = useState(0)
   const [zoomMode, setZoomMode] = useState(false)
+  const sourceSizeRef = useRef<{ width: number; height: number } | null>(null)
   const scale = useSharedValue(1)
   const translateX = useSharedValue(0)
   const translateY = useSharedValue(0)
@@ -225,9 +239,35 @@ function ZoomableImage({
   const fittedHeight = useSharedValue(height)
   const pinchStart = useSharedValue<ViewTransform>({ scale: 1, x: 0, y: 0 })
   const pinchFocus = useSharedValue<Point>({ x: 0, y: 0 })
+  const pinchScale = useSharedValue(1)
+  const panX = useSharedValue(0)
+  const panY = useSharedValue(0)
+  const panOriginX = useSharedValue(0)
+  const panOriginY = useSharedValue(0)
+  const twoFingers = useSharedValue(0)
+  const pinching = useSharedValue(false)
+  const twoFingerPanning = useSharedValue(false)
+  const multiTouchActive = useSharedValue(false)
+  const dragMode = useSharedValue(IMAGE_DRAG_UNDECIDED)
   /** How far a zoomed image is dragged past its side edge, which moves the pager instead. */
   const pageOverflow = useSharedValue(0)
-  const pinching = useSharedValue(false)
+
+  const syncFittedSize = useCallback((source: { width?: number; height?: number }) => {
+    const fitted = fittedImageSize({ width, height }, source)
+    if (!fitted) return
+    sourceSizeRef.current = { width: source.width!, height: source.height! }
+    fittedWidth.value = fitted.width
+    fittedHeight.value = fitted.height
+  }, [fittedHeight, fittedWidth, height, width])
+
+  useEffect(() => {
+    const fitted = sourceSizeRef.current
+      ? fittedImageSize({ width, height }, sourceSizeRef.current)
+      : { width, height }
+    if (!fitted) return
+    fittedWidth.value = fitted.width
+    fittedHeight.value = fitted.height
+  }, [fittedHeight, fittedWidth, height, width])
 
   useEffect(() => {
     if (item.uri || placeholder || !thumbnail) return
@@ -262,6 +302,7 @@ function ZoomableImage({
   useEffect(() => {
     // An image paged away from keeps its zoom while it slides off, and is unzoomed when it is back.
     if (pagerActive === false) return
+    cancelAnimation(scale)
     cancelAnimation(translateX)
     cancelAnimation(translateY)
     scale.value = 1
@@ -269,9 +310,11 @@ function ZoomableImage({
     translateY.value = 0
     savedX.value = 0
     savedY.value = 0
+    dragMode.value = IMAGE_DRAG_UNDECIDED
+    pageOverflow.value = 0
     setZoomMode(false)
     onZoomChange(false)
-  }, [item.id, onZoomChange, pagerActive, savedX, savedY, scale, translateX, translateY])
+  }, [dragMode, item.id, onZoomChange, pageOverflow, pagerActive, savedX, savedY, scale, translateX, translateY])
 
   const updateZoomMode = useCallback((nextZoomMode: boolean) => {
     setZoomMode(nextZoomMode)
@@ -294,159 +337,303 @@ function ZoomableImage({
   const hasPager = Boolean(pager)
   const pagerDrag = pager?.drag
   const pagerRelease = pager?.release
+  // Android decides zoom-pan vs page-turn vs dismiss on the UI thread, so gesture handlers stay
+  // attached across zoom changes; iOS keeps zoomMode gating so FlatList owns unzoomed swipes.
+  const iosZoomEnabled = hasPager ? false : zoomMode
 
-  const pinch = Gesture.Pinch()
-    .onStart((event) => {
-      if (ANDROID_GALLERY) {
+  const gestures = useMemo(() => {
+    const beginTwoFingers = (x: number, y: number) => {
+      'worklet'
+      multiTouchActive.value = true
+      if (twoFingers.value === 0) {
+        cancelAnimation(scale)
         cancelAnimation(translateX)
         cancelAnimation(translateY)
-        pinching.value = true
-        // Two fingers zoom: a page turn the first finger began goes back.
-        if (pagerRelease) pagerRelease(0, 0)
+        if (ANDROID_GALLERY) {
+          if (dragMode.value === IMAGE_DRAG_DISMISS && dismissOffset.value !== 0) {
+            translateY.value = 0
+            dismissOffset.value = 0
+          }
+          dragMode.value = IMAGE_DRAG_UNDECIDED
+          pageOverflow.value = 0
+          // Two fingers zoom: a page turn the first finger began goes back.
+          if (pagerRelease) pagerRelease(0, 0)
+        }
+        pinchStart.value = { scale: scale.value, x: translateX.value, y: translateY.value }
+        pinchFocus.value = { x, y }
+        pinchScale.value = 1
+        panX.value = 0
+        panY.value = 0
       }
-      pinchStart.value = { scale: scale.value, x: translateX.value, y: translateY.value }
-      pinchFocus.value = { x: event.focalX, y: event.focalY }
-    })
-    .onFinalize(() => {
-      pinching.value = false
-    })
-    .onUpdate((event) => {
+      twoFingers.value += 1
+    }
+    const applyTwoFingers = () => {
+      'worklet'
       // The point of the image between the fingers stays between them as they spread and move.
       const next = pinchTransform(
         pinchStart.value,
         pinchFocus.value,
-        { x: event.focalX, y: event.focalY },
-        event.scale,
+        { x: pinchFocus.value.x + panX.value, y: pinchFocus.value.y + panY.value },
+        pinchScale.value,
         { width, height },
         { width: fittedWidth.value, height: fittedHeight.value },
       )
       scale.value = next.scale
       translateX.value = next.x
       translateY.value = next.y
-    })
-    .onEnd(() => {
+    }
+    const endTwoFingers = () => {
+      'worklet'
+      const remaining = Math.max(0, twoFingers.value - 1)
+      twoFingers.value = remaining
+      if (remaining > 0) return
       if (scale.value < 1.04) {
-        scale.value = withTiming(1)
-        translateX.value = withTiming(0)
-        translateY.value = withTiming(0)
+        scale.value = reduceMotion ? 1 : withTiming(1)
+        translateX.value = reduceMotion ? 0 : withTiming(0)
+        translateY.value = reduceMotion ? 0 : withTiming(0)
+        savedX.value = 0
+        savedY.value = 0
         runOnJS(updateZoomMode)(false)
       } else {
-        runOnJS(updateZoomMode)(true)
-      }
-    })
-
-  const zoomPan = Gesture.Pan()
-    .enabled(zoomMode)
-    .minDistance(5)
-    // Two fingers move the image through the pinch.
-    .maxPointers(1)
-    .onBegin(() => {
-      if (ANDROID_GALLERY) {
-        cancelAnimation(translateX)
-        cancelAnimation(translateY)
-        pageOverflow.value = 0
-      }
-      savedX.value = translateX.value
-      savedY.value = translateY.value
-    })
-    .onUpdate((event) => {
-      if (pinching.value) return
-      const rawX = savedX.value + event.translationX
-      const next = clampTransform(
-        { scale: scale.value, x: rawX, y: savedY.value + event.translationY },
-        { width, height },
-        { width: fittedWidth.value, height: fittedHeight.value },
-      )
-      translateX.value = next.x
-      translateY.value = next.y
-      // Past the image's side edge, the drag moves on to the neighbouring image.
-      if (pagerDrag) {
-        pageOverflow.value = rawX - next.x
-        pagerDrag(pageOverflow.value)
-      }
-    })
-    .onEnd((event, success) => {
-      if (pagerRelease && pageOverflow.value !== 0) {
-        // A second finger cancels the drag: the page goes back rather than turning.
-        pagerRelease(success ? pageOverflow.value : 0, success ? event.velocityX : 0)
-        pageOverflow.value = 0
         savedX.value = translateX.value
         savedY.value = translateY.value
-        return
+        runOnJS(updateZoomMode)(true)
       }
-      if (ANDROID_GALLERY && !pinching.value) {
-        // The image glides on after a flick, stopping at its edges.
-        const bounds = clampTransform(
-          { scale: scale.value, x: Number.MAX_VALUE, y: Number.MAX_VALUE },
+    }
+
+    const pinch = Gesture.Pinch()
+      .onStart((event) => {
+        pinching.value = true
+        beginTwoFingers(event.focalX, event.focalY)
+      })
+      .onUpdate((event) => {
+        // Android's ScaleGestureDetector stays active until the last finger lifts and jumps
+        // focalX/Y to the single remaining finger; ignore updates once fewer than two remain.
+        if (event.numberOfPointers < 2) return
+        pinchScale.value = event.scale
+        applyTwoFingers()
+      })
+      .onFinalize(() => {
+        if (!pinching.value) return
+        pinching.value = false
+        endTwoFingers()
+      })
+
+    const twoFingerPan = Gesture.Pan()
+      .minPointers(2)
+      .onStart((event) => {
+        twoFingerPanning.value = true
+        const startedFresh = twoFingers.value === 0
+        beginTwoFingers(event.x - event.translationX, event.y - event.translationY)
+        panOriginX.value = startedFresh ? 0 : event.translationX
+        panOriginY.value = startedFresh ? 0 : event.translationY
+      })
+      .onUpdate((event) => {
+        if (event.numberOfPointers < 2) return
+        panX.value = event.translationX - panOriginX.value
+        panY.value = event.translationY - panOriginY.value
+        applyTwoFingers()
+      })
+      .onFinalize(() => {
+        if (!twoFingerPanning.value) return
+        twoFingerPanning.value = false
+        endTwoFingers()
+      })
+
+    const doubleTap = Gesture.Tap()
+      .numberOfTaps(2)
+      .maxDistance(IMAGE_TAP_MAX_DISTANCE)
+      .maxDelay(250)
+      .onTouchesDown((event) => {
+        if (event.allTouches.length > 1) multiTouchActive.value = true
+      })
+      .onEnd((event, success) => {
+        if (!success || multiTouchActive.value || twoFingers.value > 0) return
+        if (ANDROID_GALLERY) {
+          cancelAnimation(scale)
+          cancelAnimation(translateX)
+          cancelAnimation(translateY)
+        }
+        const zooming = scale.value <= IMAGE_ZOOM_THRESHOLD
+        const current = { scale: scale.value, x: translateX.value, y: translateY.value }
+        // Zooming in keeps the tapped point under the finger; zooming out recentres the image.
+        const next = zooming
+          ? pinchTransform(current, { x: event.x, y: event.y }, { x: event.x, y: event.y }, DOUBLE_TAP_ZOOM / current.scale, { width, height }, { width: fittedWidth.value, height: fittedHeight.value })
+          : { scale: 1, x: 0, y: 0 }
+        scale.value = reduceMotion ? next.scale : withTiming(next.scale, { duration: 180 })
+        translateX.value = reduceMotion ? next.x : withTiming(next.x, { duration: 180 })
+        translateY.value = reduceMotion ? next.y : withTiming(next.y, { duration: 180 })
+        savedX.value = next.x
+        savedY.value = next.y
+        runOnJS(updateZoomMode)(zooming)
+      })
+    const singleTap = Gesture.Tap()
+      .numberOfTaps(1)
+      .maxDistance(IMAGE_TAP_MAX_DISTANCE)
+      .onTouchesDown((event) => {
+        if (event.allTouches.length === 1 && twoFingers.value === 0) multiTouchActive.value = false
+        else multiTouchActive.value = true
+      })
+      .onEnd((_event, success) => {
+        if (!success || multiTouchActive.value || twoFingers.value > 0) return
+        runOnJS(onChromeToggle)()
+      })
+    const taps = Gesture.Exclusive(doubleTap, singleTap)
+    const twoFingerGestures = Gesture.Simultaneous(pinch, twoFingerPan)
+
+    if (hasPager) {
+      // Android: one UI-thread pan handles zoomed panning, 1x paging, and 1x drag-to-dismiss
+      // without waiting on JS state updates between gestures.
+      const oneFingerPan = Gesture.Pan()
+        .maxPointers(1)
+        .minDistance(5)
+        .onBegin(() => {
+          dragMode.value = IMAGE_DRAG_UNDECIDED
+          pageOverflow.value = 0
+          if (scale.value > IMAGE_ZOOM_THRESHOLD) {
+            cancelAnimation(translateX)
+            cancelAnimation(translateY)
+          }
+          savedX.value = translateX.value
+          savedY.value = translateY.value
+        })
+        .onUpdate((event) => {
+          if (twoFingers.value > 0 || event.numberOfPointers > 1) return
+          if (dragMode.value === IMAGE_DRAG_UNDECIDED) {
+            const nextMode = classifyImageDrag(scale.value, event.translationX, event.translationY)
+            if (nextMode === IMAGE_DRAG_UNDECIDED) return
+            dragMode.value = nextMode
+          }
+          if (dragMode.value === IMAGE_DRAG_ZOOM_PAN) {
+            const rawX = savedX.value + event.translationX
+            const next = clampTransform(
+              { scale: scale.value, x: rawX, y: savedY.value + event.translationY },
+              { width, height },
+              { width: fittedWidth.value, height: fittedHeight.value },
+            )
+            translateX.value = next.x
+            translateY.value = next.y
+            // Past the image's side edge, the drag moves on to the neighbouring image.
+            if (pagerDrag) {
+              pageOverflow.value = rawX - next.x
+              pagerDrag(pageOverflow.value)
+            }
+            return
+          }
+          if (dragMode.value === IMAGE_DRAG_PAGE) {
+            if (pagerDrag) pagerDrag(event.translationX)
+            return
+          }
+          translateY.value = event.translationY
+          if (DRAG_DISMISS_FEEDBACK) dismissOffset.value = event.translationY
+        })
+        .onEnd((event, success) => {
+          const mode = dragMode.value
+          dragMode.value = IMAGE_DRAG_UNDECIDED
+          const cleanEnd = success && twoFingers.value === 0
+          if (mode === IMAGE_DRAG_ZOOM_PAN) {
+            if (pagerRelease && pageOverflow.value !== 0) {
+              // A second finger cancels the drag: the page goes back rather than turning.
+              pagerRelease(cleanEnd ? pageOverflow.value : 0, cleanEnd ? event.velocityX : 0)
+              pageOverflow.value = 0
+              savedX.value = translateX.value
+              savedY.value = translateY.value
+              return
+            }
+            if (cleanEnd) {
+              // The image glides on after a flick, stopping at its edges.
+              const bounds = clampTransform(
+                { scale: scale.value, x: Number.MAX_VALUE, y: Number.MAX_VALUE },
+                { width, height },
+                { width: fittedWidth.value, height: fittedHeight.value },
+              )
+              if (Math.abs(event.velocityX) > 20) translateX.value = withDecay({ velocity: event.velocityX, clamp: [-bounds.x, bounds.x] })
+              if (Math.abs(event.velocityY) > 20) translateY.value = withDecay({ velocity: event.velocityY, clamp: [-bounds.y, bounds.y] })
+            }
+            savedX.value = translateX.value
+            savedY.value = translateY.value
+            return
+          }
+          if (mode === IMAGE_DRAG_PAGE) {
+            if (pagerRelease) pagerRelease(cleanEnd ? event.translationX : 0, cleanEnd ? event.velocityX : 0)
+            return
+          }
+          if (mode === IMAGE_DRAG_DISMISS) {
+            if (cleanEnd && (Math.abs(event.translationY) > 110 || Math.abs(event.velocityY) > 900)) {
+              // The image carries on the way it was flung while the viewer fades.
+              if (DRAG_DISMISS_FEEDBACK && !reduceMotion) translateY.value = withTiming(Math.sign(event.translationY || event.velocityY) * height, { duration: 220 })
+              runOnJS(onDismiss)()
+              return
+            }
+            translateY.value = reduceMotion ? 0 : withSpring(0, { damping: 18, stiffness: 220 })
+            if (DRAG_DISMISS_FEEDBACK) dismissOffset.value = reduceMotion ? 0 : withSpring(0, { damping: 18, stiffness: 220 })
+          }
+        })
+        .onFinalize(() => {
+          const mode = dragMode.value
+          dragMode.value = IMAGE_DRAG_UNDECIDED
+          if (mode === IMAGE_DRAG_DISMISS && dismissOffset.value !== 0) {
+            translateY.value = reduceMotion ? 0 : withSpring(0, { damping: 18, stiffness: 220 })
+            if (DRAG_DISMISS_FEEDBACK) dismissOffset.value = reduceMotion ? 0 : withSpring(0, { damping: 18, stiffness: 220 })
+          }
+          if ((mode === IMAGE_DRAG_PAGE || pageOverflow.value !== 0) && pagerRelease) {
+            pageOverflow.value = 0
+            pagerRelease(0, 0)
+          }
+        })
+
+      return Gesture.Simultaneous(twoFingerGestures, oneFingerPan, taps)
+    }
+
+    const zoomPan = Gesture.Pan()
+      .enabled(iosZoomEnabled)
+      .minDistance(5)
+      // Two fingers move the image through twoFingerPan + pinch.
+      .maxPointers(1)
+      .onBegin(() => {
+        savedX.value = translateX.value
+        savedY.value = translateY.value
+      })
+      .onUpdate((event) => {
+        if (twoFingers.value > 0) return
+        const next = clampTransform(
+          { scale: scale.value, x: savedX.value + event.translationX, y: savedY.value + event.translationY },
           { width, height },
           { width: fittedWidth.value, height: fittedHeight.value },
         )
-        translateX.value = withDecay({ velocity: event.velocityX, clamp: [-bounds.x, bounds.x] })
-        translateY.value = withDecay({ velocity: event.velocityY, clamp: [-bounds.y, bounds.y] })
-      }
-      savedX.value = translateX.value
-      savedY.value = translateY.value
-    })
+        translateX.value = next.x
+        translateY.value = next.y
+      })
+      .onEnd(() => {
+        savedX.value = translateX.value
+        savedY.value = translateY.value
+      })
 
-  const dismissPan = Gesture.Pan()
-    .enabled(!zoomMode)
-    .maxPointers(1)
-    .activeOffsetY([-12, 12])
-    .failOffsetX([-18, 18])
-    .onUpdate((event) => {
-      translateY.value = event.translationY
-      if (DRAG_DISMISS_FEEDBACK) dismissOffset.value = event.translationY
-    })
-    .onEnd((event) => {
-      if (Math.abs(event.translationY) > 110 || Math.abs(event.velocityY) > 900) {
-        // The image carries on the way it was flung while the viewer fades.
-        if (DRAG_DISMISS_FEEDBACK && !reduceMotion) translateY.value = withTiming(Math.sign(event.translationY || event.velocityY) * height, { duration: 220 })
-        runOnJS(onDismiss)()
-        return
-      }
-      translateY.value = reduceMotion ? 0 : withSpring(0, { damping: 18, stiffness: 220 })
-      if (DRAG_DISMISS_FEEDBACK) dismissOffset.value = reduceMotion ? 0 : withSpring(0, { damping: 18, stiffness: 220 })
-    })
+    const dismissPan = Gesture.Pan()
+      .enabled(!iosZoomEnabled)
+      .maxPointers(1)
+      .activeOffsetY([-12, 12])
+      .failOffsetX([-18, 18])
+      .onUpdate((event) => {
+        if (twoFingers.value > 0) return
+        translateY.value = event.translationY
+      })
+      .onEnd((event, success) => {
+        if (success && twoFingers.value === 0 && (Math.abs(event.translationY) > 110 || Math.abs(event.velocityY) > 900)) {
+          runOnJS(onDismiss)()
+          return
+        }
+        translateY.value = reduceMotion ? 0 : withSpring(0, { damping: 18, stiffness: 220 })
+      })
 
-  // Android: at 1x, a sideways drag turns the page.
-  const pagePan = Gesture.Pan()
-    .enabled(hasPager && !zoomMode)
-    .maxPointers(1)
-    .activeOffsetX([-10, 10])
-    .failOffsetY([-14, 14])
-    .onUpdate((event) => {
-      if (!pagerDrag || pinching.value) return
-      pagerDrag(event.translationX)
-    })
-    .onEnd((event, success) => {
-      if (!pagerRelease || pinching.value) return
-      // A second finger cancels the drag: the page goes back rather than turning.
-      pagerRelease(success ? event.translationX : 0, success ? event.velocityX : 0)
-    })
-
-  const doubleTap = Gesture.Tap().numberOfTaps(2).onEnd((event) => {
-    if (ANDROID_GALLERY) {
-      cancelAnimation(translateX)
-      cancelAnimation(translateY)
-    }
-    const zooming = scale.value <= 1.01
-    const current = { scale: scale.value, x: translateX.value, y: translateY.value }
-    // Zooming in keeps the tapped point under the finger; zooming out recentres the image.
-    const next = zooming
-      ? pinchTransform(current, { x: event.x, y: event.y }, { x: event.x, y: event.y }, DOUBLE_TAP_ZOOM / current.scale, { width, height }, { width: fittedWidth.value, height: fittedHeight.value })
-      : { scale: 1, x: 0, y: 0 }
-    scale.value = reduceMotion ? next.scale : withTiming(next.scale, { duration: 180 })
-    translateX.value = reduceMotion ? next.x : withTiming(next.x, { duration: 180 })
-    translateY.value = reduceMotion ? next.y : withTiming(next.y, { duration: 180 })
-    savedX.value = next.x
-    savedY.value = next.y
-    runOnJS(updateZoomMode)(zooming)
-  })
-  const singleTap = Gesture.Tap().numberOfTaps(1).onEnd(() => runOnJS(onChromeToggle)())
-  const taps = Gesture.Exclusive(doubleTap, singleTap)
-  const gestures = hasPager
-    ? Gesture.Simultaneous(pinch, zoomPan, dismissPan, pagePan, taps)
-    : Gesture.Simultaneous(pinch, zoomPan, dismissPan, taps)
+    return Gesture.Simultaneous(twoFingerGestures, zoomPan, dismissPan, taps)
+  }, [
+    dismissOffset, dragMode, fittedHeight, fittedWidth, hasPager, height, iosZoomEnabled,
+    multiTouchActive, onChromeToggle, onDismiss, pageOverflow, pagerDrag, pagerRelease,
+    panOriginX, panOriginY, panX, panY, pinchFocus, pinchScale, pinchStart, pinching,
+    reduceMotion, savedX, savedY, scale, translateX, translateY, twoFingerPanning,
+    twoFingers, updateZoomMode, width,
+  ])
   const pageActions = pager ? [
     ...(pager.previous ? [{ name: 'previous', label: 'Previous image' }] : []),
     ...(pager.next ? [{ name: 'next', label: 'Next image' }] : []),
@@ -476,14 +663,7 @@ function ZoomableImage({
                 accessibilityIgnoresInvertColors
                 onLoad={(event) => {
                   if (uri && !loading) return
-                  const sourceRatio = event.nativeEvent.source.width / Math.max(1, event.nativeEvent.source.height)
-                  if (sourceRatio > width / Math.max(1, height)) {
-                    fittedWidth.value = width
-                    fittedHeight.value = width / sourceRatio
-                  } else {
-                    fittedHeight.value = height
-                    fittedWidth.value = height * sourceRatio
-                  }
+                  syncFittedSize(event.nativeEvent.source)
                 }}
                 resizeMode="contain"
                 source={{ uri: placeholder }}
@@ -499,17 +679,7 @@ function ZoomableImage({
                 setUri('')
               }}
               onLoad={(event) => {
-                const sourceWidth = event.nativeEvent.source.width
-                const sourceHeight = event.nativeEvent.source.height
-                const sourceRatio = sourceWidth / Math.max(1, sourceHeight)
-                const canvasRatio = width / Math.max(1, height)
-                if (sourceRatio > canvasRatio) {
-                  fittedWidth.value = width
-                  fittedHeight.value = width / sourceRatio
-                } else {
-                  fittedHeight.value = height
-                  fittedWidth.value = height * sourceRatio
-                }
+                syncFittedSize(event.nativeEvent.source)
                 onResolved(item.id, uri)
                 setLoading(false)
                 // The sharper image fades in over the thumbnail, which then goes.
@@ -760,6 +930,12 @@ export function AttachmentImageViewer({
     pagerOffset.value = withTiming(-next * width, { duration: 250, easing: EMPHASIZED_DECELERATE })
     if (turned) runOnJS(setIndex)(next)
   }, [itemCount, pageIndex, pagerOffset, width])
+  const toggleChrome = useCallback(() => {
+    setChromeVisible((value) => !value)
+  }, [])
+  const markResolved = useCallback((itemId: string, resolvedUri: string) => {
+    resolvedUrisRef.current.set(itemId, resolvedUri)
+  }, [])
   const renderPage = (item: AttachmentImagePreviewItem, page: number) => (
     <View key={item.id} style={[styles.page, { left: page * width, width, height }]}>
       <ZoomableImage
@@ -767,9 +943,9 @@ export function AttachmentImageViewer({
         dismissOffset={dismissOffset}
         height={height}
         item={item}
-        onChromeToggle={() => setChromeVisible((value) => !value)}
+        onChromeToggle={toggleChrome}
         onDismiss={requestClose}
-        onResolved={(itemId, uri) => resolvedUrisRef.current.set(itemId, uri)}
+        onResolved={markResolved}
         onZoomChange={setZoomed}
         pager={{
           active: page === index,
@@ -793,15 +969,15 @@ export function AttachmentImageViewer({
       dismissOffset={dismissOffset}
       height={height}
       item={item}
-      onChromeToggle={() => setChromeVisible((value) => !value)}
+      onChromeToggle={toggleChrome}
       onDismiss={requestClose}
-      onResolved={(itemId, uri) => resolvedUrisRef.current.set(itemId, uri)}
+      onResolved={markResolved}
       onZoomChange={setZoomed}
       reduceMotion={reduceMotion}
       resolveUri={resolveUri}
       width={width}
     />
-  ), [chromeVisible, dismissOffset, height, reduceMotion, requestClose, resolveUri, width])
+  ), [chromeVisible, dismissOffset, height, markResolved, reduceMotion, requestClose, resolveUri, toggleChrome, width])
   const chromeStyle = useAnimatedStyle(() => ({
     opacity: chromeProgress.value
       * interpolate(presentationProgress.value, [0, 0.72, 1], [0, 0, 1])
