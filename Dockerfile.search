@@ -5,6 +5,7 @@ ARG VITE_SEARCH_PLACES_MAP_STYLE_URL
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY scripts/security/vendor/braces scripts/security/vendor/braces
+COPY scripts/security/vendor/plist scripts/security/vendor/plist
 COPY apps/search/package.json apps/search/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 RUN npm ci --include=dev
