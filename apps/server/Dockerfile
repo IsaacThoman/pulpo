@@ -3,6 +3,7 @@ ARG NODE_ENV
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY scripts/security/vendor/braces scripts/security/vendor/braces
+COPY scripts/security/vendor/plist scripts/security/vendor/plist
 COPY apps/web/package.json apps/web/package.json
 COPY apps/search/package.json apps/search/package.json
 COPY apps/server/package.json apps/server/package.json
@@ -24,6 +25,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json package-lock.json ./
 COPY scripts/security/vendor/braces scripts/security/vendor/braces
+COPY scripts/security/vendor/plist scripts/security/vendor/plist
 COPY apps/web/package.json apps/web/package.json
 COPY apps/search/package.json apps/search/package.json
 COPY apps/server/package.json apps/server/package.json

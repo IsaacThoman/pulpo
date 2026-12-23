@@ -50,6 +50,30 @@ it('saves an OpenRouter Image API model with the selected connection and per-ima
     id: 'openrouter-mai', adapter: 'openrouter-images', providerConnectionId: providerId, upstreamModelId: 'microsoft/mai-image-2.7-flash', billingUnit: 'images', imagePriceMicros: 20_000,
   }) }))
 })
+it('creates a Google Gemini Nano Banana 3 preset with token rates', async () => {
+  const providerId = '11111111-1111-4111-8111-111111111111'
+  mocks.api.mockImplementation(async (path: string) => ({ data: path.endsWith('/providers') ? [{ id: providerId, name: 'Google AI Studio' }] : [] }))
+  render(<AdminImageModelsPage />)
+  await waitFor(() => expect(mocks.api).toHaveBeenCalledWith('/api/admin/providers'))
+  fireEvent.click(screen.getByRole('button', { name: 'Add image model' }))
+  fireEvent.change(screen.getByLabelText('Image provider API'), { target: { value: 'google-gemini' } })
+  expect(screen.getByText('Use https://generativelanguage.googleapis.com/v1beta and a Google AI Studio API key.')).toBeTruthy()
+  expect((screen.getByLabelText('Display name') as HTMLInputElement).value).toBe('Nano Banana 3')
+  expect((screen.getByLabelText('Upstream model ID') as HTMLInputElement).value).toBe('gemini-nano-banana-3')
+  fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'nano-banana-3' } })
+  fireEvent.click(screen.getByLabelText('Bill users for images'))
+  fireEvent.change(screen.getByLabelText('Image billing unit'), { target: { value: 'tokens' } })
+  expect((screen.getByLabelText('Text input tokens') as HTMLInputElement).value).toBe('1.5')
+  expect((screen.getByLabelText('Text & thinking output tokens') as HTMLInputElement).value).toBe('7.5')
+  expect((screen.getByLabelText('Image output tokens') as HTMLInputElement).value).toBe('30')
+  fireEvent.change(screen.getByLabelText('Upfront reservation (USD)'), { target: { value: '0.15' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(mocks.api).toHaveBeenCalledWith('/api/admin/image-models', { method: 'POST', body: expect.objectContaining({
+    id: 'nano-banana-3', adapter: 'google-gemini', name: 'Nano Banana 3', upstreamModelId: 'gemini-nano-banana-3',
+    providerConnectionId: providerId, billingUnit: 'tokens', reservationMicros: 150_000,
+    tokenPrices: { input: 1_500_000, cachedInput: 150_000, imageInput: 1_500_000, cachedImageInput: 150_000, output: 7_500_000, imageOutput: 30_000_000 },
+  }) }))
+})
 it('loads an existing OpenAI model for editing without overwriting its settings', async () => {
   const existing = { id: 'openai-image', adapter: 'openai-images', name: 'Custom image', upstreamModelId: 'gpt-image-2.5-sunburst', providerConnectionId: '11111111-1111-4111-8111-111111111111', enabled: true, billUsers: true, imagePriceMicros: 20_000, sortOrder: 3 }
   mocks.api.mockImplementation(async (path: string) => ({ data: path.endsWith('/providers') ? [{ id: existing.providerConnectionId, name: 'OpenAI connection' }] : [existing] }))

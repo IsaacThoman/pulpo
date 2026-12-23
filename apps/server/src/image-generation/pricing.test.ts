@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { imageModelSchema, OPENAI_IMAGE_PRESET, META_MUSE_IMAGE_PRESET, AZURE_MAI_IMAGE_PRESET, type ImageModel } from '@pulpo/contracts'
-import { imageCost, imageReservation, parseImageUsage } from './pricing.js'
+import { imageModelSchema, GOOGLE_GEMINI_IMAGE_PRESET, OPENAI_IMAGE_PRESET, META_MUSE_IMAGE_PRESET, AZURE_MAI_IMAGE_PRESET, type ImageModel } from '@pulpo/contracts'
+import { imageCost, imageReservation, parseGeminiImageUsage, parseImageUsage } from './pricing.js'
 const model = (patch: Partial<ImageModel> = {}) => imageModelSchema.parse({ ...OPENAI_IMAGE_PRESET, id: 'image', providerConnectionId: '11111111-1111-4111-8111-111111111111', billUsers: true, billingUnit: 'tokens', reservationMicros: 100_000, ...patch })
 const raw = { input_tokens: 3000, input_tokens_details: { text_tokens: 1000, image_tokens: 2000 }, output_tokens: 100, total_tokens: 3100 }
 
@@ -50,12 +50,78 @@ describe('image token accounting', () => {
     expect(() => imageCost(model({ tokenPrices: { ...OPENAI_IMAGE_PRESET.tokenPrices, input: 1_000_000_000_000 } }), usage)).toThrow('invalid token usage')
   })
   it('preserves free and legacy flat billing for every provider without usage', () => {
-    for (const preset of [AZURE_MAI_IMAGE_PRESET, META_MUSE_IMAGE_PRESET, OPENAI_IMAGE_PRESET]) {
+    for (const preset of [AZURE_MAI_IMAGE_PRESET, GOOGLE_GEMINI_IMAGE_PRESET, META_MUSE_IMAGE_PRESET, OPENAI_IMAGE_PRESET]) {
       const flat = model({ ...preset, billUsers: true, imagePriceMicros: 42 })
       const { billingUnit: _unit, tokenPrices: _prices, reservationMicros: _hold, ...legacy } = flat
       expect(imageCost(legacy as ImageModel)).toBe(42)
       expect(imageReservation(flat)).toBe(42)
       expect(imageCost({ ...flat, billUsers: false })).toBe(0)
     }
+  })
+  it('bills Google Gemini Nano Banana text, image, cached, and thinking tokens accurately', () => {
+    const gemini = model({ ...GOOGLE_GEMINI_IMAGE_PRESET, billUsers: true, billingUnit: 'tokens', reservationMicros: 100_000 })
+    // Live Nano Banana 3 generation: 11 text in, 624 thoughts, 1120 image out.
+    const genUsage = parseGeminiImageUsage({
+      promptTokenCount: 11,
+      candidatesTokenCount: 1120,
+      thoughtsTokenCount: 624,
+      totalTokenCount: 1755,
+      promptTokensDetails: [{ modality: 'TEXT', tokenCount: 11 }],
+      candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: 1120 }],
+    })
+    expect(genUsage).toEqual({
+      inputTokens: 11, outputTokens: 1744, totalTokens: 1755,
+      inputDetails: { textTokens: 11, imageTokens: 0 },
+      outputDetails: { textTokens: 624, imageTokens: 1120, reasoningTokens: 624 },
+    })
+    // (11 * 1.5 + 624 * 7.5 + 1120 * 30) = 38_296.5 -> ceil = 38_297 microdollars.
+    expect(imageCost(gemini, genUsage)).toBe(38_297)
+
+    // Multi-reference edit with cached input details.
+    const editUsage = parseGeminiImageUsage({
+      promptTokenCount: 3373,
+      cachedContentTokenCount: 1130,
+      candidatesTokenCount: 1135,
+      thoughtsTokenCount: 2227,
+      totalTokenCount: 6735,
+      promptTokensDetails: [{ modality: 'TEXT', tokenCount: 13 }, { modality: 'IMAGE', tokenCount: 3360 }],
+      cacheTokensDetails: [{ modality: 'TEXT', tokenCount: 10 }, { modality: 'IMAGE', tokenCount: 1120 }],
+      candidatesTokensDetails: [{ modality: 'TEXT', tokenCount: 15 }, { modality: 'IMAGE', tokenCount: 1120 }],
+    })
+    // (3*1.5 + 10*0.15 + 2240*1.5 + 1120*0.15 + 2242*7.5 + 1120*30) = 53_949 microdollars.
+    expect(imageCost(gemini, editUsage)).toBe(53_949)
+
+    // Nano Banana 2.1 omits unlisted non-image candidate tokens from candidatesTokensDetails.
+    const nb21Usage = parseGeminiImageUsage({
+      promptTokenCount: 9,
+      candidatesTokenCount: 1265,
+      thoughtsTokenCount: 662,
+      totalTokenCount: 1936,
+      promptTokensDetails: [{ modality: 'TEXT', tokenCount: 9 }],
+      candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: 1120 }],
+    })
+    expect(nb21Usage).toMatchObject({ outputTokens: 1927, outputDetails: { textTokens: 807, imageTokens: 1120, reasoningTokens: 662 } })
+    // (9*1.5 + 807*7.5 + 1120*30) = 39_666 microdollars.
+    expect(imageCost(gemini, nb21Usage)).toBe(39_666)
+
+    // Non-thinking model with no thoughtsTokenCount.
+    const nonThinking = parseGeminiImageUsage({
+      promptTokenCount: 20,
+      candidatesTokenCount: 1120,
+      totalTokenCount: 1140,
+      promptTokensDetails: [{ modality: 'TEXT', tokenCount: 20 }],
+      candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: 1120 }],
+    })
+    expect(imageCost(gemini, nonThinking)).toBe(33_630)
+  })
+  it.each([
+    { promptTokenCount: 10, candidatesTokenCount: 1120, totalTokenCount: 1130, promptTokensDetails: [{ modality: 'TEXT', tokenCount: 10 }] },
+    { promptTokenCount: 10, candidatesTokenCount: 1120, totalTokenCount: 1130, candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: 1120 }] },
+    { promptTokenCount: 10, candidatesTokenCount: 1120, totalTokenCount: 1130, promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 10 }], candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: 1120 }] },
+    { promptTokenCount: 10, candidatesTokenCount: 1120, totalTokenCount: 1130, promptTokensDetails: [{ modality: 'TEXT', tokenCount: 10 }], candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: 1121 }] },
+    { promptTokenCount: 10, candidatesTokenCount: 1120, thoughtsTokenCount: 100, totalTokenCount: 1130, promptTokensDetails: [{ modality: 'TEXT', tokenCount: 10 }], candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: 1120 }] },
+  ])('rejects incomplete or inconsistent Gemini usage when token billing: %j', value => {
+    const gemini = model({ ...GOOGLE_GEMINI_IMAGE_PRESET, billUsers: true, billingUnit: 'tokens', reservationMicros: 100_000 })
+    expect(() => imageCost(gemini, parseGeminiImageUsage(value))).toThrow('invalid token usage')
   })
 })

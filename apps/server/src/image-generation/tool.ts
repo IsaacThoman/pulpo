@@ -19,7 +19,7 @@ export function createImageGenerationTools(input: {
     parameters: Type.Object({
       prompt: Type.String({ minLength: 1, maxLength: 32000 }),
       aspectRatio: Type.Optional(Type.Union(IMAGE_ASPECT_RATIOS.map(ratio => Type.Literal(ratio)), {
-        description: 'Defaults to auto: let the image model choose framing from the prompt and references. Use 1:1 for square, 3:2 for landscape, or 2:3 for portrait when requested. For edits, ask in the prompt to preserve the reference aspect ratio unless the user requests a change. Other ratios can be described in the prompt with auto. OpenAI enforces explicit sizes; Azure enforces them for new images. Azure edits and Muse receive a prompt instruction, so exact proportions are not guaranteed.',
+        description: 'Defaults to auto: let the image model choose framing from the prompt and references. Use 1:1 for square, 3:2 for landscape, or 2:3 for portrait when requested. For edits, ask in the prompt to preserve the reference aspect ratio unless the user requests a change. Other ratios can be described in the prompt with auto. OpenAI and Google Gemini enforce explicit sizes; Azure enforces them for new images. Azure edits and Muse receive a prompt instruction, so exact proportions are not guaranteed.',
       })),
       referenceImages: Type.Optional(Type.Array(Type.Union([
         Type.Object({ attachmentId: Type.String({ format: 'uuid' }) }, { additionalProperties: false }),

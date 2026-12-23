@@ -37,7 +37,7 @@ export async function registerImageGenerationRoutes(app: FastifyInstance) {
     const [provider] = await db.select().from(providerConnections).where(eq(providerConnections.id, model.providerConnectionId)).limit(1)
     if (!provider?.encryptedApiKey) throw new AppError(400, 'image_provider_invalid', 'Choose a provider with an API key')
     await assertSafeProviderUrl(provider.baseUrl)
-    try { imageProviderEndpoint(provider.baseUrl, model.adapter, false) }
+    try { imageProviderEndpoint(provider.baseUrl, model.adapter, false, model.upstreamModelId) }
     catch (error) {
       if (error instanceof ImageGenerationError) throw new AppError(400, 'image_provider_url_invalid', error.message)
       throw error
