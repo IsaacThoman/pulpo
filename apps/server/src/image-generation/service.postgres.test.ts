@@ -7,7 +7,7 @@ import sharp from 'sharp'
 import { and, eq, sql } from 'drizzle-orm'
 import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest'
 import { ZodError } from 'zod'
-import { META_MUSE_IMAGE_PRESET, OPENAI_IMAGE_PRESET, OPENROUTER_IMAGE_PRESET, imageModelSchema, imageGenerationInputSchema, responseUsageSchema, type ImageModel } from '@pulpo/contracts'
+import { GOOGLE_GEMINI_IMAGE_PRESET, META_MUSE_IMAGE_PRESET, OPENAI_IMAGE_PRESET, OPENROUTER_IMAGE_PRESET, imageModelSchema, imageGenerationInputSchema, responseUsageSchema, type ImageModel } from '@pulpo/contracts'
 vi.mock('../agent/controller-http.js', () => ({ workspaceControllerRequest: vi.fn() }))
 vi.mock('../responses/events.js', () => ({ publishStateChange: vi.fn() }))
 const mocks = vi.hoisted(() => ({ blobs: new Map<string, Uint8Array>(), writeFails: false }))
@@ -186,6 +186,43 @@ describe.skipIf(!enabled)('image generation persistence and authorization', () =
     expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://openrouter.ai/api/v1/images', expect.objectContaining({
       headers: { Authorization: 'Bearer fixture-secret', 'Content-Type': 'application/json' },
     }))
+  })
+  it('creates a Google Gemini Nano Banana model, bills tokens, and edits the workspace file', async () => {
+    await db.update(providerConnections).set({ baseUrl: 'https://generativelanguage.googleapis.com/v1beta' }).where(eq(providerConnections.id, providerId))
+    await db.delete(imageModels).where(eq(imageModels.id, config.id))
+    const gemini = imageModelSchema.parse({
+      ...config, ...GOOGLE_GEMINI_IMAGE_PRESET, enabled: true, billUsers: true, billingUnit: 'tokens', reservationMicros: 100_000,
+    })
+    const created = await server.inject({ method: 'POST', url: '/api/admin/image-models', payload: gemini })
+    expect(created.statusCode).toBe(201)
+    expect((await server.inject('/api/image-models')).json().data).toEqual([expect.objectContaining({ id: config.id, adapter: 'google-gemini', name: 'Nano Banana 3' })])
+    expect((await selectedImageModel(userId))?.model.adapter).toBe('google-gemini')
+    fetcher.mockImplementation(async () => Response.json({
+      responseId: 'gemini-resp-42',
+      candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ inlineData: { mimeType: 'image/png', data: image.toString('base64') } }] } }],
+      usageMetadata: {
+        promptTokenCount: 10,
+        candidatesTokenCount: 1120,
+        thoughtsTokenCount: 400,
+        totalTokenCount: 1530,
+        promptTokensDetails: [{ modality: 'TEXT', tokenCount: 10 }],
+        candidatesTokensDetails: [{ modality: 'IMAGE', tokenCount: 1120 }],
+      },
+    }))
+    const input = await turn()
+    const result = await executeImageGeneration(input)
+    // 10*1.5 + 400*7.5 + 1120*30 = 36_615 microdollars.
+    expect(result.billedCostMicros).toBe(36_615)
+    expect(input.reserveCost).toHaveBeenCalledExactlyOnceWith(100_000)
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent', expect.objectContaining({
+      headers: { 'x-goog-api-key': 'fixture-secret', 'Content-Type': 'application/json' },
+    }))
+    const [charge] = await db.select().from(toolExecutions).where(eq(toolExecutions.operationId, input.operationId))
+    expect(charge).toMatchObject({ billedCostMicros: 36_615, providerAttempts: [{ provider: 'google-gemini', requestId: 'gemini-resp-42' }] })
+    await executeImageGeneration({ ...await turn(), args: { prompt: 'Make it blue', aspectRatio: '2:3', referenceImages: [{ path: result.path }] } })
+    const editBody = JSON.parse(String(fetcher.mock.calls[1]![1]!.body))
+    expect(editBody.generationConfig).toEqual({ responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: '2:3' } })
+    expect(editBody.contents[0].parts[1].inlineData).toMatchObject({ mimeType: 'image/png', data: image.toString('base64') })
   })
   it.each(['attachment', 'workspace', 'shorthand'] as const)('normalizes an MPO from a %s before editing without replacing the source', async source => {
     const data = await readFile(new URL('./fixtures/oriented-mpo.jpg', import.meta.url))

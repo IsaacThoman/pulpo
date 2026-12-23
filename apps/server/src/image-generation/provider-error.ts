@@ -37,6 +37,12 @@ export async function imageProviderError(response: Response, signal: AbortSignal
   if (response.status === 400 || response.status === 422) {
     const code = typeof error.code === 'string' ? error.code.toLowerCase() : ''
     const message = typeof error.message === 'string' ? error.message.toLowerCase() : ''
+    const reasons = Array.isArray(error.details)
+      ? error.details.map(item => item && typeof item === 'object' && typeof (item as Record<string, unknown>).reason === 'string' ? ((item as Record<string, unknown>).reason as string).toLowerCase() : '')
+      : []
+    if (reasons.some(reason => ['api_key_invalid', 'api_key_expired', 'api_key_service_blocked'].includes(reason))) {
+      return 'Image provider credentials or access are invalid; contact an admin'
+    }
     if (['content_policy_violation', 'moderation_blocked', 'safety_violations'].includes(code)) {
       return 'Image provider explicitly rejected this request under its content policy; do not retry the same request'
     }

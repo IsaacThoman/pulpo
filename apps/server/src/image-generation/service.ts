@@ -156,7 +156,7 @@ export async function executeImageGeneration(input: {
   }
   const references = await resolveImageReferences(input.args, input.userId, input.chatId, model, input.manager, input.signal)
   validateImageRequest(model, input.args.prompt, references)
-  for (const reference of references) await validateImageBytes(reference.data, model.adapter === 'azure-mai' ? ['image/png', 'image/jpeg'] : undefined)
+  for (const reference of references) await validateImageBytes(reference.data, IMAGE_PROVIDER_CAPABILITIES[model.adapter].inputMimeTypes)
   await assertSafeProviderUrl(provider.baseUrl)
   input.signal?.throwIfAborted()
   const claims = await db.insert(imageGenerationRequests).values({ responseId: input.responseId, operationId: input.operationId, model }).onConflictDoNothing().returning()
