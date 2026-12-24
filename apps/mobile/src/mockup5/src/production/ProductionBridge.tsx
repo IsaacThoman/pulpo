@@ -4,7 +4,7 @@ import { projectResidentChat, clearChatProjectors } from '../../../features/chat
 import { memo, useLayoutEffect, useEffect, useMemo, useRef } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { idSchema } from '@pulpo/contracts'
-import { hydrateEmbeddedResponseSnapshot, LatestValueQueue } from '@pulpo/client-core'
+import { hydrateEmbeddedResponseSnapshot } from '@pulpo/client-core'
 import { useShallow } from 'zustand/react/shallow'
 import { cacheNamespace, cachedChatSummaries, completeOutboxEntity, getValue, pruneCachedChatScope } from '../../../data/database'
 import { enqueueCacheWrite } from '../../../data/writeBehind'
@@ -28,6 +28,7 @@ import { mergeServerFolders } from './folderMetadata'
 import { archiveSidebarItems } from '../../../features/sidebar/api'
 import { moveChatPatch, pinChatPatch } from './chatPatches'
 import { sidebarStateQuery } from '../../../features/sidebar/queries'
+import { flushPendingSettingMutations, persistSettingMutation } from './settingMutations'
 import {
   acknowledgeOptimisticChatList,
   clearPendingOptimisticResponses,
@@ -439,7 +440,6 @@ async function offlineCapableMutation<T>(input: {
 }
 
 type SettingsMutationResult = Awaited<ReturnType<typeof mobileApi.updateSettings>> | undefined
-const settingMutations = new LatestValueQueue<string, Record<string, unknown>, SettingsMutationResult>()
 
 function persistLatestSetting(
   namespace: string,
@@ -447,7 +447,7 @@ function persistLatestSetting(
   body: Record<string, unknown>,
 ): Promise<SettingsMutationResult> {
   const entityKey = `setting:${serverKey}`
-  return settingMutations.enqueue(`${namespace}:${serverKey}`, body, (latestBody) => offlineCapableMutation({
+  return persistSettingMutation(namespace, serverKey, body, (latestBody) => offlineCapableMutation({
     namespace,
     entityKey,
     method: 'PATCH',
@@ -596,8 +596,7 @@ export const ProductionBridge = memo(function ProductionBridge({ activeChatId }:
         await persisted
         if (saved) {
           await usePreferencesStore.getState().markSynchronizedPreferenceSynced(key, value)
-          const latest = await mobileApi.settings()
-          await usePreferencesStore.getState().applyServerPreferences(preferencesFromServer(latest.values))
+          await usePreferencesStore.getState().applyServerPreferences(preferencesFromServer(saved.values))
         }
       },
       toggleFavoriteModel: async (modelId: string, favorite: boolean) => {
@@ -610,11 +609,11 @@ export const ProductionBridge = memo(function ProductionBridge({ activeChatId }:
         await persisted
         if (saved) {
           await usePreferencesStore.getState().markSynchronizedPreferenceSynced('favoriteModelIds', next)
-          const latest = await mobileApi.settings()
-          await usePreferencesStore.getState().applyServerPreferences(preferencesFromServer(latest.values))
+          await usePreferencesStore.getState().applyServerPreferences(preferencesFromServer(saved.values))
         }
       },
     })
+    return () => { flushPendingSettingMutations() }
   }, [namespace])
 
   useEffect(() => {

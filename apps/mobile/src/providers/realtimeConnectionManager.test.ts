@@ -194,6 +194,40 @@ describe('acquireRealtimeConnection', () => {
     expect(mocks.replayOutbox).not.toHaveBeenCalled()
     release()
   })
+
+  it('invalidates only matching scopes on scoped account revisions without refetching chats', async () => {
+    vi.useFakeTimers()
+    const release = acquireRealtimeConnection(options())
+    const socket = sockets[0]!
+    queryClient.invalidateQueries.mockClear()
+
+    socket.fire('account.revision', { revision: 4, scopes: ['settings'] })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(queryClient.invalidateQueries.mock.calls).toEqual([
+      [{ queryKey: ['settings', 'https://pulpo.test|user-1'] }],
+    ])
+
+    queryClient.invalidateQueries.mockClear()
+    socket.fire('account.revision', { revision: 5 })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(queryClient.invalidateQueries.mock.calls).toEqual([
+      [{ queryKey: ['chats', 'https://pulpo.test|user-1'] }],
+      [{ queryKey: ['deleted-chats', 'https://pulpo.test|user-1'] }],
+      [{ queryKey: ['settings', 'https://pulpo.test|user-1'] }],
+    ])
+
+    queryClient.invalidateQueries.mockClear()
+    socket.fire('chat.changed', { chatId: 'chat-1', revision: 6 })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(queryClient.invalidateQueries.mock.calls).toEqual([
+      [{ queryKey: ['chats', 'https://pulpo.test|user-1'] }],
+      [{ queryKey: ['deleted-chats', 'https://pulpo.test|user-1'] }],
+      [{ queryKey: ['chat', 'https://pulpo.test|user-1', 'chat-1'] }],
+    ])
+
+    release()
+    vi.useRealTimers()
+  })
 })
 
 describe('realtime liveness', () => {
