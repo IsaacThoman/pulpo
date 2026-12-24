@@ -38,6 +38,62 @@ export function parseImageUsage(value: unknown): ImageUsage | undefined {
     } } : {}),
   }
 }
+const geminiModalitySchema = z.object({ modality: z.string(), tokenCount: count })
+const geminiUsageSchema = z.object({
+  promptTokenCount: count,
+  cachedContentTokenCount: count.optional(),
+  candidatesTokenCount: count,
+  thoughtsTokenCount: count.optional(),
+  totalTokenCount: count,
+  promptTokensDetails: z.array(geminiModalitySchema).optional(),
+  cacheTokensDetails: z.array(geminiModalitySchema).optional(),
+  candidatesTokensDetails: z.array(geminiModalitySchema).optional(),
+})
+
+function splitGeminiModalities(entries: Array<{ modality: string; tokenCount: number }> | undefined): { textTokens: number; imageTokens: number } | undefined {
+  if (!entries?.length) return undefined
+  let textTokens = 0, imageTokens = 0
+  for (const entry of entries) {
+    if (entry.modality === 'TEXT') textTokens += entry.tokenCount
+    else if (entry.modality === 'IMAGE') imageTokens += entry.tokenCount
+    else if (entry.tokenCount > 0) return undefined
+  }
+  if (!Number.isSafeInteger(textTokens) || !Number.isSafeInteger(imageTokens)) return undefined
+  return { textTokens, imageTokens }
+}
+
+/** Parse Gemini `usageMetadata`, folding thinking tokens into text output for billing. */
+export function parseGeminiImageUsage(value: unknown): ImageUsage | undefined {
+  const parsed = geminiUsageSchema.safeParse(value)
+  if (!parsed.success) return undefined
+  const u = parsed.data
+  const thoughts = u.thoughtsTokenCount ?? 0
+  const outputTokens = u.candidatesTokenCount + thoughts
+  if (!Number.isSafeInteger(outputTokens)) return undefined
+  const promptSplit = splitGeminiModalities(u.promptTokensDetails)
+  const cacheSplit = splitGeminiModalities(u.cacheTokensDetails)
+  const candidateSplit = splitGeminiModalities(u.candidatesTokensDetails)
+  const inputDetails = {
+    ...(promptSplit ? { textTokens: promptSplit.textTokens, imageTokens: promptSplit.imageTokens } : {}),
+    ...(u.cachedContentTokenCount !== undefined ? { cachedTokens: u.cachedContentTokenCount } : {}),
+    ...(cacheSplit ? { cachedDetails: cacheSplit } : {}),
+  }
+  // Gemini candidate details may omit non-image control/text tokens; keep image tokens exact and bill the remainder at the text/thinking output rate.
+  const outputDetails: ImageUsage['outputDetails'] = candidateSplit && candidateSplit.textTokens + candidateSplit.imageTokens <= u.candidatesTokenCount
+    ? {
+      textTokens: (u.candidatesTokenCount - candidateSplit.imageTokens) + thoughts,
+      imageTokens: candidateSplit.imageTokens,
+      ...(thoughts > 0 ? { reasoningTokens: thoughts } : {}),
+    }
+    : thoughts > 0 ? { reasoningTokens: thoughts } : undefined
+  if (outputDetails?.textTokens !== undefined && !Number.isSafeInteger(outputDetails.textTokens)) return undefined
+  return {
+    inputTokens: u.promptTokenCount, outputTokens, totalTokens: u.totalTokenCount,
+    ...(Object.keys(inputDetails).length ? { inputDetails } : {}),
+    ...(outputDetails ? { outputDetails } : {}),
+  }
+}
+
 const invalidUsage = () => new AppError(502, 'image_usage_invalid', 'Image provider returned missing or invalid token usage; no image was charged. Contact an admin.')
 function checked(value: number | undefined): number {
   if (value === undefined || !Number.isSafeInteger(value) || value < 0) throw invalidUsage()
@@ -78,9 +134,9 @@ export function imageCost(snapshot: ImageModel, usage?: ImageUsage): number {
     numerator = charge(input - cached, prices.input) + charge(cached, prices.cachedInput) + charge(output, prices.output)
   } else {
     const [textInput, imageInput] = split(details?.textTokens, details?.imageTokens, input)
-    // Older Images responses report only output_tokens, all of which are image tokens.
-    const [textOutput, imageOutput] = usage.outputDetails?.textTokens !== undefined || usage.outputDetails?.imageTokens !== undefined
-      ? split(usage.outputDetails.textTokens, usage.outputDetails.imageTokens, output) : [0, output]
+    // Older OpenAI Images responses report only output_tokens, all of which are image tokens.
+    const [textOutput, imageOutput] = model.adapter === 'google-gemini' || usage.outputDetails?.textTokens !== undefined || usage.outputDetails?.imageTokens !== undefined
+      ? split(usage.outputDetails?.textTokens, usage.outputDetails?.imageTokens, output) : [0, output]
     let cachedText = 0, cachedImage = 0
     if (details?.cachedDetails) [cachedText, cachedImage] = split(details.cachedDetails.textTokens, details.cachedDetails.imageTokens, cached)
     else if (cached > 0) {

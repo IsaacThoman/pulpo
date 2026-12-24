@@ -3,6 +3,28 @@
 Run `npm run test:dependency-security`. These tests also run at the start of
 `npm test` and exercise the installed dependencies through their consumers.
 
+## Plist default-export wrapper and DOM selector updates
+
+Electron Packager, `@electron/osx-sign`, `@electron/universal`, and
+`simple-plist` still request `plist ^3.x`, which is affected by
+[GHSA-rwwr-mcmf-whxp](https://github.com/advisories/GHSA-rwwr-mcmf-whxp).
+Published `plist` 5+ / 6+ fixes the binary plist recursion issue but removes
+the default export that those consumers import. The root override selects the
+local `@pulpo/plist` wrapper in `scripts/security/vendor/plist`, which depends
+on `plist@^6.0.1` and re-exports both named and default exports for ESM and
+CommonJS callers. Remove the wrapper once Electron Packager and `simple-plist`
+adopt `plist` 5+ / 6+ natively.
+
+For `react-native-svg`, the scoped `css-select` override selects `^7.0.0` so
+`domutils` resolves to `4.1.2` (addressing
+[GHSA-42h4-gpjh-8xhf](https://github.com/advisories/GHSA-42h4-gpjh-8xhf) and
+[GHSA-67qx-9g9r-35qr](https://github.com/advisories/GHSA-67qx-9g9r-35qr)).
+The scoped `jsdom` override selects `parse5@^8.1.1` alongside
+`hast-util-from-html@2.1.0`
+([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)),
+and `es-toolkit` is updated to `1.54.0`
+([GHSA-mc5p-3gj7-h877](https://github.com/advisories/GHSA-mc5p-3gj7-h877)).
+
 ## Withdrawn Picomatch advisory
 
 GitHub withdrew [GHSA-fc5q-39xc-vjpf](https://github.com/advisories/GHSA-fc5q-39xc-vjpf)

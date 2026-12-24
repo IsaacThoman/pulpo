@@ -8,6 +8,7 @@ describe('image provider errors', () => {
     [{ message: 'Unsupported image format: MPO' }, 'reference image format'],
     [{ code: 'image_too_large' }, 'image size'],
     [{ code: 'content_policy_violation' }, 'explicitly rejected'],
+    [{ code: 400, status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] }, 'credentials or access are invalid'],
     [{ message: 'maybe a policy issue' }, 'reason is unconfirmed'],
   ])('classifies structured errors without exposing upstream text: %j', async (error, expected) => {
     expect(await imageProviderError(Response.json({ error }, { status: 400 }), signal())).toContain(expected)

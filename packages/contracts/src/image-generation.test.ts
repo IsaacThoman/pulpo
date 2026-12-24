@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { IMAGE_MODEL_PRESETS, imageModelSchema, imageGenerationPreferencesSchema, imageGenerationInputSchema, managementAccountSettingsSchema, supportsMaiAutoAspectRatio } from './index.js'
+import { GOOGLE_GEMINI_IMAGE_PRESET, IMAGE_MODEL_PRESETS, imageModelSchema, imageGenerationPreferencesSchema, imageGenerationInputSchema, imageTokenRateKeys, imageTokenRateLabel, managementAccountSettingsSchema, supportsMaiAutoAspectRatio } from './index.js'
 it('accepts optional automatic, square, landscape and portrait framing', () => {
   for (const aspectRatio of [undefined, 'auto', '1:1', '3:2', '2:3']) {
     expect(imageGenerationInputSchema.parse({ prompt: 'Paint a fox', aspectRatio }).aspectRatio).toBe(aspectRatio)
@@ -65,4 +65,29 @@ it('rejects ambiguous or unsupported shorthand without relaxing object validatio
   }
   expect(imageGenerationInputSchema.safeParse({ prompt: 'Edit', referenceImages: Array(5).fill('/workspace/photo.jpeg') }).success).toBe(false)
   expect(imageGenerationInputSchema.parse({ prompt: 'Edit', referenceImages: ['/workspace/' + 'x'.repeat(4085)] }).referenceImages).toHaveLength(1)
+})
+
+it('provides the Google Gemini Nano Banana 3 preset with six modality token rates', () => {
+  expect(GOOGLE_GEMINI_IMAGE_PRESET).toMatchObject({
+    adapter: 'google-gemini',
+    name: 'Nano Banana 3',
+    upstreamModelId: 'gemini-nano-banana-3',
+    enabled: false,
+    billUsers: false,
+    billingUnit: 'images',
+    tokenPrices: { input: 1_500_000, cachedInput: 150_000, imageInput: 1_500_000, cachedImageInput: 150_000, output: 7_500_000, imageOutput: 30_000_000 },
+  })
+  expect(imageTokenRateKeys('google-gemini')).toEqual(['input', 'cachedInput', 'imageInput', 'cachedImageInput', 'output', 'imageOutput'])
+  expect(imageTokenRateLabel('google-gemini', 'output')).toBe('Text & thinking output tokens')
+  const valid = imageModelSchema.safeParse({
+    ...GOOGLE_GEMINI_IMAGE_PRESET, id: 'nano-banana-3', providerConnectionId: '11111111-1111-4111-8111-111111111111',
+    billUsers: true, billingUnit: 'tokens', reservationMicros: 100_000,
+  })
+  expect(valid.success).toBe(true)
+  const missingRate = imageModelSchema.safeParse({
+    ...GOOGLE_GEMINI_IMAGE_PRESET, id: 'nano-banana-3', providerConnectionId: '11111111-1111-4111-8111-111111111111',
+    billUsers: true, billingUnit: 'tokens', reservationMicros: 100_000,
+    tokenPrices: { ...GOOGLE_GEMINI_IMAGE_PRESET.tokenPrices, imageOutput: null },
+  })
+  expect(missingRate.success).toBe(false)
 })

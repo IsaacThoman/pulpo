@@ -1,0 +1,22 @@
+{
+  "name": "@pulpo/plist",
+  "version": "6.0.1-pulpo.1",
+  "private": true,
+  "description": "Default-export compatibility wrapper around plist 6 for Electron Packager and Expo config plugins",
+  "type": "module",
+  "main": "./index.cjs",
+  "exports": {
+    ".": {
+      "import": "./index.mjs",
+      "require": "./index.cjs",
+      "default": "./index.mjs"
+    }
+  },
+  "license": "MIT",
+  "dependencies": {
+    "plist-upstream": "npm:plist@^6.0.1"
+  },
+  "engines": {
+    "node": ">=20.19"
+  }
+}
