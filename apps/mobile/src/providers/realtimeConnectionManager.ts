@@ -17,6 +17,7 @@ import { bindMobileFilesSocket } from '../features/files/realtime'
 import { bindMobilePhoneToolsSocket } from '../features/phone-tools/service'
 import { usePhoneToolsStore } from '../features/phone-tools/store'
 import { mobileChatStarted } from '../features/chat/chatStarted'
+import { flushPendingSettingMutations } from '../mockup5/src/production/settingMutations'
 import { apiOrigin, mobileApi } from '../api/client'
 import {
   deleteResponseCursor,
@@ -309,8 +310,10 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
     const batch = pendingRevision
     pendingRevision = undefined
     if (!batch) return
-    void queryClient.invalidateQueries({ queryKey: queryKeys.chats(namespace) })
-    void queryClient.invalidateQueries({ queryKey: queryKeys.deletedChats(namespace) })
+    if (batch.chatIds.length || batch.accountOnlyRevisions.length) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.chats(namespace) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.deletedChats(namespace) })
+    }
     for (const chatId of batch.chatIds) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.chat(namespace, chatId) })
     }
@@ -471,6 +474,7 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
   const appState = AppState.addEventListener('change', (state) => {
     appStateValue = state
     if (state !== 'active') {
+      flushPendingSettingMutations()
       silentConnectionAttempt = true
       clearConnectionFailureTimer()
       clearStallTimer()

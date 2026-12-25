@@ -42,6 +42,6 @@ export async function patchAccountPreferences(
     stateRevision = revision?.revision
     return saved.values as Record<string, unknown>
   })
-  if (stateRevision !== undefined) await publishStateChange({ userId, revision: stateRevision })
+  if (stateRevision !== undefined) await publishStateChange({ userId, revision: stateRevision, scopes: ['settings'] })
   return values
 }

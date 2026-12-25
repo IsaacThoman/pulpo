@@ -8,19 +8,24 @@ import { apiRequest } from '../../api/client'
 import { usePreferencesStore } from '../../store/preferences'
 import { useSessionStore } from '../../store/session'
 import { usePrototypeStore } from '../../mockup5/src/store/prototypeStore'
+import { flushPendingSettingMutations } from '../../mockup5/src/production/settingMutations'
 import { useAppTheme } from '../../mockup5/src/theme'
 import { Card, Field, ListRow, LoadError, SectionFooter, SectionTitle } from '../../mockup5/src/components/PrototypeUI'
 import { MaterialButton, MaterialIconButton } from '../../platform/MaterialUI'
 import { SpeechPicker } from './SpeechPicker'
 import { previewSpeech, speechPlayback } from './playback'
 
-function SpeechInstructions({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+function SpeechInstructions({ value, onChange, onBlur }: { value: string; onChange: (value: string) => void; onBlur: () => void }) {
   const text = useNativeState(value)
   const [focused, setFocused] = useState(false)
   // Native text can advance ahead of React during typing; only apply external
   // values when editing ends so delayed renders cannot overwrite newer input.
   useEffect(() => { if (!focused && text.get() !== value) text.set(value) }, [focused, text, value])
-  return <TextField text={text} onFocusChange={setFocused} onTextChange={onChange} axis="vertical" maxLength={SPEECH_MAX_INSTRUCTIONS_LENGTH}
+  const handleFocusChange = (nextFocused: boolean) => {
+    setFocused(nextFocused)
+    if (!nextFocused) onBlur()
+  }
+  return <TextField text={text} onFocusChange={handleFocusChange} onTextChange={onChange} axis="vertical" maxLength={SPEECH_MAX_INSTRUCTIONS_LENGTH}
     placeholder="Speak in a calm, friendly tone." modifiers={[textFieldStyle('plain'), accessibilityLabel('Speech instructions')]} />
 }
 
@@ -29,6 +34,8 @@ export function SpeechSettings() {
   const theme = useAppTheme()
   const playback = useSyncExternalStore(speechPlayback.subscribe, speechPlayback.getSnapshot)
   const preferences = usePreferencesStore(s => s.speech)
+  const flushSpeech = () => flushPendingSettingMutations('speech')
+  useEffect(() => flushSpeech, [])
   useEffect(() => () => { if (speechPlayback.getSnapshot().key?.startsWith('preview:')) speechPlayback.stop() }, [preferences])
   const setPreference = usePrototypeStore(s => s.setPreference)
   const instanceUrl = useSessionStore(s => s.instanceUrl)
@@ -61,7 +68,7 @@ export function SpeechSettings() {
       {model?.supportsSpeed && settings && <Stepper label={`Speed: ${settings.speed}×`} value={Math.round(settings.speed * 100)} step={10} min={Math.ceil(model.speedMin * 100)} max={Math.floor(model.speedMax * 100)} onValueChange={value => changeSpeed(value / 100)} modifiers={[accessibilityValue(`${settings.speed}×`)]} />}
     </Section>
     {model?.supportsInstructions && settings && <Section title="Speech instructions">
-      <SpeechInstructions key={model.id} value={settings.instructions} onChange={instructions => update({ instructions })} />
+      <SpeechInstructions key={model.id} value={settings.instructions} onChange={instructions => update({ instructions })} onBlur={flushSpeech} />
     </Section>}
     <Section>
       <HStack spacing={8}>
@@ -88,7 +95,7 @@ export function SpeechSettings() {
       </ListRow>}
     </Card>}
     <SectionFooter>Read messages aloud with an AI-generated voice.</SectionFooter>
-    {model?.supportsInstructions && settings && <><SectionTitle>Speech instructions</SectionTitle><Field accessibilityLabel="Speech instructions" multiline maxLength={SPEECH_MAX_INSTRUCTIONS_LENGTH} value={settings.instructions} onChangeText={instructions => update({ instructions })} placeholder="Speak in a calm, friendly tone." /></>}
+    {model?.supportsInstructions && settings && <><SectionTitle>Speech instructions</SectionTitle><Field accessibilityLabel="Speech instructions" multiline maxLength={SPEECH_MAX_INSTRUCTIONS_LENGTH} value={settings.instructions} onChangeText={instructions => update({ instructions })} onBlur={flushSpeech} placeholder="Speak in a calm, friendly tone." /></>}
     <Card><View style={{ padding: 16, gap: 12 }}>
       <MaterialButton label={previewLabel} variant="secondary" disabled={!canPreview && !previewing} onPress={() => { if (previewing) speechPlayback.stop(); else void previewSpeech() }} />
       {previewing && playback.phase === 'loading' && <View style={{ flexDirection: 'row', gap: 8 }}><ActivityIndicator color={theme.secondary} /><Text style={{ color: theme.secondary }}>Generating speech…</Text></View>}
