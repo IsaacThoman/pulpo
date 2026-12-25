@@ -55,7 +55,8 @@ vi.mock('./optimisticBranches', () => ({
   clearOptimisticBranchSelections: vi.fn(), reconcileOptimisticBranchSelection: vi.fn((_namespace, chat) => chat),
 }))
 
-import { applyProductionChatTranscript, hydrateProductionChatPreview, hydrateProductionScope, mergeProductionChatDetail, usageMeta } from './ProductionBridge'
+import { acknowledgedPreferencePatch, applyProductionChatTranscript, hydrateProductionChatPreview, hydrateProductionScope, mergeProductionChatDetail, usageMeta } from './ProductionBridge'
+import { preferencesFromServer } from '../../../store/preferences'
 import { mergeServerFolders } from './folderMetadata'
 import { createInitialState } from '../initialState'
 import { usePrototypeStore } from '../store/prototypeStore'
@@ -307,5 +308,16 @@ describe('message usage footer', () => {
     expect(usageMeta({ inputTokens: 1200, outputTokens: 34 })).toBe(`${(1200).toLocaleString()}→34 tok`)
     expect(usageMeta(null)).toBeUndefined()
     expect(usageMeta({ input_tokens: 10, output_tokens: 4 } as never)).toBeUndefined()
+  })
+})
+
+describe('acknowledgedPreferencePatch', () => {
+  it('picks only the saved key from a PATCH snapshot so out-of-order saves cannot revert unrelated keys', () => {
+    const preferencesFromServerMock = vi.mocked(preferencesFromServer)
+    preferencesFromServerMock.mockReturnValueOnce({ theme: 'dark', showReasoning: false, favoriteModelIds: ['m1'] })
+    expect(acknowledgedPreferencePatch({ theme: 'dark', showReasoning: false }, 'theme')).toEqual({ theme: 'dark' })
+
+    preferencesFromServerMock.mockReturnValueOnce({ theme: 'dark' })
+    expect(acknowledgedPreferencePatch({ theme: 'dark' }, 'customInstructions')).toBeNull()
   })
 })

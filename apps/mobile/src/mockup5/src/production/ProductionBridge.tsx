@@ -14,7 +14,7 @@ import { queueOfflineMutation } from '../../../data/mutations'
 import { type DisplayMessage } from '../../../features/chat/projection'
 import { createFolder, deleteFolder, permanentlyDeleteChat, restoreChat, trashChat, updateChat, updateFolder } from '../../../features/chat/api'
 import { useRealtimeStore, subscribeToChat, subscribeToResponse } from '../../../providers/realtimeStore'
-import { preferencePatchForServer, preferencesFromServer, usePreferencesStore } from '../../../store/preferences'
+import { preferencePatchForServer, preferencesFromServer, usePreferencesStore, type Preferences } from '../../../store/preferences'
 import { useSessionStore } from '../../../store/session'
 import type { ServerChat, ServerFolder } from '../../../types'
 import type { ActivityStep, PrototypeAttachment, PrototypeChat, PrototypeMessage } from '../domain'
@@ -441,6 +441,16 @@ async function offlineCapableMutation<T>(input: {
 
 type SettingsMutationResult = Awaited<ReturnType<typeof mobileApi.updateSettings>> | undefined
 
+/** Extract only the acknowledged preference from a PATCH response so out-of-order saves cannot revert other keys. */
+// oxlint-disable-next-line react/only-export-components -- tested directly
+export function acknowledgedPreferencePatch<K extends keyof Preferences>(
+  values: Record<string, unknown>,
+  key: K,
+): Partial<Preferences> | null {
+  const parsed = preferencesFromServer(values)
+  return key in parsed ? { [key]: parsed[key] } : null
+}
+
 function persistLatestSetting(
   namespace: string,
   serverKey: string,
@@ -596,7 +606,8 @@ export const ProductionBridge = memo(function ProductionBridge({ activeChatId }:
         await persisted
         if (saved) {
           await usePreferencesStore.getState().markSynchronizedPreferenceSynced(key, value)
-          await usePreferencesStore.getState().applyServerPreferences(preferencesFromServer(saved.values))
+          const patch = acknowledgedPreferencePatch(saved.values, key)
+          if (patch) await usePreferencesStore.getState().applyServerPreferences(patch)
         }
       },
       toggleFavoriteModel: async (modelId: string, favorite: boolean) => {
@@ -609,7 +620,8 @@ export const ProductionBridge = memo(function ProductionBridge({ activeChatId }:
         await persisted
         if (saved) {
           await usePreferencesStore.getState().markSynchronizedPreferenceSynced('favoriteModelIds', next)
-          await usePreferencesStore.getState().applyServerPreferences(preferencesFromServer(saved.values))
+          const patch = acknowledgedPreferencePatch(saved.values, 'favoriteModelIds')
+          if (patch) await usePreferencesStore.getState().applyServerPreferences(patch)
         }
       },
     })
