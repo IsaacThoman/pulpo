@@ -1,6 +1,5 @@
 import { historyPageQuery, loadActiveScopedChatTurns, loadHistoryPage, normalizePublicResponseRow, publicResponseColumns } from './history-page.js'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from 'drizzle-orm'
-import { union } from 'drizzle-orm/pg-core'
 import { createHash } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { type QueuedMessage, createChatResponseSchema, createChatSchema, createQueuedMessageSchema, filesPermissionAnswerSchema, findCostLimitItem, findFilesPermissionItems, reorderQueuedMessageSchema, startChatSchema, updateChatSchema, updateQueuedMessageSchema, type StateInvalidationScope } from '@pulpo/contracts'
@@ -36,6 +35,7 @@ import { automaticChatExpiresAt, getAutomaticChatExpiration, normalChatIsExpired
 import { workspaceContinueWithoutAgentIsAvailable } from '../agent/capacity.js'
 import { requestCostLimitContinue } from '../agent/cost-limit.js'
 import { scheduleChatIndex, scheduleUserIndex } from '../episodic-memory/queue.js'
+import { chatListColumns, chatSearchConditions, searchAllChats, searchRecentChats } from './search.js'
 import { createChatExportPayload } from './export-format.js'
 import { importedModelIdentity } from './modelIdentity.js'
 import { assertModelsAvailableOnPlatform } from '../catalog/model-platforms.js'
@@ -43,27 +43,6 @@ import { assertModelsAccessibleToUser } from '../catalog/model-access.js'
 import { clientAttributionForRequest } from '../analytics/capture.js'
 
 export const CHAT_IMPORT_ROUTE_OPTIONS = { bodyLimit: 100 * 1024 * 1024 } as const
-
-const chatListColumns = {
-  id: chats.id,
-  userId: chats.userId,
-  folderId: chats.folderId,
-  inFilesRoot: chats.inFilesRoot,
-  title: chats.title,
-  modelId: chats.modelId,
-  pinned: chats.pinned,
-  sortOrder: chats.sortOrder,
-  temporary: chats.temporary,
-  fileScopeIds: chats.fileScopeIds,
-  fileScopeAccess: chats.fileScopeAccess,
-  fileChangeMode: chats.fileChangeMode,
-  filesBrowseAllowed: chats.filesBrowseAllowed,
-  activeBranchLeafId: chats.activeBranchLeafId,
-  activeResponseId: chats.activeResponseId,
-  expiresAt: chats.expiresAt,
-  createdAt: chats.createdAt,
-  updatedAt: chats.updatedAt,
-} as const
 
 export interface ParsedChatListEtag {
   raw: string
@@ -281,42 +260,9 @@ export async function registerChatRoutes(app: FastifyInstance): Promise<void> {
     const user = requireUser(request)
     const query = String((request.query as { q?: string }).q ?? '').trim().slice(0, 200)
     if (!query) return { data: [] }
-    const now = new Date()
-    const tsQuery = sql`plainto_tsquery('simple', ${query})`
-    const anyTermQuery = sql`to_tsquery('simple', replace(plainto_tsquery('simple', ${query})::text, ' & ', ' | '))`
-    const visibleChat = and(
-      eq(chats.userId, user.id),
-      isNull(chats.deletedAt),
-      eq(chats.temporary, false),
-      accessibleChatCondition(now),
-    )
-    const titleMatches = db
-      .select({ id: chats.id })
-      .from(chats)
-      .where(and(
-        visibleChat,
-        sql`to_tsvector('simple', ${chats.title}) @@ ${tsQuery}`,
-      ))
-    const responseMatches = db
-      .select({ id: chats.id })
-      .from(responses)
-      .innerJoin(chats, eq(chats.id, responses.chatId))
-      .where(and(
-        eq(responses.userId, user.id),
-        isNull(responses.deletedAt),
-        visibleChat,
-        sql`${responses.searchVector} @@ ${anyTermQuery}`,
-        sql`(to_tsvector('simple', ${chats.title}) || ${responses.searchVector}) @@ ${tsQuery}`,
-      ))
-    const matched = db.$with('matched').as(union(titleMatches, responseMatches))
-    const result = await db
-      .with(matched)
-      .select(chatListColumns)
-      .from(chats)
-      .innerJoin(matched, eq(chats.id, matched.id))
-      .orderBy(desc(chats.updatedAt))
-      .limit(50)
-    return { data: result.map((chat) => toPublicChat(chat)) }
+    const search = chatSearchConditions(user.id, query)
+    const result = await searchRecentChats(search) ?? await searchAllChats(search)
+    return { data: result.map(toPublicChat) }
   })
 
   app.get('/api/chats/export', async (request, reply) => {
