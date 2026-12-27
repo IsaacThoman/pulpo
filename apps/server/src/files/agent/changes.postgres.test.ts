@@ -4,6 +4,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db, queryClient } from '../../database/client.js'
 import { fileChanges, fileNodes, fileVersions, responses } from '../../database/schema.js'
 import { storageUsedBytes } from '../../attachments/storage-quota.js'
+import { publishStateChange } from '../../responses/events.js'
 import { emptyTrash, moveFileNodes, restoreFileNode, trashFileNode, updateFileNode } from '../tree-service.js'
 import { cleanupFileChanges, FILE_CHANGE_RETENTION_MS, listFileChanges } from './changes.js'
 import { FileChangesConflictError, redoFileChanges, undoFileChanges } from './history.js'
@@ -45,6 +46,25 @@ describe.skipIf(!enabled)('agent file changes', () => {
     files = await filesFixture()
   })
   afterAll(async () => { await queryClient.end() })
+
+  it('retains committed uploads and proposals when state publication fails', async () => {
+    const projects = await files.folder('Projects')
+    const data = await files.blob('data.txt', projects, 'original')
+    await files.attach({ [projects]: 'write' })
+    const failPublish = () => vi.mocked(publishStateChange).mockRejectedValueOnce(new Error('Redis unavailable'))
+    failPublish()
+    const created = await pushFile('/workspace/new.txt', 'Projects/new.txt', 'created')
+    expect(await files.content(created.nodeId)).toBe('created')
+    failPublish()
+    await pushFile('/workspace/data.txt', 'Projects/data.txt', 'replacement')
+    expect(await files.content(data)).toBe('replacement')
+    const other = await files.blob('other.txt', projects, 'unchanged')
+    await files.attach({ [projects]: 'suggest' })
+    failPublish()
+    await pushFile('/workspace/other.txt', 'Projects/other.txt', 'proposed')
+    expect(await versionContents(other)).toEqual(['proposed'])
+    expect(await files.content(other)).toBe('unchanged')
+  })
 
   describe('undo and redo', () => {
     it('swaps uploaded file contents and their kept versions', async () => {
