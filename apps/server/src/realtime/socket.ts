@@ -2,7 +2,7 @@ import { resolveClientIp } from '../lib/client-ip.js'
 import { accessComposer } from '../composer/service.js'
 import { composerDraftIdSchema, composerWriteSchema, computerHostSchema, computerResponseSchema, phoneHostSchema, phoneResponseSchema, type ComposerAck, type ComposerSnapshot } from '@pulpo/contracts'
 import type { Server as HttpServer } from 'node:http'
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { Server } from 'socket.io'
 import { createAdapter } from '@socket.io/redis-streams-adapter'
 import type {
@@ -23,7 +23,8 @@ import { chats, responses, users, userPreferences } from '../database/schema.js'
 import { readResponseEvents, REALTIME_FANOUT_GROUP, REALTIME_FANOUT_STREAM } from '../responses/events.js'
 import { APPLICATION_SETTINGS_INVALIDATION_CHANNEL, handleApplicationSettingInvalidationMessage } from '../settings/cache.js'
 import { newId } from '../lib/ids.js'
-import { toSnapshot } from '../responses/service.js'
+import { toSnapshot, type SnapshotResponseRow } from '../responses/service.js'
+import { MAX_REPLAY_SNAPSHOT_BYTES, planTextReplay } from './text-replay.js'
 import { accessibleChatCondition } from '../chats/temporary.js'
 import { DOC_CLOSED_CHANNEL, DOC_UPDATE_CHANNEL } from '../files/doc-events.js'
 import { bindDocSocket, closeDocsLocally, relayDocUpdateLocally } from '../files/doc-socket.js'
@@ -285,23 +286,35 @@ export async function createSocketServer(httpServer: HttpServer) {
         const replayed = await Promise.all(owned.map(async (response) => {
           const cursor = input.responseCursors[response.id] ?? 0
           const events = await readResponseEvents(response.id, cursor)
-          return { response, cursor, events }
+          const replayEvents = events.length > 0 && events.length <= 2_000
+          const needsSnapshot = !replayEvents && (cursor < response.lastSequence || response.status !== 'in_progress')
+          const compact = replayEvents ? planTextReplay(response, cursor, events) : undefined
+          return { response, events, replayEvents, needsSnapshot, compact }
         }))
-        const snapshotIds: string[] = []
-        for (const { response, cursor, events } of replayed) {
-          if (events.length > 0 && events.length <= 2_000) result.events.push(...events)
-          else if (cursor < response.lastSequence || response.status !== 'in_progress') snapshotIds.push(response.id)
-        }
-        if (snapshotIds.length) {
-          const fullRows = await db.select().from(responses).where(and(
+        const required = replayed.filter((r) => r.needsSnapshot).map((r) => r.response.id)
+        const optional = replayed.filter((r) => r.compact).map((r) => r.response.id)
+        const checkpoints = new Map<string, SnapshotResponseRow>()
+        if (required.length || optional.length) {
+          // Output is serialized JSON text. Bound optional reads in Postgres,
+          // without limiting the existing empty/over-limit replay fallback.
+          const rows = await db.select({
+            id: responses.id, status: responses.status, lastSequence: responses.lastSequence,
+            requestReceivedAt: responses.requestReceivedAt, firstReplyTextAt: responses.firstReplyTextAt,
+            output: responses.output, usage: responses.usage, error: responses.error, updatedAt: responses.updatedAt,
+          }).from(responses).where(and(
             eq(responses.userId, user.id),
-            inArray(responses.id, snapshotIds),
+            or(
+              inArray(responses.id, required),
+              and(inArray(responses.id, optional), sql`octet_length(${responses.output}) <= ${MAX_REPLAY_SNAPSHOT_BYTES}`),
+            ),
           ))
-          const fullById = new Map(fullRows.map((row) => [row.id, row]))
-          for (const id of snapshotIds) {
-            const full = fullById.get(id)
-            if (full) result.snapshots.push(toSnapshot(full))
-          }
+          for (const row of rows) checkpoints.set(row.id, row)
+        }
+        for (const { response, events, replayEvents, needsSnapshot, compact } of replayed) {
+          const row = checkpoints.get(response.id)
+          const snapshot = row && (needsSnapshot ? toSnapshot(row) : compact?.(row))
+          if (snapshot) result.snapshots.push(snapshot)
+          else if (replayEvents) result.events.push(...events)
         }
         ack(result)
       })
@@ -345,6 +358,11 @@ export async function createSocketServer(httpServer: HttpServer) {
         const events = await readResponseEvents(responseId, afterSequence)
         let snapshotSent = false
         if (events.length > 0 && events.length <= 2_000) {
+          const snapshot = planTextReplay(owned, afterSequence, events)?.(owned)
+          if (snapshot) {
+            socket.emit('response.snapshot', snapshot)
+            return
+          }
           for (const event of events) socket.emit('response.event', event)
         } else if (afterSequence < owned.lastSequence) {
           socket.emit('response.snapshot', toSnapshot(owned))
