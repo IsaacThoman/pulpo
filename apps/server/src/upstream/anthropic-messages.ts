@@ -14,6 +14,13 @@ import {
 } from './responses-input.js'
 import { ResponsesStreamBuilder, responsesUsage, type ResponsesStreamEvent, type ResponsesUsage } from './responses-builder.js'
 import { anthropicEffort, anthropicModelCapabilities, thinkingBudget } from './anthropic-models.js'
+import {
+  applyAnthropicThinkingBindingToRequest,
+  hasAnthropicThinkingBlocks,
+  isAnthropicBlockBindingError,
+  isAnthropicThinkingSignatureError,
+  stripAnthropicThinkingBlocks,
+} from './anthropic-thinking-binding.js'
 import { MAX_PARAMETER_RETRIES, logParameterRetry, rejectedOptionalParameter, withoutKey } from './parameter-retry.js'
 import { upstreamErrorDetails } from '../responses/upstream-request.js'
 
@@ -151,16 +158,6 @@ export function anthropicMessagesFromEntries(
   }
   if (merged[0]?.role !== 'user') merged.unshift({ role: 'user', content: [{ type: 'text', text: '(conversation continues)' }] })
   return merged
-}
-
-function stripThinkingBlocks(messages: AnthropicMessage[]): AnthropicMessage[] {
-  return messages
-    .map((message) => ({ ...message, content: message.content.filter((block) => block.type !== 'thinking' && block.type !== 'redacted_thinking') }))
-    .filter((message) => message.content.length > 0)
-}
-
-function hasThinkingBlocks(messages: unknown): boolean {
-  return Array.isArray(messages) && messages.some((message) => (record(message)?.content as Block[] | undefined)?.some?.((block) => block.type === 'thinking' || block.type === 'redacted_thinking'))
 }
 
 /** Translate a Responses API request body into an Anthropic Messages request body. */
@@ -371,33 +368,40 @@ function withoutOutputConfigField(body: JsonRecord, message: string): JsonRecord
   return { ...body, output_config: Object.fromEntries(Object.entries(config).filter(([key]) => !named.includes(key))) }
 }
 
-/** Whether a 400 is the preserved-thinking check rejecting a replayed signature. */
-function thinkingSignatureRejected(error: unknown, body: JsonRecord): boolean {
-  const details = upstreamErrorDetails(error)
-  if (details.status !== 400) return false
-  return hasThinkingBlocks(body.messages) && /signature/i.test(details.message)
-}
-
 /** Open an Anthropic Messages stream, degrading optional request features the provider rejects. */
 export async function openAnthropicMessagesStream(
   client: Anthropic,
   payload: JsonRecord,
   options: { signal?: AbortSignal; headers?: Record<string, string> },
 ): Promise<AsyncIterable<ResponsesStreamEvent>> {
+  const upstreamModelId = String(payload.model)
   let body = anthropicMessagesRequest(payload, { stream: true })
   // Operator pass-through knobs degrade like the standard optional ones.
   const optional = new Set([...OPTIONAL_ANTHROPIC_PARAMETERS, ...Object.keys(passthroughParameters(payload))])
+  let allowBlockBinding = true
   for (let retries = 0; ; retries += 1) {
+    const { body: requestBody, headers: requestHeaders, appliedBlockBinding } = applyAnthropicThinkingBindingToRequest(
+      body,
+      options.headers,
+      { upstreamModelId, enabled: allowBlockBinding },
+    )
     try {
-      const stream = await client.messages.create(body as never, { signal: options.signal, headers: options.headers })
-      return translateAnthropicStream(stream as unknown as AsyncIterable<unknown>, String(payload.model))
+      const stream = await client.messages.create(requestBody as never, { signal: options.signal, headers: requestHeaders })
+      return translateAnthropicStream(stream as unknown as AsyncIterable<unknown>, upstreamModelId)
     } catch (error) {
       if (retries >= MAX_PARAMETER_RETRIES) throw error
+      const details = upstreamErrorDetails(error)
       const message = error instanceof Error ? error.message : String(error)
       // Replayed thinking from an edited or compacted history no longer validates; drop it and retry.
-      if (thinkingSignatureRejected(error, body)) {
+      if (isAnthropicThinkingSignatureError(details.status, details.message, hasAnthropicThinkingBlocks(requestBody.messages))) {
         logParameterRetry('anthropic_messages', 'messages.thinking', message)
-        body = Object.assign({}, body, { messages: stripThinkingBlocks(body.messages as AnthropicMessage[]) })
+        body = Object.assign({}, body, { messages: stripAnthropicThinkingBlocks(body.messages as unknown[]) })
+        continue
+      }
+      // Drop only `thinking.block_binding` + its beta header when a proxy rejects them, keeping `thinking` intact.
+      if (isAnthropicBlockBindingError(details.status, details.message, appliedBlockBinding)) {
+        logParameterRetry('anthropic_messages', 'thinking.block_binding', message)
+        allowBlockBinding = false
         continue
       }
       const parameter = rejectedOptionalParameter(error, body, optional)

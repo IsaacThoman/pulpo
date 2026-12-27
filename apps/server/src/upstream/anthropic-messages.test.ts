@@ -10,6 +10,7 @@ import {
   openAnthropicMessagesStream,
   translateAnthropicStream,
 } from './anthropic-messages.js'
+import { ANTHROPIC_THINKING_BINDING_BETA } from './anthropic-thinking-binding.js'
 import type { NeutralEntry } from './responses-input.js'
 import type { ResponsesStreamEvent } from './responses-builder.js'
 
@@ -460,12 +461,21 @@ describe('openAnthropicMessagesStream', () => {
 
   it('strips replayed thinking blocks when their signature is rejected', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    const callerHeaders = { 'x-h': '1' }
     const create = vi.fn()
       .mockRejectedValueOnce(anthropicError(400, 'messages.1.content.0: Invalid `signature` in `thinking` block'))
       .mockResolvedValueOnce(items([{ type: 'message_start', message: { id: 'm', model: 'claude-opus-4-6' } }, { type: 'message_stop' }]))
-    const events = await collect(await openAnthropicMessagesStream(client(create), withThinking, { headers: { 'x-h': '1' } }))
+    const events = await collect(await openAnthropicMessagesStream(client(create), withThinking, { headers: callerHeaders }))
     expect(terminal(events).status).toBe('completed')
     expect((create.mock.calls[0]![0] as { messages: Array<{ content: unknown[] }> }).messages[1]!.content).toHaveLength(2)
+    expect(create.mock.calls[0]![0]).toMatchObject({
+      thinking: { type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
+    })
+    expect(create.mock.calls[0]![1]).toEqual({
+      signal: undefined,
+      headers: { 'x-h': '1', 'anthropic-beta': ANTHROPIC_THINKING_BINDING_BETA },
+    })
+    expect(callerHeaders).toEqual({ 'x-h': '1' })
     expect(create.mock.calls[1]![0]).toMatchObject({
       messages: [
         { role: 'user', content: [{ type: 'text', text: 'q' }] },
@@ -474,8 +484,100 @@ describe('openAnthropicMessagesStream', () => {
       ],
       thinking: { type: 'adaptive', display: 'summarized' },
     })
+    expect((create.mock.calls[1]![0] as { thinking?: Record<string, unknown> }).thinking).not.toHaveProperty('block_binding')
     expect(create.mock.calls[1]![0]).not.toHaveProperty('temperature')
     expect(create.mock.calls[1]![1]).toEqual({ signal: undefined, headers: { 'x-h': '1' } })
+  })
+
+  it('proactively attaches block_binding + beta header on adaptive models with replayed thinking, and skips otherwise', async () => {
+    // anthropicMessagesRequest itself stays pure (no block_binding).
+    const pureBody = anthropicMessagesRequest({ ...withThinking, model: 'claude-sonnet-5-6' }, { stream: true })
+    expect(pureBody.thinking).toEqual({ type: 'adaptive', display: 'summarized' })
+
+    const ok = () => items([{ type: 'message_start', message: { id: 'm', model: 'claude-sonnet-5-6' } }, { type: 'message_stop' }])
+    const headers = { 'Anthropic-Beta': 'interleaved-thinking-2025-05-14', 'x-h': '1' }
+    const adaptiveCreate = vi.fn().mockResolvedValueOnce(ok())
+    await openAnthropicMessagesStream(
+      client(adaptiveCreate),
+      {
+        ...withThinking,
+        model: 'claude-sonnet-5-6',
+        input: [
+          { role: 'user', content: 'q' },
+          { type: 'reasoning', summary: [{ type: 'summary_text', text: 't' }], pulpo_format: 'anthropic_messages', pulpo_model: 'claude-sonnet-5-6', pulpo_signature: 'sig' },
+          { role: 'assistant', content: 'a' },
+          { role: 'user', content: 'again' },
+        ],
+      },
+      { headers },
+    )
+    expect(adaptiveCreate.mock.calls[0]![0]).toMatchObject({
+      thinking: { type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
+    })
+    expect(adaptiveCreate.mock.calls[0]![1]).toEqual({
+      signal: undefined,
+      headers: { 'x-h': '1', 'anthropic-beta': `interleaved-thinking-2025-05-14,${ANTHROPIC_THINKING_BINDING_BETA}` },
+    })
+    expect(headers).toEqual({ 'Anthropic-Beta': 'interleaved-thinking-2025-05-14', 'x-h': '1' })
+
+    // Turn 1 (no thinking blocks) -> no block_binding, no beta header
+    const turn1Create = vi.fn().mockResolvedValueOnce(ok())
+    await openAnthropicMessagesStream(client(turn1Create), { model: 'claude-sonnet-5-6', input: 'hi', reasoning: { effort: 'high' } }, {})
+    expect(turn1Create.mock.calls[0]![0]).toMatchObject({ thinking: { type: 'adaptive', display: 'summarized' } })
+    expect((turn1Create.mock.calls[0]![0] as { thinking?: Record<string, unknown> }).thinking).not.toHaveProperty('block_binding')
+    expect(turn1Create.mock.calls[0]![1]).toEqual({ signal: undefined, headers: undefined })
+
+    // Legacy model & non-Claude model -> no block_binding, no beta header
+    for (const model of ['claude-sonnet-4-5', 'glm-4.6']) {
+      const legacyCreate = vi.fn().mockResolvedValueOnce(ok())
+      await openAnthropicMessagesStream(client(legacyCreate), {
+        model,
+        reasoning: { effort: 'high' },
+        input: [
+          { role: 'user', content: 'q' },
+          { type: 'reasoning', summary: [{ type: 'summary_text', text: 't' }], pulpo_format: 'anthropic_messages', pulpo_model: model, pulpo_signature: 'sig' },
+          { role: 'assistant', content: 'a' },
+          { role: 'user', content: 'again' },
+        ],
+      }, {})
+      expect((legacyCreate.mock.calls[0]![0] as { thinking?: Record<string, unknown> }).thinking).not.toHaveProperty('block_binding')
+      expect(legacyCreate.mock.calls[0]![1]).toEqual({ signal: undefined, headers: undefined })
+    }
+  })
+
+  it('drops only block_binding + beta header when rejected by a proxy, then strips thinking on a signature 400', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    const create = vi.fn()
+      .mockRejectedValueOnce(anthropicError(400, 'thinking.block_binding: Extra inputs are not permitted'))
+      .mockRejectedValueOnce(anthropicError(
+        400,
+        'messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to "drop_block". That setting requires the `thinking-binding-controls-2026-08-01` value in the `anthropic-beta` header. The `system` prompt differs from the one this block was created with.',
+      ))
+      .mockResolvedValueOnce(items([{ type: 'message_start', message: { id: 'm', model: 'claude-opus-4-6' } }, { type: 'message_stop' }]))
+
+    const events = await collect(await openAnthropicMessagesStream(client(create), withThinking, { headers: { 'x-h': '1' } }))
+    expect(terminal(events).status).toBe('completed')
+    expect(create).toHaveBeenCalledTimes(3)
+    // Call 1: proactive block_binding + beta
+    expect(create.mock.calls[0]![0]).toMatchObject({
+      thinking: { type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
+    })
+    expect(create.mock.calls[0]![1]).toEqual({ signal: undefined, headers: { 'x-h': '1', 'anthropic-beta': ANTHROPIC_THINKING_BINDING_BETA } })
+    // Call 2: dropped ONLY block_binding + beta (thinking kept intact!)
+    expect(create.mock.calls[1]![0]).toMatchObject({ thinking: { type: 'adaptive', display: 'summarized' } })
+    expect((create.mock.calls[1]![0] as { thinking?: Record<string, unknown> }).thinking).not.toHaveProperty('block_binding')
+    expect(create.mock.calls[1]![1]).toEqual({ signal: undefined, headers: { 'x-h': '1' } })
+    expect((create.mock.calls[1]![0] as { messages: Array<{ content: unknown[] }> }).messages[1]!.content).toHaveLength(2)
+    // Call 3: stripped thinking blocks (thinking parameter still intact!)
+    expect(create.mock.calls[2]![0]).toMatchObject({
+      thinking: { type: 'adaptive', display: 'summarized' },
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'q' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'a' }] },
+        { role: 'user', content: [{ type: 'text', text: 'again' }] },
+      ],
+    })
+    expect(create.mock.calls[2]![1]).toEqual({ signal: undefined, headers: { 'x-h': '1' } })
   })
 
   it('drops an optional parameter named in a 400', async () => {
