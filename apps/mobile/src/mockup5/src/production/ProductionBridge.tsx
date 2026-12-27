@@ -143,6 +143,35 @@ function mapChat(chat: ServerChat, messages: PrototypeMessage[] = [], detailLoad
   }
 }
 
+// oxlint-disable-next-line react/only-export-components -- shared with reconciliation tests and benchmark
+export function applyProductionChatList(
+  state: PrototypeStore,
+  namespace: string,
+  chats?: ServerChat[],
+  deleted?: ServerChat[],
+  folders?: ServerFolder[],
+): Pick<PrototypeStore, 'chats' | 'folders'> {
+  if (state.productionNamespace !== namespace) return state
+  const oldChats = new Map(state.chats.map((chat) => [chat.id, chat]))
+  const serverChats = [...(chats ?? []), ...(deleted ?? [])]
+  const serverChatIds = new Set(serverChats.map((chat) => chat.id))
+  acknowledgeOptimisticChatList(namespace, serverChatIds)
+  const pendingChatIds = pendingOptimisticChatIds(namespace)
+  const pendingLocalChats = state.chats.filter((chat) => pendingChatIds.has(chat.id) && !serverChatIds.has(chat.id))
+  return {
+    chats: [
+      ...pendingLocalChats,
+      ...serverChats.map((chat) => mapChat(
+        { ...chat, queuedMessages: chat.queuedMessages ?? selectChatQueuedMessages(state, chat.id) },
+        EMPTY_PROTOTYPE_MESSAGES,
+        selectChatDetailLoaded(state, chat.id),
+        oldChats.get(chat.id),
+      )),
+    ],
+    folders: folders ? mergeServerFolders(folders, state.folders) : state.folders,
+  }
+}
+
 function sameStringArray(left?: readonly string[], right?: readonly string[]): boolean {
   if (left === right) return true
   if (!left || !right || left.length !== right.length) return false
@@ -713,27 +742,7 @@ export const ProductionBridge = memo(function ProductionBridge({ activeChatId }:
   useEffect(() => {
     if (!chats.data && !deleted.data && !folders.data) return
     serverHydrated.current = true
-    usePrototypeStore.setState((state) => {
-      if (state.productionNamespace !== namespace) return state
-      const oldChats = new Map(state.chats.map((chat) => [chat.id, chat]))
-      const serverChats = [...(chats.data ?? []), ...(deleted.data ?? [])]
-      const serverChatIds = new Set(serverChats.map((chat) => chat.id))
-      acknowledgeOptimisticChatList(namespace, serverChatIds)
-      const pendingChatIds = pendingOptimisticChatIds(namespace)
-      const pendingLocalChats = state.chats.filter((chat) => pendingChatIds.has(chat.id) && !serverChatIds.has(chat.id))
-      return {
-        chats: [
-          ...pendingLocalChats,
-          ...serverChats.map((chat) => mapChat(
-            { ...chat, queuedMessages: chat.queuedMessages ?? selectChatQueuedMessages(state, chat.id) },
-            EMPTY_PROTOTYPE_MESSAGES,
-            selectChatDetailLoaded(state, chat.id),
-            oldChats.get(chat.id),
-          )),
-        ],
-        folders: folders.data ? mergeServerFolders(folders.data, state.folders) : state.folders,
-      }
-    })
+    usePrototypeStore.setState((state) => applyProductionChatList(state, namespace, chats.data, deleted.data, folders.data))
   }, [chats.data, deleted.data, folders.data, namespace])
 
   useEffect(() => {
