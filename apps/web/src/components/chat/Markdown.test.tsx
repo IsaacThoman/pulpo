@@ -1,11 +1,48 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { Markdown } from './Markdown'
-import { loadSyntaxHighlight } from './markdown-blocks'
+import { createDefinitionAppender, loadSyntaxHighlight } from './markdown-blocks'
 import { loadKatex } from './markdown-katex'
 
 beforeAll(async () => {
   await Promise.all([loadKatex(), loadSyntaxHighlight()])
+})
+
+describe('numeric link definitions', () => {
+  const definitions = '[1]: /one\n[2]: /two\n[01]: /leading-zero'
+  const append = createDefinitionAppender(definitions)
+  const render = (content: string) => renderToStaticMarkup(<ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>)
+
+  it.each([
+    '[full][ 1 ] and [tab][\t2\t]',
+    '[ 1 ][] and [2] and [01]',
+    '![image][ 1 ] ![2][] ![01]',
+    '[outer [inner][2]][1] and [![nested][2]][1]',
+    '[1][missing] and [1][2] and [2][1]',
+    String.raw`\[1] and [escaped \] text][2] and \\[1]`,
+    '> [quoted][\n> 1 ]',
+    'Open [link][1',
+    'Inline [link](/elsewhere) and `[1]`',
+    '~~~ [open fence]',
+    '<!-- [open comment]',
+  ])('matches the full set of GFM definitions for %s', block => {
+    expect(render(append(block))).toBe(render(`${block}\n\n${definitions}`))
+  })
+
+  it.each([
+    '[1]: /duplicate', '[name]: /named', '[ 2 ]: /spaced', '[2]: <unfinished',
+    '[2]: /unbalanced(', '[2]: /url "title"', '[2]:\n  /url', '[2]: /cost$',
+  ])('keeps all definitions for ambiguous or complex syntax %s', line => {
+    const all = '[1]: /one\n' + line
+    expect(createDefinitionAppender(all)('See [1]')).toBe('See [1]\n\n' + all)
+  })
+
+  it('keeps links referenced indirectly from footnotes', () => {
+    const html = renderToStaticMarkup(<Markdown content={'Claim[^a]\n\n[1]: /one\n[2]: /two\n\n[^a]: See [source][2]'} />)
+    expect(html).toContain('href="/two"')
+  })
 })
 
 describe('Markdown responsive containment', () => {
