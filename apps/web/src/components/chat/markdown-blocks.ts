@@ -78,6 +78,42 @@ export function splitMarkdownDefinitions(definitions: string): {
   }
 }
 
+// Only omit lines that are unambiguously invisible definitions. A partial
+// destination, unbalanced parentheses or a title can instead render as prose.
+function indexNumericDefinitions(definitions: string): Map<string, string> | null {
+  const index = new Map<string, string>()
+  for (const line of definitions.split(/\n+/)) {
+    const match = /^\[(\d{1,9})\]: [\w./:?&=%+#~-]+$/.exec(line)
+    if (!match || index.has(match[1]!)) return null
+    index.set(match[1]!, line)
+  }
+  return index
+}
+
+/** Keep a memoized block's content prop stable while unrelated citations stream in. */
+export function createDefinitionAppender(definitions: string): (block: string) => string {
+  const { linkDefinitions, footnoteDefinitions } = splitMarkdownDefinitions(definitions)
+  const index = footnoteDefinitions ? null : indexNumericDefinitions(linkDefinitions)
+  return (block) => {
+    if (!block.includes('[')) return block
+    // Multiline containers can split labels, open HTML/fences can swallow
+    // definitions, and math preprocessing can rewrite the source.
+    if (index && !/[\r\n<\\$]|```|~~~/.test(block)) {
+      const used = new Set<string>()
+      // Over-include candidates even inside nested links, images or code.
+      // CommonMark trims spaces and tabs for full, collapsed and shortcut labels.
+      for (const match of block.matchAll(/\[[ \t]*(\d+)[ \t]*\]/g)) {
+        const line = index.get(match[1]!)
+        if (line) used.add(line)
+      }
+      return used.size ? `${block}\n\n${[...used].join('\n')}` : block
+    }
+    let next = linkDefinitions ? `${block}\n\n${linkDefinitions}` : block
+    if (footnoteDefinitions && block.includes('[^')) next += `\n\n${footnoteDefinitions}`
+    return next
+  }
+}
+
 /** Fast check for whether a Markdown block could contain inline or display math delimiters. */
 export function hasMathSyntax(content: string): boolean {
   return content.includes('$') || content.includes('\\[') || content.includes('\\(')

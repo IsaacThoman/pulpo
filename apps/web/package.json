@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "test:responsive": "node tests/responsive-layout.browser.mjs",
     "test:code-preview": "node tests/code-preview.browser.mjs && node tests/code-preview.browser.mjs --build",
+    "bench:markdown": "node tests/markdown-streaming.browser.mjs",
     "test:long-thread-opening": "node tests/long-thread-opening.browser.mjs",
     "test:attachment-scroll": "node tests/attachment-scroll.browser.mjs",
     "test:table-preview": "node tests/table-preview.browser.mjs",
