@@ -143,6 +143,14 @@ function mapChat(chat: ServerChat, messages: PrototypeMessage[] = [], detailLoad
   }
 }
 
+// The duplicate endpoint returns a summary. Only the copy's detail has its remapped message IDs.
+// oxlint-disable-next-line react/only-export-components -- also called by the sidebar
+export function insertDuplicatedChat(namespace: string, copy: ServerChat): void {
+  const state = usePrototypeStore.getState()
+  if (state.productionNamespace !== namespace || state.chats.some((chat) => chat.id === copy.id)) return
+  state.upsertChat(mapChat(copy))
+}
+
 // oxlint-disable-next-line react/only-export-components -- shared with reconciliation tests and benchmark
 export function applyProductionChatList(
   state: PrototypeStore,
