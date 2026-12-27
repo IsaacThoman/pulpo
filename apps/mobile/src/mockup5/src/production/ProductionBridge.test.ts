@@ -129,6 +129,15 @@ describe('chat list reconciliation', () => {
     return usePrototypeStore.getState()
   }
 
+  it('avoids scanning cached chats for both known and newly listed IDs', async () => {
+    const a = chat('a', 'A')
+    const state = await hydrate(a)
+    const chats = [...state.chats]
+    const find = vi.spyOn(chats, 'find')
+    applyProductionChatList({ ...state, chats }, namespace, [a, chat('new', 'New')])
+    expect(find).not.toHaveBeenCalled()
+  })
+
   it('keeps pending local chats until listed and carries cached state through reordering and deletion', async () => {
     const a = chat('a', 'A')
     const b = chat('b', 'B')

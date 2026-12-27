@@ -153,6 +153,10 @@ export function applyProductionChatList(
 ): Pick<PrototypeStore, 'chats' | 'folders'> {
   if (state.productionNamespace !== namespace) return state
   const oldChats = new Map(state.chats.map((chat) => [chat.id, chat]))
+  // Selectors historically use the first match, while Files metadata uses the last.
+  const firstChats = oldChats.size === state.chats.length
+    ? oldChats
+    : new Map(state.chats.map((chat) => [chat.id, chat] as const).reverse())
   const serverChats = [...(chats ?? []), ...(deleted ?? [])]
   const serverChatIds = new Set(serverChats.map((chat) => chat.id))
   acknowledgeOptimisticChatList(namespace, serverChatIds)
@@ -162,9 +166,9 @@ export function applyProductionChatList(
     chats: [
       ...pendingLocalChats,
       ...serverChats.map((chat) => mapChat(
-        { ...chat, queuedMessages: chat.queuedMessages ?? selectChatQueuedMessages(state, chat.id) },
+        { ...chat, queuedMessages: chat.queuedMessages ?? selectChatQueuedMessages(state, chat.id, firstChats) },
         EMPTY_PROTOTYPE_MESSAGES,
-        selectChatDetailLoaded(state, chat.id),
+        selectChatDetailLoaded(state, chat.id, firstChats),
         oldChats.get(chat.id),
       )),
     ],
