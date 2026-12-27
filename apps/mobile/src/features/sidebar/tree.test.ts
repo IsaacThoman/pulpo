@@ -271,6 +271,31 @@ describe('moving in the drawer', () => {
     expect(folderOutline(undefined, true)).toEqual([])
   })
 
+  it('keeps numeric and locale-specific accent ordering stable without reordering the sidebar', () => {
+    const folders = ['Cafe 10', 'café 2', 'Cafe 2', 'CAFE 2', 'Café 1'].map((name, index) => ({
+      id: String(index), parentId: CHATS, name, systemRole: null,
+    }))
+    const expected = [...folders].sort((left, right) =>
+      left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' }))
+    const input = sidebar({ folders })
+    Object.freeze(folders)
+    expect(folderOutline(input, false)).toEqual(expected.map(({ id, name }) => ({ id, name, depth: 0 })))
+  })
+
+  it('visits each folder once when a broken Archive branch loops back to the Archive', () => {
+    const loop = sidebar({
+      folders: [
+        { id: ARCHIVE, parentId: 'old', name: 'Archive', systemRole: 'archive' },
+        { id: 'old', parentId: ARCHIVE, name: 'Old', systemRole: null },
+      ],
+    })
+    expect(folderOutline(loop, true)).toEqual([
+      { id: ARCHIVE, name: 'Archive', depth: 0 },
+      { id: 'old', name: 'Old', depth: 1 },
+    ])
+    expect(folderOutline(loop, false)).toEqual([])
+  })
+
   it('knows what is inside what, without looping on a broken tree', () => {
     expect(isWithin(state, 'q9', 'work')).toBe(true)
     expect(isWithin(state, 'work', 'work')).toBe(true)
