@@ -1471,6 +1471,9 @@ export const useChat = create<ChatState>()((set, get) => ({
   },
 
   applyResponseSnapshot: (snapshot, options) => {
+    // Live events advance the view before the deferred cache write. A slower
+    // reconnect replay must not rewind that view or discard its live suffix.
+    if (snapshot.status === 'in_progress' && snapshot.sequence < (get().responseSequences[snapshot.responseId] ?? 0)) return
     const currentSnapshot = accumulatedResponseSnapshots.get(snapshot.responseId)
     const acceptedSnapshot = currentSnapshot ? mergeResponseSnapshots(currentSnapshot, snapshot) : snapshot
     if (currentSnapshot && acceptedSnapshot === currentSnapshot) return
