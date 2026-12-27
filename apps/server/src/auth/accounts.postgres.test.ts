@@ -54,7 +54,7 @@ describe('signed-in account cookie parsing', () => {
 
 describe.skipIf(!enabled)('account switching with PostgreSQL', () => {
   beforeEach(async () => {
-    if (!process.env.DATABASE_URL?.includes('/pulpo_account_switching_test')) throw new Error('Use a disposable pulpo_account_switching_test database')
+    if (!process.env.DATABASE_URL || new URL(process.env.DATABASE_URL).pathname !== '/pulpo_account_switching_test') throw new Error('Use a disposable pulpo_account_switching_test database')
     await app?.close()
     await db.transaction(async (tx) => {
       await tx.execute(sql`set local client_min_messages = warning`)
