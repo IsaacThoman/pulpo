@@ -493,6 +493,22 @@ describe('folder modes', () => {
     expect((await refused(call(h, sessionId, 'folder.search', { pattern: '(', path: '', limit: 10 }))).code).toBe('invalid_request')
   })
 
+  it.each([true, false])('preserves Unicode and search limits across disk and pending files (fixed=%s)', async (fixed) => {
+    const sessionId = await session('suggest')
+    const diskLine = 'match café 東京 🐙'
+    await writeFile(path.join(folder, 'src', 'a.ts'), `header\r\n${diskLine}\r\n`)
+    // The 2,000-code-unit line cap lands between the two halves of the emoji.
+    const prefix = 'match'.padEnd(1_999, 'x')
+    await ok(put(sessionId, 'src/b.ts', `${prefix}🐙tail\n`, null))
+    const search = (limit: number) => ok(call(h, sessionId, 'folder.search', { path: 'src', pattern: 'match', fixed, limit }))
+    const first = { path: 'src/a.ts', line: 2, text: diskLine }
+    expect(await search(1)).toEqual({ matches: [first], truncated: true })
+    expect(await search(2)).toEqual({
+      matches: [first, { path: 'src/b.ts', line: 1, text: `${prefix}\ud83d…` }],
+      truncated: false,
+    })
+  })
+
   it('sends files inline or through the transfer with their version', async () => {
     const sessionId = await session('read')
     const transfer = { url: '/api/computer/transfers/f?token=t' }

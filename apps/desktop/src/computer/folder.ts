@@ -235,7 +235,10 @@ export class FolderService {
       if (text === null) return
       for (const found of match(text, params.limit - matches.length + 1)) {
         if (matches.length >= params.limit) { truncated = true; return }
-        matches.push({ path: node.relative, line: found.line, text: found.text })
+        // A V8 substring can keep the whole file alive. Copy only accepted lines, preserving
+        // every UTF-16 code unit even when truncation splits a surrogate pair.
+        const lineText = Buffer.from(found.text, 'utf16le').toString('utf16le')
+        matches.push({ path: node.relative, line: found.line, text: lineText })
       }
     }
     const visit = async (folder: Node): Promise<void> => {
