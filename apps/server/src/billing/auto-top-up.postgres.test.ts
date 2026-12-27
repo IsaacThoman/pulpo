@@ -90,6 +90,7 @@ vi.mock('./stripe.js', async (original) => {
   return { ...actual, getStripeClient: () => client }
 })
 
+const { getStripeClient } = await import('./stripe.js')
 const { queueAutoTopUpChecks, runAutoTopUp, sweepAutoTopUps, updateAutoTopUpSettings } = await import('./auto-top-up.js')
 const { maintenanceQueue } = await import('../jobs.js')
 const { processStripeWebhookEvent } = await import('./webhooks.js')
@@ -221,7 +222,7 @@ describe.skipIf(!enabled)('automatic top-ups in PostgreSQL', () => {
     expect(summary).toMatchObject({ state: 'active', enabled: true, monthSpentCents: 0 })
   })
 
-  it('records a charge that was paid before the worker stopped', async () => {
+  it.each(['already paid', 'paid during cleanup', 'void failed'])('reconciles an interrupted charge when %s', async (outcome) => {
     const userId = await account(0)
     const attemptId = randomUUID()
     const invoiceId = `in_${randomUUID()}`
@@ -234,6 +235,18 @@ describe.skipIf(!enabled)('automatic top-ups in PostgreSQL', () => {
       id: attemptId, userId, status: 'processing', creditCents: 2_500, chargeCents: 2_688,
       stripePaymentMethodId: `pm_${userId}`, stripeInvoiceId: invoiceId, createdAt: new Date(Date.now() - 20 * 60 * 1_000),
     })
+    const invoices = getStripeClient().invoices
+    if (outcome !== 'already paid') {
+      vi.mocked(invoices.retrieve).mockResolvedValueOnce({ id: invoiceId, status: 'open' } as never)
+    }
+    if (outcome === 'void failed') {
+      vi.mocked(invoices.retrieve).mockResolvedValueOnce({ id: invoiceId, status: 'open' } as never)
+      vi.mocked(invoices.voidInvoice).mockRejectedValueOnce(new Error('Stripe unavailable'))
+      await sweepAutoTopUps()
+      expect((await attempts(userId))[0]?.status).toBe('processing')
+      expect(await runAutoTopUp(userId)).toBe(0)
+      expect(stripe.created).toBe(0)
+    }
     await sweepAutoTopUps()
     expect((await attempts(userId))[0]?.status).toBe('succeeded')
     expect(await balance(userId)).toBe(25_000_000)
@@ -258,11 +271,24 @@ describe.skipIf(!enabled)('automatic top-ups in PostgreSQL', () => {
       ...abandoned, id: `cs_${randomUUID()}`, status: 'complete',
       setup_intent: { id: `seti_${randomUUID()}`, status: 'succeeded', payment_method: { id: `pm_${userId}`, card: { brand: 'visa', last4: '4242' } } },
     }
-    stripe.sessions.set(completed.id, completed)
     await db.insert(billingCheckouts).values({ id: randomUUID(), userId, idempotencyKey: randomUUID(), kind: 'payment_method', enableAutoTopUp: true, stripeCheckoutSessionId: completed.id })
+    stripe.sessions.set(completed.id, { ...completed, setup_intent: { ...completed.setup_intent, status: 'processing' } })
+    await processStripeWebhookEvent(syntheticEvent(`evt_${randomUUID()}`, 'checkout.session.completed', completed as never, Math.floor(Date.now() / 1_000)))
+    expect((await db.select().from(billingAccounts).where(eq(billingAccounts.userId, userId)))[0]).toMatchObject({
+      autoTopUpEnabled: false, stripePaymentMethodId: null,
+    })
+    stripe.sessions.set(completed.id, completed)
     await processStripeWebhookEvent(syntheticEvent(`evt_${randomUUID()}`, 'checkout.session.completed', completed as never, Math.floor(Date.now() / 1_000)))
     expect((await db.select().from(billingAccounts).where(eq(billingAccounts.userId, userId)))[0]).toMatchObject({
       autoTopUpEnabled: true, stripePaymentMethodId: `pm_${userId}`, paymentMethodLast4: '4242',
+    })
+
+    // Reconciliation can deliver the same checkout with a different event ID.
+    await updateAutoTopUpSettings(userId, { ...settings, enabled: false })
+    await db.update(billingAccounts).set({ stripePaymentMethodId: 'pm_replacement' }).where(eq(billingAccounts.userId, userId))
+    await processStripeWebhookEvent(syntheticEvent(`evt_${randomUUID()}`, 'checkout.session.completed', completed as never, Math.floor(Date.now() / 1_000)))
+    expect((await db.select().from(billingAccounts).where(eq(billingAccounts.userId, userId)))[0]).toMatchObject({
+      autoTopUpEnabled: false, stripePaymentMethodId: 'pm_replacement',
     })
   })
 

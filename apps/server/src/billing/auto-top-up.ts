@@ -145,7 +145,7 @@ async function publishBillingChange(userId: string): Promise<void> {
 async function startAttempt(userId: string, now: Date): Promise<Attempt | null> {
   return db.transaction(async (tx) => {
     const [user] = await tx.select({ balanceMicros: users.balanceMicros, blocked: users.blocked, deletionRequestedAt: users.deletionRequestedAt })
-      .from(users).where(eq(users.id, userId)).limit(1)
+      .from(users).where(eq(users.id, userId)).limit(1).for('update')
     if (!user || user.blocked || user.deletionRequestedAt) return null
     // Serializes attempts per user; the partial unique index backs this up across workers.
     const [account] = await tx.select().from(billingAccounts).where(eq(billingAccounts.userId, userId)).for('update')
@@ -197,14 +197,18 @@ function customerFacingFailure(error: unknown): { code: string; message: string 
   return { code: 'payment_failed', message: 'The saved card could not be charged.' }
 }
 
-async function voidOpenInvoice(stripe: Stripe, invoiceId: string): Promise<void> {
-  try {
-    const invoice = await stripe.invoices.retrieve(invoiceId)
-    if (invoice.status === 'open') await stripe.invoices.voidInvoice(invoiceId)
-    else if (invoice.status === 'draft') await stripe.invoices.del(invoiceId)
-  } catch (error) {
-    log('warn', 'auto_top_up.void_failed', { invoiceId, error: errorMessage(error) })
+// A payment may settle while cleanup is in flight. Leave the attempt processing
+// on any uncertain outcome so a second worker cannot charge the card again.
+async function closeUnpaidInvoice(stripe: Stripe, invoiceId: string): Promise<'paid' | 'closed'> {
+  const invoice = await stripe.invoices.retrieve(invoiceId)
+  if (invoice.status === 'paid') {
+    await recordPaidInvoice(invoice)
+    return 'paid'
   }
+  if (invoice.status === 'open' || invoice.status === 'uncollectible') await stripe.invoices.voidInvoice(invoiceId)
+  else if (invoice.status === 'draft') await stripe.invoices.del(invoiceId)
+  else if (invoice.status !== 'void') throw new Error(`Unknown automatic top-up invoice status: ${invoice.status}`)
+  return 'closed'
 }
 
 async function recordPaidInvoice(invoice: Stripe.Invoice): Promise<void> {
@@ -263,7 +267,7 @@ async function chargeAttempt(attempt: Attempt): Promise<boolean> {
       log('error', 'auto_top_up.charge_interrupted', { attemptId: attempt.id, userId: attempt.userId, invoiceId, error: errorMessage(error) })
       throw error
     }
-    if (invoiceId) await voidOpenInvoice(stripe, invoiceId)
+    if (invoiceId && await closeUnpaidInvoice(stripe, invoiceId) === 'paid') return true
     const failure = customerFacingFailure(error)
     log('warn', 'auto_top_up.charge_failed', { attemptId: attempt.id, userId: attempt.userId, invoiceId, code: failure.code })
     const failedUserId = await db.transaction((tx) => failAutoTopUpAttempt(tx, { attemptId: attempt.id, ...failure }))
@@ -310,7 +314,7 @@ async function resolveStaleAttempts(now: Date): Promise<void> {
         await recordPaidInvoice(invoice)
         continue
       }
-      if (invoice) await voidOpenInvoice(stripe, invoice.id)
+      if (invoice && await closeUnpaidInvoice(stripe, invoice.id) === 'paid') continue
       // The card was never charged, so leave automatic top-ups on for the next check.
       const userId = await db.transaction((tx) => failAutoTopUpAttempt(tx, {
         attemptId: attempt.id,

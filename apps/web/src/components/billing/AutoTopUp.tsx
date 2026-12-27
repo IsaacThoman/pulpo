@@ -151,12 +151,8 @@ export function AutoTopUpDialog({ open, onOpenChange, autoTopUp, availableBalanc
     return true
   })
 
-  const replaceCard = () => run(async () => {
-    if (!validationError && thresholdCents !== null && amountCents !== null && monthlyLimitCents !== null) {
-      await saveAutoTopUpSettings({ enabled, thresholdCents, amountCents, monthlyLimitCents })
-    }
-    return addCard(enabled)
-  })
+  // Changing the card must not apply unsaved settings or trigger a charge on the old card.
+  const replaceCard = () => run(() => addCard(false))
 
   const removeCard = () => run(async () => {
     await removeAutoTopUpPaymentMethod()
