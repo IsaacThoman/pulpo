@@ -51,3 +51,43 @@ export function originTransform(
     scale,
   }
 }
+
+/**
+ * The image's fitted size inside `viewport`, or `null` when the reported source dimensions are
+ * missing or non-positive (so a bad decode measurement never collapses pan bounds to zero).
+ */
+export function fittedImageSize(
+  viewport: { width: number; height: number },
+  source: { width?: number; height?: number },
+): { width: number; height: number } | null {
+  'worklet'
+  const sourceWidth = source.width ?? 0
+  const sourceHeight = source.height ?? 0
+  if (!Number.isFinite(sourceWidth) || !Number.isFinite(sourceHeight) || sourceWidth <= 0 || sourceHeight <= 0) return null
+  if (viewport.width <= 0 || viewport.height <= 0) return null
+  const sourceRatio = sourceWidth / sourceHeight
+  const viewportRatio = viewport.width / viewport.height
+  if (sourceRatio > viewportRatio) return { width: viewport.width, height: viewport.width / sourceRatio }
+  return { width: viewport.height * sourceRatio, height: viewport.height }
+}
+
+/**
+ * What a single-finger drag in the Android image viewer means once it moves past slop:
+ * `0` undecided, `1` pan zoomed image, `2` turn page, `3` drag to dismiss.
+ */
+export const IMAGE_DRAG_UNDECIDED = 0
+export const IMAGE_DRAG_ZOOM_PAN = 1
+export const IMAGE_DRAG_PAGE = 2
+export const IMAGE_DRAG_DISMISS = 3
+export const IMAGE_ZOOM_THRESHOLD = 1.01
+export const IMAGE_TAP_MAX_DISTANCE = 10
+
+export function classifyImageDrag(scale: number, dx: number, dy: number): number {
+  'worklet'
+  if (scale > IMAGE_ZOOM_THRESHOLD) return IMAGE_DRAG_ZOOM_PAN
+  const absX = Math.abs(dx)
+  const absY = Math.abs(dy)
+  if (absY >= 12 && absY > absX) return IMAGE_DRAG_DISMISS
+  if (absX >= 10 && absX >= absY) return IMAGE_DRAG_PAGE
+  return IMAGE_DRAG_UNDECIDED
+}

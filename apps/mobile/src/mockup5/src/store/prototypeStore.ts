@@ -141,20 +141,26 @@ export function selectChatMessages(state: PrototypeStore, chatId: string | null 
     ?? EMPTY_PROTOTYPE_MESSAGES;
 }
 
-export function selectChatDetailLoaded(state: PrototypeStore, chatId: string | null | undefined): boolean {
+export function selectChatDetailLoaded(
+  state: PrototypeStore,
+  chatId: string | null | undefined,
+  chatsById?: ReadonlyMap<string, PrototypeChat>,
+): boolean {
   if (!chatId) return false;
   if (chatId in state.detailLoadedByChatId) return state.detailLoadedByChatId[chatId] === true;
-  const chat = state.chats.find((candidate) => candidate.id === chatId);
+  const chat = chatsById ? chatsById.get(chatId) : state.chats.find((candidate) => candidate.id === chatId);
   return Boolean(chat && chat.detailLoaded !== false);
 }
 
 export function selectChatQueuedMessages(
   state: PrototypeStore,
   chatId: string | null | undefined,
+  chatsById?: ReadonlyMap<string, PrototypeChat>,
 ): MobileQueuedMessage[] | undefined {
   if (!chatId) return undefined;
   if (chatId in state.queuedMessagesByChatId) return state.queuedMessagesByChatId[chatId];
-  return state.chats.find((chat) => chat.id === chatId)?.queuedMessages;
+  const chat = chatsById ? chatsById.get(chatId) : state.chats.find((candidate) => candidate.id === chatId);
+  return chat?.queuedMessages;
 }
 
 function omitChatKeys<T>(record: Record<string, T>, ids: ReadonlySet<string>): Record<string, T> {

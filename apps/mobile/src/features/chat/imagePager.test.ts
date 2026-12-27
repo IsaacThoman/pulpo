@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { mountedPages, originTransform, PAGE_EDGE_RESISTANCE, pagerDragOffset, settledPage } from './imagePager'
+import {
+  classifyImageDrag,
+  fittedImageSize,
+  IMAGE_DRAG_DISMISS,
+  IMAGE_DRAG_PAGE,
+  IMAGE_DRAG_UNDECIDED,
+  IMAGE_DRAG_ZOOM_PAN,
+  mountedPages,
+  originTransform,
+  PAGE_EDGE_RESISTANCE,
+  pagerDragOffset,
+  settledPage,
+} from './imagePager'
 
 describe('image pager', () => {
   it('follows a drag between pages and resists past the first and last image', () => {
@@ -35,5 +47,23 @@ describe('image pager', () => {
     expect(originTransform({ x: 20, y: 100, width: 100, height: 100 }, viewport, { x: 0, y: 200, width: 400, height: 400 })).toEqual({ x: -130, y: -250, scale: 0.25 })
     expect(originTransform({ x: 0, y: 0, width: 800, height: 800 }, viewport, { x: 0, y: 200, width: 400, height: 400 })?.scale).toBe(1)
     expect(originTransform({ x: 0, y: 0, width: 0, height: 100 }, viewport, { x: 0, y: 200, width: 400, height: 400 })).toBeNull()
+  })
+
+  it('computes fitted image dimensions and rejects invalid source sizes', () => {
+    const viewport = { width: 400, height: 800 }
+    expect(fittedImageSize(viewport, { width: 1600, height: 800 })).toEqual({ width: 400, height: 200 })
+    expect(fittedImageSize(viewport, { width: 400, height: 1600 })).toEqual({ width: 200, height: 800 })
+    expect(fittedImageSize(viewport, { width: 0, height: 800 })).toBeNull()
+    expect(fittedImageSize(viewport, { width: 800, height: 0 })).toBeNull()
+    expect(fittedImageSize(viewport, { width: Number.NaN, height: 800 })).toBeNull()
+  })
+
+  it('classifies single-finger drags by zoom level and direction', () => {
+    expect(classifyImageDrag(2, 3, 2)).toBe(IMAGE_DRAG_ZOOM_PAN)
+    expect(classifyImageDrag(1.05, 0, 15)).toBe(IMAGE_DRAG_ZOOM_PAN)
+    expect(classifyImageDrag(1, 5, 5)).toBe(IMAGE_DRAG_UNDECIDED)
+    expect(classifyImageDrag(1, -12, 4)).toBe(IMAGE_DRAG_PAGE)
+    expect(classifyImageDrag(1, 4, 15)).toBe(IMAGE_DRAG_DISMISS)
+    expect(classifyImageDrag(1, 12, -12)).toBe(IMAGE_DRAG_PAGE)
   })
 })

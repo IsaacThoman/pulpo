@@ -17,7 +17,8 @@ import { bindMobileFilesSocket } from '../features/files/realtime'
 import { bindMobilePhoneToolsSocket } from '../features/phone-tools/service'
 import { usePhoneToolsStore } from '../features/phone-tools/store'
 import { mobileChatStarted } from '../features/chat/chatStarted'
-import { apiOrigin, mobileApi } from '../api/client'
+import { flushPendingSettingMutations } from '../mockup5/src/production/settingMutations'
+import { apiOrigin, isCurrentApiSession, mobileApi } from '../api/client'
 import {
   deleteResponseCursor,
   getValue,
@@ -124,7 +125,7 @@ function syncFailureText(error: unknown, androidMessage: string, fallback: strin
   return error instanceof Error ? error.message : fallback
 }
 
-function openRealtimeConnection({ token, userId, namespace, queryClient }: RealtimeConnectionOptions): () => void {
+function openRealtimeConnection({ instanceUrl, token, userId, namespace, queryClient }: RealtimeConnectionOptions): () => void {
   // The account revision the client has applied; client.sync asks for invalidations after it.
   const sessionUser = useSessionStore.getState().user
   let stateRevision = sessionUser?.id === userId ? sessionUser.stateRevision ?? 0 : 0
@@ -309,8 +310,10 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
     const batch = pendingRevision
     pendingRevision = undefined
     if (!batch) return
-    void queryClient.invalidateQueries({ queryKey: queryKeys.chats(namespace) })
-    void queryClient.invalidateQueries({ queryKey: queryKeys.deletedChats(namespace) })
+    if (batch.chatIds.length || batch.accountOnlyRevisions.length) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.chats(namespace) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.deletedChats(namespace) })
+    }
     for (const chatId of batch.chatIds) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.chat(namespace, chatId) })
     }
@@ -341,7 +344,10 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
   const outboxScheduler = createOutboxScheduler({
     isActive: () => !disposed && appStateValue === 'active',
     flush: async ({ ignoreBackoff }) => {
-      const { replayed, rejected } = await replayOutbox(namespace, queryClient, { ignoreBackoff })
+      const { replayed, rejected } = await replayOutbox(namespace, queryClient, {
+        ignoreBackoff,
+        isCurrent: () => !disposed && isCurrentApiSession(instanceUrl, token),
+      })
       if (disposed) return null
       if (replayed || rejected) {
         useRealtimeStore.getState().setSyncError(rejected
@@ -471,6 +477,7 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
   const appState = AppState.addEventListener('change', (state) => {
     appStateValue = state
     if (state !== 'active') {
+      flushPendingSettingMutations()
       silentConnectionAttempt = true
       clearConnectionFailureTimer()
       clearStallTimer()

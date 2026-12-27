@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { sidebarQueryKey } from '@/features/sidebar/cache'
 import type { Chat } from '@/lib/types'
 
 vi.mock('@/stores/chat', async () => {
@@ -148,8 +149,14 @@ describe('Sidebar performance regressions', () => {
   })
 
   it('mounts row menus lazily only when a row options menu is opened', async () => {
+    const client = new QueryClient()
+    const readName = vi.fn(() => 'Project')
+    client.setQueryData(sidebarQueryKey(undefined), {
+      chatsFolderId: 'chats', archiveFolderId: 'archive',
+      folders: [{ id: 'project', parentId: 'chats', get name() { return readName() } }],
+    })
     render(
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={client}>
         <TooltipProvider>
           <MemoryRouter initialEntries={['/c/chat-0']}>
             <Routes>
@@ -176,6 +183,12 @@ describe('Sidebar performance regressions', () => {
     const trigger = screen.getByRole('button', { name: 'Options for Conversation 0' })
     fireEvent.keyDown(trigger, { key: 'Enter' })
     expect(await screen.findByRole('menuitem', { name: 'Rename' })).toBeTruthy()
+
+    const move = screen.getByRole('menuitem', { name: 'Move to folder' })
+    expect(readName).not.toHaveBeenCalled()
+    fireEvent.keyDown(move, { key: 'ArrowRight' })
+    expect(await screen.findByRole('menuitem', { name: 'Project' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'No folder' }).getAttribute('aria-disabled')).toBe('true')
   })
 
   it('skips re-rendering unchanged ChatRows on route switch', () => {

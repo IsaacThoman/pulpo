@@ -225,8 +225,10 @@ export function pinnedItemsCeiling(sidebar: SidebarState | null | undefined): nu
   return (sidebar?.pinnedItems ?? []).reduce((max, item) => Math.max(max, item.sortOrder ?? 0), -1)
 }
 
+const folderCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+
 export function sortFolders(folders: readonly SidebarFolder[]): SidebarFolder[] {
-  return [...folders].sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' }))
+  return [...folders].sort((left, right) => folderCollator.compare(left.name, right.name))
 }
 
 export interface FolderChoice {
@@ -244,12 +246,16 @@ export function folderOutline(sidebar: SidebarState | null | undefined, filesEna
   const children = new Map<string, SidebarFolder[]>()
   for (const folder of sidebar.folders) {
     if (!folder.parentId) continue
-    children.set(folder.parentId, [...children.get(folder.parentId) ?? [], folder])
+    const siblings = children.get(folder.parentId)
+    if (siblings) siblings.push(folder)
+    else children.set(folder.parentId, [folder])
   }
   const outline: FolderChoice[] = []
   const seen = new Set<string>()
   const walk = (parentId: string, depth: number) => {
-    for (const folder of sortFolders(children.get(parentId) ?? [])) {
+    const siblings = children.get(parentId)
+    if (!siblings) return
+    for (const folder of sortFolders(siblings)) {
       if (seen.has(folder.id)) continue
       seen.add(folder.id)
       outline.push({ id: folder.id, name: folder.name, depth })

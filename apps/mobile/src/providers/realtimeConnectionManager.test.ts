@@ -173,16 +173,16 @@ describe('acquireRealtimeConnection', () => {
     const socket = sockets[0]!
     socket.connected = true
     socket.fire('connect')
-    expect(mocks.replayOutbox).toHaveBeenCalledExactlyOnceWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: true })
+    expect(mocks.replayOutbox).toHaveBeenCalledExactlyOnceWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: true, isCurrent: expect.any(Function) })
     // The sync that follows a connection runs its own ordinary pass.
     await vi.waitFor(() => expect(mocks.replayOutbox).toHaveBeenCalledTimes(2))
-    expect(mocks.replayOutbox).toHaveBeenLastCalledWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: false })
+    expect(mocks.replayOutbox).toHaveBeenLastCalledWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: false, isCurrent: expect.any(Function) })
 
     onlineManager.setOnline(false)
     expect(mocks.replayOutbox).toHaveBeenCalledTimes(2)
     onlineManager.setOnline(true)
     expect(mocks.replayOutbox).toHaveBeenCalledTimes(3)
-    expect(mocks.replayOutbox).toHaveBeenLastCalledWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: true })
+    expect(mocks.replayOutbox).toHaveBeenLastCalledWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: true, isCurrent: expect.any(Function) })
     release()
   })
 
@@ -193,6 +193,40 @@ describe('acquireRealtimeConnection', () => {
     socket.fire('connect')
     expect(mocks.replayOutbox).not.toHaveBeenCalled()
     release()
+  })
+
+  it('invalidates only matching scopes on scoped account revisions without refetching chats', async () => {
+    vi.useFakeTimers()
+    const release = acquireRealtimeConnection(options())
+    const socket = sockets[0]!
+    queryClient.invalidateQueries.mockClear()
+
+    socket.fire('account.revision', { revision: 4, scopes: ['settings'] })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(queryClient.invalidateQueries.mock.calls).toEqual([
+      [{ queryKey: ['settings', 'https://pulpo.test|user-1'] }],
+    ])
+
+    queryClient.invalidateQueries.mockClear()
+    socket.fire('account.revision', { revision: 5 })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(queryClient.invalidateQueries.mock.calls).toEqual([
+      [{ queryKey: ['chats', 'https://pulpo.test|user-1'] }],
+      [{ queryKey: ['deleted-chats', 'https://pulpo.test|user-1'] }],
+      [{ queryKey: ['settings', 'https://pulpo.test|user-1'] }],
+    ])
+
+    queryClient.invalidateQueries.mockClear()
+    socket.fire('chat.changed', { chatId: 'chat-1', revision: 6 })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(queryClient.invalidateQueries.mock.calls).toEqual([
+      [{ queryKey: ['chats', 'https://pulpo.test|user-1'] }],
+      [{ queryKey: ['deleted-chats', 'https://pulpo.test|user-1'] }],
+      [{ queryKey: ['chat', 'https://pulpo.test|user-1', 'chat-1'] }],
+    ])
+
+    release()
+    vi.useRealTimers()
   })
 })
 

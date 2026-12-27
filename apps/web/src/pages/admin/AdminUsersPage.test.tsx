@@ -6,11 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MonitorUser } from '@/lib/types'
 
 const mocks = vi.hoisted(() => ({
-  request: vi.fn(), load: vi.fn(), users: [] as MonitorUser[], billingEnabled: false, adminId: 'admin', instance: '',
+  request: vi.fn(), updateBalance: vi.fn(), load: vi.fn(), users: [] as MonitorUser[], billingEnabled: false, adminId: 'admin', instance: '',
   billingUsers: [] as { userId: string; plan: 'baby' | 'eight' | 'fat'; weeklyLimitMicros: number; fiveHourLimitMicros: number }[],
 }))
 vi.mock('@/lib/api', () => ({ apiRequest: mocks.request }))
-vi.mock('@/stores/usage', () => ({ useUsage: (select: (state: unknown) => unknown) => select({ users: mocks.users, loadAdmin: mocks.load }) }))
+vi.mock('@/stores/usage', () => ({ useUsage: (select: (state: unknown) => unknown) => select({ users: mocks.users, updateBalance: mocks.updateBalance, loadAdmin: mocks.load }) }))
 vi.mock('@/stores/auth', () => ({ useAuth: (select: (state: unknown) => unknown) => select({ user: { id: mocks.adminId }, billingEnabled: mocks.billingEnabled }) }))
 vi.mock('@/lib/runtime', () => ({ runtimeAccountKey: (userId: string) => `${mocks.instance}${userId}` }))
 vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({ data: { data: mocks.billingUsers.map((row) => ({
@@ -54,6 +54,23 @@ afterEach(async () => {
 })
 const deleteButton = () => container.querySelector<HTMLButtonElement>('button[title="Delete"]')!
 const mount = async () => { await act(async () => root.render(<AdminUsersPage />)) }
+
+it('keeps the original balance on blur even if usage changes it while editing', async () => {
+  mocks.users[0]!.balance = 1.234567
+  await mount()
+  const edit = () => fireEvent.click(container.querySelector('button[title="Edit balance"]')!)
+  const input = () => container.querySelector<HTMLInputElement>('input[aria-label="Balance"]')!
+  edit()
+  expect(input().value).toBe('1.234567')
+  mocks.users[0]!.balance = 1.2
+  await mount()
+  fireEvent.blur(input())
+  expect(mocks.updateBalance).not.toHaveBeenCalled()
+  edit()
+  fireEvent.change(input(), { target: { value: '1.200001' } })
+  fireEvent.blur(input())
+  expect(mocks.updateBalance).toHaveBeenCalledExactlyOnceWith('target', 1.200001)
+})
 
 describe('admin user sorting', () => {
   beforeEach(() => {

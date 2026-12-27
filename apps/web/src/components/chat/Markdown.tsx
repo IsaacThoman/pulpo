@@ -10,7 +10,7 @@ import { CALCULATOR_LANGUAGE } from '@pulpo/client-core/calculator'
 import { CalculatorBlock } from './CalculatorBlock'
 import { QUIZ_LANGUAGE } from '@pulpo/client-core/quiz'
 import { HighlightedCode } from '@/components/chat/HighlightedCode'
-import { hasMathSyntax, isPlainTextMarkdown, splitMarkdownBlocks, splitMarkdownDefinitions } from '@/components/chat/markdown-blocks'
+import { createDefinitionAppender, hasMathSyntax, isPlainTextMarkdown, splitMarkdownBlocks } from '@/components/chat/markdown-blocks'
 import { useKatexPlugin } from '@/components/chat/markdown-katex'
 import { MarkdownStreamingContext } from '@/components/chat/markdown-streaming'
 import { QuizBlock } from '@/components/chat/QuizBlock'
@@ -383,8 +383,8 @@ export const Markdown = memo(function Markdown({
   )
   tailLengthRef.current = split ? split.tail.length : rendered.length
 
-  const { linkDefinitions, footnoteDefinitions } = useMemo(
-    () => (split?.definitions ? splitMarkdownDefinitions(split.definitions) : { linkDefinitions: '', footnoteDefinitions: '' }),
+  const appendDefinitions = useMemo(
+    () => split?.definitions ? createDefinitionAppender(split.definitions) : null,
     [split?.definitions],
   )
 
@@ -392,14 +392,8 @@ export const Markdown = memo(function Markdown({
     if (!split) return []
     const raw = split.tail ? [...split.stableBlocks, split.tail] : split.stableBlocks
     if (raw.length === 0) return split.definitions ? [split.definitions] : []
-    if (!linkDefinitions && !footnoteDefinitions) return raw
-    return raw.map((block) => {
-      let next = block
-      if (linkDefinitions && block.includes('[')) next = `${next}\n\n${linkDefinitions}`
-      if (footnoteDefinitions && block.includes('[^')) next = `${next}\n\n${footnoteDefinitions}`
-      return next
-    })
-  }, [split, linkDefinitions, footnoteDefinitions])
+    return appendDefinitions ? raw.map(appendDefinitions) : raw
+  }, [split, appendDefinitions])
 
   if (usePlainFastPath) {
     return <PlainTextMarkdown content={rendered} />

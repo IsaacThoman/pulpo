@@ -94,13 +94,13 @@ import { isPeoplePath, ownProfilePath } from '@/lib/profile'
 import { usePendingSocialCount } from '@/lib/pending-social'
 import { openShareDialog, duplicateChats } from '@/features/chat/chat-actions'
 import { ChatExpiryMenuItem } from '@/features/chat/ChatExpiryMenuItem'
+import { folderOutline } from '@/features/sidebar/folder-outline'
 import { sidebarChatGroups } from '@/features/sidebar/chat-groups'
 import {
   archiveSidebarSelection,
   createShortcutInteractively,
   createSidebarFolder,
   findSidebarItem,
-  folderOutline,
   isWithin,
   moveSidebarSelection,
   newSidebarFile,
@@ -557,22 +557,17 @@ function ChatMenu({ chat, onRename, atPointer = false }: { chat: Chat; onRename:
   )
 }
 
-/**
- * "Move to folder": the sidebar's folders and Archive, or (with Files) any folder in Files. The
- * folder things are in now (`current`, null for the top of the sidebar) and folders they cannot
- * go in (`blocked`, e.g. a folder's own subfolders) are unavailable.
- */
-function MoveToFolderSub({ sidebar, current, blocked, onMove, onOther }: {
+interface MoveToFolderProps {
   sidebar: SidebarState
   current?: string | null
-  blocked?: (folderId: string) => boolean
+  movingIds?: readonly string[]
   onMove: (folderId: string | null) => void
   onOther: () => void
-}) {
+}
+
+/** Keep the destination list unmounted until Radix opens the submenu. */
+function MoveToFolderSub(props: MoveToFolderProps) {
   const { t } = useTranslation()
-  const filesEnabled = useAuth((state) => state.filesEnabled)
-  // Without Files, nothing shows what is in Archive, so nothing is moved there.
-  const outline = folderOutline(sidebar).filter(({ folder }) => filesEnabled || !isWithin(sidebar, folder.id, sidebar.archiveFolderId))
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>
@@ -580,32 +575,43 @@ function MoveToFolderSub({ sidebar, current, blocked, onMove, onOther }: {
         {t('chat.moveToFolder')}
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="max-h-80 w-52 overflow-y-auto">
-        <DropdownMenuItem disabled={current === null} onClick={() => onMove(null)}>
-          {t('chat.noFolder')}
-        </DropdownMenuItem>
-        {outline.length > 0 && <DropdownMenuSeparator />}
-        {outline.map(({ folder, depth }) => (
-          <DropdownMenuItem
-            key={folder.id}
-            disabled={current === folder.id || Boolean(blocked?.(folder.id))}
-            style={{ paddingLeft: `${0.5 + depth * 0.75}rem` }}
-            onClick={() => onMove(folder.id)}
-          >
-            {folder.systemRole === 'archive' ? <Archive /> : <FolderIcon />}
-            <span className="truncate">{folder.name}</span>
-          </DropdownMenuItem>
-        ))}
-        {filesEnabled && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={onOther}>
-              <FolderOpen />
-              {ui("Other folder…")}
-            </DropdownMenuItem>
-          </>
-        )}
+        <MoveToFolderItems {...props} />
       </DropdownMenuSubContent>
     </DropdownMenuSub>
+  )
+}
+
+function MoveToFolderItems({ sidebar, current, movingIds, onMove, onOther }: MoveToFolderProps) {
+  const { t } = useTranslation()
+  const filesEnabled = useAuth((state) => state.filesEnabled)
+  const outline = folderOutline(sidebar, filesEnabled, movingIds)
+  return (
+    <>
+      <DropdownMenuItem disabled={current === null} onClick={() => onMove(null)}>
+        {t('chat.noFolder')}
+      </DropdownMenuItem>
+      {outline.length > 0 && <DropdownMenuSeparator />}
+      {outline.map(({ folder, depth, blocked }) => (
+        <DropdownMenuItem
+          key={folder.id}
+          disabled={current === folder.id || blocked}
+          style={{ paddingLeft: `${0.5 + depth * 0.75}rem` }}
+          onClick={() => onMove(folder.id)}
+        >
+          {folder.systemRole === 'archive' ? <Archive /> : <FolderIcon />}
+          <span className="truncate">{folder.name}</span>
+        </DropdownMenuItem>
+      ))}
+      {filesEnabled && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={onOther}>
+            <FolderOpen />
+            {ui("Other folder…")}
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
   )
 }
 
@@ -1182,8 +1188,7 @@ function ItemMenu({ node, folder, sidebar, atPointer = false, onRename, onNewFol
         <MoveToFolderSub
           sidebar={sidebar}
           current={parentId}
-          // A folder cannot go inside itself.
-          blocked={(folderId) => isWithin(sidebar, folderId, node.id)}
+          movingIds={[node.id]}
           onMove={(folderId) => void moveSidebarSelection([node.id], folderId)}
           onOther={() => void moveInteractively([node], sidebar, node.parentId ?? sidebar.chatsFolderId)}
         />
@@ -1314,8 +1319,6 @@ function SelectionMenuContent({ ids, sidebar, onDone }: { ids: string[]; sidebar
   const { t } = useTranslation()
   const filesEnabled = useAuth((state) => state.filesEnabled)
   const trashRetention = useSettings((state) => state.trashRetention)
-  // A selected folder cannot go inside itself.
-  const holdsSelected = (folderId: string) => ids.some((id) => isWithin(sidebar, folderId, id))
   const move = (folderId: string | null) => {
     void moveSidebarSelection(ids, folderId)
     onDone()
@@ -1336,7 +1339,7 @@ function SelectionMenuContent({ ids, sidebar, onDone }: { ids: string[]; sidebar
         {pinning ? <Pin /> : <PinOff />}
         {pinning ? t('chat.pin') : t('chat.unpin')}
       </DropdownMenuItem>
-      <MoveToFolderSub sidebar={sidebar} blocked={holdsSelected} onMove={move} onOther={moveElsewhere} />
+      <MoveToFolderSub sidebar={sidebar} movingIds={ids} onMove={move} onOther={moveElsewhere} />
       {styled.length > 0 && (
         <DropdownMenuItem onClick={() => editAppearance(styled)}>
           <Palette />

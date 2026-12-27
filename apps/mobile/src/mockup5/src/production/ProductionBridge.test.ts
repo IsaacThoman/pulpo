@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).randomUUID }))
-import type { MobileModel, ServerChat, ServerFolder } from '../../../types'
+import type { MobileModel, MobileQueuedMessage, ServerChat, ServerFolder } from '../../../types'
 
 const mocks = vi.hoisted(() => ({
   cachedChatSummaries: vi.fn(),
@@ -55,7 +55,9 @@ vi.mock('./optimisticBranches', () => ({
   clearOptimisticBranchSelections: vi.fn(), reconcileOptimisticBranchSelection: vi.fn((_namespace, chat) => chat),
 }))
 
-import { applyProductionChatTranscript, hydrateProductionChatPreview, hydrateProductionScope, mergeProductionChatDetail, usageMeta } from './ProductionBridge'
+import { pendingOptimisticChatIds } from './optimisticResponses'
+import { acknowledgedPreferencePatch, applyProductionChatList, applyProductionChatTranscript, hydrateProductionChatPreview, hydrateProductionScope, insertDuplicatedChat, mergeProductionChatDetail, usageMeta } from './ProductionBridge'
+import { preferencesFromServer } from '../../../store/preferences'
 import { mergeServerFolders } from './folderMetadata'
 import { createInitialState } from '../initialState'
 import { usePrototypeStore } from '../store/prototypeStore'
@@ -111,6 +113,88 @@ it('loads a remotely started transcript before its summary without duplicating i
   const restored = mergeProductionChatDetail(staleSummary, detail, [])
   expect(restored.map((row) => row.id)).toEqual(['remote', 'older'])
   expect(restored[0]?.detailLoaded).toBe(true)
+})
+
+describe('chat list reconciliation', () => {
+  const namespace = 'instance|user-a'
+  const queue: MobileQueuedMessage[] = [{
+    id: 'queued', chatId: 'a', content: 'Offline', modelId: 'model-1', presetSelections: {},
+    agentMode: false, position: 0, status: 'pending', error: null, attachments: [],
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  }]
+
+  async function hydrate(...summaries: ServerChat[]) {
+    mocks.cachedChatSummaries.mockResolvedValue(summaries)
+    await hydrateProductionScope(namespace)
+    return usePrototypeStore.getState()
+  }
+
+  it('opens a duplicate without source message IDs and ignores a late reply after switching accounts', async () => {
+    await hydrate(chat('original', 'Chat'))
+    const copy = chat('copy', 'Chat copy')
+    insertDuplicatedChat(namespace, copy)
+    const state = usePrototypeStore.getState()
+    expect(state.chats.find((item) => item.id === copy.id)).toMatchObject({ messages: [], detailLoaded: false })
+    expect(state.messagesByChatId.copy).toEqual([])
+    expect(state.detailLoadedByChatId.copy).toBe(false)
+    insertDuplicatedChat('instance|other', chat('other-copy', 'Other copy'))
+    expect(usePrototypeStore.getState().chats.some((item) => item.id === 'other-copy')).toBe(false)
+  })
+
+  it('avoids scanning cached chats for both known and newly listed IDs', async () => {
+    const a = chat('a', 'A')
+    const state = await hydrate(a)
+    const chats = [...state.chats]
+    const find = vi.spyOn(chats, 'find')
+    applyProductionChatList({ ...state, chats }, namespace, [a, chat('new', 'New')])
+    expect(find).not.toHaveBeenCalled()
+  })
+
+  it('keeps pending local chats until listed and carries cached state through reordering and deletion', async () => {
+    const a = chat('a', 'A')
+    const b = chat('b', 'B')
+    const local = chat('local', 'Offline')
+    const state = await hydrate({ ...a, queuedMessages: queue, responses: [] }, local, b, chat('gone', 'Gone'))
+    vi.mocked(pendingOptimisticChatIds).mockReturnValueOnce(new Set(['local']))
+    const first = applyProductionChatList(state, namespace, [b, chat('new', 'New')], [{ ...a, deletedAt: a.updatedAt }])
+    expect(first.chats.map((row) => row.id)).toEqual(['local', 'b', 'new', 'a'])
+    expect(first.chats[0]).toBe(state.chats[1])
+    expect(first.chats[2].detailLoaded).toBe(false)
+    expect(first.chats[3]).toMatchObject({ queuedMessages: queue, detailLoaded: true, deletedAt: Date.parse(a.updatedAt) })
+
+    vi.mocked(pendingOptimisticChatIds).mockReturnValueOnce(new Set(['local']))
+    const next = applyProductionChatList({ ...state, ...first }, namespace, [a, { ...local, title: 'Synced' }])
+    expect(next.chats.map((row) => row.title)).toEqual(['A', 'Synced'])
+    expect(next.chats[0].queuedMessages).toBe(queue)
+  })
+
+  it('honors explicit queue clears, local overrides and server queues in precedence order', async () => {
+    const a = chat('a', 'A')
+    const state = await hydrate({ ...a, queuedMessages: queue, responses: [] })
+    const cleared = { ...state, queuedMessagesByChatId: { a: undefined }, detailLoadedByChatId: { a: false } }
+    const result = applyProductionChatList(cleared, namespace, [a])
+    expect(result.chats[0].queuedMessages).toBeUndefined()
+    expect(result.chats[0].detailLoaded).toBe(false)
+
+    const local = { ...state, ...result, queuedMessagesByChatId: { a: queue }, detailLoadedByChatId: { a: true } }
+    expect(applyProductionChatList(local, namespace, [a]).chats[0]).toMatchObject({ queuedMessages: queue, detailLoaded: true })
+    expect(applyProductionChatList(local, namespace, [{ ...a, queuedMessages: [] }]).chats[0].queuedMessages).toEqual([])
+    expect(applyProductionChatList(cleared, namespace, [{ ...a, responses: [] }]).chats[0].detailLoaded).toBe(true)
+  })
+
+  it('reads legacy detail and queue from the first duplicate and Files scope from the last', async () => {
+    const a = chat('a', 'A')
+    const state = await hydrate({ ...a, queuedMessages: queue }, { ...a, fileScopeIds: ['last'] })
+    const first = { ...state.chats[0], detailLoaded: undefined }
+    const result = applyProductionChatList({ ...state, chats: [first, state.chats[1]] }, namespace, [a])
+    expect(result.chats[0]).toMatchObject({ queuedMessages: queue, detailLoaded: true, fileScopeIds: ['last'] })
+  })
+
+  it('ignores stale namespaces and handles an empty refresh', async () => {
+    const state = await hydrate(chat('a', 'A'))
+    expect(applyProductionChatList(state, 'other', [])).toBe(state)
+    expect(applyProductionChatList(state, namespace, []).chats).toEqual([])
+  })
 })
 
 describe('production scope hydration', () => {
@@ -307,5 +391,16 @@ describe('message usage footer', () => {
     expect(usageMeta({ inputTokens: 1200, outputTokens: 34 })).toBe(`${(1200).toLocaleString()}→34 tok`)
     expect(usageMeta(null)).toBeUndefined()
     expect(usageMeta({ input_tokens: 10, output_tokens: 4 } as never)).toBeUndefined()
+  })
+})
+
+describe('acknowledgedPreferencePatch', () => {
+  it('picks only the saved key from a PATCH snapshot so out-of-order saves cannot revert unrelated keys', () => {
+    const preferencesFromServerMock = vi.mocked(preferencesFromServer)
+    preferencesFromServerMock.mockReturnValueOnce({ theme: 'dark', showReasoning: false, favoriteModelIds: ['m1'] })
+    expect(acknowledgedPreferencePatch({ theme: 'dark', showReasoning: false }, 'theme')).toEqual({ theme: 'dark' })
+
+    preferencesFromServerMock.mockReturnValueOnce({ theme: 'dark' })
+    expect(acknowledgedPreferencePatch({ theme: 'dark' }, 'customInstructions')).toBeNull()
   })
 })

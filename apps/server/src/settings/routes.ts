@@ -139,8 +139,15 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
       }).where(eq(users.id, user.id)).returning({ revision: users.stateRevision })
       stateRevision = revision?.revision
     })
-    if (stateRevision !== undefined) await publishStateChange({ userId: user.id, revision: stateRevision })
-    if ('trashRetention' in patch && parseTrashRetention(patch.trashRetention) !== previousTrashRetention) {
+    const trashRetentionChanged = 'trashRetention' in patch && parseTrashRetention(patch.trashRetention) !== previousTrashRetention
+    if (stateRevision !== undefined) {
+      await publishStateChange({
+        userId: user.id,
+        revision: stateRevision,
+        scopes: trashRetentionChanged ? ['settings', 'chats'] : ['settings'],
+      })
+    }
+    if (trashRetentionChanged) {
       await queueTrashPurge(user.id, 'settings')
     }
     if ('memoryEnabled' in patch && patch.memoryEnabled !== previousMemoryEnabled) {
@@ -158,7 +165,14 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
       preferencesWithModelDefaults(saved!.values as Record<string, unknown>),
       parseAuthSettings(authValue),
     )
-    return { values, updatedAt: saved!.updatedAt.toISOString() }
+    return {
+      values: {
+        ...values,
+        trashRetention: parseTrashRetention(values?.trashRetention ?? DEFAULT_TRASH_RETENTION),
+        automaticChatExpiration: parseAutomaticChatExpiration(values?.automaticChatExpiration),
+      },
+      updatedAt: saved!.updatedAt.toISOString(),
+    }
   })
 
   app.get('/api/memory-document', async (request) => {

@@ -78,6 +78,26 @@ describe('chat memory lifecycle and summary decoupling', () => {
     expect(useChat.getState().responseChatIds).toEqual({ 'resp-keep': 'chat-keep' })
   })
 
+  it('keeps live text when an older reconnect checkpoint arrives before the cache flush', () => {
+    useChat.setState({
+      chats: [{
+        id: 'chat', title: 'Chat', modelId: 'model', createdAt: 1, updatedAt: 1,
+        pinned: false, folderId: null, sortOrder: 0, tags: [], temporary: false, expiresAt: null, expired: false,
+        messages: [{ id: 'resp', role: 'assistant', content: '', timestamp: 1, done: false }],
+      }],
+      responseChatIds: { resp: 'chat' },
+    })
+    const { applyResponseSnapshot, applyResponseEvents } = useChat.getState()
+    applyResponseSnapshot(snapshot('resp', 'in_progress', 400))
+    applyResponseEvents([{
+      responseId: 'resp', sequence: 401, type: 'response.output_text.delta',
+      payload: { delta: ' is live' }, emittedAt: new Date().toISOString(),
+    }])
+    applyResponseSnapshot({ ...snapshot('resp', 'in_progress', 400), updatedAt: new Date().toISOString() })
+    expect(useChat.getState().responseSequences.resp).toBe(401)
+    expect(useChat.getState().chats[0]?.messages[0]?.content).toBe('Reply resp is live')
+  })
+
   it('keeps sidebar summary version stable across streaming token events', () => {
     useChat.setState({
       chats: [{

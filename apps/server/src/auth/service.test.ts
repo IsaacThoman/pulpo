@@ -215,6 +215,17 @@ describe('session authentication and lastSeenAt throttling', () => {
     expect(mocks.publishRevocation).toHaveBeenCalledWith('user-1')
   })
 
+  it('rejects queued writes after a browser session switch, even before the client notices', async () => {
+    const queued = {
+      ...request(token), routeOptions: { url: '/api/chats/start' },
+      headers: { 'x-pulpo-outbox-user': 'user-1' },
+      raw: { headers: {}, socket: { remoteAddress: '198.51.100.10' } },
+    } as unknown as FastifyRequest
+    mocks.selectLimit.mockResolvedValueOnce([makeDbRow()]).mockResolvedValueOnce([makeDbRow({ userId: 'user-2' })])
+    await expect(authenticateApplicationRequest(queued)).resolves.toMatchObject({ id: 'user-1' })
+    await expect(authenticateApplicationRequest(queued)).rejects.toMatchObject({ code: 'outbox_account_changed' })
+  })
+
   it('skips lastSeenAt writes in authenticateApplicationRequest for favicon and suggest routes', async () => {
     const searchToken = 's'.repeat(43)
     const cookieName = '__Host-pulpo_session_search'

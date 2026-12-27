@@ -128,6 +128,36 @@ describe('Markdown streaming interactions', () => {
     expect(parseMarkdown).toHaveBeenCalledWith('Tail growing')
   })
 
+  it('only reparses blocks that use a growing numeric definition', () => {
+    vi.useFakeTimers()
+    const base = 'See [first][1]\n\nSee [second][ 2 ]\n\n[inline](/local)\n\n[1]: /one\n[2]: /t'
+    const view = render(<Markdown content={base} streaming caret />)
+    const first = view.getByRole('link', { name: 'first' })
+    first.focus()
+    for (const suffix of ['w', 'wo']) {
+      parseMarkdown.mockClear()
+      view.rerender(<Markdown content={base + suffix} streaming caret />)
+      act(() => { vi.advanceTimersByTime(50) })
+      expect(parseMarkdown).toHaveBeenCalledTimes(1)
+      expect(view.getByRole('link', { name: 'second' }).getAttribute('href')).toBe('/t' + suffix)
+      expect(document.activeElement).toBe(first)
+    }
+    view.rerender(<Markdown content={base + 'wo'} />)
+    expect(view.container.querySelector('.stream-caret')).toBeNull()
+    expect(document.activeElement).toBe(first)
+  })
+
+  it('keeps partial definitions visible and switches back to scoped links when complete', () => {
+    vi.useFakeTimers()
+    const base = '[first][1]\n\n[second][2]\n\n[1]: /one\n[2]: '
+    const view = render(<Markdown content={base} streaming />)
+    expect(view.container.textContent).toContain('[2]:')
+    view.rerender(<Markdown content={base + '/two'} streaming />)
+    act(() => { vi.advanceTimersByTime(50) })
+    expect(view.container.textContent).not.toContain('[2]:')
+    expect(view.getByRole('link', { name: 'second' }).getAttribute('href')).toBe('/two')
+  })
+
   it('adapts streaming render cadence for large trailing blocks', () => {
     vi.useFakeTimers()
     const largeTail = `**Heading** ${'word '.repeat(3_600)}` // > 16 KB trailing block -> 100ms cadence

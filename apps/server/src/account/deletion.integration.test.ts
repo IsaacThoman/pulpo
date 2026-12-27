@@ -51,7 +51,7 @@ async function adminDelete(targetId = userId, actorId = otherId) {
 
 describe.skipIf(!enabled)('account deletion with PostgreSQL', () => {
   beforeEach(async () => {
-    if (!process.env.DATABASE_URL?.includes('/pulpo_account_test')) throw new Error('A disposable pulpo_account_test database is required')
+    if (!process.env.DATABASE_URL || new URL(process.env.DATABASE_URL).pathname !== '/pulpo_account_test') throw new Error('A disposable pulpo_account_test database is required')
     await db.execute(sql`truncate users, application_settings, audit_events cascade`)
     vi.clearAllMocks()
     mocks.enqueue.mockResolvedValue(undefined)

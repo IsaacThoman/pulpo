@@ -75,7 +75,7 @@ export function allocatePoolBalanceMicros(input: {
   balances: Array<{ userId: string; availableMicros: number }>
 }): Map<string, number> {
   const caller = input.balances.find((row) => row.userId === input.callerUserId)?.availableMicros ?? 0
-  const own = Math.min(input.amountMicros, caller)
+  const own = Math.min(input.amountMicros, Math.max(0, caller))
   const remainder = input.amountMicros - own
   const result = new Map<string, number>()
   if (own > 0) result.set(input.callerUserId, own)

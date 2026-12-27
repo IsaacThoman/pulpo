@@ -4,7 +4,7 @@ import { projectResidentChat, clearChatProjectors } from '../../../features/chat
 import { memo, useLayoutEffect, useEffect, useMemo, useRef } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { idSchema } from '@pulpo/contracts'
-import { hydrateEmbeddedResponseSnapshot, LatestValueQueue } from '@pulpo/client-core'
+import { hydrateEmbeddedResponseSnapshot } from '@pulpo/client-core'
 import { useShallow } from 'zustand/react/shallow'
 import { cacheNamespace, cachedChatSummaries, completeOutboxEntity, getValue, pruneCachedChatScope } from '../../../data/database'
 import { enqueueCacheWrite } from '../../../data/writeBehind'
@@ -14,7 +14,7 @@ import { queueOfflineMutation } from '../../../data/mutations'
 import { type DisplayMessage } from '../../../features/chat/projection'
 import { createFolder, deleteFolder, permanentlyDeleteChat, restoreChat, trashChat, updateChat, updateFolder } from '../../../features/chat/api'
 import { useRealtimeStore, subscribeToChat, subscribeToResponse } from '../../../providers/realtimeStore'
-import { preferencePatchForServer, preferencesFromServer, usePreferencesStore } from '../../../store/preferences'
+import { preferencePatchForServer, preferencesFromServer, usePreferencesStore, type Preferences } from '../../../store/preferences'
 import { useSessionStore } from '../../../store/session'
 import type { ServerChat, ServerFolder } from '../../../types'
 import type { ActivityStep, PrototypeAttachment, PrototypeChat, PrototypeMessage } from '../domain'
@@ -28,6 +28,7 @@ import { mergeServerFolders } from './folderMetadata'
 import { archiveSidebarItems } from '../../../features/sidebar/api'
 import { moveChatPatch, pinChatPatch } from './chatPatches'
 import { sidebarStateQuery } from '../../../features/sidebar/queries'
+import { flushPendingSettingMutations, persistSettingMutation } from './settingMutations'
 import {
   acknowledgeOptimisticChatList,
   clearPendingOptimisticResponses,
@@ -139,6 +140,47 @@ function mapChat(chat: ServerChat, messages: PrototypeMessage[] = [], detailLoad
     fileScopeAccess: chat.fileScopeAccess ?? previous?.fileScopeAccess ?? {},
     fileChangeMode: chat.fileChangeMode ?? previous?.fileChangeMode,
     filesBrowseAllowed: chat.filesBrowseAllowed ?? previous?.filesBrowseAllowed ?? false,
+  }
+}
+
+// The duplicate endpoint returns a summary. Only the copy's detail has its remapped message IDs.
+// oxlint-disable-next-line react/only-export-components -- also called by the sidebar
+export function insertDuplicatedChat(namespace: string, copy: ServerChat): void {
+  const state = usePrototypeStore.getState()
+  if (state.productionNamespace !== namespace || state.chats.some((chat) => chat.id === copy.id)) return
+  state.upsertChat(mapChat(copy))
+}
+
+// oxlint-disable-next-line react/only-export-components -- shared with reconciliation tests and benchmark
+export function applyProductionChatList(
+  state: PrototypeStore,
+  namespace: string,
+  chats?: ServerChat[],
+  deleted?: ServerChat[],
+  folders?: ServerFolder[],
+): Pick<PrototypeStore, 'chats' | 'folders'> {
+  if (state.productionNamespace !== namespace) return state
+  const oldChats = new Map(state.chats.map((chat) => [chat.id, chat]))
+  // Selectors historically use the first match, while Files metadata uses the last.
+  const firstChats = oldChats.size === state.chats.length
+    ? oldChats
+    : new Map(state.chats.map((chat) => [chat.id, chat] as const).reverse())
+  const serverChats = [...(chats ?? []), ...(deleted ?? [])]
+  const serverChatIds = new Set(serverChats.map((chat) => chat.id))
+  acknowledgeOptimisticChatList(namespace, serverChatIds)
+  const pendingChatIds = pendingOptimisticChatIds(namespace)
+  const pendingLocalChats = state.chats.filter((chat) => pendingChatIds.has(chat.id) && !serverChatIds.has(chat.id))
+  return {
+    chats: [
+      ...pendingLocalChats,
+      ...serverChats.map((chat) => mapChat(
+        { ...chat, queuedMessages: chat.queuedMessages ?? selectChatQueuedMessages(state, chat.id, firstChats) },
+        EMPTY_PROTOTYPE_MESSAGES,
+        selectChatDetailLoaded(state, chat.id, firstChats),
+        oldChats.get(chat.id),
+      )),
+    ],
+    folders: folders ? mergeServerFolders(folders, state.folders) : state.folders,
   }
 }
 
@@ -439,7 +481,16 @@ async function offlineCapableMutation<T>(input: {
 }
 
 type SettingsMutationResult = Awaited<ReturnType<typeof mobileApi.updateSettings>> | undefined
-const settingMutations = new LatestValueQueue<string, Record<string, unknown>, SettingsMutationResult>()
+
+/** Extract only the acknowledged preference from a PATCH response so out-of-order saves cannot revert other keys. */
+// oxlint-disable-next-line react/only-export-components -- tested directly
+export function acknowledgedPreferencePatch<K extends keyof Preferences>(
+  values: Record<string, unknown>,
+  key: K,
+): Partial<Preferences> | null {
+  const parsed = preferencesFromServer(values)
+  return key in parsed ? { [key]: parsed[key] } : null
+}
 
 function persistLatestSetting(
   namespace: string,
@@ -447,7 +498,7 @@ function persistLatestSetting(
   body: Record<string, unknown>,
 ): Promise<SettingsMutationResult> {
   const entityKey = `setting:${serverKey}`
-  return settingMutations.enqueue(`${namespace}:${serverKey}`, body, (latestBody) => offlineCapableMutation({
+  return persistSettingMutation(namespace, serverKey, body, (latestBody) => offlineCapableMutation({
     namespace,
     entityKey,
     method: 'PATCH',
@@ -596,8 +647,8 @@ export const ProductionBridge = memo(function ProductionBridge({ activeChatId }:
         await persisted
         if (saved) {
           await usePreferencesStore.getState().markSynchronizedPreferenceSynced(key, value)
-          const latest = await mobileApi.settings()
-          await usePreferencesStore.getState().applyServerPreferences(preferencesFromServer(latest.values))
+          const patch = acknowledgedPreferencePatch(saved.values, key)
+          if (patch) await usePreferencesStore.getState().applyServerPreferences(patch)
         }
       },
       toggleFavoriteModel: async (modelId: string, favorite: boolean) => {
@@ -610,11 +661,12 @@ export const ProductionBridge = memo(function ProductionBridge({ activeChatId }:
         await persisted
         if (saved) {
           await usePreferencesStore.getState().markSynchronizedPreferenceSynced('favoriteModelIds', next)
-          const latest = await mobileApi.settings()
-          await usePreferencesStore.getState().applyServerPreferences(preferencesFromServer(latest.values))
+          const patch = acknowledgedPreferencePatch(saved.values, 'favoriteModelIds')
+          if (patch) await usePreferencesStore.getState().applyServerPreferences(patch)
         }
       },
     })
+    return () => { flushPendingSettingMutations() }
   }, [namespace])
 
   useEffect(() => {
@@ -702,27 +754,7 @@ export const ProductionBridge = memo(function ProductionBridge({ activeChatId }:
   useEffect(() => {
     if (!chats.data && !deleted.data && !folders.data) return
     serverHydrated.current = true
-    usePrototypeStore.setState((state) => {
-      if (state.productionNamespace !== namespace) return state
-      const oldChats = new Map(state.chats.map((chat) => [chat.id, chat]))
-      const serverChats = [...(chats.data ?? []), ...(deleted.data ?? [])]
-      const serverChatIds = new Set(serverChats.map((chat) => chat.id))
-      acknowledgeOptimisticChatList(namespace, serverChatIds)
-      const pendingChatIds = pendingOptimisticChatIds(namespace)
-      const pendingLocalChats = state.chats.filter((chat) => pendingChatIds.has(chat.id) && !serverChatIds.has(chat.id))
-      return {
-        chats: [
-          ...pendingLocalChats,
-          ...serverChats.map((chat) => mapChat(
-            { ...chat, queuedMessages: chat.queuedMessages ?? selectChatQueuedMessages(state, chat.id) },
-            EMPTY_PROTOTYPE_MESSAGES,
-            selectChatDetailLoaded(state, chat.id),
-            oldChats.get(chat.id),
-          )),
-        ],
-        folders: folders.data ? mergeServerFolders(folders.data, state.folders) : state.folders,
-      }
-    })
+    usePrototypeStore.setState((state) => applyProductionChatList(state, namespace, chats.data, deleted.data, folders.data))
   }, [chats.data, deleted.data, folders.data, namespace])
 
   useEffect(() => {

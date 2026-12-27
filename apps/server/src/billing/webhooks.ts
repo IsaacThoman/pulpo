@@ -1,5 +1,5 @@
 import type Stripe from 'stripe'
-import { eq, inArray, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, ne, or, sql } from 'drizzle-orm'
 import { getConfig } from '../config.js'
 import { db } from '../database/client.js'
 import {
@@ -276,6 +276,7 @@ async function applyPaidCheckout(
   payment: PaymentDetails,
   eventAt: Date,
   changedUsers: Set<string>,
+  firstCompletion: boolean,
 ): Promise<void> {
   if (checkout.mode !== 'payment' || checkout.payment_status !== 'paid' || !payment.paymentIntentId) return
   const [storedCheckout] = await tx.select().from(billingCheckouts)
@@ -356,7 +357,7 @@ async function applyPaidCheckout(
   })
   await tx.update(billingCheckouts).set({ status: 'succeeded', updatedAt: new Date() })
     .where(eq(billingCheckouts.stripeCheckoutSessionId, checkout.id))
-  if (storedCheckout.savePaymentMethod && typeof checkout.payment_intent === 'object'
+  if (firstCompletion && storedCheckout.savePaymentMethod && typeof checkout.payment_intent === 'object'
     && await savePaymentMethod(tx, userId, checkout.payment_intent?.payment_method)
     && storedCheckout.enableAutoTopUp) {
     await enableConfiguredAutoTopUp(tx, userId)
@@ -380,12 +381,16 @@ async function applySetupCheckout(
     resourceId: checkout.id,
   })
   if (!userId) return
-  const setupIntent = typeof checkout.setup_intent === 'object' ? checkout.setup_intent : null
-  if (setupIntent && setupIntent.status !== 'succeeded') return
-  const paymentMethod = setupIntent?.payment_method
-    ?? (checkout.setup_intent ? (await getStripeClient().setupIntents.retrieve(idOf(checkout.setup_intent)!, { expand: ['payment_method'] })).payment_method : null)
+  const setupIntent = typeof checkout.setup_intent === 'string'
+    ? await getStripeClient().setupIntents.retrieve(checkout.setup_intent, { expand: ['payment_method'] })
+    : checkout.setup_intent
+  if (setupIntent?.status !== 'succeeded' || !setupIntent.payment_method) {
+    // Don't consume the first completion until Stripe has made the card available.
+    await tx.update(billingCheckouts).set({ status: 'processing' }).where(eq(billingCheckouts.id, storedCheckout.id))
+    return
+  }
   await saveCustomer(tx, userId, idOf(checkout.customer))
-  if (!await savePaymentMethod(tx, userId, paymentMethod)) return
+  await savePaymentMethod(tx, userId, setupIntent.payment_method)
   if (storedCheckout.enableAutoTopUp) await enableConfiguredAutoTopUp(tx, userId)
   changedUsers.add(userId)
 }
@@ -627,17 +632,23 @@ async function applyFailedInvoice(tx: Transaction, invoice: Stripe.Invoice, chan
   if (subscription) changedUsers.add(subscription.userId)
 }
 
-async function applyCheckoutStatus(tx: Transaction, checkout: Stripe.Checkout.Session): Promise<void> {
+async function applyCheckoutStatus(tx: Transaction, checkout: Stripe.Checkout.Session): Promise<boolean> {
   const status = stripeCheckoutStatus({
     mode: checkout.mode,
     status: checkout.status,
     paymentStatus: checkout.payment_status,
   })
-  await tx.update(billingCheckouts).set({
+  // Reconciliation can replay a checkout under a different event ID. Only the
+  // transaction that first completes it may save a card or enable charging.
+  const [updated] = await tx.update(billingCheckouts).set({
     status,
     expiresAt: new Date(checkout.expires_at * 1_000),
     updatedAt: new Date(),
-  }).where(eq(billingCheckouts.stripeCheckoutSessionId, checkout.id))
+  }).where(and(
+    eq(billingCheckouts.stripeCheckoutSessionId, checkout.id),
+    ne(billingCheckouts.status, 'succeeded'),
+  )).returning({ id: billingCheckouts.id })
+  return Boolean(updated) && status === 'succeeded'
 }
 
 export async function placeBillingHold(
@@ -799,11 +810,12 @@ async function applyEvent(
   const eventAt = new Date(event.created * 1_000)
   switch (event.type) {
     case 'checkout.session.completed':
-    case 'checkout.session.async_payment_succeeded':
-      await applyCheckoutStatus(tx, context.checkoutSession!)
-      await applyPaidCheckout(tx, context.checkoutSession!, context.payment!, eventAt, changedUsers)
-      await applySetupCheckout(tx, context.checkoutSession!, changedUsers)
+    case 'checkout.session.async_payment_succeeded': {
+      const firstCompletion = await applyCheckoutStatus(tx, context.checkoutSession!)
+      await applyPaidCheckout(tx, context.checkoutSession!, context.payment!, eventAt, changedUsers, firstCompletion)
+      if (firstCompletion) await applySetupCheckout(tx, context.checkoutSession!, changedUsers)
       return
+    }
     case 'checkout.session.expired':
       await applyCheckoutStatus(tx, context.checkoutSession!)
       return

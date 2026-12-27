@@ -131,7 +131,7 @@ describe.skipIf(!enabled)('billing handoff with PostgreSQL', () => {
   let phone: { id: string; token: string }
 
   beforeAll(async () => {
-    if (!process.env.DATABASE_URL?.includes('/pulpo_billing_handoff_test')) throw new Error('Use a disposable pulpo_billing_handoff_test database')
+    if (!process.env.DATABASE_URL || new URL(process.env.DATABASE_URL).pathname !== '/pulpo_billing_handoff_test') throw new Error('Use a disposable pulpo_billing_handoff_test database')
   })
   beforeEach(async () => {
     await db.transaction(async (tx) => {

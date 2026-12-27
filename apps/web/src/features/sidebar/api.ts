@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import type { FileColor, FileIcon, FileListing, FileNode, SidebarFolder, SidebarState } from '@pulpo/contracts'
+import type { FileColor, FileIcon, FileListing, FileNode, SidebarState } from '@pulpo/contracts'
 import { create } from 'zustand'
 import { apiRequest } from '@/lib/api'
 import { queryClient } from '@/lib/query-client'
@@ -153,33 +153,6 @@ function describe(places: readonly Placement[], one: (name: string) => string, m
 }
 
 const announce = (message: string, undo?: () => Promise<unknown>) => useFileToasts.getState().show({ message, undo })
-
-export function sortFolders(folders: readonly SidebarFolder[]): SidebarFolder[] {
-  return [...folders].sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' }))
-}
-
-export function childFolders(state: SidebarState | undefined, parentId: string): SidebarFolder[] {
-  return sortFolders(state?.folders.filter((folder) => folder.parentId === parentId) ?? [])
-}
-
-/** Every folder a chat can be moved into from the sidebar, depth-first with its nesting depth. */
-export function folderOutline(state: SidebarState | undefined): Array<{ folder: SidebarFolder; depth: number }> {
-  if (!state) return []
-  const outline: Array<{ folder: SidebarFolder; depth: number }> = []
-  const walk = (parentId: string, depth: number) => {
-    for (const folder of childFolders(state, parentId)) {
-      outline.push({ folder, depth })
-      walk(folder.id, depth + 1)
-    }
-  }
-  walk(state.chatsFolderId, 0)
-  const archive = state.folders.find((folder) => folder.id === state.archiveFolderId)
-  if (archive) {
-    outline.push({ folder: archive, depth: 0 })
-    walk(archive.id, 1)
-  }
-  return outline
-}
 
 /** Whether `folderId` is `ancestorId` or inside it. */
 export function isWithin(state: SidebarState | undefined, folderId: string, ancestorId: string): boolean {

@@ -13,6 +13,7 @@ import {
   listTrash,
   moveFileNodes,
   mutateFileTree,
+  purgeNodesInTx,
   restoreFileNode,
   restoreFileNodes,
   trashFileNode,
@@ -25,12 +26,13 @@ import { setBlobContent } from './agent/versions.js'
 
 const publish = vi.hoisted(() => vi.fn())
 const deletedKeys = vi.hoisted(() => [] as string[])
+const removeObject = vi.hoisted(() => vi.fn(async (key: string) => { deletedKeys.push(key) }))
 const copiedKeys = vi.hoisted(() => [] as Array<[string, string]>)
 vi.mock('../responses/events.js', () => ({ publishStateChange: publish }))
 vi.mock('./doc-events.js', () => ({ publishDocsClosed: vi.fn() }))
 vi.mock('../storage/index.js', () => ({
   getBlobStore: () => ({
-    delete: async (key: string) => { deletedKeys.push(key) },
+    delete: removeObject,
     copy: async (source: string, target: string) => { copiedKeys.push([source, target]) },
   }),
 }))
@@ -128,6 +130,34 @@ describe.skipIf(!enabled)('Files tree PostgreSQL behavior', () => {
     expect(restored.parentId).toBeNull()
   })
 
+  it('does not destroy stored bytes if the database rolls back a purge', async () => {
+    const file = await insertBlob(null, 'keep.txt')
+    await trashFileNode(userId, file)
+    const keys: string[] = []
+    await expect(mutateFileTree(userId, async (tx) => {
+      await purgeNodesInTx(tx, userId, [file], keys)
+      throw new Error('rollback')
+    })).rejects.toThrow('rollback')
+    expect(keys).toEqual([`users/${userId}/files/${file}`])
+    expect(deletedKeys).toEqual([])
+    expect((await listTrash(userId)).map((node) => node.id)).toContain(file)
+  })
+
+  it('commits the purge before attempting object deletion and continues after one failure', async () => {
+    const a = await insertBlob(null, 'a.txt')
+    const b = await insertBlob(null, 'b.txt')
+    await trashFileNodes(userId, [a, b])
+    let remaining: string[] | undefined
+    removeObject.mockImplementationOnce(async () => {
+      remaining = (await listTrash(userId)).map((node) => node.id)
+      throw new Error('storage unavailable')
+    })
+    await emptyTrash(userId)
+    expect(remaining).toEqual([])
+    expect(deletedKeys).toHaveLength(1)
+    expect(await listTrash(userId)).toEqual([])
+  })
+
   it('purges only trashed items, deleting stored objects for the whole subtree', async () => {
     const folder = await createFolder(userId, { parentId: null, name: 'Folder' })
     const file = await insertBlob(folder.id, 'inner.txt')
@@ -152,12 +182,14 @@ describe.skipIf(!enabled)('Files tree PostgreSQL behavior', () => {
     // Thirty days is the default retention.
     const old = new Date(Date.now() - 30 * 86_400_000 - 60_000)
     await db.insert(fileNodes).values({ id: pending, ownerUserId: userId, kind: 'blob', name: 'p', status: 'pending', objectKey: `k/${pending}`, createdAt: old })
+    const fresh = randomUUID()
+    await db.insert(fileNodes).values({ id: fresh, ownerUserId: userId, kind: 'blob', name: 'fresh', status: 'pending', objectKey: `k/${fresh}` })
     const trashed = await insertBlob(null, 't')
     await db.update(fileNodes).set({ trashedAt: old, trashRootId: trashed }).where(eq(fileNodes.id, trashed))
     const kept = await insertBlob(null, 'kept')
     await cleanupFiles()
     const remaining = await db.select({ id: fileNodes.id }).from(fileNodes).where(eq(fileNodes.ownerUserId, userId))
-    expect(remaining.map((row) => row.id)).toEqual([kept])
+    expect(remaining.map((row) => row.id).sort()).toEqual([kept, fresh].sort())
   })
 
   it('moves a selection atomically, keeping both items on name clashes', async () => {

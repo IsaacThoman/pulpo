@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import Fastify from 'fastify'
 import Stripe from 'stripe'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { and, eq, inArray } from 'drizzle-orm'
 import { db, queryClient } from '../database/client.js'
-import { billingAccounts, billingAutoTopUps, billingCheckouts, billingOrders, creditLedger, users } from '../database/schema.js'
+import { billingAccounts, billingAutoTopUps, billingCheckouts, billingOrders, billingSubscriptions, creditLedger, users } from '../database/schema.js'
 
 const stripe = vi.hoisted(() => ({
   payBehavior: 'succeed' as 'succeed' | 'decline' | 'slow',
@@ -29,6 +30,7 @@ function paidInvoice(invoice: Record<string, unknown>): Record<string, unknown> 
 }
 
 vi.mock('../responses/events.js', () => ({ publishStateChange: vi.fn() }))
+vi.mock('../redis.js', () => ({ redis: {} }))
 vi.mock('../jobs.js', () => ({ maintenanceQueue: { add: vi.fn() } }))
 vi.mock('../config.js', async (original) => {
   const config = await original<typeof import('../config.js')>()
@@ -90,6 +92,7 @@ vi.mock('./stripe.js', async (original) => {
   return { ...actual, getStripeClient: () => client }
 })
 
+const { getStripeClient } = await import('./stripe.js')
 const { queueAutoTopUpChecks, runAutoTopUp, sweepAutoTopUps, updateAutoTopUpSettings } = await import('./auto-top-up.js')
 const { maintenanceQueue } = await import('../jobs.js')
 const { processStripeWebhookEvent } = await import('./webhooks.js')
@@ -205,6 +208,52 @@ describe.skipIf(!enabled)('automatic top-ups in PostgreSQL', () => {
     expect(await balance(userId)).toBe(25_000_000)
   })
 
+  it.each([
+    ['plan', { plan: 'fat' }],
+    ['storage-limit', { storageLimitBytes: 1024 }],
+    ['app-store-sandbox', { allowed: false }],
+  ] as const)('lets a top-up lock the billing account while an admin %s change waits on the user', async (route, payload) => {
+    const { registerAdminBillingRoutes } = await import('./admin-routes.js')
+    const userId = await account(0)
+    const adminId = await account(10_000_000)
+    if (route === 'app-store-sandbox') {
+      await db.insert(billingSubscriptions).values({
+        userId, provider: 'app_store', providerEnvironment: 'sandbox', providerSubscriptionId: randomUUID(),
+        providerProductId: 'test', plan: 'eight', status: 'active', providerModifiedAt: new Date(),
+      })
+    }
+    const app = Fastify()
+    app.addHook('onRequest', async (request) => {
+      Object.assign(request, { user: { id: adminId, role: 'admin' } })
+    })
+    await registerAdminBillingRoutes(app)
+    try {
+      const { status } = await queryClient.begin(async (tx) => {
+        // Hold the first lock taken by startAttempt, then let the admin request reach it.
+        await tx`select id from users where id = ${userId} for update`
+        const status = app.inject({ method: 'PATCH', url: `/api/admin/billing/users/${userId}/${route}`, payload })
+          .then((response) => response.statusCode)
+        await vi.waitFor(async () => {
+          const blocked = await tx`select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`
+          expect(blocked.length).toBeGreaterThan(0)
+        })
+        if (route === 'app-store-sandbox') {
+          // The admin must already own the subscription lock, as App Store sync takes it first.
+          expect(await tx`select user_id from billing_subscriptions where user_id = ${userId} for update skip locked`).toHaveLength(0)
+        }
+        expect(await tx`select user_id from billing_accounts where user_id = ${userId} for update nowait`).toHaveLength(1)
+        return { status }
+      })
+      expect(await status).toBe(200)
+      if (route === 'app-store-sandbox') {
+        const [subscription] = await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.userId, userId))
+        expect(subscription?.status).toBe('canceled')
+      }
+    } finally {
+      await app.close()
+    }
+  })
+
   it('turns automatic top-ups off after a declined card', async () => {
     stripe.payBehavior = 'decline'
     const userId = await account(0)
@@ -221,7 +270,7 @@ describe.skipIf(!enabled)('automatic top-ups in PostgreSQL', () => {
     expect(summary).toMatchObject({ state: 'active', enabled: true, monthSpentCents: 0 })
   })
 
-  it('records a charge that was paid before the worker stopped', async () => {
+  it.each(['already paid', 'paid during cleanup', 'void failed'])('reconciles an interrupted charge when %s', async (outcome) => {
     const userId = await account(0)
     const attemptId = randomUUID()
     const invoiceId = `in_${randomUUID()}`
@@ -234,6 +283,18 @@ describe.skipIf(!enabled)('automatic top-ups in PostgreSQL', () => {
       id: attemptId, userId, status: 'processing', creditCents: 2_500, chargeCents: 2_688,
       stripePaymentMethodId: `pm_${userId}`, stripeInvoiceId: invoiceId, createdAt: new Date(Date.now() - 20 * 60 * 1_000),
     })
+    const invoices = getStripeClient().invoices
+    if (outcome !== 'already paid') {
+      vi.mocked(invoices.retrieve).mockResolvedValueOnce({ id: invoiceId, status: 'open' } as never)
+    }
+    if (outcome === 'void failed') {
+      vi.mocked(invoices.retrieve).mockResolvedValueOnce({ id: invoiceId, status: 'open' } as never)
+      vi.mocked(invoices.voidInvoice).mockRejectedValueOnce(new Error('Stripe unavailable'))
+      await sweepAutoTopUps()
+      expect((await attempts(userId))[0]?.status).toBe('processing')
+      expect(await runAutoTopUp(userId)).toBe(0)
+      expect(stripe.created).toBe(0)
+    }
     await sweepAutoTopUps()
     expect((await attempts(userId))[0]?.status).toBe('succeeded')
     expect(await balance(userId)).toBe(25_000_000)
@@ -258,11 +319,24 @@ describe.skipIf(!enabled)('automatic top-ups in PostgreSQL', () => {
       ...abandoned, id: `cs_${randomUUID()}`, status: 'complete',
       setup_intent: { id: `seti_${randomUUID()}`, status: 'succeeded', payment_method: { id: `pm_${userId}`, card: { brand: 'visa', last4: '4242' } } },
     }
-    stripe.sessions.set(completed.id, completed)
     await db.insert(billingCheckouts).values({ id: randomUUID(), userId, idempotencyKey: randomUUID(), kind: 'payment_method', enableAutoTopUp: true, stripeCheckoutSessionId: completed.id })
+    stripe.sessions.set(completed.id, { ...completed, setup_intent: { ...completed.setup_intent, status: 'processing' } })
+    await processStripeWebhookEvent(syntheticEvent(`evt_${randomUUID()}`, 'checkout.session.completed', completed as never, Math.floor(Date.now() / 1_000)))
+    expect((await db.select().from(billingAccounts).where(eq(billingAccounts.userId, userId)))[0]).toMatchObject({
+      autoTopUpEnabled: false, stripePaymentMethodId: null,
+    })
+    stripe.sessions.set(completed.id, completed)
     await processStripeWebhookEvent(syntheticEvent(`evt_${randomUUID()}`, 'checkout.session.completed', completed as never, Math.floor(Date.now() / 1_000)))
     expect((await db.select().from(billingAccounts).where(eq(billingAccounts.userId, userId)))[0]).toMatchObject({
       autoTopUpEnabled: true, stripePaymentMethodId: `pm_${userId}`, paymentMethodLast4: '4242',
+    })
+
+    // Reconciliation can deliver the same checkout with a different event ID.
+    await updateAutoTopUpSettings(userId, { ...settings, enabled: false })
+    await db.update(billingAccounts).set({ stripePaymentMethodId: 'pm_replacement' }).where(eq(billingAccounts.userId, userId))
+    await processStripeWebhookEvent(syntheticEvent(`evt_${randomUUID()}`, 'checkout.session.completed', completed as never, Math.floor(Date.now() / 1_000)))
+    expect((await db.select().from(billingAccounts).where(eq(billingAccounts.userId, userId)))[0]).toMatchObject({
+      autoTopUpEnabled: false, stripePaymentMethodId: 'pm_replacement',
     })
   })
 

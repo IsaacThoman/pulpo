@@ -254,7 +254,7 @@ import { useSessionStore } from '../store/session';
 import type { ServerChat } from '../types';
 import { apiRequest, ApiError } from '../api/client';
 import { useFollowStartedChat } from '../features/chat/useFollowStartedChat';
-import { clearProductionScope, hydrateProductionChatPreview, hydrateProductionScope, ProductionBridge, refetchChatDetail, refetchChatList, refetchModelCatalog } from './src/production/ProductionBridge';
+import { clearProductionScope, hydrateProductionChatPreview, hydrateProductionScope, insertDuplicatedChat, ProductionBridge, refetchChatDetail, refetchChatList, refetchModelCatalog } from './src/production/ProductionBridge';
 import { productionActions, runProductionAction } from './src/production/productionActions';
 import { applyConfirmedMessageDeletion, cacheOptimisticBranch, cacheOptimisticTurn, discardOptimisticChat, failOptimisticTurn, rejectOptimisticTurn } from './src/production/optimisticResponses';
 import { activateOptimisticBranch } from './src/production/optimisticBranches';
@@ -9801,7 +9801,6 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     };
   }, [iconCacheRevision, isDark, modelsById]);
   const renameChat = usePrototypeStore((state) => state.renameChat);
-  const upsertChat = usePrototypeStore((state) => state.upsertChat);
   // The drawer is the web's sidebar: the Chats folder's chats, folders, files, and shortcuts.
   const { state: loadedSidebar, unavailable: sidebarMissing } = useSidebarState(filesNamespace);
   // Offline before the sidebar was ever kept on the device (just after updating the app), the chat
@@ -9988,11 +9987,10 @@ const HistoryPanel = memo(function HistoryPanel({ chats, activeChatId, drawerOpe
     }
     if (action === 'duplicate') {
       void duplicateServerChat(chat.id).then((copy) => {
-        const sourceMessages = selectChatMessages(usePrototypeStore.getState(), chat.id);
-        upsertChat({ id: copy.id, title: copy.title, modelId: copy.modelId, pinned: copy.pinned, folderId: copy.folderId, inFilesRoot: copy.inFilesRoot ?? false, sortOrder: copy.sortOrder, temporary: copy.temporary, createdAt: Date.parse(copy.createdAt), updatedAt: Date.parse(copy.updatedAt), deletedAt: null, purgeAt: null, messages: sourceMessages });
+        insertDuplicatedChat(filesNamespace, copy);
       }).catch((error) => showAlert('Couldn’t duplicate chat', error instanceof Error ? error.message : undefined));
     }
-  }, [chatTarget, renameChat, requiresConfirmation, sidebarOperations, trashChat, upsertChat]);
+  }, [chatTarget, filesNamespace, renameChat, requiresConfirmation, sidebarOperations, trashChat]);
 
   const chatMenuActions = useCallback((chat: HistoryChatSummary): MaterialAction[] => {
     const expiry = resolveHistoryChatExpiryMenuAction(chat.expiresAt, automaticChatExpiration);
