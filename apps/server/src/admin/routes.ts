@@ -156,7 +156,8 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       await lockAccountAdministration(tx)
       // Acquire the per-user settings lock before user/preference row locks, matching account PATCH.
       if (patch.defaultModelId !== undefined || patch.favoriteModelIds !== undefined) await lockUserSettings(tx, id)
-      const [current] = await tx.select().from(users).where(eq(users.id, id)).limit(1)
+      const currentUser = tx.select().from(users).where(eq(users.id, id)).limit(1)
+      const [current] = await (patch.balanceMicros === undefined ? currentUser : currentUser.for('update'))
       if (!current) throw notFound('User')
       if (current.deletionRequestedAt) throw new AppError(409, 'account_deleting', 'This account is being permanently deleted')
       const balanceChanged = patch.balanceMicros !== undefined && patch.balanceMicros !== current.balanceMicros

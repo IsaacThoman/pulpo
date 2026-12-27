@@ -56,7 +56,7 @@ vi.mock('./optimisticBranches', () => ({
 }))
 
 import { pendingOptimisticChatIds } from './optimisticResponses'
-import { acknowledgedPreferencePatch, applyProductionChatList, applyProductionChatTranscript, hydrateProductionChatPreview, hydrateProductionScope, mergeProductionChatDetail, usageMeta } from './ProductionBridge'
+import { acknowledgedPreferencePatch, applyProductionChatList, applyProductionChatTranscript, hydrateProductionChatPreview, hydrateProductionScope, insertDuplicatedChat, mergeProductionChatDetail, usageMeta } from './ProductionBridge'
 import { preferencesFromServer } from '../../../store/preferences'
 import { mergeServerFolders } from './folderMetadata'
 import { createInitialState } from '../initialState'
@@ -128,6 +128,18 @@ describe('chat list reconciliation', () => {
     await hydrateProductionScope(namespace)
     return usePrototypeStore.getState()
   }
+
+  it('opens a duplicate without source message IDs and ignores a late reply after switching accounts', async () => {
+    await hydrate(chat('original', 'Chat'))
+    const copy = chat('copy', 'Chat copy')
+    insertDuplicatedChat(namespace, copy)
+    const state = usePrototypeStore.getState()
+    expect(state.chats.find((item) => item.id === copy.id)).toMatchObject({ messages: [], detailLoaded: false })
+    expect(state.messagesByChatId.copy).toEqual([])
+    expect(state.detailLoadedByChatId.copy).toBe(false)
+    insertDuplicatedChat('instance|other', chat('other-copy', 'Other copy'))
+    expect(usePrototypeStore.getState().chats.some((item) => item.id === 'other-copy')).toBe(false)
+  })
 
   it('avoids scanning cached chats for both known and newly listed IDs', async () => {
     const a = chat('a', 'A')

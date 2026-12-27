@@ -19,8 +19,9 @@ import { readEpisodicChatPage } from '../src/episodic-memory/agent-tools.js'
 import { recalledChatContext, retrieveAutomaticRecall } from '../src/episodic-memory/automatic-recall.js'
 import { embeddingQueue } from '../src/jobs.js'
 
-if (process.env.PULPO_EPISODIC_SMOKE !== '1') {
-  throw new Error('Set PULPO_EPISODIC_SMOKE=1 and use a disposable database before running this script')
+if (process.env.PULPO_EPISODIC_SMOKE !== '1' || !process.env.DATABASE_URL
+  || new URL(process.env.DATABASE_URL).pathname !== '/pulpo_episodic_smoke_test') {
+  throw new Error('Set PULPO_EPISODIC_SMOKE=1 and point DATABASE_URL at a disposable pulpo_episodic_smoke_test database')
 }
 
 const ids = {
@@ -46,6 +47,8 @@ function assert(value: unknown, message: string): asserts value {
 }
 
 async function resetAndSeed(): Promise<void> {
+  const [other] = await db.select({ id: users.id }).from(users).where(ne(users.id, ids.user)).limit(1)
+  if (other) throw new Error('Refusing to reset episodic memory in a database with other users')
   await db.delete(users).where(eq(users.id, ids.user))
   await db.delete(models).where(eq(models.id, 'episodic-smoke-model'))
   await db.delete(providerConnections).where(eq(providerConnections.id, ids.provider))

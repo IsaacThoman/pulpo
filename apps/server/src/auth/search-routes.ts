@@ -64,7 +64,12 @@ function verifyBrowserOrigin(request: FastifyRequest, origin: string) {
 export async function authenticateApplicationRequest(request: FastifyRequest) {
   const route = request.routeOptions.url
   if (route !== SEARCH_API_PATH && !route?.startsWith(`${SEARCH_API_PATH}/`)) {
-    return authenticateSession(request)
+    const user = await authenticateSession(request)
+    const outboxUser = request.headers['x-pulpo-outbox-user']
+    if (outboxUser !== undefined && outboxUser !== user?.id) {
+      throw new AppError(409, 'outbox_account_changed', 'Switch back to the original account to sync these changes')
+    }
+    return user
   }
   const origin = searchOrigin()
   verifyBrowserOrigin(request, origin)

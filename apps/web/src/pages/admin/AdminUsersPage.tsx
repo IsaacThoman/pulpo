@@ -524,21 +524,22 @@ function BillingPlanCell({ row, onChanged }: { row: AdminBillingUser | undefined
 }
 
 function WeeklyLimitCell({ row, onChanged }: { row: AdminBillingUser | undefined; onChanged: () => void }) {
-  const [editing, setEditing] = useState(false)
+  const [originalMicros, setOriginalMicros] = useState<number | null>(null)
   const [value, setValue] = useState('')
   if (!row) return <span className="text-muted-foreground">—</span>
 
   const save = async () => {
     const amount = Number(value)
-    setEditing(false)
-    if (!Number.isFinite(amount) || amount < 0) return
+    setOriginalMicros(null)
+    const micros = Math.round(amount * 1_000_000)
+    if (!value || !Number.isSafeInteger(micros) || amount < 0 || micros === originalMicros) return
     await apiRequest(`/api/admin/billing/users/${row.userId}/weekly-limit`, {
-      method: 'PATCH', body: { weeklyLimitMicros: Math.round(amount * 1_000_000) },
+      method: 'PATCH', body: { weeklyLimitMicros: micros },
     })
     onChanged()
   }
 
-  if (editing) return <Input autoFocus aria-label={ui("Weekly limit")} className="ml-auto h-7 w-20 text-right text-xs" type="number" min="0" step="0.01" value={value} onChange={(event) => setValue(event.target.value)} onBlur={() => void save()} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') setEditing(false) }} />
+  if (originalMicros !== null) return <Input autoFocus aria-label={ui("Weekly limit")} className="ml-auto h-7 w-20 text-right text-xs" type="number" min="0" step="0.000001" value={value} onChange={(event) => setValue(event.target.value)} onBlur={() => void save()} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') setOriginalMicros(null) }} />
 
   const availableResets = row.availableWeeklyResets ?? 0
 
@@ -555,7 +556,7 @@ function WeeklyLimitCell({ row, onChanged }: { row: AdminBillingUser | undefined
           : ui("{{count}} resets", { count: availableResets })}
       </span>
     )}
-    <button type="button" title={ui("Edit weekly limit")} className="rounded-md px-1.5 py-0.5 hover:bg-accent" onClick={() => { setValue((row.weeklyLimitMicros / 1_000_000).toFixed(2)); setEditing(true) }}>
+    <button type="button" title={ui("Edit weekly limit")} className="rounded-md px-1.5 py-0.5 hover:bg-accent" onClick={() => { setValue(String(row.weeklyLimitMicros / 1_000_000)); setOriginalMicros(row.weeklyLimitMicros) }}>
       {formatBalance(row.weeklySpentMicros / 1_000_000)} / {formatBalance(row.weeklyLimitMicros / 1_000_000)}
     </button>
     {row.weeklyLimitOverridden && <Button size="icon-sm" variant="ghost" title={ui("Reset to plan default")} onClick={() => {
@@ -565,24 +566,25 @@ function WeeklyLimitCell({ row, onChanged }: { row: AdminBillingUser | undefined
 }
 
 function FiveHourLimitCell({ row, onChanged }: { row: AdminBillingUser | undefined; onChanged: () => void }) {
-  const [editing, setEditing] = useState(false)
+  const [originalMicros, setOriginalMicros] = useState<number | null>(null)
   const [value, setValue] = useState('')
   if (!row) return <span className="text-muted-foreground">—</span>
 
   const save = async () => {
     const amount = Number(value)
-    setEditing(false)
-    if (!Number.isFinite(amount) || amount < 0) return
+    setOriginalMicros(null)
+    const micros = Math.round(amount * 1_000_000)
+    if (!value || !Number.isSafeInteger(micros) || amount < 0 || micros === originalMicros) return
     await apiRequest(`/api/admin/billing/users/${row.userId}/five-hour-limit`, {
-      method: 'PATCH', body: { fiveHourLimitMicros: Math.round(amount * 1_000_000) },
+      method: 'PATCH', body: { fiveHourLimitMicros: micros },
     })
     onChanged()
   }
 
-  if (editing) return <Input autoFocus aria-label={ui("5-hour limit")} className="ml-auto h-7 w-20 text-right text-xs" type="number" min="0" step="0.01" value={value} onChange={(event) => setValue(event.target.value)} onBlur={() => void save()} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') setEditing(false) }} />
+  if (originalMicros !== null) return <Input autoFocus aria-label={ui("5-hour limit")} className="ml-auto h-7 w-20 text-right text-xs" type="number" min="0" step="0.000001" value={value} onChange={(event) => setValue(event.target.value)} onBlur={() => void save()} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') setOriginalMicros(null) }} />
 
   return <span className="inline-flex items-center justify-end gap-1">
-    <button type="button" title={ui("Edit 5-hour limit")} className="rounded-md px-1.5 py-0.5 hover:bg-accent" onClick={() => { setValue((row.fiveHourLimitMicros / 1_000_000).toFixed(2)); setEditing(true) }}>
+    <button type="button" title={ui("Edit 5-hour limit")} className="rounded-md px-1.5 py-0.5 hover:bg-accent" onClick={() => { setValue(String(row.fiveHourLimitMicros / 1_000_000)); setOriginalMicros(row.fiveHourLimitMicros) }}>
       {formatBalance(row.fiveHourSpentMicros / 1_000_000)} / {formatBalance(row.fiveHourLimitMicros / 1_000_000)}
     </button>
     {row.fiveHourLimitOverridden && <Button size="icon-sm" variant="ghost" title={ui("Reset to plan default")} onClick={() => {
@@ -592,7 +594,7 @@ function FiveHourLimitCell({ row, onChanged }: { row: AdminBillingUser | undefin
 }
 
 function DailyLimitCell({ row, onChanged }: { row: AdminBillingUser | undefined; onChanged: () => void }) {
-  const [editing, setEditing] = useState(false)
+  const [originalMicros, setOriginalMicros] = useState<number | null>(null)
   const [value, setValue] = useState('')
   if (!row) return <span className="text-muted-foreground">—</span>
   if (row.dailyLimitMicros === null) return <span className="text-muted-foreground" title={ui("Admins have no daily limit")}>{ui("Exempt")}</span>
@@ -600,19 +602,20 @@ function DailyLimitCell({ row, onChanged }: { row: AdminBillingUser | undefined;
 
   const save = async () => {
     const amount = Number(value)
-    setEditing(false)
-    if (!Number.isFinite(amount) || amount < 0) return
+    setOriginalMicros(null)
+    const micros = Math.round(amount * 1_000_000)
+    if (!value || !Number.isSafeInteger(micros) || amount < 0 || micros === originalMicros) return
     await apiRequest(`/api/admin/billing/users/${row.userId}/daily-limit`, {
-      method: 'PATCH', body: { dailyLimitMicros: Math.round(amount * 1_000_000) },
+      method: 'PATCH', body: { dailyLimitMicros: micros },
     })
     onChanged()
   }
 
-  if (editing) return <Input autoFocus aria-label={ui("Daily limit")} className="ml-auto h-7 w-20 text-right text-xs" type="number" min="0" step="0.01" value={value} onChange={(event) => setValue(event.target.value)} onBlur={() => void save()} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') setEditing(false) }} />
+  if (originalMicros !== null) return <Input autoFocus aria-label={ui("Daily limit")} className="ml-auto h-7 w-20 text-right text-xs" type="number" min="0" step="0.000001" value={value} onChange={(event) => setValue(event.target.value)} onBlur={() => void save()} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') setOriginalMicros(null) }} />
 
   return <span className="inline-flex items-center justify-end gap-1">
     <span className="text-xs text-muted-foreground" title={ui("Usage tier")}>{row.dailyLimitOverridden ? ui("Custom") : ui("T{{tier}}", { tier: row.usageTier })}</span>
-    <button type="button" title={ui("Edit daily limit")} className="rounded-md px-1.5 py-0.5 hover:bg-accent" onClick={() => { setValue((limitMicros / 1_000_000).toFixed(2)); setEditing(true) }}>
+    <button type="button" title={ui("Edit daily limit")} className="rounded-md px-1.5 py-0.5 hover:bg-accent" onClick={() => { setValue(String(limitMicros / 1_000_000)); setOriginalMicros(limitMicros) }}>
       {formatBalance(row.dailySpentMicros / 1_000_000)} / {formatBalance(limitMicros / 1_000_000)}
     </button>
     {row.dailyLimitOverridden && <Button size="icon-sm" variant="ghost" title={ui("Reset to usage tier")} onClick={() => {
@@ -623,23 +626,24 @@ function DailyLimitCell({ row, onChanged }: { row: AdminBillingUser | undefined;
 
 function BalanceCell({ user }: { user: MonitorUser }) {
   const updateBalance = useUsage((s) => s.updateBalance)
-  const [editing, setEditing] = useState(false)
+  const [originalMicros, setOriginalMicros] = useState<number | null>(null)
   const [value, setValue] = useState('')
 
   const save = () => {
-    const n = parseFloat(value)
-    if (!Number.isNaN(n) && n >= 0) updateBalance(user.id, n)
-    setEditing(false)
+    const amount = Number(value)
+    const micros = Math.round(amount * 1_000_000)
+    if (value && Number.isSafeInteger(micros) && amount >= 0 && micros !== originalMicros) updateBalance(user.id, micros / 1_000_000)
+    setOriginalMicros(null)
   }
 
-  if (!editing) {
+  if (originalMicros === null) {
     return (
       <button
         type="button"
         title={ui("Edit balance")}
         onClick={() => {
-          setValue(user.balance.toFixed(2))
-          setEditing(true)
+          setValue(String(user.balance))
+          setOriginalMicros(Math.round(user.balance * 1_000_000))
         }}
         className="-mr-1.5 cursor-pointer rounded-md px-1.5 py-0.5 transition-colors hover:bg-accent"
       >
@@ -651,7 +655,7 @@ function BalanceCell({ user }: { user: MonitorUser }) {
   return (
     <Input
       type="number"
-      step="0.01"
+      step="0.000001"
       min="0"
       autoFocus
       aria-label={ui("Balance")}
@@ -660,8 +664,8 @@ function BalanceCell({ user }: { user: MonitorUser }) {
       onFocus={(e) => e.target.select()}
       onBlur={save}
       onKeyDown={(e) => {
-        if (e.key === 'Enter') save()
-        if (e.key === 'Escape') setEditing(false)
+        if (e.key === 'Enter') e.currentTarget.blur()
+        if (e.key === 'Escape') setOriginalMicros(null)
       }}
       className="ml-auto h-7 w-24 px-1.5 text-right tabular-nums"
     />

@@ -13,6 +13,7 @@ import {
   listTrash,
   moveFileNodes,
   mutateFileTree,
+  purgeNodesInTx,
   restoreFileNode,
   restoreFileNodes,
   trashFileNode,
@@ -25,12 +26,13 @@ import { setBlobContent } from './agent/versions.js'
 
 const publish = vi.hoisted(() => vi.fn())
 const deletedKeys = vi.hoisted(() => [] as string[])
+const removeObject = vi.hoisted(() => vi.fn(async (key: string) => { deletedKeys.push(key) }))
 const copiedKeys = vi.hoisted(() => [] as Array<[string, string]>)
 vi.mock('../responses/events.js', () => ({ publishStateChange: publish }))
 vi.mock('./doc-events.js', () => ({ publishDocsClosed: vi.fn() }))
 vi.mock('../storage/index.js', () => ({
   getBlobStore: () => ({
-    delete: async (key: string) => { deletedKeys.push(key) },
+    delete: removeObject,
     copy: async (source: string, target: string) => { copiedKeys.push([source, target]) },
   }),
 }))
@@ -126,6 +128,34 @@ describe.skipIf(!enabled)('Files tree PostgreSQL behavior', () => {
     expect((await listTrash(userId)).map((node) => node.id).sort()).toEqual([folder.id, file].sort())
     const restored = await restoreFileNode(userId, file)
     expect(restored.parentId).toBeNull()
+  })
+
+  it('does not destroy stored bytes if the database rolls back a purge', async () => {
+    const file = await insertBlob(null, 'keep.txt')
+    await trashFileNode(userId, file)
+    const keys: string[] = []
+    await expect(mutateFileTree(userId, async (tx) => {
+      await purgeNodesInTx(tx, userId, [file], keys)
+      throw new Error('rollback')
+    })).rejects.toThrow('rollback')
+    expect(keys).toEqual([`users/${userId}/files/${file}`])
+    expect(deletedKeys).toEqual([])
+    expect((await listTrash(userId)).map((node) => node.id)).toContain(file)
+  })
+
+  it('commits the purge before attempting object deletion and continues after one failure', async () => {
+    const a = await insertBlob(null, 'a.txt')
+    const b = await insertBlob(null, 'b.txt')
+    await trashFileNodes(userId, [a, b])
+    let remaining: string[] | undefined
+    removeObject.mockImplementationOnce(async () => {
+      remaining = (await listTrash(userId)).map((node) => node.id)
+      throw new Error('storage unavailable')
+    })
+    await emptyTrash(userId)
+    expect(remaining).toEqual([])
+    expect(deletedKeys).toHaveLength(1)
+    expect(await listTrash(userId)).toEqual([])
   })
 
   it('purges only trashed items, deleting stored objects for the whole subtree', async () => {

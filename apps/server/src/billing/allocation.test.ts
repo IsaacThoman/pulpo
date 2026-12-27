@@ -109,6 +109,12 @@ describe('billing source allocation', () => {
     })).toBe(1_500_000)
   })
 
+  it('never pays down a caller deficit from the pool, including on a fully covered request', () => {
+    const balances = [{ userId: 'a', availableMicros: -100 }, { userId: 'b', availableMicros: 50 }]
+    expect([...allocatePoolBalanceMicros({ amountMicros: 50, callerUserId: 'a', balances })]).toEqual([['b', 50]])
+    expect(allocatePoolBalanceMicros({ amountMicros: 0, callerUserId: 'a', balances }).size).toBe(0)
+  })
+
   it('uses the caller balance before splitting the remainder proportionally', () => {
     expect([...allocatePoolBalanceMicros({
       amountMicros: 1_000,

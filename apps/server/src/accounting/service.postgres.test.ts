@@ -167,6 +167,17 @@ describe.skipIf(!enabled)('budget-aware reservations in PostgreSQL', () => {
     expect(rows.every(row => row.amountMicros >= 8_001)).toBe(true)
   })
 
+  it('charges only the uncovered usage to a peer when a balance drops below an active hold', async () => {
+    const caller = await account(100), peer = await account(500)
+    await pool([caller, peer])
+    const hold = await reserveMeteredBudget({ userId: caller, costMicros: 100 })
+    await db.update(users).set({ balanceMicros: 0 }).where(eq(users.id, caller))
+    await chargeMeteredUsage({ userId: caller, costMicros: 50, type: 'speech' })
+    expect(await db.select().from(creditLedger).where(eq(creditLedger.userId, peer)))
+      .toMatchObject([{ amountMicros: -50, balanceAfterMicros: 450 }])
+    await releaseMeteredBudget(hold)
+  })
+
   it('shares pool credit without allowing overlapping concurrent claims', async () => {
     const caller = await account(1_000), peer = await account(11_001)
     await pool([caller, peer])

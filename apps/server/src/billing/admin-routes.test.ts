@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { parseBillingSettings } from '../settings/application-settings.js'
-import { buildAdminBillingUserSummaries, subscriberTotals } from './admin-routes.js'
+import { buildAdminBillingUserSummaries, settingsPatchSchema, subscriberTotals } from './admin-routes.js'
 import { FIVE_HOURS_MS } from './plans.js'
+
+it('accepts a tier-only patch without filling in unrelated plan limits', () => {
+  const patch = { usageTiers: [{ minPaidCents: 0, minDaysSinceFirstPayment: 0, dailyLimitMicros: 500_000 }] }
+  expect(settingsPatchSchema.parse(patch)).toEqual(patch)
+  expect(settingsPatchSchema.safeParse({ usageTiers: [] }).success).toBe(false)
+  expect(settingsPatchSchema.safeParse({}).success).toBe(false)
+})
 
 describe('billing dashboard subscriber totals', () => {
   it('counts both providers and books App Store revenue after Apple’s commission', () => {

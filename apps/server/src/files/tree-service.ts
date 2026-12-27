@@ -77,7 +77,12 @@ export async function mutateFileTree<T>(
     changes = await bumpAccountRevisions(tx, [userId])
     return value
   })
-  await publishScopedStateChanges(changes, scopes)
+  // The rows now own their objects. Rejecting here would trigger rollback cleanup in upload callers.
+  try {
+    await publishScopedStateChanges(changes, scopes)
+  } catch (error) {
+    console.error(JSON.stringify({ level: 'error', event: 'files.state_publish_failed', error: error instanceof Error ? error.message : String(error) }))
+  }
   return result
 }
 
@@ -474,14 +479,10 @@ export async function listTrashedFolder(userId: string, id: string): Promise<Fil
 }
 
 /**
- * Permanently deletes items and everything below them, live or trashed, inside a tree
- * transaction. Stored objects (current contents and kept versions) go before rows so a failed
- * purge can be retried without orphaning blobs; a transaction that does more work after the
- * purge passes `deferredKeys` instead and deletes them after commit, so a rollback never leaves
- * rows without their objects. Returns the purged document ids so open editors can be closed
- * after commit. Callers decide what may be purged.
+ * Delete rows under the tree lock. The caller must release the stored objects and close
+ * editors only after commit, since rollback restores the rows and their object references.
  */
-export async function purgeNodesInTx(tx: DatabaseTransaction, userId: string, rootIds: string[], deferredKeys?: string[]): Promise<string[]> {
+export async function purgeNodesInTx(tx: DatabaseTransaction, userId: string, rootIds: string[], deferredKeys: string[]): Promise<string[]> {
   if (!rootIds.length) return []
   const ids = new Set<string>()
   for (const rootId of rootIds) for (const row of await subtree(tx, userId, rootId)) ids.add(row.id)
@@ -491,16 +492,28 @@ export async function purgeNodesInTx(tx: DatabaseTransaction, userId: string, ro
   const versions = await tx.select({ key: fileVersions.objectKey }).from(fileVersions)
     .where(and(eq(fileVersions.userId, userId), inArray(fileVersions.nodeId, [...ids])))
   const keys = [...rows.flatMap((row) => row.key ?? []), ...versions.map((version) => version.key)]
-  if (deferredKeys) deferredKeys.push(...keys)
-  else await mapWithConcurrency(keys, 8, (key) => getBlobStore().delete(key))
+  deferredKeys.push(...keys)
   // Children, document state, update logs, versions, and change rows cascade from their nodes.
   await tx.delete(fileNodes).where(and(eq(fileNodes.ownerUserId, userId), inArray(fileNodes.id, rootIds)))
   return rows.filter((row) => row.kind === 'doc').map((row) => row.id)
 }
 
+async function purgeFileTrees(userId: string, selectRoots: (tx: DatabaseTransaction) => Promise<string[]>): Promise<void> {
+  const keys: string[] = []
+  const docIds = await mutateFileTree(userId, async (tx) => purgeNodesInTx(tx, userId, await selectRoots(tx), keys))
+  await mapWithConcurrency(keys, 8, async (key) => {
+    try {
+      await getBlobStore().delete(key)
+    } catch (error) {
+      console.error(JSON.stringify({ level: 'error', event: 'files.purge_object_failed', key, error: error instanceof Error ? error.message : String(error) }))
+    }
+  })
+  await publishDocsClosed(docIds, 'deleted')
+}
+
 /** Permanently deletes trashed items, or cancels uploads that were never confirmed. */
 export async function deleteFileNodes(userId: string, ids: string[]): Promise<void> {
-  await mutateFileTree(userId, async (tx) => {
+  await purgeFileTrees(userId, async (tx) => {
     const unique = [...new Set(ids)]
     for (const id of unique) {
       const access = await resolveFileAccess(tx, userId, id)
@@ -509,8 +522,8 @@ export async function deleteFileNodes(userId: string, ids: string[]): Promise<vo
         throw new AppError(409, 'file_not_trashed', 'Move this item to the trash before deleting it permanently')
       }
     }
-    return purgeNodesInTx(tx, userId, unique)
-  }).then((docIds) => publishDocsClosed(docIds, 'deleted'))
+    return unique
+  })
 }
 
 export async function deleteFileNode(userId: string, id: string): Promise<void> {
@@ -518,14 +531,14 @@ export async function deleteFileNode(userId: string, id: string): Promise<void> 
 }
 
 export async function emptyTrash(userId: string): Promise<void> {
-  await mutateFileTree(userId, async (tx) => {
+  await purgeFileTrees(userId, async (tx) => {
     const roots = await tx.select({ id: fileNodes.id }).from(fileNodes).where(and(
       eq(fileNodes.ownerUserId, userId),
       isNotNull(fileNodes.trashedAt),
       eq(fileNodes.trashRootId, fileNodes.id),
     ))
-    return purgeNodesInTx(tx, userId, roots.map((row) => row.id))
-  }).then((docIds) => publishDocsClosed(docIds, 'deleted'))
+    return roots.map((row) => row.id)
+  })
 }
 
 /**
@@ -555,15 +568,13 @@ export async function cleanupFiles(now = new Date(), userId?: string): Promise<v
   for (const row of rows) byUser.set(row.userId, [...byUser.get(row.userId) ?? [], row.id])
   for (const [owner, ids] of byUser) {
     // One account's storage failure must not block cleanup for the others.
-    await mutateFileTree(owner, async (tx) => {
+    await purgeFileTrees(owner, async (tx) => {
       // Checked again under the account's lock: an item restored, or an upload confirmed, since
       // the batch was read stays.
       const scope = and(eq(fileNodes.ownerUserId, owner), inArray(fileNodes.id, ids))
       const still = [...await due(tx, abandoned, scope), ...await due(tx, expired, scope)]
-      return purgeNodesInTx(tx, owner, [...new Set(still.map((row) => row.id))])
-    })
-      .then((docIds) => publishDocsClosed(docIds, 'deleted'))
-      .catch(() => undefined)
+      return [...new Set(still.map((row) => row.id))]
+    }).catch(() => undefined)
   }
 }
 

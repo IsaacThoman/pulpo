@@ -125,15 +125,15 @@ export function AdminBillingPage() {
   const [range, setRange] = useState<Range>('30d')
   const animationSpeed = useSettings((state) => state.animationSpeed)
   const animationDuration = scaledAnimationDuration(DEFAULT_CHART_ANIMATION_DURATION_MS, animationSpeed)
-  const [eightLimit, setEightLimit] = useState('3.00')
-  const [fatLimit, setFatLimit] = useState('4.00')
-  const [eightFiveHourLimit, setEightFiveHourLimit] = useState('1.00')
-  const [fatFiveHourLimit, setFatFiveHourLimit] = useState('1.00')
-  const [sharedPercent, setSharedPercent] = useState('50')
-  const [sharedFiveHourLimit, setSharedFiveHourLimit] = useState('1.00')
-  const [babyStorage, setBabyStorage] = useState('5')
-  const [eightStorage, setEightStorage] = useState('25')
-  const [fatStorage, setFatStorage] = useState('100')
+  const [eightLimit, setEightLimit] = useState('')
+  const [fatLimit, setFatLimit] = useState('')
+  const [eightFiveHourLimit, setEightFiveHourLimit] = useState('')
+  const [fatFiveHourLimit, setFatFiveHourLimit] = useState('')
+  const [sharedPercent, setSharedPercent] = useState('')
+  const [sharedFiveHourLimit, setSharedFiveHourLimit] = useState('')
+  const [babyStorage, setBabyStorage] = useState('')
+  const [eightStorage, setEightStorage] = useState('')
+  const [fatStorage, setFatStorage] = useState('')
   const [saving, setSaving] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [message, setMessage] = useState('')
@@ -148,12 +148,12 @@ export function AdminBillingPage() {
   })
   useEffect(() => {
     if (!settingsQuery.data) return
-    setEightLimit((settingsQuery.data.eightWeeklyLimitMicros / 1_000_000).toFixed(2))
-    setFatLimit((settingsQuery.data.fatWeeklyLimitMicros / 1_000_000).toFixed(2))
-    setEightFiveHourLimit((settingsQuery.data.eightFiveHourLimitMicros / 1_000_000).toFixed(2))
-    setFatFiveHourLimit((settingsQuery.data.fatFiveHourLimitMicros / 1_000_000).toFixed(2))
+    setEightLimit(String(settingsQuery.data.eightWeeklyLimitMicros / 1_000_000))
+    setFatLimit(String(settingsQuery.data.fatWeeklyLimitMicros / 1_000_000))
+    setEightFiveHourLimit(String(settingsQuery.data.eightFiveHourLimitMicros / 1_000_000))
+    setFatFiveHourLimit(String(settingsQuery.data.fatFiveHourLimitMicros / 1_000_000))
     setSharedPercent(String(settingsQuery.data.fatSharedWeeklyPercent))
-    setSharedFiveHourLimit((settingsQuery.data.sharedFiveHourLimitMicros / 1_000_000).toFixed(2))
+    setSharedFiveHourLimit(String(settingsQuery.data.sharedFiveHourLimitMicros / 1_000_000))
     setBabyStorage(String(settingsQuery.data.babyStorageLimitBytes / (1024 ** 3)))
     setEightStorage(String(settingsQuery.data.eightStorageLimitBytes / (1024 ** 3)))
     setFatStorage(String(settingsQuery.data.fatStorageLimitBytes / (1024 ** 3)))
@@ -229,9 +229,9 @@ export function AdminBillingPage() {
   const totals = data?.totals
   const stripeMode = data?.stripe?.mode
   const chart = data?.trend.map((row) => ({ date: row.day.slice(0, 10), day: row.day.slice(5, 10), collected: row.totalCents / 100 })) ?? []
-  const limitsAreValid = [eightLimit, fatLimit, eightFiveHourLimit, fatFiveHourLimit, sharedFiveHourLimit, babyStorage, eightStorage, fatStorage]
-    .every((value) => Number.isFinite(Number(value)) && Number(value) >= 0)
-    && Number.isInteger(Number(sharedPercent)) && Number(sharedPercent) >= 0 && Number(sharedPercent) <= 100
+  const limitsAreValid = settingsQuery.data && [eightLimit, fatLimit, eightFiveHourLimit, fatFiveHourLimit, sharedFiveHourLimit, babyStorage, eightStorage, fatStorage]
+    .every((value) => value.trim() !== '' && Number.isFinite(Number(value)) && Number(value) >= 0)
+    && sharedPercent.trim() !== '' && Number.isInteger(Number(sharedPercent)) && Number(sharedPercent) >= 0 && Number(sharedPercent) <= 100
   const attention = (totals?.holds ?? 0) + (totals?.pastDue ?? 0) + (totals?.failedWebhooks ?? 0)
   const stats = [
     { label: ui("Collected"), value: formatBalance((totals?.grossCollectedCents ?? 0) / 100) },

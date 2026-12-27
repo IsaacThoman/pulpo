@@ -11,6 +11,7 @@ const pending: MobileQueuedMessage = { id: 'submission', pendingSubmissionId: 's
 const saved: MobileQueuedMessage = { ...pending, pendingSubmissionId: undefined }
 const row = { id: 'submission', namespace: 'account', entityKey: 'queued-message:submission', method: 'POST', path: '/api/chats/chat/queued-messages', body: JSON.stringify({ clientId: 'submission', input: pending.content }), createdAt: 1, attempts: 0, nextAttemptAt: 0 }
 const key = ['chat', 'account', 'chat']
+const activeSession = { isCurrent: () => true }
 let client: QueryClient
 beforeEach(() => {
   vi.clearAllMocks()
@@ -24,27 +25,35 @@ beforeEach(() => {
   mocks.fail.mockResolvedValue(undefined)
 })
 describe('queued-message outbox replay', () => {
+  it('leaves the next mutation pending when the account changes mid-replay', async () => {
+    let active = true
+    mocks.pending.mockResolvedValue([row, { ...row, id: 'later', createdAt: 2 }])
+    mocks.request.mockImplementationOnce(async () => { active = false; return { queuedMessage: saved } })
+    await expect(replayOutbox('account', client, { isCurrent: () => active })).resolves.toEqual({ replayed: 1, rejected: 0 })
+    expect(mocks.request).toHaveBeenCalledOnce()
+    expect(mocks.complete).toHaveBeenCalledExactlyOnceWith(row.id)
+  })
   it('reconciles the durable queue before completing the outbox item', async () => {
     mocks.request.mockResolvedValue({ queuedMessage: saved })
-    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 1, rejected: 0 })
+    await expect(replayOutbox('account', client, activeSession)).resolves.toEqual({ replayed: 1, rejected: 0 })
     expect(client.getQueryData<ServerChat>(key)?.queuedMessages).toEqual([saved])
     expect(mocks.cache.mock.invocationCallOrder[0]).toBeLessThan(mocks.complete.mock.invocationCallOrder[0]!)
     expect(mocks.request).toHaveBeenCalledWith(row.path, expect.objectContaining({ idempotencyKey: row.id, body: JSON.parse(row.body) }))
   })
   it('removes a local item already dispatched by the server', async () => {
     mocks.request.mockResolvedValue({ queuedMessage: null })
-    await replayOutbox('account', client)
+    await replayOutbox('account', client, activeSession)
     expect(client.getQueryData<ServerChat>(key)?.queuedMessages).toEqual([])
   })
   it('preserves a rejected message as an editable failed item', async () => {
     mocks.request.mockRejectedValue(new ApiError(400, 'model_not_found', 'Choose another model'))
-    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 0, rejected: 1 })
+    await expect(replayOutbox('account', client, activeSession)).resolves.toEqual({ replayed: 0, rejected: 1 })
     expect(client.getQueryData<ServerChat>(key)?.queuedMessages?.[0]).toMatchObject({ content: pending.content, localFailure: true, status: 'failed', error: 'Choose another model' })
   })
   it('keeps a transient failure and stops before later submissions', async () => {
     mocks.pending.mockResolvedValue([row, { ...row, id: 'later', createdAt: 2 }])
     mocks.request.mockRejectedValue(new TypeError('offline'))
-    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 0, rejected: 0 })
+    await expect(replayOutbox('account', client, activeSession)).resolves.toEqual({ replayed: 0, rejected: 0 })
     expect(mocks.request).toHaveBeenCalledOnce()
     expect(mocks.complete).not.toHaveBeenCalled()
     expect(mocks.fail).toHaveBeenCalledWith('submission', 1, 'offline')
@@ -52,20 +61,30 @@ describe('queued-message outbox replay', () => {
   it('waits out a retry delay unless told the server is reachable again', async () => {
     mocks.pending.mockResolvedValue([{ ...row, attempts: 4, nextAttemptAt: Date.now() + 60_000 }])
     mocks.request.mockResolvedValue({ queuedMessage: saved })
-    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 0, rejected: 0 })
+    await expect(replayOutbox('account', client, activeSession)).resolves.toEqual({ replayed: 0, rejected: 0 })
     expect(mocks.request).not.toHaveBeenCalled()
-    await expect(replayOutbox('account', client, { ignoreBackoff: true })).resolves.toEqual({ replayed: 1, rejected: 0 })
+    await expect(replayOutbox('account', client, { ...activeSession, ignoreBackoff: true })).resolves.toEqual({ replayed: 1, rejected: 0 })
     expect(mocks.complete).toHaveBeenCalledWith('submission')
   })
   it('retains timed-out submissions for idempotent replay', async () => {
     mocks.request.mockRejectedValue(new ApiError(408, 'request_timeout', 'Timed out'))
-    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 0, rejected: 0 })
+    await expect(replayOutbox('account', client, activeSession)).resolves.toEqual({ replayed: 0, rejected: 0 })
     expect(mocks.complete).not.toHaveBeenCalled()
     expect(mocks.fail).toHaveBeenCalledOnce()
   })
 })
 describe('chat start outbox replay', () => {
   const start = { id: 'response', namespace: 'account', entityKey: 'response:response', method: 'POST', path: '/api/chats/start', body: JSON.stringify({ chat: { clientId: 'started', fileScopeIds: ['kept', 'trashed', 'gone'], fileScopeAccess: { kept: 'write' } }, response: { clientId: 'response', input: 'Summarize these' } }), createdAt: 1, attempts: 0, nextAttemptAt: 0 }
+  it('does not retry a chat start under a new session after looking up Files', async () => {
+    let active = true
+    mocks.pending.mockResolvedValue([start])
+    mocks.request.mockRejectedValueOnce(new ApiError(400, 'invalid_file_scope', 'Refresh scope'))
+      .mockImplementation(async () => { active = false; return { node: { status: 'ready', kind: 'doc' } } })
+    await expect(replayOutbox('account', client, { isCurrent: () => active })).resolves.toEqual({ replayed: 0, rejected: 0 })
+    expect(mocks.request.mock.calls.filter(([path]) => path === start.path)).toHaveLength(1)
+    expect(mocks.fail).not.toHaveBeenCalled()
+    expect(mocks.complete).not.toHaveBeenCalled()
+  })
   it('starts a chat whose Files items were trashed or deleted elsewhere with the items that remain', async () => {
     mocks.pending.mockResolvedValue([start])
     mocks.request.mockImplementation(async (path: string, options?: { body?: { chat: { fileScopeIds: string[] } } }) => {
@@ -75,7 +94,7 @@ describe('chat start outbox replay', () => {
       if (options?.body?.chat.fileScopeIds.length !== 1) throw new ApiError(400, 'invalid_file_scope', 'Choose items from your files')
       return {}
     })
-    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 1, rejected: 0 })
+    await expect(replayOutbox('account', client, activeSession)).resolves.toEqual({ replayed: 1, rejected: 0 })
     expect(mocks.request).toHaveBeenLastCalledWith('/api/chats/start', expect.objectContaining({
       idempotencyKey: 'response',
       body: expect.objectContaining({ chat: expect.objectContaining({ fileScopeIds: ['kept'], fileScopeAccess: { kept: 'write' } }), response: expect.objectContaining({ input: 'Summarize these' }) }),
@@ -87,7 +106,7 @@ describe('chat start outbox replay', () => {
       if (path.startsWith('/api/files/')) throw new TypeError('offline')
       throw new ApiError(400, 'invalid_file_scope', 'Choose items from your files')
     })
-    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 0, rejected: 0 })
+    await expect(replayOutbox('account', client, activeSession)).resolves.toEqual({ replayed: 0, rejected: 0 })
     expect(mocks.complete).not.toHaveBeenCalled()
     expect(mocks.fail).toHaveBeenCalledOnce()
   })
@@ -100,7 +119,7 @@ describe('chat start outbox replay', () => {
       if (options?.body?.fileScopeIds.includes('gone')) throw new ApiError(400, 'invalid_file_scope', 'Choose items from your files')
       return {}
     })
-    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 1, rejected: 0 })
+    await expect(replayOutbox('account', client, activeSession)).resolves.toEqual({ replayed: 1, rejected: 0 })
     expect(mocks.request).toHaveBeenLastCalledWith('/api/chats/chat', expect.objectContaining({ method: 'PATCH', body: { fileScopeIds: ['kept'] } }))
   })
   it('checks the scope again when another item went away in between', async () => {
@@ -118,7 +137,7 @@ describe('chat start outbox replay', () => {
       if (options?.body?.chat.fileScopeIds.some((id) => trashed.has(id))) throw new ApiError(400, 'invalid_file_scope', 'Choose items from your files')
       return {}
     })
-    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 1, rejected: 0 })
+    await expect(replayOutbox('account', client, activeSession)).resolves.toEqual({ replayed: 1, rejected: 0 })
     expect(mocks.request).toHaveBeenLastCalledWith('/api/chats/start', expect.objectContaining({ body: expect.objectContaining({ chat: expect.objectContaining({ fileScopeIds: ['gone'] }) }) }))
   })
   it('leaves a chat\'s scope alone, and still starts chats, while Files is turned off', async () => {
@@ -130,7 +149,7 @@ describe('chat start outbox replay', () => {
       if (scope.length) throw new ApiError(400, 'invalid_file_scope', 'Choose items from your files')
       return {}
     })
-    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 1, rejected: 1 })
+    await expect(replayOutbox('account', client, activeSession)).resolves.toEqual({ replayed: 1, rejected: 1 })
     const patches = mocks.request.mock.calls.filter(([path]) => path === '/api/chats/chat')
     expect(patches.map(([, options]) => options.body)).toEqual([{ fileScopeIds: ['live', 'gone'] }])
     expect(mocks.request).toHaveBeenLastCalledWith('/api/chats/start', expect.objectContaining({ body: expect.objectContaining({ chat: expect.objectContaining({ fileScopeIds: [] }) }) }))
@@ -142,13 +161,13 @@ describe('stopped response outbox replay', () => {
   it('cancels a turn that was stopped offline right after sending it', async () => {
     mocks.pending.mockResolvedValue([cancel, start])
     mocks.request.mockResolvedValue({})
-    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 2, rejected: 0 })
+    await expect(replayOutbox('account', client, activeSession)).resolves.toEqual({ replayed: 2, rejected: 0 })
     expect(mocks.request.mock.calls.map(([path]) => path)).toEqual([start.path, cancel.path])
   })
   it('settles a stop for a turn Pulpo never created without reporting a failed change', async () => {
     mocks.pending.mockResolvedValue([cancel])
     mocks.request.mockRejectedValue(new ApiError(404, 'not_found', 'Response not found'))
-    await expect(replayOutbox('account', client)).resolves.toEqual({ replayed: 1, rejected: 0 })
+    await expect(replayOutbox('account', client, activeSession)).resolves.toEqual({ replayed: 1, rejected: 0 })
     expect(mocks.complete).toHaveBeenCalledWith('cancel')
   })
 })

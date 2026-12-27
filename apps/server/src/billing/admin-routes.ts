@@ -20,9 +20,11 @@ import {
   users,
   weeklyUsagePeriods,
 } from '../database/schema.js'
+import { bumpAccountRevisions } from '../friends/sync.js'
 import { maintenanceQueue } from '../jobs.js'
 import { AppError } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
+import type { Transaction } from '../pools/service.js'
 import { publishStateChange } from '../responses/events.js'
 import { parseAuthSettings, parseBillingSettings, SIGNUP_PROMO_BUDGET_PERIODS, signupPromoSettingsSchema, usageTiersSchema, type BillingSettings } from '../settings/application-settings.js'
 import { invalidateApplicationSetting } from '../settings/cache.js'
@@ -46,9 +48,9 @@ import {
   USAGE_RESET_TARGETS,
 } from './usage-resets.js'
 
-const settingsPatchSchema = z.object({
-  eightWeeklyLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-  fatWeeklyLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+export const settingsPatchSchema = z.object({
+  eightWeeklyLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  fatWeeklyLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   eightFiveHourLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   fatFiveHourLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   fatSharedWeeklyPercent: z.number().int().min(0).max(100).optional(),
@@ -57,7 +59,7 @@ const settingsPatchSchema = z.object({
   eightStorageLimitBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   fatStorageLimitBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   usageTiers: usageTiersSchema.optional(),
-})
+}).refine((patch) => Object.keys(patch).length > 0, 'Provide at least one billing setting')
 
 // Explicit optionals: a partial of the stored schema would fill omitted fields with defaults.
 export const signupPromoPatchSchema = z.object({
@@ -321,6 +323,13 @@ async function notifyBillingChange(userId: string): Promise<void> {
   if (change) await publishStateChange({ ...change, scopes: ['billing', 'usage'] })
 }
 
+// Take the user lock before the billing account, matching automatic top-ups.
+async function beginEntitlementChange(tx: Transaction, userId: string) {
+  const [revision] = await bumpAccountRevisions(tx, [userId])
+  if (!revision) throw new AppError(404, 'user_not_found', 'User not found')
+  return revision
+}
+
 export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<void> {
   if (!getConfig().PULPO_BILLING_ENABLED) return
 
@@ -463,37 +472,41 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
     const patch = settingsPatchSchema.parse(request.body)
     const current = await billingSettings()
     const next = { ...current, ...patch }
-    const [authRow] = await db.select({ value: applicationSettings.value }).from(applicationSettings)
-      .where(eq(applicationSettings.key, 'auth')).limit(1)
-    const nextAuth = { ...parseAuthSettings(authRow?.value), defaultStorageLimitBytes: patch.babyStorageLimitBytes ?? current.babyStorageLimitBytes }
-    const changes = await db.transaction(async (tx) => {
-      await tx.insert(applicationSettings).values({ key: 'billing', value: next, updatedBy: admin.id })
+    const { saved, changes } = await db.transaction(async (tx) => {
+      const [saved] = await tx.insert(applicationSettings).values({ key: 'billing', value: next, updatedBy: admin.id })
         .onConflictDoUpdate({
           target: applicationSettings.key,
-          set: { value: next, updatedBy: admin.id, updatedAt: new Date() },
-        })
-      await tx.insert(applicationSettings).values({ key: 'auth', value: nextAuth, updatedBy: admin.id })
-        .onConflictDoUpdate({
-          target: applicationSettings.key,
-          set: { value: nextAuth, updatedBy: admin.id, updatedAt: new Date() },
-        })
+          set: { value: sql`${applicationSettings.value} || ${JSON.stringify(patch)}::jsonb`, updatedBy: admin.id, updatedAt: new Date() },
+        }).returning({ value: applicationSettings.value })
+      if (patch.babyStorageLimitBytes !== undefined) {
+        const storage = { defaultStorageLimitBytes: patch.babyStorageLimitBytes }
+        await tx.insert(applicationSettings).values({ key: 'auth', value: parseAuthSettings(storage), updatedBy: admin.id })
+          .onConflictDoUpdate({
+            target: applicationSettings.key,
+            set: { value: sql`${applicationSettings.value} || ${JSON.stringify(storage)}::jsonb`, updatedBy: admin.id, updatedAt: new Date() },
+          })
+      }
       await tx.insert(auditEvents).values({
         id: newId(), actorUserId: admin.id, action: 'billing.defaults.update', targetType: 'billing', targetId: 'defaults',
         metadata: { previous: current, next: patch },
       })
+      if (patch.babyStorageLimitBytes === undefined && patch.eightStorageLimitBytes === undefined && patch.fatStorageLimitBytes === undefined) {
+        return { saved, changes: [] }
+      }
       const userRows = await tx.select({ id: users.id }).from(users)
       const changedIds: string[] = []
       for (const { id } of userRows) {
         if (await refreshStorageLimit(tx, id)) changedIds.push(id)
       }
-      return changedIds.length > 0
-        ? tx.update(users).set({ stateRevision: sql`${users.stateRevision} + 1` })
+      const changes = changedIds.length > 0
+        ? await tx.update(users).set({ stateRevision: sql`${users.stateRevision} + 1` })
           .where(inArray(users.id, changedIds)).returning({ userId: users.id, revision: users.stateRevision })
         : []
+      return { saved, changes }
     })
     invalidateApplicationSetting(['billing', 'auth'])
     await Promise.all(changes.map((change) => publishStateChange({ ...change, scopes: ['billing', 'usage'] })))
-    return next
+    return parseBillingSettings(saved!.value)
   })
 
   app.get('/api/admin/billing/signup-promo', async (request) => {
@@ -622,9 +635,8 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
     const admin = requireAdmin(request)
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params)
     const { plan } = z.object({ plan: z.enum(['baby', 'eight', 'fat']).nullable() }).parse(request.body)
-    const [user] = await db.select({ id: users.id }).from(users).where(eq(users.id, id)).limit(1)
-    if (!user) throw new AppError(404, 'user_not_found', 'User not found')
     const result = await db.transaction(async (tx) => {
+      const revision = await beginEntitlementChange(tx, id)
       const [account] = await tx.select({ planOverride: billingAccounts.planOverride })
         .from(billingAccounts).where(eq(billingAccounts.userId, id)).limit(1)
       await tx.insert(billingAccounts).values({ userId: id, planOverride: plan })
@@ -645,11 +657,9 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
           effectivePlan: entitlements.plan,
         },
       })
-      const [revision] = await tx.update(users).set({ stateRevision: sql`${users.stateRevision} + 1` })
-        .where(eq(users.id, id)).returning({ userId: users.id, revision: users.stateRevision })
       return { revision, entitlements }
     })
-    if (result.revision) await publishStateChange({ ...result.revision, scopes: ['billing', 'usage'] })
+    await publishStateChange({ ...result.revision, scopes: ['billing', 'usage'] })
     return {
       subscriptionPlan: result.entitlements.subscriptionPlan,
       plan: result.entitlements.plan,
@@ -735,9 +745,8 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
     const { storageLimitBytes } = z.object({
       storageLimitBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
     }).parse(request.body)
-    const [user] = await db.select({ id: users.id }).from(users).where(eq(users.id, id)).limit(1)
-    if (!user) throw new AppError(404, 'user_not_found', 'User not found')
     const change = await db.transaction(async (tx) => {
+      const revision = await beginEntitlementChange(tx, id)
       await tx.insert(billingAccounts).values({ userId: id, storageLimitOverrideBytes: storageLimitBytes })
         .onConflictDoUpdate({
           target: billingAccounts.userId,
@@ -749,11 +758,9 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
         action: storageLimitBytes === null ? 'billing.storage_limit.reset' : 'billing.storage_limit.update',
         targetType: 'user', targetId: id, metadata: { storageLimitBytes },
       })
-      const [revision] = await tx.update(users).set({ stateRevision: sql`${users.stateRevision} + 1` })
-        .where(eq(users.id, id)).returning({ userId: users.id, revision: users.stateRevision })
       return revision
     })
-    if (change) await publishStateChange({ ...change, scopes: ['billing', 'usage'] })
+    await publishStateChange({ ...change, scopes: ['billing', 'usage'] })
     const entitlements = await getBillingEntitlements(id)
     return {
       storageLimitBytes: entitlements.storageLimitBytes,
@@ -785,9 +792,17 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
     const admin = requireAdmin(request)
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params)
     const { allowed } = z.object({ allowed: z.boolean() }).parse(request.body)
-    const [user] = await db.select({ id: users.id }).from(users).where(eq(users.id, id)).limit(1)
-    if (!user) throw new AppError(404, 'user_not_found', 'User not found')
     const revision = await db.transaction(async (tx) => {
+      if (!allowed) {
+        // App Store sync locks the subscription before the user. Revocation must follow that order.
+        await tx.select({ id: billingSubscriptions.providerSubscriptionId }).from(billingSubscriptions)
+          .where(and(
+            eq(billingSubscriptions.userId, id),
+            eq(billingSubscriptions.provider, 'app_store'),
+            eq(billingSubscriptions.providerEnvironment, 'sandbox'),
+          )).for('update')
+      }
+      const change = await beginEntitlementChange(tx, id)
       const [account] = await tx.select({ allowed: billingAccounts.appStoreSandboxAllowed })
         .from(billingAccounts).where(eq(billingAccounts.userId, id)).limit(1).for('update')
       await tx.insert(billingAccounts).values({ userId: id, appStoreSandboxAllowed: allowed })
@@ -801,11 +816,9 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
         id: newId(), actorUserId: admin.id, action: 'billing.app_store_sandbox.update', targetType: 'user', targetId: id,
         metadata: { previous: account?.allowed ?? false, allowed, revokedSubscriptions: revoked },
       })
-      const [change] = await tx.update(users).set({ stateRevision: sql`${users.stateRevision} + 1` })
-        .where(eq(users.id, id)).returning({ userId: users.id, revision: users.stateRevision })
       return change
     })
-    if (revision) await publishStateChange({ ...revision, scopes: ['billing', 'usage'] })
+    await publishStateChange({ ...revision, scopes: ['billing', 'usage'] })
     return { appStoreSandboxAllowed: allowed }
   })
 

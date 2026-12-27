@@ -18,7 +18,7 @@ import { bindMobilePhoneToolsSocket } from '../features/phone-tools/service'
 import { usePhoneToolsStore } from '../features/phone-tools/store'
 import { mobileChatStarted } from '../features/chat/chatStarted'
 import { flushPendingSettingMutations } from '../mockup5/src/production/settingMutations'
-import { apiOrigin, mobileApi } from '../api/client'
+import { apiOrigin, isCurrentApiSession, mobileApi } from '../api/client'
 import {
   deleteResponseCursor,
   getValue,
@@ -125,7 +125,7 @@ function syncFailureText(error: unknown, androidMessage: string, fallback: strin
   return error instanceof Error ? error.message : fallback
 }
 
-function openRealtimeConnection({ token, userId, namespace, queryClient }: RealtimeConnectionOptions): () => void {
+function openRealtimeConnection({ instanceUrl, token, userId, namespace, queryClient }: RealtimeConnectionOptions): () => void {
   // The account revision the client has applied; client.sync asks for invalidations after it.
   const sessionUser = useSessionStore.getState().user
   let stateRevision = sessionUser?.id === userId ? sessionUser.stateRevision ?? 0 : 0
@@ -344,7 +344,10 @@ function openRealtimeConnection({ token, userId, namespace, queryClient }: Realt
   const outboxScheduler = createOutboxScheduler({
     isActive: () => !disposed && appStateValue === 'active',
     flush: async ({ ignoreBackoff }) => {
-      const { replayed, rejected } = await replayOutbox(namespace, queryClient, { ignoreBackoff })
+      const { replayed, rejected } = await replayOutbox(namespace, queryClient, {
+        ignoreBackoff,
+        isCurrent: () => !disposed && isCurrentApiSession(instanceUrl, token),
+      })
       if (disposed) return null
       if (replayed || rejected) {
         useRealtimeStore.getState().setSyncError(rejected

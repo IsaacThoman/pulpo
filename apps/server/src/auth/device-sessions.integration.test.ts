@@ -52,7 +52,7 @@ const auth = (token: string) => ({ authorization: `Bearer ${token}` })
 
 describe.skipIf(!enabled)('device sessions with PostgreSQL and Redis', () => {
   beforeEach(async () => {
-    if (!process.env.DATABASE_URL?.includes('/pulpo_devices_test')) throw new Error('Use a disposable pulpo_devices_test database')
+    if (!process.env.DATABASE_URL || new URL(process.env.DATABASE_URL).pathname !== '/pulpo_devices_test') throw new Error('Use a disposable pulpo_devices_test database')
     clients.splice(0).forEach((client) => client.disconnect())
     await Promise.all(runningApps.splice(0).map((instance) => instance.close()))
     await db.transaction(async (tx) => {

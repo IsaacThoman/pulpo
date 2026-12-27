@@ -36,6 +36,10 @@ export function configureClientPlatform(value: string | null): void {
   clientPlatform = value
 }
 
+export function isCurrentApiSession(origin: string, token: string): boolean {
+  return instanceUrl === origin.replace(/\/+$/, '') && sessionToken === token
+}
+
 export function apiOrigin(): string {
   return instanceUrl
 }
