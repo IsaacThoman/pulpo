@@ -535,7 +535,8 @@ export async function emptyTrash(userId: string): Promise<void> {
 export async function cleanupFiles(now = new Date(), userId?: string): Promise<void> {
   await ensureUnifiedTrashSince()
   const abandoned = and(
-    eq(fileNodes.status, 'pending'),
+    // Keep the fixed status literal so generic plans can use the partial index.
+    sql`${fileNodes.status} = 'pending'`,
     lt(fileNodes.createdAt, new Date(now.getTime() - PENDING_FILE_UPLOAD_TTL_MS)),
   )
   const expired = and(
@@ -572,9 +573,10 @@ export async function cleanupFiles(now = new Date(), userId?: string): Promise<v
  */
 export async function convertMisnamedDocs(limit = 200): Promise<number> {
   const rows = await db.select({ id: fileNodes.id, userId: fileNodes.ownerUserId }).from(fileNodes).where(and(
-    eq(fileNodes.kind, 'doc'),
+    // Match the partial index even when PostgreSQL prepares a generic plan.
+    sql`${fileNodes.kind} = 'doc'`,
     sql`${fileNodes.name} !~* '\\.(md|markdown)$'`,
-  )).limit(limit)
+  )).orderBy(asc(fileNodes.id)).limit(limit)
   let converted = 0
   for (const row of rows) {
     const done = await mutateFileTree(row.userId, async (tx) => {

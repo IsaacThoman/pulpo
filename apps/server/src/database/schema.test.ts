@@ -19,6 +19,7 @@ import {
   dailyUsageRollups,
   exportJobs,
   fileDocs,
+  fileNodes,
   fiveHourUsagePeriods,
   friendships,
   inviteCodes,
@@ -315,7 +316,18 @@ describe('user-owned operational records', () => {
       expect(migration).toContain(`CREATE INDEX IF NOT EXISTS "${indexName}"`)
     }
     expect(journal.entries).toContainEqual(expect.objectContaining({ idx: 123, tag: '0123_perf_indexes_full_stack' }))
-    expect(journal.entries.at(-1)).toMatchObject({ idx: 124, tag: '0124_billing_usage_resets' })
+    expect(journal.entries).toContainEqual(expect.objectContaining({ idx: 124, tag: '0124_billing_usage_resets' }))
+  })
+
+  it('indexes pending uploads and misnamed documents for file maintenance', () => {
+    const migration = readFileSync(new URL('../../drizzle/0125_file_maintenance_indexes.sql', import.meta.url), 'utf8')
+    const journal = JSON.parse(readFileSync(new URL('../../drizzle/meta/_journal.json', import.meta.url), 'utf8'))
+    const indexes = getTableConfig(fileNodes).indexes.map((item) => item.config)
+    for (const name of ['file_nodes_pending_created_idx', 'file_nodes_misnamed_doc_idx']) {
+      expect(indexes.find((index) => index.name === name)?.where).toBeDefined()
+      expect(migration).toContain(`CREATE INDEX IF NOT EXISTS "${name}"`)
+    }
+    expect(journal.entries).toContainEqual(expect.objectContaining({ idx: 125, tag: '0125_file_maintenance_indexes' }))
   })
 
   it('constrains usage reset grants and individual resets', () => {

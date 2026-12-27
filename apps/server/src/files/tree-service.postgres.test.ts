@@ -152,12 +152,14 @@ describe.skipIf(!enabled)('Files tree PostgreSQL behavior', () => {
     // Thirty days is the default retention.
     const old = new Date(Date.now() - 30 * 86_400_000 - 60_000)
     await db.insert(fileNodes).values({ id: pending, ownerUserId: userId, kind: 'blob', name: 'p', status: 'pending', objectKey: `k/${pending}`, createdAt: old })
+    const fresh = randomUUID()
+    await db.insert(fileNodes).values({ id: fresh, ownerUserId: userId, kind: 'blob', name: 'fresh', status: 'pending', objectKey: `k/${fresh}` })
     const trashed = await insertBlob(null, 't')
     await db.update(fileNodes).set({ trashedAt: old, trashRootId: trashed }).where(eq(fileNodes.id, trashed))
     const kept = await insertBlob(null, 'kept')
     await cleanupFiles()
     const remaining = await db.select({ id: fileNodes.id }).from(fileNodes).where(eq(fileNodes.ownerUserId, userId))
-    expect(remaining.map((row) => row.id)).toEqual([kept])
+    expect(remaining.map((row) => row.id).sort()).toEqual([kept, fresh].sort())
   })
 
   it('moves a selection atomically, keeping both items on name clashes', async () => {
