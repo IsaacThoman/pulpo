@@ -100,6 +100,7 @@ import { codexInferenceReferenceCostMicros } from '../codex/reference-cost.js'
 import { agentSettlementAmounts } from './settlement.js'
 import { costLimitPause, redisCostLimitApproval, waitForCostLimitDecision } from './cost-limit.js'
 import { createThoughtSignatureStore, isGeminiApiBaseUrl } from '../upstream/thought-signatures.js'
+import { streamAnthropicWithThinkingBinding } from '../upstream/anthropic-thinking-binding.js'
 import { searchQuickAnswerInstructions, searchQuickAnswerScope } from '../search/quick-answer-policy.js'
 
 function toolResultText(result: unknown): string {
@@ -519,6 +520,7 @@ async function runAgentGeneration(record: {
     await publishAdminUsage(requestLog.id, true)
   }
   const thoughtSignatures = createThoughtSignatureStore()
+  const unsupportedAnthropicBlockBinding = new Set<string>()
   const providerStreams = {
     'openai-responses': openAIResponsesApi(),
     'openai-completions': openAICompletionsApi(),
@@ -902,13 +904,21 @@ async function runAgentGeneration(record: {
       })
     }
     if (active.piModel.api === 'anthropic-messages') {
-      return providerStreams['anthropic-messages'].streamSimple(active.piModel, context, {
-        ...streamOptions,
-        reasoning: anthropicAgentReasoning(active.piModel, request.parameters, request.reasoning),
-        samplingParams: undefined,
-        // Pi marks Anthropic cache breakpoints itself; follow the model's caching switch.
-        cacheRetention: active.model.promptCachingEnabled ? 'short' : 'none',
-        apiKey: active.apiKey,
+      return streamAnthropicWithThinkingBinding({
+        streamSimple: providerStreams['anthropic-messages'].streamSimple,
+        model: active.piModel,
+        context,
+        upstreamModelId: active.model.upstreamModelId,
+        blockBindingKey: `${active.provider.id}:${active.model.upstreamModelId}`,
+        unsupportedBlockBinding: unsupportedAnthropicBlockBinding,
+        streamOptions: {
+          ...streamOptions,
+          reasoning: anthropicAgentReasoning(active.piModel, request.parameters, request.reasoning),
+          samplingParams: undefined,
+          // Pi marks Anthropic cache breakpoints itself; follow the model's caching switch.
+          cacheRetention: active.model.promptCachingEnabled ? 'short' : 'none',
+          apiKey: active.apiKey,
+        },
       })
     }
     if (active.piModel.api === 'google-generative-ai') {
