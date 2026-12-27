@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import Fastify from 'fastify'
 import Stripe from 'stripe'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { and, eq, inArray } from 'drizzle-orm'
 import { db, queryClient } from '../database/client.js'
-import { billingAccounts, billingAutoTopUps, billingCheckouts, billingOrders, creditLedger, users } from '../database/schema.js'
+import { billingAccounts, billingAutoTopUps, billingCheckouts, billingOrders, billingSubscriptions, creditLedger, users } from '../database/schema.js'
 
 const stripe = vi.hoisted(() => ({
   payBehavior: 'succeed' as 'succeed' | 'decline' | 'slow',
@@ -29,6 +30,7 @@ function paidInvoice(invoice: Record<string, unknown>): Record<string, unknown> 
 }
 
 vi.mock('../responses/events.js', () => ({ publishStateChange: vi.fn() }))
+vi.mock('../redis.js', () => ({ redis: {} }))
 vi.mock('../jobs.js', () => ({ maintenanceQueue: { add: vi.fn() } }))
 vi.mock('../config.js', async (original) => {
   const config = await original<typeof import('../config.js')>()
@@ -204,6 +206,52 @@ describe.skipIf(!enabled)('automatic top-ups in PostgreSQL', () => {
     expect(results.reduce((sum, value) => sum + value, 0)).toBe(1)
     expect(await attempts(userId)).toHaveLength(1)
     expect(await balance(userId)).toBe(25_000_000)
+  })
+
+  it.each([
+    ['plan', { plan: 'fat' }],
+    ['storage-limit', { storageLimitBytes: 1024 }],
+    ['app-store-sandbox', { allowed: false }],
+  ] as const)('lets a top-up lock the billing account while an admin %s change waits on the user', async (route, payload) => {
+    const { registerAdminBillingRoutes } = await import('./admin-routes.js')
+    const userId = await account(0)
+    const adminId = await account(10_000_000)
+    if (route === 'app-store-sandbox') {
+      await db.insert(billingSubscriptions).values({
+        userId, provider: 'app_store', providerEnvironment: 'sandbox', providerSubscriptionId: randomUUID(),
+        providerProductId: 'test', plan: 'eight', status: 'active', providerModifiedAt: new Date(),
+      })
+    }
+    const app = Fastify()
+    app.addHook('onRequest', async (request) => {
+      Object.assign(request, { user: { id: adminId, role: 'admin' } })
+    })
+    await registerAdminBillingRoutes(app)
+    try {
+      const { status } = await queryClient.begin(async (tx) => {
+        // Hold the first lock taken by startAttempt, then let the admin request reach it.
+        await tx`select id from users where id = ${userId} for update`
+        const status = app.inject({ method: 'PATCH', url: `/api/admin/billing/users/${userId}/${route}`, payload })
+          .then((response) => response.statusCode)
+        await vi.waitFor(async () => {
+          const blocked = await tx`select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`
+          expect(blocked.length).toBeGreaterThan(0)
+        })
+        if (route === 'app-store-sandbox') {
+          // The admin must already own the subscription lock, as App Store sync takes it first.
+          expect(await tx`select user_id from billing_subscriptions where user_id = ${userId} for update skip locked`).toHaveLength(0)
+        }
+        expect(await tx`select user_id from billing_accounts where user_id = ${userId} for update nowait`).toHaveLength(1)
+        return { status }
+      })
+      expect(await status).toBe(200)
+      if (route === 'app-store-sandbox') {
+        const [subscription] = await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.userId, userId))
+        expect(subscription?.status).toBe('canceled')
+      }
+    } finally {
+      await app.close()
+    }
   })
 
   it('turns automatic top-ups off after a declined card', async () => {
