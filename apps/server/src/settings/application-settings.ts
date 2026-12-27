@@ -51,7 +51,7 @@ export type UsageTier = z.infer<typeof usageTierSchema>
 
 // Tiers only rise with payment history; the first tier is everyone's starting point.
 export const usageTiersSchema = z.array(usageTierSchema).min(1).max(10)
-  .refine((tiers) => tiers[0]!.minPaidCents === 0 && tiers[0]!.minDaysSinceFirstPayment === 0, 'The first usage tier cannot have requirements')
+  .refine((tiers) => tiers[0]?.minPaidCents === 0 && tiers[0].minDaysSinceFirstPayment === 0, 'The first usage tier cannot have requirements')
   .refine((tiers) => tiers.every((tier, index) => index === 0 || (
     tier.minPaidCents >= tiers[index - 1]!.minPaidCents
     && tier.minDaysSinceFirstPayment >= tiers[index - 1]!.minDaysSinceFirstPayment

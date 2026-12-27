@@ -46,9 +46,9 @@ import {
   USAGE_RESET_TARGETS,
 } from './usage-resets.js'
 
-const settingsPatchSchema = z.object({
-  eightWeeklyLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-  fatWeeklyLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+export const settingsPatchSchema = z.object({
+  eightWeeklyLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  fatWeeklyLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   eightFiveHourLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   fatFiveHourLimitMicros: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   fatSharedWeeklyPercent: z.number().int().min(0).max(100).optional(),
@@ -57,7 +57,7 @@ const settingsPatchSchema = z.object({
   eightStorageLimitBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   fatStorageLimitBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   usageTiers: usageTiersSchema.optional(),
-})
+}).refine((patch) => Object.keys(patch).length > 0, 'Provide at least one billing setting')
 
 // Explicit optionals: a partial of the stored schema would fill omitted fields with defaults.
 export const signupPromoPatchSchema = z.object({
@@ -463,37 +463,41 @@ export async function registerAdminBillingRoutes(app: FastifyInstance): Promise<
     const patch = settingsPatchSchema.parse(request.body)
     const current = await billingSettings()
     const next = { ...current, ...patch }
-    const [authRow] = await db.select({ value: applicationSettings.value }).from(applicationSettings)
-      .where(eq(applicationSettings.key, 'auth')).limit(1)
-    const nextAuth = { ...parseAuthSettings(authRow?.value), defaultStorageLimitBytes: patch.babyStorageLimitBytes ?? current.babyStorageLimitBytes }
-    const changes = await db.transaction(async (tx) => {
-      await tx.insert(applicationSettings).values({ key: 'billing', value: next, updatedBy: admin.id })
+    const { saved, changes } = await db.transaction(async (tx) => {
+      const [saved] = await tx.insert(applicationSettings).values({ key: 'billing', value: next, updatedBy: admin.id })
         .onConflictDoUpdate({
           target: applicationSettings.key,
-          set: { value: next, updatedBy: admin.id, updatedAt: new Date() },
-        })
-      await tx.insert(applicationSettings).values({ key: 'auth', value: nextAuth, updatedBy: admin.id })
-        .onConflictDoUpdate({
-          target: applicationSettings.key,
-          set: { value: nextAuth, updatedBy: admin.id, updatedAt: new Date() },
-        })
+          set: { value: sql`${applicationSettings.value} || ${JSON.stringify(patch)}::jsonb`, updatedBy: admin.id, updatedAt: new Date() },
+        }).returning({ value: applicationSettings.value })
+      if (patch.babyStorageLimitBytes !== undefined) {
+        const storage = { defaultStorageLimitBytes: patch.babyStorageLimitBytes }
+        await tx.insert(applicationSettings).values({ key: 'auth', value: parseAuthSettings(storage), updatedBy: admin.id })
+          .onConflictDoUpdate({
+            target: applicationSettings.key,
+            set: { value: sql`${applicationSettings.value} || ${JSON.stringify(storage)}::jsonb`, updatedBy: admin.id, updatedAt: new Date() },
+          })
+      }
       await tx.insert(auditEvents).values({
         id: newId(), actorUserId: admin.id, action: 'billing.defaults.update', targetType: 'billing', targetId: 'defaults',
         metadata: { previous: current, next: patch },
       })
+      if (patch.babyStorageLimitBytes === undefined && patch.eightStorageLimitBytes === undefined && patch.fatStorageLimitBytes === undefined) {
+        return { saved, changes: [] }
+      }
       const userRows = await tx.select({ id: users.id }).from(users)
       const changedIds: string[] = []
       for (const { id } of userRows) {
         if (await refreshStorageLimit(tx, id)) changedIds.push(id)
       }
-      return changedIds.length > 0
-        ? tx.update(users).set({ stateRevision: sql`${users.stateRevision} + 1` })
+      const changes = changedIds.length > 0
+        ? await tx.update(users).set({ stateRevision: sql`${users.stateRevision} + 1` })
           .where(inArray(users.id, changedIds)).returning({ userId: users.id, revision: users.stateRevision })
         : []
+      return { saved, changes }
     })
     invalidateApplicationSetting(['billing', 'auth'])
     await Promise.all(changes.map((change) => publishStateChange({ ...change, scopes: ['billing', 'usage'] })))
-    return next
+    return parseBillingSettings(saved!.value)
   })
 
   app.get('/api/admin/billing/signup-promo', async (request) => {
