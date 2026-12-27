@@ -876,6 +876,13 @@
       "when": 1797020300000,
       "tag": "0124_billing_usage_resets",
       "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1797020400000,
+      "tag": "0125_file_maintenance_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -1041,6 +1041,8 @@ export const fileNodes = pgTable('file_nodes', {
   ).where(sql`${table.trashedAt} is null`),
   index('file_nodes_owner_parent_idx').on(table.ownerUserId, table.parentId).where(sql`${table.trashedAt} is null`),
   index('file_nodes_owner_trash_idx').on(table.ownerUserId, table.trashRootId).where(sql`${table.trashedAt} is not null`),
+  index('file_nodes_pending_created_idx').on(table.createdAt).where(sql`${table.status} = 'pending'`),
+  index('file_nodes_misnamed_doc_idx').on(table.id).where(sql`${table.kind} = 'doc' and ${table.name} !~* '\\.(md|markdown)$'`),
   index('file_nodes_object_key_idx').on(table.objectKey),
   check('file_nodes_kind_check', sql`${table.kind} in ('folder', 'doc', 'blob', 'shortcut')`),
   // Shortcuts have exactly one target; nothing else has one.
