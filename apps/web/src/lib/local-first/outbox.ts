@@ -23,7 +23,7 @@ export async function enqueueMutation(
   return record
 }
 
-async function runOutbox(userId: string): Promise<string[]> {
+async function runOutbox(userId: string, isCurrent: () => boolean): Promise<string[]> {
   if (!navigator.onLine) return []
   const settledPaths: string[] = []
   const accountKey = localAccountKey(userId)
@@ -32,6 +32,7 @@ async function runOutbox(userId: string): Promise<string[]> {
     .between([accountKey, DexieMinKey], [accountKey, Date.now()])
     .sortBy('createdAt')
   for (const mutation of due) {
+    if (!isCurrent() || localAccountKey(userId) !== accountKey) break
     try {
       if (mutation.path === '/api/chats/start') {
         const body = mutation.body as { chat?: { clientId?: string } } | undefined
@@ -40,12 +41,15 @@ async function runOutbox(userId: string): Promise<string[]> {
       await apiRequest(mutation.path, {
         method: mutation.method,
         body: mutation.body,
+        // A browser cookie can switch before the auth store or another tab notices.
+        headers: { 'x-pulpo-outbox-user': userId },
         idempotencyKey: mutation.idempotencyKey,
       })
       await localDb.outbox.delete(mutation.id)
       settledPaths.push(mutation.path)
     } catch (error) {
-      if (error instanceof ApiError && error.status < 500) {
+      if (!isCurrent() || (error instanceof ApiError && (error.status === 401 || error.code === 'outbox_account_changed'))) break
+      if (error instanceof ApiError && error.status < 500 && error.status !== 408 && error.status !== 429) {
         await localDb.outbox.delete(mutation.id)
         settledPaths.push(mutation.path)
         continue
@@ -56,7 +60,7 @@ async function runOutbox(userId: string): Promise<string[]> {
         lastError: error instanceof Error ? error.message : 'Network request failed',
         nextAttemptAt: Date.now() + Math.min(60_000, 1_000 * 2 ** attempts),
       })
-      if (isNetworkError(error)) break
+      if (isNetworkError(error) || (error instanceof ApiError && error.status === 429)) break
     }
   }
   return settledPaths
@@ -64,11 +68,11 @@ async function runOutbox(userId: string): Promise<string[]> {
 
 const DexieMinKey = -Infinity
 
-export function flushOutbox(userId: string): Promise<string[]> {
+export function flushOutbox(userId: string, isCurrent: () => boolean): Promise<string[]> {
   const key = localAccountKey(userId)
   let pending = flushing.get(key)
   if (!pending) {
-    pending = runOutbox(userId).finally(() => { flushing.delete(key) })
+    pending = runOutbox(userId, isCurrent).finally(() => { flushing.delete(key) })
     flushing.set(key, pending)
   }
   return pending

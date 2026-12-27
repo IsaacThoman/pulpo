@@ -173,16 +173,16 @@ describe('acquireRealtimeConnection', () => {
     const socket = sockets[0]!
     socket.connected = true
     socket.fire('connect')
-    expect(mocks.replayOutbox).toHaveBeenCalledExactlyOnceWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: true })
+    expect(mocks.replayOutbox).toHaveBeenCalledExactlyOnceWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: true, isCurrent: expect.any(Function) })
     // The sync that follows a connection runs its own ordinary pass.
     await vi.waitFor(() => expect(mocks.replayOutbox).toHaveBeenCalledTimes(2))
-    expect(mocks.replayOutbox).toHaveBeenLastCalledWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: false })
+    expect(mocks.replayOutbox).toHaveBeenLastCalledWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: false, isCurrent: expect.any(Function) })
 
     onlineManager.setOnline(false)
     expect(mocks.replayOutbox).toHaveBeenCalledTimes(2)
     onlineManager.setOnline(true)
     expect(mocks.replayOutbox).toHaveBeenCalledTimes(3)
-    expect(mocks.replayOutbox).toHaveBeenLastCalledWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: true })
+    expect(mocks.replayOutbox).toHaveBeenLastCalledWith('https://pulpo.test|user-1', queryClient, { ignoreBackoff: true, isCurrent: expect.any(Function) })
     release()
   })
 

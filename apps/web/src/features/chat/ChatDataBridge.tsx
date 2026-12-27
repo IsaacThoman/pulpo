@@ -308,7 +308,7 @@ export function ChatDataBridge() {
     }
     const syncScheduler = createSyncScheduler(async () => {
       if (disposed || !socket.connected) return
-      const settledPaths = await flushOutbox(userId)
+      const settledPaths = await flushOutbox(userId, () => !disposed && useAuth.getState().user?.id === userId)
       if (disposed) return
       for (const key of outboxInvalidationQueryKeys(settledPaths, userId, activeChatIdRef.current)) queueInvalidation(key)
       const cursors = await localDb.responseCursors.where('tabId').equals(currentTabId).toArray()

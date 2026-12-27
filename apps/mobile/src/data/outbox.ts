@@ -38,14 +38,15 @@ class FilesTurnedOffError extends Error {}
  * (the server checks the scope before anything else, so nothing happened): again with the items that
  * remain, rather than the chat start (and its first message) or the change being dropped.
  */
-async function sendKeepingFileScope<T>(row: OutboxRecord, body: unknown, send: (payload: unknown) => Promise<T>): Promise<T> {
+async function sendKeepingFileScope<T>(row: OutboxRecord, body: unknown, send: (payload: unknown) => Promise<T>, isCurrent: () => boolean): Promise<T> {
   let payload = body
   for (let attempt = 0; ; attempt += 1) {
     try {
+      if (!isCurrent()) throw new Error('Outbox session changed')
       return await send(payload)
     } catch (error) {
       const scope = fileScopeOf(row, payload)
-      if (attempt >= 2 || !scope || !(error instanceof ApiError) || error.code !== 'invalid_file_scope') throw error
+      if (!isCurrent() || attempt >= 2 || !scope || !(error instanceof ApiError) || error.code !== 'invalid_file_scope') throw error
       let accepted: string[]
       try {
         accepted = await acceptedFileScope(scope.ids)
@@ -78,11 +79,12 @@ async function acceptedFileScope(ids: readonly string[]): Promise<string[]> {
   return kept.filter((id): id is string => id !== null)
 }
 
-async function performReplay(namespace: string, client: QueryClient | undefined, ignoreBackoff: boolean): Promise<{ replayed: number; rejected: number }> {
+async function performReplay(namespace: string, client: QueryClient | undefined, ignoreBackoff: boolean, isCurrent: () => boolean): Promise<{ replayed: number; rejected: number }> {
   const rows = readyOutboxPrefix(await pendingOutbox(namespace), ignoreBackoff ? Number.POSITIVE_INFINITY : Date.now())
   let replayed = 0
   let rejected = 0
   for (const row of rows) {
+    if (!isCurrent()) break
     try {
       const body = row.body ? JSON.parse(row.body) : undefined
       if (row.path === '/api/chats/start' && body?.chat?.clientId) mobileChatStarted.ignoreLocal(namespace, body.chat.clientId)
@@ -91,11 +93,12 @@ async function performReplay(namespace: string, client: QueryClient | undefined,
         body: payload,
         idempotencyKey: row.id,
       })
-      const result = await sendKeepingFileScope(row, body, send)
+      const result = await sendKeepingFileScope(row, body, send, isCurrent)
       if (row.entityKey.startsWith('queued-message:')) await settleQueuedSubmission(namespace, row.id, row.path, result.queuedMessage ?? null, undefined, client)
       await completeOutbox(row.id)
       replayed += 1
     } catch (error) {
+      if (!isCurrent() || (error instanceof ApiError && error.status === 401)) break
       // A stop queued for a turn that Pulpo never created has nothing left to cancel.
       if (error instanceof ApiError && error.status === 404 && row.entityKey.startsWith('response-cancel:')) {
         await completeOutbox(row.id)
@@ -116,10 +119,10 @@ async function performReplay(namespace: string, client: QueryClient | undefined,
 }
 
 /** `ignoreBackoff` also sends rows whose retry delay has not run out, for when the server has just become reachable. */
-export function replayOutbox(namespace: string, client?: QueryClient, options?: { ignoreBackoff?: boolean }): Promise<{ replayed: number; rejected: number }> {
+export function replayOutbox(namespace: string, client: QueryClient | undefined, options: { ignoreBackoff?: boolean; isCurrent: () => boolean }): Promise<{ replayed: number; rejected: number }> {
   const active = activeReplays.get(namespace)
   if (active) return active
-  const replay = performReplay(namespace, client, options?.ignoreBackoff ?? false)
+  const replay = performReplay(namespace, client, options.ignoreBackoff ?? false, options.isCurrent)
   activeReplays.set(namespace, replay)
   void replay.finally(() => {
     if (activeReplays.get(namespace) === replay) activeReplays.delete(namespace)

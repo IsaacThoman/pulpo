@@ -1,8 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, apiRequest, apiUrl, configureApi, configureClientPlatform, isNetworkError, mobileApi, nativeAuthorizationHeaders } from './client'
+import { ApiError, apiRequest, apiUrl, configureApi, configureClientPlatform, isCurrentApiSession, isNetworkError, mobileApi, nativeAuthorizationHeaders } from './client'
 
 describe('chat transfer during navigation', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); configureApi({ instanceUrl: 'https://pulpo.baby', token: null }) })
+  it('binds queued requests to both the server and the bearer session', () => {
+    configureApi({ instanceUrl: 'https://a.example/', token: 'first' })
+    expect(isCurrentApiSession('https://a.example/', 'first')).toBe(true)
+    expect(isCurrentApiSession('https://b.example', 'first')).toBe(false)
+    configureApi({ instanceUrl: 'https://a.example', token: 'second' })
+    expect(isCurrentApiSession('https://a.example', 'first')).toBe(false)
+  })
   it('downloads the response before allowing JSON decoding', async () => {
     const payload = '{"id":"prepared-chat","responses":[]}'
     const text = vi.fn().mockResolvedValue(payload)
