@@ -117,6 +117,7 @@ export interface PrototypeMessage {
   feedback?: 'good' | 'bad' | null;
   outputItems?: unknown[];
   agentMode?: boolean;
+  canContinue?: boolean;
   presetSelections?: Record<string, string>;
 }
 

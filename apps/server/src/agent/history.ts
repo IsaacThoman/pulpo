@@ -1,5 +1,6 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
+import { seedContinuedAgentOutput } from '@pulpo/contracts'
 import { responseUserAttachmentIds } from '../messages/input.js'
 import { buildAgentUserPrompt, type AgentAttachment } from './policy.js'
 import { assistantOutputText } from '../responses/output-text.js'
@@ -170,4 +171,112 @@ export function resumableAgentMessages(
     }
   })
   return { messages: [...messages.slice(0, end), ...results], interruptedToolCalls, continues: true }
+}
+
+const TOOL_BALANCE_ERROR_PATTERN = /insufficient balance|daily usage limit/i
+const CONTINUED_AFTER_LIMIT_NOTE = 'The account’s usage/credits have since been updated and the user chose to continue this response. You may retry this tool call if still needed.'
+
+function annotateLimitFailedToolResults(messages: AgentMessage[]): AgentMessage[] {
+  let start = messages.length
+  while (start > 0 && messages[start - 1]?.role === 'toolResult') start -= 1
+  if (start === messages.length) return messages
+  let changed = false
+  const updated = messages.map((message, index): AgentMessage => {
+    if (index < start || message.role !== 'toolResult' || !message.isError) return message
+    const content = Array.isArray(message.content) ? message.content : []
+    const text = content.flatMap((part) => part.type === 'text' ? [part.text ?? ''] : []).join('\n')
+    if (!TOOL_BALANCE_ERROR_PATTERN.test(text) || text.includes(CONTINUED_AFTER_LIMIT_NOTE)) return message
+    changed = true
+    return {
+      ...message,
+      content: [...content, { type: 'text', text: CONTINUED_AFTER_LIMIT_NOTE }],
+    }
+  })
+  return changed ? updated : messages
+}
+
+export interface PreparedContinuedAgentRun {
+  output: unknown[]
+  context: {
+    messages: AgentMessage[]
+    displayStart: number
+    archivedMessages: AgentMessage[]
+    promptRecorded: true
+    continuedFromResponseId: string
+    initialModelTurns: number
+    initialToolCalls: number
+  }
+  modelTurns: number
+  toolCalls: number
+}
+
+/**
+ * Builds the checkpoint and seeded output for continuing a failed or stopped agent response.
+ * Returns null when the response has no completed agent-loop progress to resume from.
+ */
+export function prepareContinuedAgentRun(input: {
+  sourceResponseId: string
+  context: unknown
+  output: readonly unknown[]
+  now?: number
+}): PreparedContinuedAgentRun | null {
+  const messages = messagesFromAgentContext(input.context)
+  if (!messages.length) return null
+  const display = agentRunDisplayState(input.context)
+  const displayStart = Math.min(display.displayStart ?? 0, messages.length)
+  const trimmed = [...messages]
+  while (trimmed.length > 0) {
+    const tail = trimmed.at(-1)
+    if (tail?.role === 'assistant' && (tail.stopReason === 'error' || tail.stopReason === 'aborted')) {
+      trimmed.pop()
+      continue
+    }
+    break
+  }
+  if (!resumedRunContinues({ promptRecorded: display.promptRecorded }, trimmed.length, displayStart)) return null
+  const hasProgress = display.archivedMessages.some((message) => message.role === 'assistant')
+    || trimmed.slice(displayStart).some((message) => (
+      message.role === 'assistant' && message.stopReason !== 'error' && message.stopReason !== 'aborted'
+    ))
+  if (!hasProgress) return null
+
+  const toolItems = new Map<string, { tool: string; status: string; output: string }>(
+    input.output.flatMap((raw) => {
+      const item = raw as { id?: unknown; type?: unknown; tool?: unknown; status?: unknown; output?: unknown } | null
+      if (item?.type !== 'pulpo_tool' || typeof item.id !== 'string' || typeof item.tool !== 'string') return []
+      return [[item.id, { tool: item.tool, status: String(item.status ?? ''), output: String(item.output ?? '') }] as const]
+    }),
+  )
+  const resumable = resumableAgentMessages(trimmed, input.now ?? Date.now(), toolItems)
+  if (!resumable.continues) return null
+
+  const preparedMessages = annotateLimitFailedToolResults(resumable.messages)
+  const interruptedIds = new Set(resumable.interruptedToolCalls.map((call) => call.id))
+  const seededOutput = seedContinuedAgentOutput(input.output).map((raw) => {
+    if (!raw || typeof raw !== 'object') return raw
+    const item = raw as { type?: unknown; id?: unknown }
+    if (item.type === 'pulpo_tool' && typeof item.id === 'string' && interruptedIds.has(item.id)) {
+      return { ...item, status: 'failed', isError: true, output: INTERRUPTED_TOOL_RESULT_TEXT }
+    }
+    return raw
+  })
+
+  const priorModelTurns = [...display.archivedMessages, ...preparedMessages.slice(displayStart)]
+    .filter((message) => message.role === 'assistant').length
+  const priorToolCalls = seededOutput.filter((raw) => Boolean(raw && typeof raw === 'object' && (raw as { type?: unknown }).type === 'pulpo_tool')).length
+
+  return {
+    output: seededOutput,
+    context: {
+      messages: preparedMessages,
+      displayStart,
+      archivedMessages: display.archivedMessages,
+      promptRecorded: true,
+      continuedFromResponseId: input.sourceResponseId,
+      initialModelTurns: priorModelTurns,
+      initialToolCalls: priorToolCalls,
+    },
+    modelTurns: priorModelTurns,
+    toolCalls: priorToolCalls,
+  }
 }

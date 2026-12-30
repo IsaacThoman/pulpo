@@ -319,6 +319,24 @@ export async function regenerateResponse(
   return result.response
 }
 
+export async function continueResponse(
+  id: string,
+  clientId?: string,
+  phone?: PhoneSelection | null,
+): Promise<ResponseSnapshot> {
+  const responseId = clientId ?? Crypto.randomUUID()
+  const result = await apiRequest<{ response: ResponseSnapshot }>(`/api/messages/${id}/continue`, {
+    method: 'POST', idempotencyKey: responseId,
+    body: {
+      clientId: responseId,
+      timeZone: deviceTimeZone(),
+      ...(phone ? { phone } : {}),
+    },
+  })
+  useRealtimeStore.getState().receiveSnapshot(result.response)
+  return result.response
+}
+
 export async function editMessage(input: {
   id: string
   content: string

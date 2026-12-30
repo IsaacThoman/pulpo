@@ -52,6 +52,7 @@ interface CacheOptimisticBranchInput {
   editedInput?: string
   editedOutput?: string
   editedAttachments?: OptimisticAttachment[]
+  initialOutput?: unknown[]
   agentMode?: boolean
   createdAt: number
 }
@@ -269,7 +270,7 @@ export function cacheOptimisticBranch(input: CacheOptimisticBranchInput): Server
     role: 'assistant',
     status: 'completed',
     content: [{ type: 'output_text', text: input.editedOutput, annotations: [] }],
-  }] : []
+  }] : (input.initialOutput ?? [])
   const snapshot: ResponseSnapshot = {
     responseId: input.responseId,
     status: isAssistantEdit ? 'completed' : 'queued',

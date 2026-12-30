@@ -60,11 +60,13 @@ export function useSignupPromoClaim() {
       const result = await apiRequest<{ amountMicros: number }>('/api/billing/signup-promo/claim', { method: 'POST', body: {} })
       setClaimedMicros(result.amountMicros)
       void refresh()
+      return true
     } catch (caught) {
       const code = caught instanceof ApiError ? caught.code : ''
       // The offer refetch shows the budget as used up, or hides a promo that is gone.
       if (code !== 'signup_promo_budget_exhausted') setError(ui("Could not claim the credits. Try again."))
       void refresh()
+      return false
     } finally {
       setClaiming(false)
     }

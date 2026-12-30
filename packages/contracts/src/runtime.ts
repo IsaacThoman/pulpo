@@ -683,3 +683,58 @@ export function mergeResponseSnapshots(current: ResponseSnapshot, incoming: Resp
 export function truncateChatTitle(title: string): string {
   return title.trim().slice(0, CHAT_TITLE_MAX_LENGTH).replace(/[\uD800-\uDBFF]$/, '').trimEnd()
 }
+
+/**
+ * Whether a failed or stopped response recorded agent-loop progress (tool calls, attachments,
+ * or mid-run compaction) worth continuing from where it left off instead of starting over.
+ */
+export function canContinueAgentOutput(input: {
+  status: string | undefined
+  output: readonly unknown[] | undefined
+}): boolean {
+  if (input.status !== 'failed' && input.status !== 'cancelled') return false
+  if (!input.output?.length) return false
+  return input.output.some((raw) => {
+    if (!raw || typeof raw !== 'object') return false
+    const item = raw as { type?: unknown; phase?: unknown; status?: unknown }
+    if (item.type === 'pulpo_tool' || item.type === 'pulpo_attachment') return true
+    return item.type === 'pulpo_compaction' && item.phase === 'agent_mid_run' && item.status === 'completed'
+  })
+}
+
+/**
+ * Copies the completed timeline items from a failed/stopped agent response so a continuation
+ * starts with the prior work already visible and without stale pause/decision prompts.
+ */
+export function seedContinuedAgentOutput(output: readonly unknown[] | undefined): unknown[] {
+  if (!output?.length) return []
+  const seeded: unknown[] = []
+  for (const raw of output) {
+    if (!raw || typeof raw !== 'object') continue
+    const item = raw as Record<string, unknown>
+    const type = item.type
+    if (type === 'pulpo_file_changes' || type === 'pulpo_computer_changes') continue
+    if (type === 'pulpo_workspace') {
+      if (item.state === 'ready') seeded.push({ ...item })
+      continue
+    }
+    if (type === 'pulpo_compaction') {
+      if (item.status === 'completed') seeded.push({ ...item })
+      continue
+    }
+    if (type === 'pulpo_cost_limit') {
+      seeded.push(item.status === 'awaiting_confirmation' ? { ...item, status: 'continued' } : { ...item })
+      continue
+    }
+    if (type === 'pulpo_files_permission' || type === 'pulpo_phone_confirmation') {
+      seeded.push(item.status === 'awaiting_decision' ? { ...item, status: 'expired' } : { ...item })
+      continue
+    }
+    if (type === 'reasoning' || type === 'message') {
+      seeded.push({ ...item, status: 'completed' })
+      continue
+    }
+    seeded.push({ ...item })
+  }
+  return seeded
+}

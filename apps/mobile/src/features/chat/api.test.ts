@@ -96,7 +96,7 @@ vi.mock('../../store/session', () => ({
 
 import { runAccountCleanups } from '../../store/accountCleanup'
 import { UPLOAD_STALL_TIMEOUT_MS } from './nativeUpload'
-import { cachedAttachmentThumbnailUri, downloadAttachmentThumbnail, evictCachedAttachmentThumbnail, cacheUploadedAttachment, deleteUnreferencedAttachment, editMessage, persistChat, regenerateResponse, safeAttachmentFilename, sendMessage, startChat, stopResponse, uploadAttachment } from './api'
+import { cachedAttachmentThumbnailUri, continueResponse, downloadAttachmentThumbnail, evictCachedAttachmentThumbnail, cacheUploadedAttachment, deleteUnreferencedAttachment, editMessage, persistChat, regenerateResponse, safeAttachmentFilename, sendMessage, startChat, stopResponse, uploadAttachment } from './api'
 
 beforeEach(() => {
   mocks.apiRequest.mockReset().mockRejectedValue(new TypeError('offline'))
@@ -425,16 +425,37 @@ describe('response regeneration', () => {
       }),
     }))
   })
+
+  it('continues a failed agent response via /continue with idempotency key and timezone', async () => {
+    const snapshot = {
+      responseId: 'response-3', status: 'queued', sequence: 0, output: [{ id: 'tool-1', type: 'pulpo_tool', tool: 'web_search', status: 'completed', output: 'ok' }], usage: null, error: null,
+      updatedAt: '2026-08-08T00:00:00.000Z',
+    }
+    mocks.apiRequest.mockResolvedValueOnce({ response: snapshot })
+
+    const result = await continueResponse('response-1', 'response-3')
+
+    expect(result).toEqual(snapshot)
+    expect(mocks.apiRequest).toHaveBeenCalledWith('/api/messages/response-1/continue', expect.objectContaining({
+      method: 'POST',
+      idempotencyKey: 'response-3',
+      body: expect.objectContaining({
+        clientId: 'response-3',
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      }),
+    }))
+  })
 })
 
 describe('generation timezone requests', () => {
   const snapshot = { responseId: 'response-1', status: 'queued', sequence: 0, output: [], usage: null, error: null, updatedAt: '2026-09-08T01:15:00Z' }
-  it.each(['start', 'send', 'edit', 'regenerate'] as const)('includes the device timezone for %s', async (kind) => {
+  it.each(['start', 'send', 'edit', 'regenerate', 'continue'] as const)('includes the device timezone for %s', async (kind) => {
     mocks.apiRequest.mockResolvedValueOnce({ chat: {}, response: snapshot })
     if (kind === 'start') await startChat({ chatId: 'chat-1', responseId: 'response-1', content: 'hello', modelId: 'model-1', title: 'Chat' })
     if (kind === 'send') await sendMessage({ chatId: 'chat-1', clientId: 'response-1', content: 'hello', modelId: 'model-1' })
     if (kind === 'edit') await editMessage({ id: 'response-1:input', content: 'edited' })
     if (kind === 'regenerate') await regenerateResponse('response-1')
+    if (kind === 'continue') await continueResponse('response-1')
     const body = mocks.apiRequest.mock.calls[0]![1].body
     expect(kind === 'start' ? body.response : body).toHaveProperty('timeZone', Intl.DateTimeFormat().resolvedOptions().timeZone)
   })

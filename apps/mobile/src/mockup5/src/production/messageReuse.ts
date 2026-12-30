@@ -54,7 +54,7 @@ export function projectedMessageUnchanged(left: PrototypeMessage, right: Prototy
     && left.status === right.status && left.error === right.error && left.meta === right.meta
     && left.costMicros === right.costMicros
     && left.feedback === right.feedback && left.activeBranch === right.activeBranch
-    && left.agentMode === right.agentMode
+    && left.agentMode === right.agentMode && left.canContinue === right.canContinue
     && sameSelections(left.presetSelections, right.presetSelections)
     && sameAttachments(left.attachments, right.attachments)
     && sameActivity(left.activity, right.activity)

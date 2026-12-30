@@ -1228,3 +1228,112 @@ describe('the workspace screen on a reply', () => {
     expect(offers(reply({}))).toBe(false)
   })
 })
+
+describe('continuing failed or stopped agent responses', () => {
+  const chat = { id: 'chat-1', expired: false, modelId: 'model-1' }
+  const toolItem = {
+    id: 'call-1',
+    type: 'pulpo_tool',
+    tool: 'web_search',
+    arguments: { query: 'Mac mini M5 Pro' },
+    status: 'completed',
+    output: 'Apple Store pricing',
+  }
+
+  it('offers Continue and Start over beside View billing when an agent run runs out of credits mid-loop', async () => {
+    const { MessageItem } = await import('./MessageItem')
+    const { MemoryRouter } = await import('react-router-dom')
+    const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query')
+    const { useAuth } = await import('@/stores/auth')
+    const previousBilling = useAuth.getState().billingEnabled
+    useAuth.setState({ billingEnabled: true })
+    onTestFinished(() => { useAuth.setState({ billingEnabled: previousBilling }) })
+
+    const onContinue = vi.fn()
+    const onRegenerate = vi.fn()
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <MessageItem
+            chat={chat}
+            message={{
+              id: 'resp-1',
+              role: 'assistant',
+              content: '',
+              modelId: 'model-1',
+              timestamp: 1,
+              done: true,
+              status: 'failed',
+              agentMode: true,
+              canContinue: true,
+              error: 'Insufficient balance for input and the minimum output allowance',
+              outputItems: [toolItem],
+            }}
+            streaming={false}
+            onContinue={onContinue}
+            onRegenerate={onRegenerate}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    fireEvent.click(view.getByRole('button', { name: 'Continue' }))
+    expect(onContinue).toHaveBeenCalledWith('resp-1')
+    expect(view.getByRole('link', { name: 'View billing' })).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: 'Start over' }))
+    expect(onRegenerate).toHaveBeenCalledWith('resp-1')
+    view.unmount()
+  })
+
+  it('offers Continue and Start over on non-balance errors and stopped runs with saved progress, but not without progress', async () => {
+    const { MessageItem } = await import('./MessageItem')
+    const onContinue = vi.fn()
+    const onRegenerate = vi.fn()
+
+    const stoppedView = render(
+      <MessageItem
+        chat={chat}
+        message={{
+          id: 'resp-stopped',
+          role: 'assistant',
+          content: '',
+          modelId: 'model-1',
+          timestamp: 1,
+          done: true,
+          status: 'cancelled',
+          agentMode: true,
+          outputItems: [toolItem],
+        }}
+        streaming={false}
+        onContinue={onContinue}
+        onRegenerate={onRegenerate}
+      />,
+    )
+    expect(stoppedView.getByText('Response stopped before completion.')).toBeTruthy()
+    fireEvent.click(stoppedView.getByRole('button', { name: 'Continue' }))
+    expect(onContinue).toHaveBeenCalledWith('resp-stopped')
+    stoppedView.unmount()
+
+    const noProgressView = render(
+      <MessageItem
+        chat={chat}
+        message={{
+          id: 'resp-empty',
+          role: 'assistant',
+          content: '',
+          modelId: 'model-1',
+          timestamp: 1,
+          done: true,
+          status: 'failed',
+          error: 'Upstream timed out',
+          outputItems: [],
+        }}
+        streaming={false}
+        onContinue={onContinue}
+        onRegenerate={onRegenerate}
+      />,
+    )
+    expect(noProgressView.queryByRole('button', { name: 'Continue' })).toBeNull()
+    noProgressView.unmount()
+  })
+})

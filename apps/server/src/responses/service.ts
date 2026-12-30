@@ -67,7 +67,17 @@ export interface CreateResponseOptions {
   parentResponseId?: string | null
   invalidParentError?: () => AppError
   userMessageId?: string
-  branchReason?: 'message' | 'regenerate' | 'user_edit'
+  branchReason?: 'message' | 'regenerate' | 'user_edit' | 'continue'
+  /** Pre-seeded output and agent-run checkpoint when continuing a failed/stopped agent response. */
+  continuation?: {
+    sourceResponseId: string
+    output: unknown[]
+    agentRun: {
+      context: Record<string, unknown>
+      modelTurns: number
+      toolCalls: number
+    }
+  }
   /** App surface that sent the request, for admin analytics. */
   client?: ClientAttribution | null
   /** Optional already-validated records from the caller to avoid duplicate DB lookups. */
@@ -319,10 +329,22 @@ export async function createResponse(options: CreateResponseOptions) {
     const [runningPredecessor] = parentResponseId
       ? await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.responseId, parentResponseId), inArray(agentRuns.status, ['queued', 'running']))).limit(1)
       : []
-    const workspaceScopeId = !runningPredecessor && predecessor?.scope !== searchQuickAnswerScope && canContinueWorkspaceScope({
+    const continuedSourceId = options.continuation?.sourceResponseId ?? null
+    const [continuedSource] = continuedSourceId
+      ? await tx.select({ status: responses.status, scope: responses.idempotencyScope }).from(responses)
+        .where(and(eq(responses.id, continuedSourceId), eq(responses.chatId, chat.id), eq(responses.userId, options.ownerUserId), isNull(responses.deletedAt))).limit(1)
+      : []
+    const [runningContinuedSource] = continuedSourceId
+      ? await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.responseId, continuedSourceId), inArray(agentRuns.status, ['queued', 'running']))).limit(1)
+      : []
+    const scopeTarget = continuedSourceId ? continuedSource : predecessor
+    const scopeRunning = continuedSourceId ? runningContinuedSource : runningPredecessor
+    const workspaceScopeId = !scopeRunning && scopeTarget?.scope !== searchQuickAnswerScope && canContinueWorkspaceScope({
       branchReason: options.branchReason ?? 'message', parentResponseId,
-      activeResponseId: previousActiveResponseId, predecessorStatus: predecessor?.status,
+      activeResponseId: previousActiveResponseId, predecessorStatus: scopeTarget?.status,
+      continuedFromResponseId: continuedSourceId,
     }) ? current.workspaceScopeId : newId()
+    const initialOutput = options.continuation?.output ?? []
     const [inserted] = await tx.insert(responses).values({
       id,
       chatId: chat.id,
@@ -338,6 +360,7 @@ export async function createResponse(options: CreateResponseOptions) {
       executionMode,
       agentMode: options.input.agentMode,
       input: storedInput,
+      output: initialOutput,
       presetSelections: resolved.selections,
       parameters,
       metadata: options.metadata ?? {},
@@ -349,7 +372,7 @@ export async function createResponse(options: CreateResponseOptions) {
       clientFeatures: origin === 'web' ? options.client?.features ?? [] : [],
       computer,
       phone,
-      searchVector: responseSearchVectorSql(storedInput, []),
+      searchVector: responseSearchVectorSql(storedInput, initialOutput),
     }).onConflictDoNothing().returning()
     if (!inserted) {
       const [existing] = await tx.select().from(responses).where(or(
@@ -360,8 +383,19 @@ export async function createResponse(options: CreateResponseOptions) {
       if (options.idempotencyFingerprint && existing.idempotencyFingerprint && options.idempotencyFingerprint !== existing.idempotencyFingerprint) throw new AppError(409, 'idempotency_conflict', 'The idempotency key was already used with a different request')
       return { existing }
     }
+    if (options.continuation) {
+      await tx.insert(agentRuns).values({
+        id: newId(),
+        responseId: inserted.id,
+        status: 'queued',
+        context: options.continuation.agentRun.context,
+        hasMessages: true,
+        modelTurns: options.continuation.agentRun.modelTurns,
+        toolCalls: options.continuation.agentRun.toolCalls,
+      })
+    }
     // Files items the user linked in a new or edited message become available to the agent here.
-    const fileScopeIds = options.branchReason !== 'regenerate' && origin === 'web' && !current.temporary
+    const fileScopeIds = options.branchReason !== 'regenerate' && options.branchReason !== 'continue' && origin === 'web' && !current.temporary
       ? await scopeWithMessageReferences(tx, options.ownerUserId, current.fileScopeIds, options.input.input)
       : undefined
     const [updatedChat] = await tx.update(chats).set({
@@ -396,7 +430,7 @@ export async function createResponse(options: CreateResponseOptions) {
       responseId: id,
       userId: options.billingUserId ?? options.ownerUserId,
       apiKeyId: options.apiKeyId,
-      requestInput: storedInput,
+      requestInput: options.continuation?.agentRun.context.messages ?? storedInput,
       maxOutputTokens,
       minimumOutputReservationTokens: model.minimumOutputReservationTokens,
       pricing,

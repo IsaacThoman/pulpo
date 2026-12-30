@@ -32,7 +32,7 @@ import {
   Pause,
   StepForward,
 } from 'lucide-react'
-import { responseWebSources, findCostLimitItem, findFilesPermissionItems, splitFileReferences, workspaceContinueWithoutAgentAvailableAtMs, type CompactionItem, type CostLimitItem, type RecallItem } from '@pulpo/contracts'
+import { canContinueAgentOutput, responseWebSources, findCostLimitItem, findFilesPermissionItems, splitFileReferences, workspaceContinueWithoutAgentAvailableAtMs, type CompactionItem, type CostLimitItem, type RecallItem } from '@pulpo/contracts'
 import { FilesPermissionIcon, FilesPermissionPrompt, FilesPermissionStepRow } from './FilesPermissionPrompt'
 import { filesPermissionStepLabel, useFilesPermissionPending } from './files-permission'
 import type { Chat, Message } from '@/lib/types'
@@ -682,6 +682,7 @@ export const MessageItem = memo(function MessageItem({
   message,
   streaming,
   onRegenerate,
+  onContinue,
   onEditUserMessage = ignoreUserMessageEdit,
   composerEditActive = false,
   onOpenChat = ignoreOpenChat,
@@ -691,6 +692,7 @@ export const MessageItem = memo(function MessageItem({
   message: Message
   streaming: boolean
   onRegenerate: (messageId: string) => void
+  onContinue?: (messageId: string) => void
   onEditUserMessage?: (message: Message) => void
   composerEditActive?: boolean
   onOpenChat?: (chatId: string) => void
@@ -702,6 +704,7 @@ export const MessageItem = memo(function MessageItem({
   const stopStreaming = useChat((state) => state.stopStreaming)
   const continueWithoutAgent = useChat((state) => state.continueWithoutAgent)
   const continuePastCostLimit = useChat((state) => state.continuePastCostLimit)
+  const continueResponse = useChat((state) => state.continueResponse)
   const returnSubmissionToComposer = useUploadOutbox((state) => state.returnSubmissionToComposer)
   const showReasoning = useSettings((s) => s.showReasoning)
   const showResponseCost = useSettings((s) => s.showResponseCost)
@@ -709,6 +712,16 @@ export const MessageItem = memo(function MessageItem({
   const billingEnabled = useAuth((s) => s.billingEnabled)
   const screenOffered = useWorkspaceScreenOffered()
   const insufficientBalance = /insufficient balance/i.test(message.error ?? '')
+  const canContinue = Boolean(
+    !chat.expired
+    && !streaming
+    && (message.canContinue ?? canContinueAgentOutput({ status: message.status, output: message.outputItems })),
+  )
+  const handleContinue = () => {
+    speechPlayback.stop()
+    if (onContinue) onContinue(message.id)
+    else continueResponse(chat.id, message.id)
+  }
   const [editing, setEditing] = useState(() => editDrafts?.has(message.id) ?? false)
   const [draft, setDraft] = useState(() => editDrafts?.get(message.id) ?? message.content)
   useEffect(() => {
@@ -1024,16 +1037,62 @@ export const MessageItem = memo(function MessageItem({
               {insufficientBalance ? (
                 <div className="space-y-2">
                   <p>{t('chat.usageLimitReached')}</p>
-                  {billingEnabled && <>
-                    <p>{t('chat.usageLimitBillingHint')}</p>
-                    <SignupPromoChatAction fallback={(
-                      <Button asChild size="sm" variant="outline">
-                        <Link to="/billing">{t('chat.viewBilling')}</Link>
-                      </Button>
-                    )} />
-                  </>}
+                  {billingEnabled && <p>{t('chat.usageLimitBillingHint')}</p>}
+                  {(billingEnabled || canContinue) && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canContinue && (
+                        <Button size="sm" onClick={handleContinue}>
+                          <StepForward className="size-3.5" />
+                          {ui('Continue')}
+                        </Button>
+                      )}
+                      {billingEnabled && (
+                        <SignupPromoChatAction
+                          onClaimed={canContinue ? handleContinue : undefined}
+                          fallback={(
+                            <Button asChild size="sm" variant="outline">
+                              <Link to="/billing">{t('chat.viewBilling')}</Link>
+                            </Button>
+                          )}
+                        />
+                      )}
+                      {canContinue && (
+                        <Button size="sm" variant="outline" onClick={() => { speechPlayback.stop(); onRegenerate(message.id) }}>
+                          {ui('Start over')}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : canContinue ? (
+                <div className="space-y-2">
+                  <p>{message.error}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button size="sm" onClick={handleContinue}>
+                      <StepForward className="size-3.5" />
+                      {ui('Continue')}
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => { speechPlayback.stop(); onRegenerate(message.id) }}>
+                      {ui('Start over')}
+                    </Button>
+                  </div>
                 </div>
               ) : message.error}
+            </div>
+          )}
+
+          {!editing && !message.error && message.status === 'cancelled' && canContinue && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+              <span>{ui('Response stopped before completion.')}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" onClick={handleContinue}>
+                  <StepForward className="size-3.5" />
+                  {ui('Continue')}
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => { speechPlayback.stop(); onRegenerate(message.id) }}>
+                  {ui('Start over')}
+                </Button>
+              </div>
             </div>
           )}
         </div>
@@ -1112,6 +1171,7 @@ export const MessageItem = memo(function MessageItem({
   && previous.editDrafts === next.editDrafts
   && previous.streaming === next.streaming
   && previous.onRegenerate === next.onRegenerate
+  && previous.onContinue === next.onContinue
   && previous.chat.id === next.chat.id
   && previous.chat.modelId === next.chat.modelId
   && previous.chat.expired === next.chat.expired

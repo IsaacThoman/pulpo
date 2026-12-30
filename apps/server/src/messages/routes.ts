@@ -6,7 +6,8 @@ import { z } from 'zod'
 import { computerSelectionSchema, editMessageSchema, idSchema, phoneSelectionSchema, timeZoneSchema } from '@pulpo/contracts'
 import { billingUserForRequest, requireUser } from '../auth/service.js'
 import { db } from '../database/client.js'
-import { chats, requestLogs, responses, users } from '../database/schema.js'
+import { agentRuns, chats, requestLogs, responses, users } from '../database/schema.js'
+import { prepareContinuedAgentRun } from '../agent/history.js'
 import { AppError, notFound } from '../lib/errors.js'
 import { newId } from '../lib/ids.js'
 import { cascadeDeletionIds, hasOtherResponseVersion, leafAfterDeletion, newestDescendantId } from './branching.js'
@@ -120,7 +121,83 @@ const generationSelectionSchema = z.object({
   phone: phoneSelectionSchema.optional(),
 })
 
+const continueSelectionSchema = z.object({
+  timeZone: timeZoneSchema.optional(),
+  clientId: idSchema.optional(),
+  computer: computerSelectionSchema.optional(),
+  phone: phoneSelectionSchema.optional(),
+})
+
 export async function registerMessageRoutes(app: FastifyInstance): Promise<void> {
+  app.post('/api/messages/:id/continue', async (request, reply) => {
+    const user = requireUser(request)
+    const { id } = request.params as { id: string }
+    const original = await ownedResponse(user.id, id)
+    const selection = continueSelectionSchema.parse(request.body ?? {})
+    if (original.status !== 'failed' && original.status !== 'cancelled') {
+      throw new AppError(409, 'response_not_continuable', 'Only failed or stopped agent responses can be continued')
+    }
+    if (!original.agentMode && !original.phone) {
+      throw new AppError(409, 'response_not_continuable', 'Only agent responses can be continued')
+    }
+    if (original.computer?.access === 'full' && !selection.computer) {
+      throw new AppError(409, 'computer_session_required', 'Reconnect your computer to continue this response')
+    }
+    if (!original.agentMode && original.phone && !selection.phone) {
+      throw new AppError(409, 'phone_session_required', 'Continue this response from your phone to keep using phone tools')
+    }
+    const [originalRun] = await db.select().from(agentRuns).where(eq(agentRuns.responseId, original.id)).limit(1)
+    const prepared = originalRun
+      ? prepareContinuedAgentRun({
+        sourceResponseId: original.id,
+        context: originalRun.context,
+        output: original.output as unknown[],
+      })
+      : null
+    if (!prepared) {
+      throw new AppError(409, 'response_not_continuable', 'This response has no saved agent progress to continue')
+    }
+    const modelId = await requestedModelId(original.id, original.modelId)
+    const attachmentIds = responseAttachmentIds(original.input)
+    const created = await createResponse({
+      requestReceivedAt: request.requestReceivedAt,
+      ownerUserId: user.id,
+      billingUserId: billingUserForRequest(request).id,
+      actorUserId: request.adminChatAccess?.actorUser.id,
+      chatId: original.chatId,
+      rawInput: original.input,
+      parentResponseId: original.parentResponseId,
+      userMessageId: original.userMessageId ?? undefined,
+      branchReason: 'continue',
+      continuation: {
+        sourceResponseId: original.id,
+        output: prepared.output,
+        agentRun: {
+          context: prepared.context,
+          modelTurns: prepared.modelTurns,
+          toolCalls: prepared.toolCalls,
+        },
+      },
+      idempotencyKey: request.headers['idempotency-key'] as string | undefined,
+      client: clientAttributionForRequest(request),
+      input: {
+        clientId: selection.clientId,
+        timeZone: selection.timeZone,
+        input: responseInputText(original.input),
+        modelId,
+        executionMode: original.executionMode,
+        presetSelections: (original.presetSelections as Record<string, string>) ?? {},
+        attachmentIds,
+        agentMode: original.agentMode,
+        computer: selection.computer,
+        phone: selection.phone,
+      },
+    })
+    await bumpRevision(user.id, original.chatId)
+    await scheduleChatIndex(original.chatId, user.id, 'message-continue')
+    reply.code(202)
+    return { response: toSnapshot(created) }
+  })
   app.post('/api/messages/:id/regenerate', async (request, reply) => {
     const user = requireUser(request)
     const { id } = request.params as { id: string }
