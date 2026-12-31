@@ -267,7 +267,7 @@ import { useShareLinkInbox } from '../features/chat/shareLinks';
 import { drawerPanDecision, modalDrawerTranslation } from '../features/chat/drawerGesture';
 import { LAST_LOCATION_RESTORE_DEADLINE_MS, forgetLastLocation, lastLocationScreen, rememberLastLocation, takeLastLocation, type LastLocation } from '../features/chat/lastLocation';
 import { useSubpageBack } from '../platform/useSubpageBack';
-import { activateBranch as activateServerBranch, answerFilesPermission, continuePastCostLimit, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, cachedAttachmentThumbnailUri, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, evictCachedAttachmentThumbnail, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, stopResponse, uploadAttachment } from '../features/chat/api';
+import { activateBranch as activateServerBranch, answerFilesPermission, continuePastCostLimit, continueResponse as continueServerResponse, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, cachedAttachmentThumbnailUri, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, evictCachedAttachmentThumbnail, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, stopResponse, uploadAttachment } from '../features/chat/api';
 import { attachmentUploadErrorMessage } from '../features/chat/attachmentUploadError';
 import { subscribeToResponse, useRealtimeStore } from '../providers/realtimeStore';
 import { shouldShowConnectionBanner } from '../providers/realtimeConnection';
@@ -283,7 +283,7 @@ import { aiIconSource, useCatalogIconCacheRevision } from './src/production/AiIc
 import { SafeMarkdown } from '../components/SafeMarkdown';
 import { ChatColumnWidthContext } from '../components/chatColumnWidth';
 import { CalculatorSendContext } from '../features/calculator/send';
-import { citationKey, responseWebSources } from '@pulpo/contracts';
+import { canContinueAgentOutput, citationKey, responseWebSources, seedContinuedAgentOutput } from '@pulpo/contracts';
 import { AssistantMarkdown } from '../features/quiz/AssistantMarkdown';
 import { QuizComposerContext } from '../features/quiz/composer';
 import { ReplyComposerContext } from '../features/chat/replyQuote';
@@ -735,6 +735,7 @@ type Message = {
   branches?: ResponseBranch[];
   activeBranch?: number;
   agentMode?: boolean;
+  canContinue?: boolean;
   presetSelections?: GenerationSelections;
 };
 type SendOptions = {
@@ -845,6 +846,7 @@ function prototypeMessageToLegacy(message: PrototypeMessage, chatId: string, cha
     branches: message.branches,
     activeBranch: message.activeBranch,
     agentMode: message.agentMode,
+    canContinue: message.canContinue,
     presetSelections: message.presetSelections,
   };
   legacyMessageCache.set(message, { chatId, chatModelId, value });
@@ -3450,6 +3452,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             : response.status === 'cancelled' || response.status === 'incomplete' ? 'stopped'
               : response.status === 'queued' ? 'queued' : 'streaming',
         outputItems: response.output,
+        canContinue: canContinueAgentOutput({ status: response.status, output: response.output }),
         error: responseErrorMessage(response.error),
       });
       const responseActive = trackActiveResponse(response);
@@ -3559,6 +3562,48 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   }, [activeChatId, agentAvailable, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, selectedPrototypeModel?.agentEnabled, trackActiveResponse]);
   const regenerateMessageRef = useRef(regenerateMessage);
   regenerateMessageRef.current = regenerateMessage;
+
+  const continueMessage = useCallback((message: Message) => {
+    if (rejectedSends.current.has(message.id)) return;
+    const chatId = message.chatId ?? activeChatId;
+    if (!chatId || !productionUserId || currentAssistantStatus(chatId) !== 'idle') return;
+    const modelId = message.modelId ?? selectedModel.id;
+    const selections = message.presetSelections ? { ...message.presetSelections } : { ...presetSelections };
+    const agentMode = Boolean(message.agentMode);
+    const namespace = cacheNamespace(productionInstanceUrl, productionUserId);
+    const responseId = Crypto.randomUUID();
+    const initialOutput = seedContinuedAgentOutput(message.outputItems);
+    const optimistic = cacheOptimisticBranch({
+      queryClient,
+      namespace,
+      chatId,
+      sourceResponseId: message.id,
+      responseId,
+      modelId,
+      presetSelections: selections,
+      initialOutput,
+      agentMode,
+      createdAt: Date.now(),
+    });
+    setAssistantStatus('thinking');
+    if (optimistic) trackActiveResponse(optimistic.snapshot);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
+    void continueServerResponse(message.id, responseId).then((response) => {
+      const responseActive = trackActiveResponse(response);
+      setAssistantStatus(responseActive ? (response.status === 'queued' ? 'thinking' : 'streaming') : 'idle');
+      void queryClient.invalidateQueries({ queryKey: queryKeys.chats(namespace) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.chat(namespace, chatId) });
+    }).catch((error) => {
+      activeResponseId.current = null;
+      activeResponseSubscription.current?.();
+      activeResponseSubscription.current = null;
+      rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: false });
+      setAssistantStatus('idle');
+      reportChatFailure('Couldn’t continue response', error, () => continueMessageRef.current(message));
+    });
+  }, [activeChatId, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, trackActiveResponse]);
+  const continueMessageRef = useRef(continueMessage);
+  continueMessageRef.current = continueMessage;
 
   // Try again on a turn refused for a usage limit sends it again; other failed turns regenerate.
   const sendMessageRef = useRef(sendMessage);
@@ -3868,6 +3913,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             localAssistantStatus={assistantStatus}
             useRemoteAssistantStatus={Boolean(productionUserId)}
             onRegenerate={regenerateOrResend}
+            onContinue={continueMessage}
             onEdit={editMessage}
             onActivateBranch={activateMessageBranch}
             onOpenChat={openRecalledChat}
@@ -5366,26 +5412,30 @@ function AssistantFrame({ children, model, sideRail, time, spokenTime = time, he
 }
 
 /**
- * A failed response's error with Try again, plus View Usage when a plan's usage limit stopped it, and
- * Claim when the signup promo would let it continue (only where the app shows credits), which retries
- * the response once the credits are in.
+ * A failed response's error with Continue (when saved agent progress exists) or Try again, plus
+ * View Usage when a plan's usage limit stopped it, and Claim when the signup promo would let it
+ * continue (only where the app shows credits), which continues or retries once the credits are in.
  */
-function ResponseErrorNotice({ message, onRetry }: { message: Message; onRetry: (message: Message) => void }) {
+function ResponseErrorNotice({ message, onRetry, onContinue }: { message: Message; onRetry: (message: Message) => void; onContinue?: (message: Message) => void }) {
   const { styles, COLORS } = useChatStyles();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const credits = useCreditsAvailable();
   const limited = isUsageLimitMessage(message.error);
   const errorText = limited && message.error ? usageLimitNoticeText(message.error, credits) : message.error;
+  const resumable = Boolean(message.canContinue && onContinue);
   return <View style={styles.responseError}>
     <Icon name="exclamationmark.triangle" size={15} color={COLORS.critical} />
     <View style={styles.responseErrorBody}>
       <Text accessibilityLabel={`Response failed: ${errorText ?? ''}`} style={styles.responseErrorMessage}>{errorText}</Text>
       <View style={styles.responseErrorActions}>
+        {resumable ? <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onContinue!(message)}>
+          <Text style={styles.tryAgainText}>Continue</Text>
+        </AppPressable> : null}
         {limited ? <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => { Keyboard.dismiss(); navigation.navigate('SettingsDetail', { section: 'usage' }); }}>
           <Text style={styles.tryAgainText}>View Usage</Text>
         </AppPressable> : null}
-        {credits && isOutOfUsageMessage(message.error) ? <SignupPromoChatAction style={styles.textButton} textStyle={styles.tryAgainText} hitSlop={TEXT_BUTTON_HIT_SLOP} onClaimed={() => onRetry(message)} /> : null}
-        <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRetry(message)}><Text style={styles.tryAgainText}>Try again</Text></AppPressable>
+        {credits && isOutOfUsageMessage(message.error) ? <SignupPromoChatAction style={styles.textButton} textStyle={styles.tryAgainText} hitSlop={TEXT_BUTTON_HIT_SLOP} onClaimed={() => (resumable ? onContinue!(message) : onRetry(message))} /> : null}
+        <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRetry(message)}><Text style={styles.tryAgainText}>{resumable ? 'Start over' : 'Try again'}</Text></AppPressable>
       </View>
     </View>
   </View>;
@@ -5398,6 +5448,7 @@ const MessageRow = memo(function MessageRow({
   onPreviewFile,
   onPreviewImages,
   onRegenerate,
+  onContinue,
   onActivateBranch,
   onOpenChat,
   onStop,
@@ -5410,6 +5461,7 @@ const MessageRow = memo(function MessageRow({
   onPreviewFile: (attachment: Attachment) => void;
   onPreviewImages: (attachments: Attachment[], selected: Attachment, origin?: AttachmentImageTransitionOrigin) => void;
   onRegenerate: (message: Message) => void;
+  onContinue?: (message: Message) => void;
   onActivateBranch: (message: Message, branchId: string) => Promise<void>;
   onOpenChat: (chatId: string) => void;
   onStop: () => void;
@@ -5640,7 +5692,7 @@ const MessageRow = memo(function MessageRow({
               </AssistantTimelineMenu>
             ) : message.error ? (
               <MessageContextMenu message={message} model={model} menu={menu}>
-                <ResponseErrorNotice message={message} onRetry={onRegenerate} />
+                <ResponseErrorNotice message={message} onRetry={onRegenerate} onContinue={onContinue} />
               </MessageContextMenu>
             ) : streaming ? <ResponsePendingIndicator /> : null}
             {screenChatId && screenActivityIndex < 0 ? <OpenScreenButton chatId={screenChatId} /> : null}
@@ -5695,8 +5747,29 @@ const MessageRow = memo(function MessageRow({
             )}
             {filesPermission && (Platform.OS === 'android' || !filesPermissionExpired) ? <FilesPermissionPrompt key={filesPermission.id} responseId={message.id} item={filesPermission} expired={filesPermissionExpired} /> : null}
             {phoneConfirmation && (Platform.OS === 'android' || !phoneConfirmationExpired) ? <PhoneConfirmationPrompt key={phoneConfirmation.id} responseId={message.id} item={phoneConfirmation} expired={phoneConfirmationExpired} /> : null}
-            {message.error && timeline.length > 0 && <ResponseErrorNotice message={message} onRetry={onRegenerate} />}
-            {!message.error && message.status === 'stopped' && <MessageContextMenu message={message} model={model} menu={menu}><View style={styles.responseError}><Icon name="stop.circle" size={15} color={COLORS.muted} /><Text style={styles.responseErrorText}>Response stopped before completion.</Text><AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRegenerate(message)}><Text style={styles.tryAgainText}>Try again</Text></AppPressable></View></MessageContextMenu>}
+            {message.error && timeline.length > 0 && <ResponseErrorNotice message={message} onRetry={onRegenerate} onContinue={onContinue} />}
+            {!message.error && message.status === 'stopped' && (
+              <MessageContextMenu message={message} model={model} menu={menu}>
+                {message.canContinue && onContinue ? (
+                  <View style={styles.responseError}>
+                    <Icon name="stop.circle" size={15} color={COLORS.muted} />
+                    <View style={styles.responseErrorBody}>
+                      <Text style={styles.responseErrorMessage}>Response stopped before completion.</Text>
+                      <View style={styles.responseErrorActions}>
+                        <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onContinue(message)}>
+                          <Text style={styles.tryAgainText}>Continue</Text>
+                        </AppPressable>
+                        <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRegenerate(message)}>
+                          <Text style={styles.tryAgainText}>Start over</Text>
+                        </AppPressable>
+                      </View>
+                    </View>
+                  </View>
+                ) : (
+                  <View style={styles.responseError}><Icon name="stop.circle" size={15} color={COLORS.muted} /><Text style={styles.responseErrorText}>Response stopped before completion.</Text><AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRegenerate(message)}><Text style={styles.tryAgainText}>Try again</Text></AppPressable></View>
+                )}
+              </MessageContextMenu>
+            )}
             {message.agentMode && streaming && capacityWorkspace?.state === 'waiting' && canContinueWithoutAgent && (
               <AppPressable
                 accessibilityRole="button"
@@ -6751,7 +6824,7 @@ const ChatTranscript = memo(function ChatTranscript({
 
 const ChatView = memo(function ChatView({
   acceptIncomingFiles, title, chatId, chatModelId, onTranscriptReady, openingChatId, draftNamespace, keyboardLayoutEnabled, transcriptTransitionActive, model, models, prototypeModel, presetSelections: defaultPresetSelections, composerInputRef, composerFocusSuppressed, composerFocusRequest, onSend, onRemoteChatStarted, localAssistantStatus, useRemoteAssistantStatus,
-  onEdit, onRegenerate, onActivateBranch, onOpenChat, onStop, onTogglePanel, onSelectModel, onSavePresetDefault, onNewChat, onSaveTemporary, persistentSidebar, sidebarVisible, sidebarWidth, foldMargin, temporary, autoExpire, expirationPeriod, showAutoExpirationControl, expired, savingTemporary, onTemporaryChange, onAutoExpirationChange, stopShortcutEnabled, escapeActionRef,
+  onEdit, onRegenerate, onContinue, onActivateBranch, onOpenChat, onStop, onTogglePanel, onSelectModel, onSavePresetDefault, onNewChat, onSaveTemporary, persistentSidebar, sidebarVisible, sidebarWidth, foldMargin, temporary, autoExpire, expirationPeriod, showAutoExpirationControl, expired, savingTemporary, onTemporaryChange, onAutoExpirationChange, stopShortcutEnabled, escapeActionRef,
 }: {
   acceptIncomingFiles: boolean;
   /** The open chat's title, announced as the screen's heading. */
@@ -6776,6 +6849,7 @@ const ChatView = memo(function ChatView({
   useRemoteAssistantStatus: boolean;
   onEdit: (message: Message, content: string, attachments?: PreparedAttachment[], agentMode?: boolean) => Promise<boolean>;
   onRegenerate: (message: Message) => void;
+  onContinue?: (message: Message) => void;
   onActivateBranch: (message: Message, branchId: string) => Promise<void>;
   onOpenChat: (chatId: string) => void;
   onStop: () => void;
@@ -8665,6 +8739,7 @@ const ChatView = memo(function ChatView({
         onPreviewFile={openFilePreview}
         onPreviewImages={openImageViewer}
         onRegenerate={expired ? notifyExpiredTemporaryChat : onRegenerate}
+        onContinue={expired ? notifyExpiredTemporaryChat : onContinue}
         onActivateBranch={expired ? notifyExpiredTemporaryChatAsync : onActivateBranch}
         onOpenChat={onOpenChat}
         onStop={onStop}
@@ -8672,7 +8747,7 @@ const ChatView = memo(function ChatView({
         editingLocked={Boolean(messageEdit) || dictationBusy}
       />
     </View>
-  ), [assistantSideRail, expired, handleMessageEditAction, latestMessageId, messageEdit, dictationBusy, model, models, modelsById, onActivateBranch, onOpenChat, onRegenerate, onStop, openFilePreview, openImageViewer, styles.transcriptColumn]);
+  ), [assistantSideRail, expired, handleMessageEditAction, latestMessageId, messageEdit, dictationBusy, model, models, modelsById, onActivateBranch, onContinue, onOpenChat, onRegenerate, onStop, openFilePreview, openImageViewer, styles.transcriptColumn]);
 
   const empty = isEmptyConversation && assistantStatus === 'idle';
   const headerAction = resolveChatHeaderAction(chatId, messageCount, temporary);
@@ -10515,7 +10590,7 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   responseErrorBody: { flex: 1, gap: 6 },
   responseErrorText: { color: COLORS.critical, flex: 1, fontSize: 12.5, lineHeight: 18 },
   responseErrorMessage: { color: COLORS.critical, fontSize: 12.5, lineHeight: 18 },
-  responseErrorActions: { flexDirection: 'row', gap: 16 },
+  responseErrorActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 16, rowGap: 8 },
   tryAgainText: { color: COLORS.criticalAction, fontSize: 12.5, fontWeight: '700', lineHeight: 18 },
   // Android: a text button's own bounds reach 48 dp (see TEXT_BUTTON_HIT_SLOP); the negative margins keep its layout.
   textButton: Platform.OS === 'android' ? { minHeight: 48, justifyContent: 'center', paddingVertical: 15, marginVertical: -15, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 24 } : {},

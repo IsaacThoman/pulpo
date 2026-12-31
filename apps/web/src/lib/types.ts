@@ -89,9 +89,11 @@ export interface Message {
   deliveryStatus?: 'uploading'
   pendingSubmissionId?: string
   branch?: { ids: string[]; index: number }
+  status?: import('@pulpo/contracts').ResponseSnapshot['status']
   error?: string
   outputItems?: unknown[]
   agentMode?: boolean
+  canContinue?: boolean
   done: boolean
 }
 

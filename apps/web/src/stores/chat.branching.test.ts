@@ -1190,3 +1190,44 @@ it('preserves loaded pagination when a later sidebar summary refresh omits trans
   expect(updated.history).toBe(previous.history)
   expect(updated.history).toEqual(history)
 })
+
+describe('continuing a failed agent response', () => {
+  it('seeds prior tool work optimistically, posts to /continue, and rolls back cleanly on 402', async () => {
+    const toolItem = { id: 'tool-1', type: 'pulpo_tool', tool: 'web_search', status: 'completed', output: '$2,499' }
+    const failedResponse: ServerResponse = {
+      ...response(responseAId, 'failed'),
+      agentMode: true,
+      output: [toolItem],
+      error: { message: 'Insufficient balance' },
+      snapshot: {
+        ...response(responseAId, 'failed').snapshot,
+        output: [toolItem],
+        error: { message: 'Insufficient balance' },
+      },
+    }
+    const chatDetail = detail(responseAId, [failedResponse])
+    queryClient.setQueryData(['chat', userId, chatId], chatDetail)
+    useChat.getState().setDetailedChat(chatDetail)
+
+    useChat.getState().continueResponse(chatId, responseAId)
+    const optimisticChat = queryClient.getQueryData<ServerChat>(['chat', userId, chatId])!
+    const continuedId = optimisticChat.activeBranchLeafId!
+    expect(continuedId).not.toBe(responseAId)
+    const optimisticResponse = optimisticChat.responses!.find((item) => item.id === continuedId)!
+    expect(optimisticResponse.output).toEqual([toolItem])
+    expect(optimisticResponse.status).toBe('queued')
+
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    expect(requests[0]!.path).toBe(`/api/messages/${responseAId}/continue`)
+    expect(requests[0]!.body).toMatchObject({ clientId: continuedId })
+
+    // Still out of credits: rolls back to the original failed response without leaving a phantom branch.
+    requests[0]!.resolve({ error: { code: 'insufficient_balance', message: 'Still insufficient balance' } }, 402)
+    await vi.waitFor(() => {
+      const rolled = queryClient.getQueryData<ServerChat>(['chat', userId, chatId])!
+      expect(rolled.activeBranchLeafId).toBe(responseAId)
+      expect(rolled.responses!.map((item) => item.id)).toEqual([responseAId])
+      expect(rolled.responses![0]!.error?.message).toBe('Still insufficient balance')
+    })
+  })
+})

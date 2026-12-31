@@ -4,8 +4,10 @@ import { create } from 'zustand'
 import { webChatStarted } from '@/lib/chat-started'
 import { replaceEqualDeep } from '@tanstack/react-query'
 import {
+  canContinueAgentOutput,
   initialResponseDurationMs,
   mergeResponseSnapshots,
+  seedContinuedAgentOutput,
   truncateChatTitle,
   type ComputerSelection,
   type CreateQueuedMessageInput,
@@ -368,6 +370,7 @@ interface ChatState {
   reorderQueuedMessage: (chatId: string, messageId: string, targetMessageId: string, edge: 'before' | 'after') => Promise<void>
   deleteQueuedMessage: (chatId: string, messageId: string) => Promise<void>
   regenerate: (chatId: string, messageId: string, selection: ResponseGenerationSelection) => void
+  continueResponse: (chatId: string, messageId: string) => void
   editUserMessage: (input: {
     chatId: string
     messageId: string
@@ -519,8 +522,10 @@ function messagesFromResponses(responses: ServerResponse[], attachmentRows: Serv
         latencyMs: response.completedAt
           ? Math.max(0, Date.parse(response.completedAt) - timestamp)
           : undefined,
+        status: response.status,
         error: response.error?.message,
         agentMode: response.agentMode,
+        canContinue: !response.rejectedSend && canContinueAgentOutput({ status: response.status, output: response.output }),
         outputItems: response.output,
         attachments: attachmentsFromOutput(response.output, attachments),
         branch: response.branches.assistant,
@@ -828,6 +833,7 @@ function cacheOptimisticBranch(input: {
   editedInput?: string
   editedAttachments?: Attachment[]
   agentMode?: boolean
+  initialOutput?: unknown[]
 }): { chat: ServerChat; selectionVersion: number } | undefined {
   const existing = queryClient.getQueryData<ServerChat>(chatKey(input.chatId))
   const source = existing?.responses?.find((response) => response.id === input.sourceResponseId)
@@ -835,6 +841,7 @@ function cacheOptimisticBranch(input: {
   const owner = queryClient.getQueryCache().find({ queryKey: chatKey(input.chatId), exact: true })
   if (owner) branchHistories.remember(owner, existing)
   const createdAt = new Date().toISOString()
+  const initialOutput = input.initialOutput ?? []
   const response: ServerResponse = {
     ...source,
     id: input.responseId,
@@ -844,7 +851,7 @@ function cacheOptimisticBranch(input: {
     input: input.editedInput === undefined
       ? source.input
       : replaceInputUserContent(source.input, input.editedInput, input.editedAttachments ?? []),
-    output: [],
+    output: initialOutput,
     presetSelections: input.presetSelections,
     usage: null,
     error: null,
@@ -854,7 +861,7 @@ function cacheOptimisticBranch(input: {
       responseId: input.responseId,
       status: 'queued',
       sequence: 0,
-      output: [],
+      output: initialOutput,
       usage: null,
       error: null,
       updatedAt: createdAt,
@@ -1515,7 +1522,9 @@ export const useChat = create<ChatState>()((set, get) => ({
                 latencyMs: !inFlight
                   ? Math.max(0, Date.parse(snapshot.updatedAt) - targetMessage.timestamp)
                   : targetMessage.latencyMs,
+                status: snapshot.status,
                 error: (snapshot.error as { message?: string } | null)?.message,
+                canContinue: canContinueAgentOutput({ status: snapshot.status, output: snapshot.output }),
                 outputItems: snapshot.output,
                 attachments: attachmentsFromOutput(snapshot.output, new Map()),
               }),
@@ -2514,6 +2523,71 @@ export const useChat = create<ChatState>()((set, get) => ({
         if (replacedId) failed = dropLocalResponse(chatId, replacedId)
       }
       if (failed) get().setDetailedChat(failed)
+      if (expired) get().markTemporaryExpired(chatId)
+    })
+  },
+  continueResponse: (chatId, messageId) => {
+    const cached = queryClient.getQueryData<ServerChat>(chatKey(chatId))
+    const source = cached?.responses?.find((response) => response.id === messageId)
+    if (!source || source.rejectedSend || source.failedRegenerate) return
+    const agentMode = Boolean(source.agentMode)
+    const computerChoiceForReply = agentMode ? activeComputerChoice(chatId) : null
+    const responseId = crypto.randomUUID()
+    const initialOutput = seedContinuedAgentOutput(source.output)
+    const optimistic = cacheOptimisticBranch({
+      chatId,
+      sourceResponseId: messageId,
+      responseId,
+      modelId: source.modelId,
+      displayModelId: source.displayModelId ?? source.modelId,
+      presetSelections: source.presetSelections,
+      agentMode,
+      initialOutput,
+    })
+    const selectionVersion = optimistic?.selectionVersion
+      ?? branchSelectionIntents.select(chatId, responseId).version
+    if (optimistic) get().setDetailedChat(optimistic.chat)
+    let dispatched = false
+    void enqueueChatMutation(chatId, async () => {
+      const prepared = computerChoiceForReply ? await prepareComputerSend(computerChoiceForReply) : undefined
+      if (prepared && !prepared.ok) throw new Error(prepared.message)
+      const computer = prepared?.selection
+      if (computer) linkComputerSessionToResponse(computer.sessionId, responseId)
+      try {
+        dispatched = true
+        return await optimisticRequest('POST', `/api/messages/${messageId}/continue`, {
+          timeZone: deviceTimeZone(),
+          clientId: responseId,
+          ...(computer ? { computer } : {}),
+        }, { queueOffline: !computer && !get().chats.some((chat) => chat.id === chatId && chat.temporary) })
+      } catch (error) {
+        endComputerSession(computer?.sessionId)
+        throw withComputerSendError(error)
+      }
+    }).then((result) => {
+      if (result === undefined) return
+      branchSelectionIntents.clear(chatId, selectionVersion)
+      void queryClient.invalidateQueries({ queryKey: chatKey(chatId) })
+    }).catch((error: unknown) => {
+      const expired = error instanceof ApiError
+        && (error.code === 'temporary_chat_expired' || (error.status === 404 && get().chats.some((chat) => chat.id === chatId && chat.temporary)))
+      const message = expired
+        ? 'This temporary chat has expired and cannot be recovered.'
+        : error instanceof Error ? error.message : 'Unable to continue the response'
+      const refused = !dispatched || (error instanceof ApiError && error.status >= 400 && error.status < 500)
+      if (refused) {
+        const rolledBack = failOptimisticResponse(chatId, responseId, messageId, selectionVersion, message)
+        let detail = rolledBack ? dropLocalResponse(chatId, responseId) : undefined
+        detail = patchLocalResponse(chatId, messageId, (response) => ({
+          ...response,
+          error: { message },
+          snapshot: { ...response.snapshot, error: { message } },
+        })) ?? detail
+        if (detail) get().setDetailedChat(detail)
+      } else {
+        const failed = failOptimisticResponse(chatId, responseId, messageId, selectionVersion, message)
+        if (failed) get().setDetailedChat(failed)
+      }
       if (expired) get().markTemporaryExpired(chatId)
     })
   },

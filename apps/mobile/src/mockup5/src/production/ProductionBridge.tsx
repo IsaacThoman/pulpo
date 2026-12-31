@@ -3,7 +3,7 @@ import { resetTranscriptResidency } from '../../../data/transcriptResidency'
 import { projectResidentChat, clearChatProjectors } from '../../../features/chat/projectorCache'
 import { memo, useLayoutEffect, useEffect, useMemo, useRef } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { idSchema } from '@pulpo/contracts'
+import { canContinueAgentOutput, idSchema } from '@pulpo/contracts'
 import { hydrateEmbeddedResponseSnapshot } from '@pulpo/client-core'
 import { useShallow } from 'zustand/react/shallow'
 import { cacheNamespace, cachedChatSummaries, completeOutboxEntity, getValue, pruneCachedChatScope } from '../../../data/database'
@@ -99,6 +99,7 @@ function mapMessage(message: DisplayMessage): PrototypeMessage {
     error: message.error,
     outputItems: message.outputItems,
     agentMode: message.agentMode,
+    canContinue: canContinueAgentOutput({ status: message.status, output: message.outputItems }),
     presetSelections: message.presetSelections,
     costMicros: message.costMicros,
     meta: usageMeta(message.usage),

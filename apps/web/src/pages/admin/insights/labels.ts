@@ -42,6 +42,7 @@ export function branchReasonLabel(reason: string): string {
   switch (reason) {
     case 'message': return ui('New message')
     case 'regenerate': return ui('Regenerate')
+    case 'continue': return ui('Continue')
     case 'user_edit': return ui('Edit')
     default: return reason
   }

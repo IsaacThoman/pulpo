@@ -565,9 +565,28 @@ async function runAgentGeneration(record: {
   const [previousSidecarCost] = await db.select({ total: sql<number>`coalesce(sum(${generationAttempts.costMicros}), 0)::bigint` })
     .from(generationAttempts).where(and(eq(generationAttempts.requestLogId, requestLog.id), eq(generationAttempts.source, 'tool')))
   sidecarCostMicros += Number(previousSidecarCost?.total ?? 0)
+  const runContextMeta = (existingRun?.context && typeof existingRun.context === 'object')
+    ? existingRun.context as { initialModelTurns?: unknown; initialToolCalls?: unknown; continuedFromResponseId?: unknown }
+    : undefined
+  const initialModelTurns = typeof runContextMeta?.initialModelTurns === 'number' && Number.isSafeInteger(runContextMeta.initialModelTurns) && runContextMeta.initialModelTurns >= 0
+    ? runContextMeta.initialModelTurns
+    : 0
+  const initialToolCalls = typeof runContextMeta?.initialToolCalls === 'number' && Number.isSafeInteger(runContextMeta.initialToolCalls) && runContextMeta.initialToolCalls >= 0
+    ? runContextMeta.initialToolCalls
+    : 0
+  const continuedFromResponseId = typeof runContextMeta?.continuedFromResponseId === 'string'
+    ? runContextMeta.continuedFromResponseId
+    : undefined
   const billingTurns: Array<Record<string, unknown>> = []
   const modelTurnStartedAt = new Map<number, number>()
-  const turnDurationsMs = new Map<number, number>()
+  const turnDurationsMs = new Map<number, number>(
+    (record.response.output as unknown[]).flatMap((raw) => {
+      const item = raw as { type?: unknown; agent_turn?: unknown; durationMs?: unknown } | null
+      return item?.type === 'reasoning' && typeof item.agent_turn === 'number' && typeof item.durationMs === 'number'
+        ? [[item.agent_turn, item.durationMs] as const]
+        : []
+    }),
+  )
   const turnRuntime = new Map<number, { runtime: RuntimeModel; index: number }>()
   const turnAttemptIds = new Map<number, string>()
   const turnOutputStarted = new Set<number>()
@@ -594,6 +613,34 @@ async function runAgentGeneration(record: {
       mime_type: attachment.mimeType, size_bytes: attachment.sizeBytes, status: 'completed' as const,
     }] as const] : []
   )))
+  // Seeded continuations inherit prior generated attachments from their output timeline.
+  let previousToolCallId: string | undefined
+  for (const raw of record.response.output as unknown[]) {
+    if (!raw || typeof raw !== 'object') continue
+    const item = raw as Record<string, unknown>
+    if (item.type === 'pulpo_tool' && typeof item.id === 'string') {
+      previousToolCallId = item.id
+      continue
+    }
+    if (
+      item.type === 'pulpo_attachment'
+      && previousToolCallId
+      && !attachmentItems.has(previousToolCallId)
+      && typeof item.attachment_id === 'string'
+      && typeof item.name === 'string'
+      && typeof item.mime_type === 'string'
+      && typeof item.size_bytes === 'number'
+    ) {
+      attachmentItems.set(previousToolCallId, {
+        type: 'pulpo_attachment',
+        attachment_id: item.attachment_id,
+        name: item.name,
+        mime_type: item.mime_type,
+        size_bytes: item.size_bytes,
+        status: 'completed',
+      })
+    }
+  }
   const imagePreviews = new Map<string, ToolImagePreview>(generatedAttachmentRows.flatMap((attachment) => (
     attachment.origin === 'tool_preview' && attachment.sourceToolCallId ? [[attachment.sourceToolCallId, {
       attachmentId: attachment.id, name: attachment.originalName, mimeType: 'image/webp' as const, sizeBytes: attachment.sizeBytes,
@@ -636,7 +683,13 @@ async function runAgentGeneration(record: {
   let computerChangesItem = (record.response.output as unknown[]).find((raw): raw is ComputerChangesItem => (
     (raw as { type?: string } | null)?.type === 'pulpo_computer_changes'
   ))
-  let workspaceItem: Record<string, unknown> | undefined
+  let workspaceItem: Record<string, unknown> | undefined = (record.response.output as unknown[]).find(
+    (raw): raw is Record<string, unknown> => Boolean(
+      raw && typeof raw === 'object'
+      && (raw as { type?: unknown; state?: unknown }).type === 'pulpo_workspace'
+      && (raw as { state?: unknown }).state === 'ready',
+    ),
+  )
   let workspaceStartedAtMs: number | undefined
   let workspaceReadyAtMs: number | undefined
   let workspaceHoldMicrosAmount = 0
@@ -782,9 +835,10 @@ async function runAgentGeneration(record: {
       ? workspaceUsageMicros(Date.now() - workspaceReadyAtMs, settings.workspacePricePerMinuteMicros)
       : 0
   )
+  const currentRunCostLimitItem = () => findCostLimitItem(costLimitItems.filter((item) => item.id.startsWith(`${responseId}:`)))
   /** Holds the loop at the user's cost limit until they continue; false when the run was stopped instead. */
   const waitAtCostLimit = async (signal?: AbortSignal): Promise<boolean> => {
-    const paused = costLimitPause({ responseId, thresholdMicros: costLimitMicros, costMicros: currentCostMicros(), current: findCostLimitItem(costLimitItems), agentTurn: modelTurns })
+    const paused = costLimitPause({ responseId, thresholdMicros: costLimitMicros, costMicros: currentCostMicros(), current: currentRunCostLimitItem(), agentTurn: modelTurns })
     if (!paused) return true
     if (quickAnswer) throw new Error('Pulpo Agent reached its cost limit')
     const setCostLimitItem = (item: CostLimitItem) => {
@@ -1369,7 +1423,7 @@ async function runAgentGeneration(record: {
       if (manager?.kind === 'computer' && manager.continuedWithoutAgent) return { block: true, reason: COMPUTER_UNAVAILABLE_MESSAGE }
       if (toolsDisabled || manager?.continuedWithoutAgent) return { block: true, reason: 'Agent tools were disabled at the user’s request' }
       // The start event already counted this call.
-      if (toolCalls > settings.maxToolCalls) return { block: true, reason: `Tool call limit (${settings.maxToolCalls}) reached` }
+      if (toolCalls - initialToolCalls > settings.maxToolCalls) return { block: true, reason: `Tool call limit (${settings.maxToolCalls}) reached` }
       return await waitAtCostLimit(signal) ? undefined : { block: true, reason: 'Stopped at the cost limit' }
     },
     afterToolCall: async ({ toolCall, result }) => {
@@ -1385,6 +1439,9 @@ async function runAgentGeneration(record: {
     displayStart: skipMessageCount,
     archivedMessages: messagesForPersistence(archivedDisplayMessages.filter((message) => message.role === 'assistant')),
     promptRecorded,
+    ...(continuedFromResponseId ? { continuedFromResponseId } : {}),
+    ...(initialModelTurns > 0 ? { initialModelTurns } : {}),
+    ...(initialToolCalls > 0 ? { initialToolCalls } : {}),
     billingTurns,
   })
   const persistRunContext = async (force = false) => {
@@ -1405,7 +1462,7 @@ async function runAgentGeneration(record: {
     if (event.type === 'message_end' && event.message.role === 'user') promptRecorded = true
     if (event.type === 'turn_start') {
       modelTurns += 1
-      if (modelTurns > settings.maxModelTurns) {
+      if (modelTurns - initialModelTurns > settings.maxModelTurns) {
         agentAbortReason ??= 'turn_limit'
         agent.abort()
       }
@@ -1532,7 +1589,7 @@ async function runAgentGeneration(record: {
       prepareResearchBatch(configuredWebTools, message.content.filter(part => part.type === 'toolCall'), webToolsSettings,
         additional => Boolean(costLimitPause({
           responseId, thresholdMicros: costLimitMicros, costMicros: currentCostMicros() + additional,
-          current: findCostLimitItem(costLimitItems),
+          current: currentRunCostLimitItem(),
         })))
       await snapshotIfDue()
     } else if (event.type === 'tool_execution_start') {

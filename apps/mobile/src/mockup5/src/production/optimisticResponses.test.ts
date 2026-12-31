@@ -409,4 +409,27 @@ describe('optimistic response reconciliation', () => {
     expect(cached?.activeBranchLeafId).toBe('response-1')
     expect(cached?.responses?.[0]?.branches.assistant.ids).toEqual(['response-1', 'response-3'])
   })
+
+  it('preserves seeded agent output when caching a continued optimistic branch', () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(chatKey('chat-1'), staleChat())
+    seed(queryClient)
+    const seededOutput = [{ id: 'tool-1', type: 'pulpo_tool', tool: 'web_search', status: 'completed', output: 'results' }]
+    const continued = cacheOptimisticBranch({
+      queryClient,
+      namespace,
+      chatId: 'chat-1',
+      sourceResponseId: 'response-1',
+      responseId: 'response-continue',
+      modelId: 'model-1',
+      presetSelections: {},
+      initialOutput: seededOutput,
+      agentMode: true,
+      createdAt: Date.parse('2026-08-04T00:00:02.000Z'),
+    })
+
+    expect(continued?.status).toBe('queued')
+    expect(continued?.output).toEqual(seededOutput)
+    expect(continued && 'output' in continued.snapshot ? continued.snapshot.output : undefined).toEqual(seededOutput)
+  })
 })
