@@ -25,4 +25,15 @@ describe('attachment thumbnails', () => {
     const thumbnail = await createAttachmentThumbnail(Readable.from(source, { objectMode: false }))
     expect((await sharp(thumbnail).metadata()).format).toBe('webp')
   })
+
+  it('generates a thumbnail for 48 MP phone photos', async () => {
+    const source = await sharp({
+      create: { width: 6_048, height: 8_064, channels: 3, background: '#2563eb' },
+    }).jpeg({ quality: 85 }).toBuffer()
+    const thumbnail = await createAttachmentThumbnail(source)
+    const metadata = await sharp(thumbnail).metadata()
+    expect(metadata.format).toBe('webp')
+    expect(metadata.width).toBe(384)
+    expect(metadata.height).toBe(512)
+  })
 })

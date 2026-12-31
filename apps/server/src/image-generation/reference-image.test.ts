@@ -42,13 +42,23 @@ describe('reference image normalization', () => {
     expect(await sharp(data).raw().toBuffer()).toEqual(await sharp(original).raw().toBuffer())
   })
 
+  it('downscales 48 MP edit references proportionally while applying EXIF orientation', async () => {
+    const original = await sharp({ create: { width: 8_064, height: 6_048, channels: 3, background: '#3b82f6' } })
+      .jpeg({ quality: 85 }).withMetadata({ orientation: 6 }).toBuffer()
+    const { data, mimeType } = await normalize(original)
+    const metadata = await sharp(data).metadata()
+    expect(mimeType).toBe('image/jpeg')
+    expect(metadata).toMatchObject({ format: 'jpeg', width: 3_072, height: 4_096, space: 'srgb' })
+    expect(metadata.orientation).toBeUndefined()
+  })
+
   it('rejects corrupt files, animations and excessive pixel/byte counts', async () => {
     const png = await sharp({ create: { width: 8, height: 4, channels: 3, background: '#123' } }).png().toBuffer()
     const frames = Buffer.alloc(2 * 4 * 4, 200)
     frames.fill(40, 0, 2 * 2 * 4)
     const animated = await sharp(frames, { raw: { width: 2, height: 4, channels: 4, pageHeight: 2 } }).webp({ loop: 0 }).toBuffer()
     expect((await sharp(animated).metadata()).pages).toBe(2)
-    const oversized = await sharp({ create: { width: 6400, height: 6400, channels: 3, background: '#123' } }).png().toBuffer()
+    const oversized = await sharp({ create: { width: 10_010, height: 10_010, channels: 3, background: '#123' } }).png().toBuffer()
     for (const data of [Buffer.from('not an image'), png.subarray(0, 40), animated, oversized, Buffer.alloc(21 * 1024 * 1024)]) {
       await expect(normalize(data)).rejects.toThrow()
     }
