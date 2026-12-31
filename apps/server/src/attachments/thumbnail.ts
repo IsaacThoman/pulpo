@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 
+import { MAX_IMAGE_INPUT_PIXELS } from '../responses/model-image.js'
+
 const THUMBNAIL_EDGE_PX = 512
-const MAX_INPUT_PIXELS = 40_000_000
 
 export async function createAttachmentThumbnail(input: Uint8Array | Readable): Promise<Buffer> {
   // Sharp buffers streamed input internally. Spool to disk before decoding so
@@ -26,7 +27,7 @@ export async function createAttachmentThumbnail(input: Uint8Array | Readable): P
 }
 
 async function renderThumbnail(input: Uint8Array | string): Promise<Buffer> {
-  const options = { limitInputPixels: MAX_INPUT_PIXELS, animated: false, failOn: 'error' as const }
+  const options = { limitInputPixels: MAX_IMAGE_INPUT_PIXELS, animated: false, failOn: 'error' as const }
   const image = sharp(input, options)
   return image
     .rotate()

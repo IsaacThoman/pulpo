@@ -1,6 +1,6 @@
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
-import { modelImageRendition } from './model-image.js'
+import { boundedImageDimensions, modelImageRendition } from './model-image.js'
 
 describe('model image renditions', () => {
   it('bakes EXIF rotation into full-resolution JPEG pixels', async () => {
@@ -101,6 +101,45 @@ describe('model image renditions', () => {
     const source = Buffer.from('invalid png')
     expect(await modelImageRendition(source, 'image/png', undefined, { convertImagesToWebp: true }))
       .toEqual({ data: source, mimeType: 'image/png', normalized: false })
+  })
+
+  it('downscales 48 MP photos proportionally to stay within provider vision limits', async () => {
+    const source = await sharp({
+      create: { width: 8_064, height: 6_048, channels: 3, background: '#3b82f6' },
+    }).jpeg({ quality: 85 }).withMetadata({ orientation: 6 }).toBuffer()
+
+    const rendition = await modelImageRendition(source, 'image/jpeg')
+    const metadata = await sharp(rendition.data).metadata()
+    const patches = Math.ceil((metadata.width ?? 0) / 32) * Math.ceil((metadata.height ?? 0) / 32)
+
+    expect(rendition.normalized).toBe(true)
+    expect(rendition.mimeType).toBe('image/jpeg')
+    expect(metadata.orientation).toBeUndefined()
+    expect(metadata.width).toBe(4_330)
+    expect(metadata.height).toBe(5_773)
+    expect((metadata.width ?? 0) * (metadata.height ?? 0)).toBeLessThanOrEqual(25_000_000)
+    expect(patches).toBeLessThanOrEqual(30_000)
+  })
+
+  it('downscales images whose longest edge exceeds the provider edge limit', async () => {
+    const source = await sharp({
+      create: { width: 1_000, height: 10_000, channels: 3, background: '#10b981' },
+    }).jpeg({ quality: 85 }).toBuffer()
+
+    const rendition = await modelImageRendition(source, 'image/jpeg')
+    const metadata = await sharp(rendition.data).metadata()
+
+    expect(rendition.normalized).toBe(true)
+    expect(metadata.width).toBe(768)
+    expect(metadata.height).toBe(7_680)
+  })
+
+  it('leaves 24 MP photos untouched in boundedImageDimensions', () => {
+    expect(boundedImageDimensions({ width: 4_284, height: 5_712 }, 25_000_000, 7_680)).toBeNull()
+    expect(boundedImageDimensions({ width: 8_064, height: 6_048, orientation: 6 }, 25_000_000, 7_680)).toEqual({
+      width: 4_330,
+      height: 5_773,
+    })
   })
 
 })

@@ -1,6 +1,7 @@
 import sharp from 'sharp'
 import { IMAGE_GENERATION_MAX_BYTES, IMAGE_PROVIDER_CAPABILITIES, supportsMaiAutoAspectRatio, type ImageAspectRatio, type ImageModel } from '@pulpo/contracts'
 import { detectImageMime } from '../agent/images.js'
+import { boundedImageDimensions, MAX_IMAGE_INPUT_PIXELS } from '../responses/model-image.js'
 import { googleGeminiModelPathId } from '../upstream/google-gemini.js'
 import { parseGeminiImageUsage, parseImageUsage, type ImageUsage } from './pricing.js'
 import { imageProviderError } from './provider-error.js'
@@ -21,16 +22,19 @@ export interface ImageReference {
 export interface GeneratedImageResult extends ImageResultMetadata { data: Uint8Array; mimeType: string }
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' ? value as Record<string, unknown> : {}
 
+const MAX_REFERENCE_PIXELS = 16_000_000
+const MAX_REFERENCE_EDGE = 4_096
+
 export async function validateImageBytes(data: Uint8Array, allowed: readonly string[] = ['image/png', 'image/jpeg', 'image/webp']): Promise<string> {
   if (!data.length || data.length > IMAGE_GENERATION_MAX_BYTES) throw new ImageGenerationError('Images must be nonempty and no larger than 20 MiB')
   const mimeType = detectImageMime(data)
   if (!mimeType || !allowed.includes(mimeType)) throw new ImageGenerationError(`Unsupported image format; use ${allowed.map(type => type.replace('image/', '')).join(', ')}`)
   try {
-    const metadata = await sharp(data, { limitInputPixels: 40_000_000 }).metadata()
+    const metadata = await sharp(data, { limitInputPixels: MAX_IMAGE_INPUT_PIXELS }).metadata()
     if (!metadata.width || !metadata.height || (metadata.pages ?? 1) > 1) throw new ImageGenerationError('Invalid image dimensions')
     // Decode pixels as well as headers so truncated/corrupt payloads never become attachments.
-    await sharp(data, { limitInputPixels: 40_000_000 }).resize(1, 1).toBuffer()
-  } catch { throw new ImageGenerationError('Image is invalid, animated, or exceeds 40 megapixels') }
+    await sharp(data, { limitInputPixels: MAX_IMAGE_INPUT_PIXELS }).resize(1, 1).toBuffer()
+  } catch { throw new ImageGenerationError('Image is invalid, animated, or exceeds 100 megapixels') }
   return mimeType
 }
 
@@ -40,8 +44,14 @@ export async function normalizeImageReference(reference: ImageReference, allowed
   const mimeType = await validateImageBytes(reference.data, allowed)
   signal.throwIfAborted()
   // Sharp strips EXIF, MPF, auxiliary HDR images and profiles by default. Apply
-  // orientation and convert to sRGB first, without resizing or flattening alpha.
-  const encoder = sharp(reference.data, { limitInputPixels: 40_000_000 }).autoOrient().toColourspace('srgb')
+  // orientation, downscale oversized inputs proportionally, and convert to sRGB
+  // without flattening alpha.
+  const metadata = await sharp(reference.data, { limitInputPixels: MAX_IMAGE_INPUT_PIXELS }).metadata()
+  signal.throwIfAborted()
+  const target = boundedImageDimensions(metadata, MAX_REFERENCE_PIXELS, MAX_REFERENCE_EDGE)
+  const encoder = sharp(reference.data, { limitInputPixels: MAX_IMAGE_INPUT_PIXELS }).autoOrient()
+  if (target) encoder.resize({ width: target.width, height: target.height, fit: 'inside', withoutEnlargement: true })
+  encoder.toColourspace('srgb')
   if (mimeType === 'image/jpeg') encoder.jpeg({ quality: 95 })
   else if (mimeType === 'image/webp') encoder.webp({ lossless: true })
   else encoder.png()
