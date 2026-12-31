@@ -40,6 +40,7 @@ export function createImageGenerationTools(input: {
         }
       } catch (error) {
         if (signal?.aborted) throw new Error('Image generation was cancelled or timed out')
+        if (error instanceof AppError && error.code === 'insufficient_balance') throw new Error('Insufficient balance to generate an image')
         if (error instanceof AppError || error instanceof ImageGenerationError) throw new Error(error.message)
         throw new Error('Image generation failed; any saved image remains in the workspace. This request will not be repeated automatically.')
       }

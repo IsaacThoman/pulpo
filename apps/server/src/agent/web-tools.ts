@@ -127,6 +127,7 @@ export async function runWebProviders<T extends ProviderResult>(input: {
   signal?: AbortSignal
   attempt: (provider: WebToolProvider) => Promise<T>
   reserveBillableCost?: (amountMicros: number) => Promise<void>
+  onReservationError?: (operationId: string, error: unknown) => void
   onSettled?: (execution: WebProviderExecution) => void | Promise<void>
 }): Promise<WebProviderOutcome<T>> {
   const { capability, settings, signal } = input
@@ -201,6 +202,7 @@ export function createWebTools(input: {
   onOperationStarted?: (operationId: string) => void | Promise<void>
   onProviderAttempts?: (operationId: string, execution: WebProviderExecution) => void | Promise<void>
   reserveBillableCost?: (amountMicros: number) => Promise<void>
+  onReservationError?: (operationId: string, error: unknown) => void
 }): AgentTool[] {
   const tools: AgentTool[] = []
   const { clients } = input
@@ -227,7 +229,14 @@ export function createWebTools(input: {
       settings: input.settings,
       clients,
       signal,
-      reserveBillableCost: input.reserveBillableCost,
+      reserveBillableCost: input.reserveBillableCost ? async (amountMicros) => {
+        try {
+          await input.reserveBillableCost!(amountMicros)
+        } catch (error) {
+          input.onReservationError?.(id, error)
+          throw error
+        }
+      } : undefined,
       onSettled: (execution) => input.onProviderAttempts?.(id, execution),
       attempt: (provider) => {
         if (capability === 'search') return clients[provider]!.search(searchInput, signal)

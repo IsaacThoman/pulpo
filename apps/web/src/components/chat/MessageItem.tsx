@@ -13,6 +13,7 @@ import { lazy, memo, Suspense, useEffect, useId, useMemo, useState } from 'react
 import { SignupPromoChatAction } from '@/components/billing/SignupPromoChatAction'
 import { useTranslation } from '@/i18n/useAppTranslation'
 import {
+  AlertTriangle,
   Brain,
   Check,
   ChevronLeft,
@@ -32,7 +33,7 @@ import {
   Pause,
   StepForward,
 } from 'lucide-react'
-import { canContinueAgentOutput, responseWebSources, findCostLimitItem, findFilesPermissionItems, splitFileReferences, workspaceContinueWithoutAgentAvailableAtMs, type CompactionItem, type CostLimitItem, type RecallItem } from '@pulpo/contracts'
+import { canContinueAgentOutput, responseWebSources, findCostLimitItem, findFilesPermissionItems, findToolUsageLimitFailure, splitFileReferences, workspaceContinueWithoutAgentAvailableAtMs, type CompactionItem, type CostLimitItem, type RecallItem } from '@pulpo/contracts'
 import { FilesPermissionIcon, FilesPermissionPrompt, FilesPermissionStepRow } from './FilesPermissionPrompt'
 import { filesPermissionStepLabel, useFilesPermissionPending } from './files-permission'
 import type { Chat, Message } from '@/lib/types'
@@ -890,6 +891,7 @@ export const MessageItem = memo(function MessageItem({
     return type && !['message', 'reasoning', 'pulpo_tool', 'pulpo_workspace', 'pulpo_attachment', 'pulpo_compaction', 'pulpo_recall', 'pulpo_cost_limit', 'pulpo_files_permission', 'pulpo_file_changes', 'pulpo_computer_changes'].includes(type)
   })
   const costLimit = findCostLimitItem(outputItems)
+  const toolUsageLimit = !message.error ? findToolUsageLimitFailure(outputItems) : undefined
   const computerChanges = computerChangesItem(outputItems)
   const filesPermission = findFilesPermissionItems(outputItems).findLast((item) => item.status === 'awaiting_decision')
   const lastActivityIndex = activitySegments.length - 1
@@ -1092,6 +1094,44 @@ export const MessageItem = memo(function MessageItem({
                 <Button size="sm" variant="outline" onClick={() => { speechPlayback.stop(); onRegenerate(message.id) }}>
                   {ui('Start over')}
                 </Button>
+              </div>
+            </div>
+          )}
+
+          {!editing && !streaming && !message.error && toolUsageLimit && (
+            <div
+              role={streamedHere && !wasStoppedByUser(message.id) ? 'alert' : undefined}
+              className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-900 dark:text-amber-200"
+            >
+              <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="min-w-0 space-y-2">
+                <p>
+                  {toolUsageLimit.code === 'daily_spend_limit_reached'
+                    ? (toolUsageLimit.tool === 'generate_image' ? t('chat.imageDailyLimitWarning') : t('chat.toolDailyLimitWarning'))
+                    : (toolUsageLimit.tool === 'generate_image' ? t('chat.imageLowBalanceWarning') : t('chat.toolLowBalanceWarning'))}
+                </p>
+                {billingEnabled && (toolUsageLimit.code === 'daily_spend_limit_reached' ? (
+                  <>
+                    <p>{t('chat.toolDailyLimitBillingHint')}</p>
+                    <Button asChild size="sm" variant="outline" className="text-foreground">
+                      <Link to="/billing">{t('chat.viewBilling')}</Link>
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <p>{t('chat.toolLowBalanceBillingHint')}</p>
+                    <SignupPromoChatAction fallback={(
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button asChild size="sm" variant="outline" className="text-foreground">
+                          <Link to="/billing?topup=1">{ui('Add credits')}</Link>
+                        </Button>
+                        <Button asChild size="sm" variant="ghost" className="text-amber-900 hover:bg-amber-500/15 hover:text-amber-950 dark:text-amber-200 dark:hover:bg-amber-500/20 dark:hover:text-amber-100">
+                          <Link to="/billing">{t('chat.viewBilling')}</Link>
+                        </Button>
+                      </div>
+                    )} />
+                  </>
+                ))}
               </div>
             </div>
           )}
