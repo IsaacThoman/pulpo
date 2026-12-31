@@ -159,6 +159,42 @@ describe('insufficient balance notice', () => {
     expect(view.getByRole('alert').textContent).toBe('Provider unavailable')
     expect(view.queryByRole('link')).toBeNull()
   })
+
+  it('shows a low-balance warning with Add credits below a completed response when image generation ran out of credits', async () => {
+    const { MessageItem } = await import('./MessageItem')
+    const client = new QueryClient()
+    const outputItems = [
+      { id: 'img-1', type: 'pulpo_tool', tool: 'generate_image', status: 'failed', isError: true, errorCode: 'insufficient_balance', output: 'Insufficient balance to generate an image' },
+      { type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'I couldn’t generate the image because your balance is too low.' }] },
+    ]
+    const page = (message: Message) => <QueryClientProvider client={client}><MemoryRouter initialEntries={['/chat']}><Routes>
+      <Route path="/chat" element={<MessageItem chat={chat} message={message} streaming={!message.done} onRegenerate={() => undefined} />} />
+      <Route path="/billing" element={<p>Billing destination</p>} />
+    </Routes></MemoryRouter></QueryClientProvider>
+    const view = render(page(assistant({ done: false, content: '', outputItems })))
+    expect(view.queryByRole('alert')).toBeNull()
+
+    view.rerender(page(assistant({ done: true, content: 'I couldn’t generate the image because your balance is too low.', outputItems })))
+    const alert = view.getByRole('alert')
+    expect(alert.textContent).toContain('Your balance was too low to generate an image.')
+    expect(alert.textContent).toContain('Add credits or manage your plan to try again.')
+    const addCreditsLink = view.getByRole('link', { name: 'Add credits' })
+    expect(addCreditsLink.getAttribute('href')).toBe('/billing?topup=1')
+    expect(view.getByRole('link', { name: 'View billing' }).getAttribute('href')).toBe('/billing')
+  })
+
+  it('omits billing links from the tool low-balance warning when billing is disabled', async () => {
+    const { useAuth } = await import('@/stores/auth')
+    useAuth.setState({ billingEnabled: false })
+    const { MessageItem } = await import('./MessageItem')
+    const outputItems = [
+      { id: 'img-1', type: 'pulpo_tool', tool: 'generate_image', status: 'failed', isError: true, errorCode: 'insufficient_balance', output: 'Insufficient balance to generate an image' },
+      { type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'Could not generate image.' }] },
+    ]
+    const view = renderLiveFailure(MessageItem, assistant({ content: 'Could not generate image.', outputItems }))
+    expect(view.getByRole('alert').textContent).toContain('Your balance was too low to generate an image.')
+    expect(view.queryByRole('link')).toBeNull()
+  })
 })
 
 describe('assistant response metadata', () => {

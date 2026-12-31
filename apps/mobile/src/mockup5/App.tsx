@@ -1,4 +1,4 @@
-import { imageBatchNeedsWorkspace, DEFAULT_FILE_ACCESS_MODE, DEFAULT_MAX_INLINE_IMAGES } from '@pulpo/contracts';
+import { findToolUsageLimitFailure, imageBatchNeedsWorkspace, DEFAULT_FILE_ACCESS_MODE, DEFAULT_MAX_INLINE_IMAGES, type ToolUsageLimitFailure } from '@pulpo/contracts';
 import { speechPlayback, readAloud } from '../features/speech/playback';
 import { canReadMessageAloud } from '../features/speech/availability';
 import { saveSpeechToFiles, shareSpeechAudio } from '../features/speech/save';
@@ -8,10 +8,10 @@ import { timelineSegmentKeys } from '../features/chat/timelineKeys';
 import { createReaderAnchor, type ReaderAnchor } from '../features/chat/readerAnchor';
 import { reportChatFailure } from '../features/chat/failureNotice';
 import { hasChatSelectionObserver, recordChatSelection, hasTranscriptPositionObserver, recordTranscriptPosition } from '../features/chat/selectionTiming';
-import { isOutOfUsageMessage, isUsageLimitMessage, isUsageLimitRejection, responseErrorMessage, usageLimitNoticeText } from '../features/usage-limits/errors';
+import { isOutOfUsageMessage, isUsageLimitMessage, isUsageLimitRejection, responseErrorMessage, toolUsageLimitNoticeText, usageLimitNoticeText } from '../features/usage-limits/errors';
 import { SignupPromoChatAction } from '../features/credits/SignupPromoChatAction';
 import { SignupPromoBanner } from '../features/credits/SignupPromoBanner';
-import { useCreditsAvailable } from '../features/credits/useCredits';
+import { useCreditsAvailable, useOpenWebBilling } from '../features/credits/useCredits';
 import { prepareChatSelection } from '../data/prepareChat';
 import { createDrawerTransition } from '../features/chat/drawerTransition';
 import { protectTranscript } from '../data/transcriptResidency';
@@ -5441,6 +5441,44 @@ function ResponseErrorNotice({ message, onRetry, onContinue }: { message: Messag
   </View>;
 }
 
+/**
+ * Low-balance / daily-limit warning shown below a completed response when a billable tool (such as
+ * image generation) couldn't run. Only offers Add Credits / promo claim where `useCreditsAvailable` allows.
+ */
+function ToolUsageLimitNotice({ failure, message, onRetry }: { failure: ToolUsageLimitFailure; message: Message; onRetry: (message: Message) => void }) {
+  const { styles, COLORS } = useChatStyles();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const credits = useCreditsAvailable();
+  const webBilling = useOpenWebBilling();
+  const text = toolUsageLimitNoticeText(failure, credits);
+  const canAddCredits = credits && failure.code === 'insufficient_balance';
+  return <View style={styles.responseWarning}>
+    <Icon name="exclamationmark.triangle" size={15} color={COLORS.warning} />
+    <View style={styles.responseErrorBody}>
+      <Text style={styles.responseWarningMessage}>{text}</Text>
+      <View style={styles.responseErrorActions}>
+        {canAddCredits ? <AppPressable
+          accessibilityRole="button"
+          accessibilityState={{ disabled: webBilling.opening !== null, busy: webBilling.opening === 'topup' }}
+          disabled={webBilling.opening !== null}
+          hitSlop={TEXT_BUTTON_HIT_SLOP}
+          style={styles.textButton}
+          onPress={() => { Keyboard.dismiss(); void webBilling.open({ addCredits: true }); }}
+        >
+          <Text style={styles.responseWarningActionText}>{webBilling.opening === 'topup' ? 'Opening…' : 'Add Credits'}</Text>
+        </AppPressable> : null}
+        {canAddCredits ? <SignupPromoChatAction style={styles.textButton} textStyle={styles.responseWarningActionText} hitSlop={TEXT_BUTTON_HIT_SLOP} onClaimed={() => onRetry(message)} /> : null}
+        <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => { Keyboard.dismiss(); navigation.navigate('SettingsDetail', { section: 'usage' }); }}>
+          <Text style={styles.responseWarningActionText}>View Usage</Text>
+        </AppPressable>
+        <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRetry(message)}>
+          <Text style={styles.responseWarningActionText}>Try again</Text>
+        </AppPressable>
+      </View>
+    </View>
+  </View>;
+}
+
 const MessageRow = memo(function MessageRow({
   message,
   model,
@@ -5518,6 +5556,7 @@ const MessageRow = memo(function MessageRow({
     return true;
   }, [sources]);
   const costLimit = useMemo(() => findCostLimitItem(message.outputItems), [message.outputItems]);
+  const toolUsageLimit = useMemo(() => !message.error ? findToolUsageLimitFailure(message.outputItems) : undefined, [message.error, message.outputItems]);
   const [costLimitPending, setCostLimitPending] = useState(false);
   const costLimitKey = costLimit ? `${costLimit.limit_micros}:${costLimit.status}` : undefined;
   useEffect(() => setCostLimitPending(false), [costLimitKey]);
@@ -5748,6 +5787,7 @@ const MessageRow = memo(function MessageRow({
             {filesPermission && (Platform.OS === 'android' || !filesPermissionExpired) ? <FilesPermissionPrompt key={filesPermission.id} responseId={message.id} item={filesPermission} expired={filesPermissionExpired} /> : null}
             {phoneConfirmation && (Platform.OS === 'android' || !phoneConfirmationExpired) ? <PhoneConfirmationPrompt key={phoneConfirmation.id} responseId={message.id} item={phoneConfirmation} expired={phoneConfirmationExpired} /> : null}
             {message.error && timeline.length > 0 && <ResponseErrorNotice message={message} onRetry={onRegenerate} onContinue={onContinue} />}
+            {!streaming && !message.error && toolUsageLimit ? <ToolUsageLimitNotice failure={toolUsageLimit} message={message} onRetry={onRegenerate} /> : null}
             {!message.error && message.status === 'stopped' && (
               <MessageContextMenu message={message} model={model} menu={menu}>
                 {message.canContinue && onContinue ? (
@@ -10587,11 +10627,14 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   messageActionMeta: { flexShrink: 1, color: COLORS.muted, fontSize: 11, fontFamily: COLORS.mono, letterSpacing: -0.2, marginStart: 4 },
   selectTextContent: { paddingBottom: 24 },
   responseError: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,92,92,0.35)', backgroundColor: 'rgba(255,92,92,0.10)', borderRadius: 12, padding: 11, marginTop: 10 },
+  responseWarning: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(245,158,11,0.40)', backgroundColor: 'rgba(245,158,11,0.12)', borderRadius: 12, padding: 11, marginTop: 10 },
   responseErrorBody: { flex: 1, gap: 6 },
   responseErrorText: { color: COLORS.critical, flex: 1, fontSize: 12.5, lineHeight: 18 },
   responseErrorMessage: { color: COLORS.critical, fontSize: 12.5, lineHeight: 18 },
+  responseWarningMessage: { color: COLORS.warning, fontSize: 12.5, lineHeight: 18 },
   responseErrorActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 16, rowGap: 8 },
   tryAgainText: { color: COLORS.criticalAction, fontSize: 12.5, fontWeight: '700', lineHeight: 18 },
+  responseWarningActionText: { color: COLORS.warning, fontSize: 12.5, fontWeight: '700', lineHeight: 18 },
   // Android: a text button's own bounds reach 48 dp (see TEXT_BUTTON_HIT_SLOP); the negative margins keep its layout.
   textButton: Platform.OS === 'android' ? { minHeight: 48, justifyContent: 'center', paddingVertical: 15, marginVertical: -15, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 24 } : {},
   otherOutput: { borderWidth: StyleSheet.hairlineWidth, borderColor: COLORS.line, borderRadius: 12, padding: 10, gap: 7, marginTop: 6 },

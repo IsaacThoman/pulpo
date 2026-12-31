@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { META_MUSE_IMAGE_PRESET, IMAGE_MODEL_PRESETS, type ImageModel } from '@pulpo/contracts'
+import { AppError } from '../lib/errors.js'
 import { createImageGenerationTools } from './tool.js'
 import { ImageGenerationError } from './provider.js'
 import { validateToolCall } from '@earendil-works/pi-ai'
@@ -69,5 +70,7 @@ describe('generate_image tool', () => {
     await expect(tool.execute('call', { prompt: 'Fox' }, undefined)).rejects.toThrow('Image generation failed')
     execute.mockRejectedValueOnce(new ImageGenerationError('Image provider rate limit reached'))
     await expect(tool.execute('call', { prompt: 'Fox' }, undefined)).rejects.toThrow('rate limit')
+    execute.mockRejectedValueOnce(new AppError(402, 'insufficient_balance', 'Insufficient balance for input and the minimum output allowance'))
+    await expect(tool.execute('call', { prompt: 'Fox' }, undefined)).rejects.toThrow('Insufficient balance to generate an image')
   })
 })

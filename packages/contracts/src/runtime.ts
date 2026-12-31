@@ -183,6 +183,51 @@ export function findCostLimitItem(output: readonly unknown[] | undefined): CostL
   return latest
 }
 
+export type ToolUsageLimitErrorCode = 'insufficient_balance' | 'daily_spend_limit_reached'
+
+export interface ToolUsageLimitFailure {
+  tool: string
+  code: ToolUsageLimitErrorCode
+}
+
+const BILLABLE_TOOL_NAMES = new Set(['generate_image', 'web_search', 'web_fetch'])
+
+function toolUsageLimitErrorCode(item: Record<string, unknown>): ToolUsageLimitErrorCode | undefined {
+  if (item.errorCode === 'insufficient_balance' || item.errorCode === 'daily_spend_limit_reached') {
+    return item.errorCode
+  }
+  // Compatibility for responses saved before errorCode was persisted on pulpo_tool items.
+  if (typeof item.tool !== 'string' || !BILLABLE_TOOL_NAMES.has(item.tool)) return undefined
+  if (typeof item.output !== 'string') return undefined
+  if (/daily usage limit/i.test(item.output)) return 'daily_spend_limit_reached'
+  if (/insufficient balance/i.test(item.output)) return 'insufficient_balance'
+  return undefined
+}
+
+/**
+ * Returns the latest failed billable tool call that stopped because of insufficient balance
+ * or the daily spend limit, unless a later call to the same tool succeeded in the same response.
+ */
+export function findToolUsageLimitFailure(output: readonly unknown[] | undefined): ToolUsageLimitFailure | undefined {
+  if (!output?.length) return undefined
+  const succeededTools = new Set<string>()
+  for (let i = output.length - 1; i >= 0; i -= 1) {
+    const raw = output[i]
+    if (!raw || typeof raw !== 'object') continue
+    const item = raw as Record<string, unknown>
+    if (item.type !== 'pulpo_tool' || typeof item.tool !== 'string') continue
+    const failed = item.isError === true || item.status === 'failed'
+    if (!failed) {
+      if (item.status === 'completed') succeededTools.add(item.tool)
+      continue
+    }
+    if (succeededTools.has(item.tool)) continue
+    const code = toolUsageLimitErrorCode(item)
+    if (code) return { tool: item.tool, code }
+  }
+  return undefined
+}
+
 type DeltaTarget = {
   item_id?: unknown
   itemId?: unknown

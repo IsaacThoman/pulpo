@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isOutOfUsageMessage, isUsageLimitMessage, isUsageLimitRejection, nativeUsageErrorMessage, responseErrorMessage, usageLimitNoticeText } from './errors'
+import { isOutOfUsageMessage, isUsageLimitMessage, isUsageLimitRejection, nativeUsageErrorMessage, responseErrorMessage, toolUsageLimitNoticeText, usageLimitNoticeText } from './errors'
 
 describe('plan limit errors', () => {
   it('never shows balances or dollar amounts', () => {
@@ -36,5 +36,24 @@ describe('plan limit errors', () => {
     expect(usageLimitNoticeText(daily, true)).toBe(daily)
     expect(isOutOfUsageMessage(outOfUsage)).toBe(true)
     expect(isOutOfUsageMessage(daily)).toBe(false)
+  })
+
+  it('formats tool usage-limit warnings without mentioning credits unless allowed', () => {
+    const imgLow = toolUsageLimitNoticeText({ tool: 'generate_image', code: 'insufficient_balance' }, false)
+    expect(imgLow).toBe('Not enough usage remaining to generate an image.')
+    expect(imgLow).not.toMatch(/credit|balance|\$/i)
+
+    const imgLowCredits = toolUsageLimitNoticeText({ tool: 'generate_image', code: 'insufficient_balance' }, true)
+    expect(imgLowCredits).toBe('Not enough usage or credits to generate an image.')
+
+    const toolLow = toolUsageLimitNoticeText({ tool: 'web_search', code: 'insufficient_balance' }, false)
+    expect(toolLow).toBe('Not enough usage remaining to complete a tool call.')
+    expect(toolLow).not.toMatch(/credit|balance|\$/i)
+
+    const toolLowCredits = toolUsageLimitNoticeText({ tool: 'web_search', code: 'insufficient_balance' }, true)
+    expect(toolLowCredits).toBe('Not enough usage or credits to complete a tool call.')
+
+    expect(toolUsageLimitNoticeText({ tool: 'generate_image', code: 'daily_spend_limit_reached' }, true)).toMatch(/midnight UTC/)
+    expect(toolUsageLimitNoticeText({ tool: 'web_search', code: 'daily_spend_limit_reached' }, false)).toMatch(/midnight UTC/)
   })
 })

@@ -1,3 +1,5 @@
+import type { ToolUsageLimitFailure } from '@pulpo/contracts'
+
 /**
  * Plan limit errors in the app's own words. The server's messages can mention balances and dollar
  * amounts, which the native apps show only where features/credits allows.
@@ -36,6 +38,27 @@ export function nativeUsageErrorMessage(code: string | undefined, message: strin
   if (code === 'daily_spend_limit_reached' || /daily usage limit/i.test(message)) return DAILY_LIMIT_MESSAGE
   if (code === 'insufficient_balance' || /insufficient balance/i.test(message)) return USAGE_LIMIT_MESSAGE
   return message
+}
+
+/**
+ * Low-balance / daily-limit warning shown below a response when a tool (such as image generation)
+ * couldn't run. Mentions credits only where the app shows them (`credits === true`).
+ */
+export function toolUsageLimitNoticeText(failure: ToolUsageLimitFailure, credits = false): string {
+  const isImage = failure.tool === 'generate_image'
+  if (failure.code === 'daily_spend_limit_reached') {
+    return isImage
+      ? 'You’ve reached today’s usage limit, so the image couldn’t be generated. It resets at midnight UTC.'
+      : 'You’ve reached today’s usage limit, so a tool call couldn’t run. It resets at midnight UTC.'
+  }
+  if (credits) {
+    return isImage
+      ? 'Not enough usage or credits to generate an image.'
+      : 'Not enough usage or credits to complete a tool call.'
+  }
+  return isImage
+    ? 'Not enough usage remaining to generate an image.'
+    : 'Not enough usage remaining to complete a tool call.'
 }
 
 /** The text for a failed response's stored error, in the app's wording for plan limits. */

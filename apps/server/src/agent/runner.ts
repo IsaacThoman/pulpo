@@ -12,11 +12,12 @@ import { mistralConversationsApi } from '@earendil-works/pi-ai/api/mistral-conve
 import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy'
 import { anthropicAgentReasoning, chatCompletionsSamplingParameters, explicitReasoningEffort, googleAgentPayload, googleAgentReasoning, mistralAgentPayload, piModelForProvider } from '../upstream/pi-model.js'
 import type { Api, AssistantMessage, Context, Message, Model, SimpleStreamOptions, ThinkingLevel, ToolChoice } from '@earendil-works/pi-ai'
-import { agentCostLimitMicros, findCostLimitItem, findCostLimitItems, findFilesPermissionItems, findPhoneConfirmationItems, isComputerFolderMode, toolImagePreviewSchema, webSourceSchema, type ClientFeature, type FilesPermissionItem, type ToolImagePreview, type CompactionItem, type ComputerChangesItem, type CostLimitItem, type FileChangesItem, type PhoneConfirmationItem, type RecallItem, type ResponseSnapshot } from '@pulpo/contracts'
+import { agentCostLimitMicros, findCostLimitItem, findCostLimitItems, findFilesPermissionItems, findPhoneConfirmationItems, isComputerFolderMode, toolImagePreviewSchema, webSourceSchema, type ClientFeature, type FilesPermissionItem, type ToolImagePreview, type CompactionItem, type ComputerChangesItem, type CostLimitItem, type FileChangesItem, type PhoneConfirmationItem, type RecallItem, type ResponseSnapshot, type ToolUsageLimitErrorCode } from '@pulpo/contracts'
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { db } from '../database/client.js'
 import { agentRuns, attachments, generationAttempts, models, providerConnections, requestLogs, responses, toolExecutions } from '../database/schema.js'
 import { decryptSecret } from '../lib/crypto.js'
+import { AppError } from '../lib/errors.js'
 import { getConfig } from '../config.js'
 import { newId } from '../lib/ids.js'
 import { parseAgentSettings, parseAuthSettings, parseWebToolsSettings } from '../settings/application-settings.js'
@@ -1134,6 +1135,12 @@ async function runAgentGeneration(record: {
   }
   const webOperations = serialOperations()
   const webProviderExecutions = new Map<string, WebProviderExecution>()
+  const toolErrorCodes = new Map<string, ToolUsageLimitErrorCode>()
+  const recordToolReservationError = (operationId: string, error: unknown) => {
+    if (isInsufficientBalanceError(error) && error instanceof AppError) {
+      toolErrorCodes.set(operationId, error.code as ToolUsageLimitErrorCode)
+    }
+  }
   const configuredWebTools = createWebTools({
     clients: createWebProviderClients(webToolsSettings, config.ENCRYPTION_KEY),
     settings: webToolsSettings,
@@ -1141,6 +1148,7 @@ async function runAgentGeneration(record: {
     onOperationStarted: id => webOperations(() => markToolStarted(id)),
     onProviderAttempts: (operationId, execution) => { webProviderExecutions.set(operationId, execution) },
     reserveBillableCost: amount => webOperations(() => extendBudgetReservationFixedCost(responseId, amount)),
+    onReservationError: recordToolReservationError,
   })
   const imageTools = manager ? createImageGenerationTools({
     model: (await selectedImageModel(record.response.userId))?.model ?? null,
@@ -1148,7 +1156,16 @@ async function runAgentGeneration(record: {
     execute: (operationId, args, signal) => executeImageGeneration({
       requestLogId: requestLog.id,
       operationId, args, signal, userId: record.response.userId, chatId: record.response.chatId,
-      responseId, runId, manager, reserveCost: micros => micros > 0 ? extendBudgetReservationFixedCost(responseId, micros) : Promise.resolve(),
+      responseId, runId, manager,
+      reserveCost: async micros => {
+        if (micros <= 0) return
+        try {
+          await extendBudgetReservationFixedCost(responseId, micros)
+        } catch (error) {
+          recordToolReservationError(operationId, error)
+          throw error
+        }
+      },
     }),
   }) : []
   const readToolCost = async () => {
@@ -1621,12 +1638,14 @@ async function runAgentGeneration(record: {
         ? webSourceSchema.array().max(20).safeParse(details.sources).data : undefined
       const evidence = sources?.length ? { sources } : {}
       const providerExecution = webProviderExecutions.get(event.toolCallId)
+      const errorCode = event.isError ? toolErrorCodes.get(event.toolCallId) : undefined
+      toolErrorCodes.delete(event.toolCallId)
       const providerCostMicros = nonNegativeMicros(details.providerCostMicros ?? providerExecution?.providerCostMicros)
       const billedCostMicros = event.isError ? 0 : nonNegativeMicros(details.billedCostMicros)
       const item = toolItems.get(event.toolCallId)
       if (item) {
         const durationMs = item.startedAt ? Math.max(0, Date.now() - Date.parse(item.startedAt)) : undefined
-        Object.assign(item, { ...evidence, ...(imagePreview ? { imagePreview } : {}), output, status: event.isError ? 'failed' : 'completed', isError: event.isError, ...(durationMs !== undefined ? { durationMs } : {}) })
+        Object.assign(item, { ...evidence, ...(imagePreview ? { imagePreview } : {}), output, status: event.isError ? 'failed' : 'completed', isError: event.isError, ...(errorCode ? { errorCode } : {}), ...(durationMs !== undefined ? { durationMs } : {}) })
       }
       await recordReconstructedDiagnostic({ requestLogId: requestLog.id, operationId: event.toolCallId, purpose: 'tool', metadata: { toolName: event.toolName } }, item?.arguments, { output }, { durationMs: item?.durationMs, ...(event.isError ? { failureStage: 'tool' } : {}) }, event.isError ? 'failed' : 'completed')
       const settle = (connection: Pick<typeof db, 'update'>) => connection.update(toolExecutions).set({
@@ -1646,6 +1665,7 @@ async function runAgentGeneration(record: {
       // batch hasn't returned yet. A restarted worker can reconstruct the missing messages.
       await emit('pulpo.agent.tool.completed', {
         id: event.toolCallId, ...evidence, output, isError: event.isError, durationMs: item?.durationMs,
+        ...(errorCode ? { errorCode } : {}),
         ...(imagePreview ? { imagePreview } : {}),
       }, web ? projection => db.transaction(async tx => {
         await settle(tx)
