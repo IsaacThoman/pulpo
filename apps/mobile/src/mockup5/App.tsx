@@ -279,6 +279,7 @@ import { FAVORITES_SECTION, resolveModelMenu } from '../features/chat/modelMenu'
 import { ModelSearchSheet } from '../features/chat/ModelSearchSheet';
 import { matchHistoryChats, useHistoryMessageSearch } from '../features/chat/historySearch';
 import { ComposerExpandedEditor } from '../features/chat/ComposerExpandedEditor';
+import { ResponseEditSheet } from '../features/chat/ResponseEditSheet';
 import { COMPACT_CHAT_WINDOW_HEIGHT, composerInputMaxHeight, composerTranscriptReserve } from '../features/chat/composerSizing';
 import { aiIconSource, useCatalogIconCacheRevision } from './src/production/AiIconAssets';
 import { SafeMarkdown } from '../components/SafeMarkdown';
@@ -4011,7 +4012,7 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
     if (action === 'edit') {
       const chatId = message.chatId;
       if (!chatId) return;
-      if (message.role === 'user') {
+      if (message.role === 'user' || Platform.OS === 'ios') {
         onEdit(message, message.text);
         return;
       }
@@ -7118,6 +7119,8 @@ const ChatView = memo(function ChatView({
     origin?: AttachmentImageTransitionOrigin;
   } | null>(null);
   const [messageEdit, setMessageEdit] = useState<MessageEditSession | null>(null);
+  const [responseEdit, setResponseEdit] = useState<Message | null>(null);
+  useLayoutEffect(() => { setResponseEdit(null); }, [chatId, draftNamespace]);
   const shelf = draftNamespace ? mobileShelf(draftNamespace) : null;
   const shelfRows = useSyncExternalStore(shelf?.subscribe ?? EMPTY_SHELF_SUBSCRIBE, shelf?.getSnapshot ?? EMPTY_SHELF_SNAPSHOT);
   const [shelfBusy, setShelfBusy] = useState(false);
@@ -7732,6 +7735,12 @@ const ChatView = memo(function ChatView({
       // Editing would set the draft aside without the photos still on their way to it.
       if (isAttachmentPickPending()) return;
       beginMessageEdit(message);
+      return;
+    }
+    if (Platform.OS === 'ios') {
+      // Keep the editor outside the virtualized row. Saving replaces the row
+      // optimistically, before we know whether the server accepted the edit.
+      setResponseEdit(message);
       return;
     }
     void onEdit(message, content);
@@ -8926,7 +8935,7 @@ const ChatView = memo(function ChatView({
     stableSubmitMessage();
     return true;
   }, [inputStore, stableSubmitMessage]);
-  const stopShortcutAvailable = stopShortcutEnabled && assistantStatus !== 'idle' && !messageEdit;
+  const stopShortcutAvailable = stopShortcutEnabled && assistantStatus !== 'idle' && !messageEdit && !responseEdit;
   useEffect(() => {
     setStopShortcutAvailable(stopShortcutAvailable);
     return () => setStopShortcutAvailable(false);
@@ -9508,6 +9517,14 @@ const ChatView = memo(function ChatView({
       </KeyboardStickyView>
       </View>
 
+      {responseEdit && responseEdit.chatId === chatId ? (
+        <ResponseEditSheet
+          key={responseEdit.id}
+          initialText={responseEdit.text}
+          onSave={(text) => onEdit(responseEdit, text)}
+          onClose={() => setResponseEdit((current) => current === responseEdit ? null : current)}
+        />
+      ) : null}
       {composerExpanded ? <ComposerExpandedEditor
         inputStore={inputStore}
         editable={composerEditable}
