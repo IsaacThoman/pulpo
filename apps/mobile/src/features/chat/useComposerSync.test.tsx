@@ -11,6 +11,7 @@ vi.mock('../../store/preferences', () => ({
   usePreferencesStore: Object.assign(() => true, { getState: () => ({ composerSyncEnabled: true }) }),
 }))
 import { useComposerSync } from './useComposerSync'
+import { composerDraftModel } from './composerDraftModel'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 let root: Root | undefined
@@ -57,8 +58,11 @@ async function fixture(remoteModel: ComposerState['model'], readGate?: Promise<v
     state = value
     setState = update
     controls = useComposerSync('user', draftId, value, true, false, (remote) => {
-      // Mobile resolves missing/stale preset choices against the model catalog.
-      update({ ...remote, model: localModel })
+      // This catalog only offers "medium". The picker and request can fall back
+      // to it while the shared draft holds the other client's full selection.
+      const unavailable = remote.model?.id === localModel.id ? null : remote.model
+      const { sharedModel } = composerDraftModel(localModel.id, localModel.presets, remote.model?.presets, unavailable)
+      update({ ...remote, model: sharedModel })
     })
     return null
   }
@@ -142,6 +146,26 @@ describe('mobile composer submission', () => {
     const f = await fixture({ id: 'model', presets: { effort: 'medium' } })
     expect(f.state().content).toBe('shared draft')
     expect(f.writes).toEqual([])
+  })
+  it.each<NonNullable<ComposerState['model']>>([
+    { id: 'model', presets: { effort: 'high', verbosity: 'short' } },
+    { id: 'another-model', presets: { effort: 'high' } },
+  ])('preserves a peer’s unavailable choices through sync, typing and conditional clear (%j)', async (model) => {
+    const f = await fixture(model)
+    await f.echo({ model })
+    expect(f.writes).toEqual([])
+    await f.type('edited here')
+    const submitted = f.state()
+    let revision: number | null = null
+    await act(async () => { revision = await f.sync.prepareSubmission('new', submitted) })
+    expect(revision).not.toBeNull()
+    expect(f.writes.map(write => write.patch)).toEqual([{ content: 'edited here' }])
+    f.controls().skipNextEdit()
+    await f.type('')
+    await act(async () => { await f.sync.completeSubmission('new', submitted, revision!) })
+    expect(f.snapshot().state).toMatchObject({ content: '', model })
+    expect(f.writes.filter(write => write.clear)).toHaveLength(1)
+    expect(f.writes.some(write => write.patch.model)).toBe(false)
   })
   it('preserves a newer draft typed while a send is pending', async () => {
     const f = await fixture({ id: 'model', presets: {} })

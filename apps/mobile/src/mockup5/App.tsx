@@ -72,6 +72,7 @@ import { shareLocalFile } from '../native/shareFile';
 import { enqueueMessage, mutateQueuedMessage, shouldQueueMessage } from '../features/chat/messageQueue';
 import type { MobileQueuedMessage } from '../types';
 import { mobileComposerSync } from '../features/chat/composerSync';
+import { composerDraftModel } from '../features/chat/composerDraftModel';
 import { useComposerSync } from '../features/chat/useComposerSync';
 import { temporaryChatColors } from '../features/chat/temporaryColors';
 import { submitComposerDraft } from '../features/chat/composerSubmission';
@@ -6949,6 +6950,16 @@ const ChatView = memo(function ChatView({
     () => resolveGenerationSelections(prototypeModel, draftPresets[model.id] ?? defaultPresetSelections),
     [defaultPresetSelections, draftPresets, model.id, prototypeModel],
   );
+  // Keep the peer's model while the picker shows a local fallback.
+  const [unavailableDraftModel, setUnavailableDraftModel] = useState<ComposerState['model']>(null);
+  const { sharedPresets, sharedModel } = useMemo(
+    () => composerDraftModel(model.id, presetSelections, draftPresets[model.id], unavailableDraftModel),
+    [draftPresets, model.id, presetSelections, unavailableDraftModel],
+  );
+  const selectDraftModel = useCallback((selected: Model) => {
+    if (!queueEditRef.current) setUnavailableDraftModel(null);
+    onSelectModel(selected);
+  }, [onSelectModel]);
   const draftPresetsRef = useRef(draftPresets);
   draftPresetsRef.current = draftPresets;
   /** The draft scope whose presets are settled, so late-loading history no longer reseeds them. */
@@ -6978,9 +6989,10 @@ const ChatView = memo(function ChatView({
   };
   const onSelectPreset = useCallback((presetId: string, choiceId: string) => {
     const scope = activeDraftRef.current?.scope ?? null;
-    const selections = { ...presetSelections, [presetId]: choiceId };
+    const selections = { ...sharedPresets, [presetId]: choiceId };
     // A queue edit's choices belong to the queued message; restoreComposer puts the draft's back.
     if (!queueEditRef.current) {
+      setUnavailableDraftModel(null);
       settledPresetScopeRef.current = scope;
       // Chats only: new-chat drafts start fresh like web.
       if (scope && chatId) chosenPresetsRef.current.set(scope, { ...chosenPresetsRef.current.get(scope), [model.id]: selections });
@@ -6989,7 +7001,7 @@ const ChatView = memo(function ChatView({
     // Match web: regular new-chat choices become model defaults; existing and temporary chats stay scoped.
     if (!chatId && !temporary && !handoffBusyRef.current) onSavePresetDefault(model.id, presetId, choiceId);
     Haptics.selectionAsync();
-  }, [chatId, model.id, onSavePresetDefault, presetSelections, temporary]);
+  }, [chatId, model.id, onSavePresetDefault, sharedPresets, temporary]);
   const insets = useSafeAreaInsets();
   const colorScheme = useColorScheme();
   const { reduceMotion, reduceTransparency } = useAccessibilityPreferences();
@@ -7526,6 +7538,7 @@ const ChatView = memo(function ChatView({
     // Reset before hydration opens composer sync, which seeds unsaved drafts from current state.
     const entered = enterDraftPresets(pendingStartRef.current, { scope, draftId }, selectChatMessages(usePrototypeStore.getState(), chatId));
     pendingStartRef.current = entered.pending;
+    setUnavailableDraftModel(null);
     setDraftPresets({ ...entered.presets.presets, ...chosenPresetsRef.current.get(scope) });
     settledPresetScopeRef.current = entered.presets.settled ? scope : null;
     usedDictationRef.current = false;
@@ -7596,7 +7609,7 @@ const ChatView = memo(function ChatView({
     sharedState: {
       content: '',
       attachments: [],
-      model: { id: model.id, presets: presetSelections },
+      model: sharedModel,
       agentMode: agentEnabled,
       temporary,
       autoExpire,
@@ -7634,6 +7647,7 @@ const ChatView = memo(function ChatView({
         if (scope && chosen?.[remote.model.id]) chosenPresetsRef.current.set(scope, { ...chosen, [remote.model.id]: remote.model.presets });
         setDraftPresets((currentPresets) => ({ ...currentPresets, [remote.model!.id]: remote.model!.presets }));
         const selected = models.find((candidate) => candidate.id === remote.model!.id);
+        setUnavailableDraftModel(selected ? null : remote.model);
         if (selected && selected.id !== model.id) onSelectModel(selected);
       }
       if (!chatId) {
@@ -7645,6 +7659,12 @@ const ChatView = memo(function ChatView({
   const handleSharedModelConfirmed = useCallback(() => {
     settledPresetScopeRef.current = activeDraftRef.current?.scope ?? null;
   }, []);
+
+  useEffect(() => {
+    if (!unavailableDraftModel || messageEdit || hydratedComposerScope !== `${draftNamespace ?? 'local'}\u0000${currentLocalDraftId}`) return;
+    const restored = models.find((candidate) => candidate.id === unavailableDraftModel.id);
+    if (restored) selectDraftModel(restored);
+  }, [currentLocalDraftId, draftNamespace, hydratedComposerScope, messageEdit, models, selectDraftModel, unavailableDraftModel]);
 
   useEffect(() => {
     if (messageEditChatIdRef.current === chatId) return;
@@ -8868,8 +8888,8 @@ const ChatView = memo(function ChatView({
   }), [dictationBusy, expired, messageEdit, queueBusy, queuedMessages, sending]);
   const selectWarnedModel = useCallback((id: string) => {
     const target = models.find((candidate) => candidate.id === id);
-    if (target) onSelectModel(target);
-  }, [models, onSelectModel]);
+    if (target) selectDraftModel(target);
+  }, [models, selectDraftModel]);
   const removeDraftReference = useCallback((id: string) => {
     updateComposerDraft(removeComposerReference(inputStore.get(), id));
   }, [inputStore, updateComposerDraft]);
@@ -9073,9 +9093,9 @@ const ChatView = memo(function ChatView({
           />
           <Reanimated.View pointerEvents="box-none" style={[styles.modelTriggerWrap, verticalBar && styles.modelTriggerBelowCorner, modelTriggerAnimatedStyle]}>
             {Platform.OS === 'ios' ? (
-              <NativeModelMenu model={model} models={models} onSelectModel={onSelectModel} tinted={temporary} />
+              <NativeModelMenu model={model} models={models} onSelectModel={selectDraftModel} tinted={temporary} />
             ) : (
-              <AndroidModelMenu model={model} models={models} onSelectModel={onSelectModel} />
+              <AndroidModelMenu model={model} models={models} onSelectModel={selectDraftModel} />
             )}
           </Reanimated.View>
           <Reanimated.View
@@ -9366,8 +9386,8 @@ const ChatView = memo(function ChatView({
                 draftNamespace={draftNamespace}
                 draftId={currentLocalDraftId}
                 attachments={attachments}
-                modelId={model.id}
-                presetSelections={presetSelections}
+                modelId={sharedModel.id}
+                presetSelections={sharedModel.presets}
                 agentEnabled={agentEnabled}
                 temporary={temporary}
                 autoExpire={autoExpire}
