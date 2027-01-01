@@ -899,7 +899,9 @@ function NativeComposerIconButton({
   const prominentForeground = colorScheme === 'dark' || disabled ? '#1c1c1e' : '#ffffff';
   return (
     <SwiftUIHost ignoreSafeArea="all" style={styles.nativeComposerActionHost}>
+      {/* Reusing a pressed glass button across Send and Stop can clip the next symbol on iOS 26. */}
       <SwiftUIButton
+        key={systemImage}
         label={label}
         onPress={onPress}
         systemImage={systemImage}
