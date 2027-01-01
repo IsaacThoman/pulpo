@@ -76,6 +76,17 @@ export function shouldFollowChatContent(
   return !readerInteracting && (forceTail || nearBottom)
 }
 
+/** Static Markdown briefly reports an estimated height when a version changes. */
+export function chatResizeTiming(
+  bottomAnchored: boolean,
+  establishingTail: boolean,
+  generating: boolean,
+): 'native' | 'frame' | 'settle' {
+  if (establishingTail) return 'frame'
+  if (bottomAnchored) return 'native'
+  return generating ? 'frame' : 'settle'
+}
+
 /** Keep background chat chrome at its resting position while another surface owns the keyboard. */
 export function resolveKeyboardLayoutProgress(progress: number, enabled: boolean): number {
   'worklet'

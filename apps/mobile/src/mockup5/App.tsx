@@ -381,7 +381,7 @@ import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, build
 import { answerPhoneConfirmation, beginPhoneSession, buildPhoneSelection, endPhoneSession, trackPhoneSessionForResponse, usePhoneToolsStore } from '../features/phone-tools';
 import { useWorkspaceScreenViewer } from '../features/workspace-screen/store';
 import { toolActivityPresentation } from '../features/chat/toolActivityPresentation';
-import { CHAT_RESUME_FOLLOW_THRESHOLD, CHAT_SCROLL_TO_BOTTOM_THRESHOLD, type ChatViewportMetrics, chatBottomDistance, chatLandingKeyboardTranslation, chatKeyboardBlankSpace, chatTailOffset, isNearChatBottom, resolveKeyboardLayoutProgress, shouldFollowChatContent, shouldResumeChatFollow } from '../features/chat/viewport';
+import { CHAT_RESUME_FOLLOW_THRESHOLD, CHAT_SCROLL_TO_BOTTOM_THRESHOLD, type ChatViewportMetrics, chatResizeTiming, chatBottomDistance, chatLandingKeyboardTranslation, chatKeyboardBlankSpace, chatTailOffset, isNearChatBottom, resolveKeyboardLayoutProgress, shouldFollowChatContent, shouldResumeChatFollow } from '../features/chat/viewport';
 import {
   nextChatStartsTemporary,
   resolveChatHeaderAction,
@@ -8628,6 +8628,12 @@ const ChatView = memo(function ChatView({
     listRef.current?.scrollToOffset({ animated, offset });
   }, [bottomAnchored]);
 
+  const canFollowTail = useCallback(() => shouldFollowChatContent(
+    shouldAutoFollow.current && isNearBottom.current,
+    readerInteracting.current || readerTouching.current,
+    chatTailPending.current,
+  ), []);
+
   const scheduleTailSettle = useCallback(() => {
     cancelTailSettle();
     // Static native Markdown can publish its final intrinsic height a frame or
@@ -8635,13 +8641,14 @@ const ChatView = memo(function ChatView({
     // then establish the true tail (including meta and branch controls).
     tailSettleTimer.current = setTimeout(() => {
       tailSettleTimer.current = null;
-      if (!chatTailPending.current || readerInteracting.current) return;
+      if (!canFollowTail()) return;
       scrollToMeasuredTail(false);
+      if (!chatTailPending.current) return;
       chatTailPending.current = false;
       isNearBottom.current = true;
       shouldAutoFollow.current = true;
     }, 180);
-  }, [cancelTailSettle, scrollToMeasuredTail]);
+  }, [canFollowTail, cancelTailSettle, scrollToMeasuredTail]);
 
   const beginReaderInteraction = useCallback(() => {
     if (chatId && hasTranscriptPositionObserver()) recordTranscriptPosition({ chatId, at: Date.now(), kind: 'readerStart' });
@@ -8689,25 +8696,17 @@ const ChatView = memo(function ChatView({
   }, [chatId, readerTailDistance, setMaintainReaderAnchor, updateBottomProximity]);
 
   const followContentIfNeeded = useCallback(() => {
-    const establishingChatTail = chatTailPending.current;
-    // Native anchoring owns long transcripts. Explicit sends can request the
-    // tail, but row measurement must never launch competing scroll corrections.
-    if (bottomAnchored && !establishingChatTail) return;
-    if (!shouldFollowChatContent(
-      shouldAutoFollow.current && isNearBottom.current,
-      readerInteracting.current || readerTouching.current,
-      establishingChatTail,
-    ) || pendingFollowFrame.current !== null) return;
+    const timing = chatResizeTiming(bottomAnchored, chatTailPending.current, assistantStatus !== 'idle');
+    if (timing === 'native' || !canFollowTail()) return;
+    // An iOS scroll animation started for an estimated height can outlive
+    // the correction to zero and leave the first prompt behind the header.
+    if (timing === 'settle' || chatTailPending.current) scheduleTailSettle();
+    if (timing === 'settle' || pendingFollowFrame.current !== null) return;
     pendingFollowFrame.current = requestAnimationFrame(() => {
       pendingFollowFrame.current = null;
-      if (!shouldFollowChatContent(
-        shouldAutoFollow.current && isNearBottom.current,
-        readerInteracting.current || readerTouching.current,
-        chatTailPending.current,
-      )) return;
-      scrollToMeasuredTail(chatTailPending.current ? false : assistantStatus === 'idle');
+      if (canFollowTail()) scrollToMeasuredTail(false);
     });
-  }, [assistantStatus, bottomAnchored, scrollToMeasuredTail]);
+  }, [assistantStatus, bottomAnchored, canFollowTail, scheduleTailSettle, scrollToMeasuredTail]);
 
   // Scroll events begin only once a finger moves, so a resting finger would
   // otherwise watch the reply keep scrolling beneath it. Android keeps the keyboard
@@ -8755,9 +8754,7 @@ const ChatView = memo(function ChatView({
     if (!SINGLE_TRANSCRIPT_LIST) keyboardBlankSpace.value = chatKeyboardBlankSpace(chatViewportHeight.current, height);
     followContentIfNeeded();
     if (chatId && chatLoaded && measuredTranscriptId.current === chatId) onTranscriptReady(chatId);
-    if (!chatTailPending.current) return;
-    scheduleTailSettle();
-  }, [chatId, chatLoaded, followContentIfNeeded, keyboardBlankSpace, onTranscriptReady, scheduleTailSettle]);
+  }, [chatId, chatLoaded, followContentIfNeeded, keyboardBlankSpace, onTranscriptReady]);
 
   useEffect(() => {
     submittedTurnFollowRevision.current += 1;

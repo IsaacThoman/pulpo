@@ -6,6 +6,7 @@ import {
   chatBottomDistance,
   chatKeyboardBlankSpace,
   chatLandingKeyboardTranslation,
+  chatResizeTiming,
   chatTailOffset,
   isNearChatBottom,
   resolveKeyboardLayoutProgress,
@@ -14,6 +15,22 @@ import {
 } from './viewport'
 
 describe('chat viewport following', () => {
+  it('waits out a branch replacement that briefly measures taller than the phone', () => {
+    // iOS 26.5, switching from one answer to an answer with a follow-up.
+    expect(chatResizeTiming(false, false, false)).toBe('settle')
+    expect(chatTailOffset(874, 1372, 0, 4)).toBe(502)
+    expect(chatTailOffset(874, 806, 0, 4)).toBe(0)
+    expect(chatTailOffset(874, 806, 275, 4)).toBe(211)
+  })
+
+  it('keeps streaming and explicit sends responsive without fighting native anchoring', () => {
+    expect(chatResizeTiming(false, false, true)).toBe('frame')
+    expect(chatResizeTiming(false, true, false)).toBe('frame')
+    expect(chatResizeTiming(true, true, false)).toBe('frame')
+    expect(chatResizeTiming(true, false, true)).toBe('native')
+    expect(chatResizeTiming(true, false, false)).toBe('native')
+  })
+
   it('follows short transcripts and readers already near the end', () => {
     expect(isNearChatBottom({ offsetY: 0, contentHeight: 500, viewportHeight: 700 })).toBe(true)
     expect(isNearChatBottom({ offsetY: 1210, contentHeight: 2000, viewportHeight: 700 })).toBe(true)
