@@ -5,6 +5,7 @@ export interface CancellationWatcher {
 
 export function watchCancellation(
   isCancelled: () => Promise<boolean>,
+  message: string,
   intervalMs = 500,
 ): CancellationWatcher {
   const controller = new AbortController()
@@ -13,11 +14,15 @@ export function watchCancellation(
 
   const poll = async () => {
     try {
-      if (!stopped && await isCancelled()) controller.abort(new Error('Episodic memory indexing was cancelled'))
+      if (await isCancelled() && !stopped) controller.abort(new Error(message))
     } catch {
-      // A transient database error must not mask the embedding operation's own result.
+      // A transient read error must not mask the operation's own result.
     }
-    if (!stopped && !controller.signal.aborted) timer = setTimeout(() => { void poll() }, intervalMs)
+    // Never overlap polls, even if the underlying store takes longer than the interval.
+    if (!stopped && !controller.signal.aborted) {
+      timer = setTimeout(() => { void poll() }, intervalMs)
+      timer.unref()
+    }
   }
   void poll()
 

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import OpenAI from 'openai'
 import Anthropic from '@anthropic-ai/sdk'
 import { DEFAULT_TITLE_PROMPT } from '@pulpo/contracts'
@@ -20,6 +21,7 @@ process.env.LOG_LEVEL = 'silent'
 const { db, queryClient } = await import('../src/database/client.js')
 const schema = await import('../src/database/schema.js')
 const { processGeneration } = await import('../src/responses/worker.js')
+const { assistantOutputText } = await import('../src/responses/output-text.js')
 const { buildApp } = await import('../src/app.js')
 const { redis } = await import('../src/redis.js')
 const { closeDiagnostics } = await import('../src/logging/provider-diagnostics.js')
@@ -41,8 +43,10 @@ type Fixture = {
   errorBody?: Json
   /** End the stream early, without a finish reason or `message_stop`. */
   truncate?: boolean
-  /** Anthropic `error` event after the first text delta. */
+  /** Anthropic `error` or Responses `response.failed` after a text delta. */
   streamError?: Json
+  /** Keep the connection open without producing a model event. */
+  hold?: (res: ServerResponse) => void
 }
 type Recorded = { path: string; body: Json; headers: IncomingHttpHeaders }
 
@@ -117,6 +121,10 @@ function responsesStream(res: ServerResponse, body: Json, result: Fixture) {
     if (item.type === 'function_call') send('response.function_call_arguments.delta', { output_index, item_id: item.id, delta: halves(String(item.arguments))[half] })
     else if (half === 0) send('response.output_text.delta', { output_index, item_id: item.id, content_index: 0, delta: result.text })
   })
+  if (result.streamError) {
+    send('response.failed', { response: { ...response, status: 'failed', error: result.streamError } })
+    return
+  }
   output.forEach((item, output_index) => send('response.output_item.done', { output_index, item }))
   send('response.completed', { response: { ...response, status: 'completed', output, usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } } })
 }
@@ -146,6 +154,11 @@ const upstream = createServer(async (req, res) => {
       return
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' })
+    if (result.hold) {
+      res.write(': waiting\n\n')
+      result.hold(res)
+      return
+    }
     if (path === '/v1/chat/completions') chatStream(res, body, result)
     else if (path === '/v1/messages') anthropicStream(res, body, result)
     else if (path === '/v1/responses') responsesStream(res, body, result)
@@ -219,11 +232,15 @@ const requestContaining = (text: string) => {
 const [keyRow] = await db.select().from(schema.apiKeys).where(eq(schema.apiKeys.id, key.id))
 const userId = keyRow!.userId
 
-async function browserTurn(modelId: string, input: string, parentResponseId?: string, chatId = randomUUID(), agentMode = false) {
+async function startBrowserTurn(modelId: string, input: string, parentResponseId?: string, chatId = randomUUID(), agentMode = false) {
   const { createResponse } = await import('../src/responses/service.js')
   const { createChatResponseSchema } = await import('@pulpo/contracts')
   if (!parentResponseId) await db.insert(schema.chats).values({ id: chatId, userId, modelId, title: 'Formats smoke' })
-  const created = await createResponse({ ownerUserId: userId, chatId, input: createChatResponseSchema.parse({ modelId, input, agentMode }) })
+  return createResponse({ ownerUserId: userId, chatId, input: createChatResponseSchema.parse({ modelId, input, agentMode }) })
+}
+
+async function browserTurn(modelId: string, input: string, parentResponseId?: string, chatId = randomUUID(), agentMode = false) {
+  const created = await startBrowserTurn(modelId, input, parentResponseId, chatId, agentMode)
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
     const [row] = await db.select().from(schema.responses).where(eq(schema.responses.id, created.id))
@@ -520,6 +537,50 @@ try {
     assert(models.data.some(model => model.id === claudeModel && model.type === 'model'))
     const counted = await anthropic.messages.countTokens({ model: claudeModel, messages: [{ role: 'user', content: 'Count these tokens please' }] })
     assert(counted.input_tokens > 0 && counted.input_tokens < 100)
+  })
+
+  for (const modelId of [chatModel, claudeModel, responsesModel]) {
+    await check(`Stop closes a silent ${modelId} stream and cancels the model attempt`, async () => {
+      const prompt = `Hold this stream for ${modelId}`
+      const ready = new Promise<ServerResponse>(resolve => {
+        fixture = ({ body }) => JSON.stringify(body).includes(prompt) ? { hold: resolve } : { text: 'Title' }
+      })
+      const created = await startBrowserTurn(modelId, prompt)
+      const stream = await Promise.race([ready, delay(5_000, undefined, { ref: false })])
+      assert(stream, `No upstream connection for ${modelId}`)
+      try {
+        const [, stopped] = await Promise.all([
+          once(stream, 'close', { signal: AbortSignal.timeout(3_000) }),
+          adminJson(`/api/responses/${created.id}/cancel`, 'POST'),
+        ])
+        assert.equal(stopped.status, 'cancelled')
+        // The route acknowledges Stop before the worker finishes closing the attempt.
+        const deadline = Date.now() + 3_000
+        let status: string | undefined
+        do {
+          const [attempt] = await db.select({ status: schema.generationAttempts.status }).from(schema.generationAttempts)
+            .innerJoin(schema.requestLogs, eq(schema.requestLogs.id, schema.generationAttempts.requestLogId))
+            .where(eq(schema.requestLogs.responseId, created.id)).limit(1)
+          status = attempt?.status
+          if (status !== 'in_progress') break
+          await delay(25)
+        } while (Date.now() < deadline)
+        assert.equal(status, 'cancelled')
+      } finally {
+        stream.destroy()
+      }
+    })
+  }
+
+  await check('a failed chat keeps the last delta even before the first item or snapshot completes', async () => {
+    const text = 'The train takes two hours.'
+    fixture = () => ({ text, streamError: { code: 'server_error', message: 'Interrupted mid-answer' } })
+    const { row } = await browserTurn(responsesModel, 'How long is the train ride?')
+    assert.equal(row.status, 'failed')
+    assert.match(JSON.stringify(row.error), /Interrupted mid-answer/)
+    assert.equal(assistantOutputText(row.output), text)
+    assert(row.lastSequence > 0)
+    assert.equal(row.upstreamSequence, 3)
   })
 
   await check('truncated provider streams fail instead of completing, and consumed tokens are billed', async () => {
