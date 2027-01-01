@@ -6,7 +6,7 @@ import { isInterruptedTransfer, uploadFileWithStallTimeout } from './nativeUploa
 import { Directory, File, Paths } from 'expo-file-system'
 import * as Crypto from 'expo-crypto'
 import { attachmentValidationError, createUploadQueue, retryBusyUpload } from '@pulpo/client-core'
-import { MESSAGE_REPORT_CONTEXT_MAX_LENGTH, type FileAccessMode, type FilesPermissionDecision, type PhoneSelection, type ResponseSnapshot, type ShareSelection } from '@pulpo/contracts'
+import { MESSAGE_REPORT_CONTEXT_MAX_LENGTH, responseSnapshotSchema, type FileAccessMode, type FilesPermissionDecision, type PhoneSelection, type ResponseSnapshot, type ShareSelection } from '@pulpo/contracts'
 import { ApiError, apiOrigin, apiRequest, apiUrl, isNetworkError, nativeAuthorizationHeaders } from '../../api/client'
 import { cacheNamespace, cachedAttachmentUri, pendingOutbox, recordCachedAttachment, removeCachedAttachment } from '../../data/database'
 import { queueOfflineMutation } from '../../data/mutations'
@@ -303,6 +303,51 @@ export async function stopResponse(id: string): Promise<void> {
   }
 }
 
+function confirmedBranchEvent(clientId: string): ResponseSnapshot | undefined {
+  // Local previews, including completed manual edits, always start at sequence zero.
+  const live = useRealtimeStore.getState().snapshots[clientId]
+  return live && live.responseId === clientId && live.sequence > 0 ? live : undefined
+}
+
+/**
+ * A lost reply can hide a running generation. Confirm the client-generated ID
+ * before rolling back. Never repeat the write to find out whether it succeeded.
+ */
+async function requestMessageBranch(
+  path: string,
+  method: 'POST' | 'PATCH',
+  clientId: string,
+  body: Record<string, unknown>,
+): Promise<ResponseSnapshot> {
+  const session = useSessionStore.getState()
+  const sameSession = () => {
+    const current = useSessionStore.getState()
+    return current.instanceUrl === session.instanceUrl && current.user?.id === session.user?.id && current.token === session.token
+  }
+  let snapshot: ResponseSnapshot
+  try {
+    const result = await apiRequest<{ response: ResponseSnapshot }>(path, {
+      method, idempotencyKey: clientId, body: { ...body, clientId, timeZone: deviceTimeZone() },
+    })
+    snapshot = result.response
+  } catch (error) {
+    if (!isNetworkError(error) || !session.user || !sameSession()) throw error
+    const live = confirmedBranchEvent(clientId)
+    if (live) return live
+    const check = await apiRequest<unknown>(`/api/responses/${clientId}`, { timeoutMs: 3000 }).catch(() => null)
+    if (!sameSession()) throw error
+    const parsed = responseSnapshotSchema.safeParse(check)
+    if (!parsed.success || parsed.data.responseId !== clientId) {
+      const arrived = confirmedBranchEvent(clientId)
+      if (arrived) return arrived
+      throw error
+    }
+    snapshot = parsed.data
+  }
+  if (sameSession()) useRealtimeStore.getState().receiveSnapshot(snapshot)
+  return snapshot
+}
+
 export async function regenerateResponse(
   id: string,
   modelId?: string,
@@ -310,13 +355,9 @@ export async function regenerateResponse(
   clientId?: string,
   agentMode?: boolean,
 ): Promise<ResponseSnapshot> {
-  const responseId = clientId ?? Crypto.randomUUID()
-  const result = await apiRequest<{ response: ResponseSnapshot }>(`/api/messages/${id}/regenerate`, {
-    method: 'POST', idempotencyKey: responseId,
-    body: { clientId: responseId, modelId, presetSelections, agentMode, timeZone: deviceTimeZone() },
+  return requestMessageBranch(`/api/messages/${id}/regenerate`, 'POST', clientId ?? Crypto.randomUUID(), {
+    modelId, presetSelections, agentMode,
   })
-  useRealtimeStore.getState().receiveSnapshot(result.response)
-  return result.response
 }
 
 export async function continueResponse(
@@ -324,17 +365,7 @@ export async function continueResponse(
   clientId?: string,
   phone?: PhoneSelection | null,
 ): Promise<ResponseSnapshot> {
-  const responseId = clientId ?? Crypto.randomUUID()
-  const result = await apiRequest<{ response: ResponseSnapshot }>(`/api/messages/${id}/continue`, {
-    method: 'POST', idempotencyKey: responseId,
-    body: {
-      clientId: responseId,
-      timeZone: deviceTimeZone(),
-      ...(phone ? { phone } : {}),
-    },
-  })
-  useRealtimeStore.getState().receiveSnapshot(result.response)
-  return result.response
+  return requestMessageBranch(`/api/messages/${id}/continue`, 'POST', clientId ?? Crypto.randomUUID(), phone ? { phone } : {})
 }
 
 export async function editMessage(input: {
@@ -347,22 +378,14 @@ export async function editMessage(input: {
   phone?: PhoneSelection | null
   clientId?: string
 }): Promise<ResponseSnapshot> {
-  const responseId = input.clientId ?? Crypto.randomUUID()
-  const result = await apiRequest<{ response: ResponseSnapshot }>(`/api/messages/${input.id}`, {
-    method: 'PATCH', idempotencyKey: responseId,
-    body: {
-      timeZone: deviceTimeZone(),
-      clientId: responseId,
-      content: input.content,
-      modelId: input.modelId,
-      presetSelections: input.presetSelections,
-      attachmentIds: input.attachmentIds,
-      agentMode: input.agentMode,
-      ...(input.phone ? { phone: input.phone } : {}),
-    },
+  return requestMessageBranch(`/api/messages/${input.id}`, 'PATCH', input.clientId ?? Crypto.randomUUID(), {
+    content: input.content,
+    modelId: input.modelId,
+    presetSelections: input.presetSelections,
+    attachmentIds: input.attachmentIds,
+    agentMode: input.agentMode,
+    ...(input.phone ? { phone: input.phone } : {}),
   })
-  useRealtimeStore.getState().receiveSnapshot(result.response)
-  return result.response
 }
 
 export async function deleteUnreferencedAttachment(id: string): Promise<void> {

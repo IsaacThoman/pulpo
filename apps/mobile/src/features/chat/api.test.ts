@@ -95,6 +95,9 @@ vi.mock('../../store/session', () => ({
 }))
 
 import { runAccountCleanups } from '../../store/accountCleanup'
+import { ApiError } from '../../api/client'
+import { useRealtimeStore } from '../../providers/realtimeStore'
+import { useSessionStore } from '../../store/session'
 import { UPLOAD_STALL_TIMEOUT_MS } from './nativeUpload'
 import { cachedAttachmentThumbnailUri, continueResponse, downloadAttachmentThumbnail, evictCachedAttachmentThumbnail, cacheUploadedAttachment, deleteUnreferencedAttachment, editMessage, persistChat, regenerateResponse, safeAttachmentFilename, sendMessage, startChat, stopResponse, uploadAttachment } from './api'
 
@@ -405,6 +408,93 @@ describe('attachment uploads', () => {
   })
 })
 
+describe('a lost message branch acknowledgement', () => {
+  const clientId = 'e71c29dd-6f88-4b14-8dbb-7c31e0eb35e7'
+  const snapshot = {
+    responseId: clientId, status: 'queued' as const, sequence: 0,
+    output: [], usage: null, error: null, updatedAt: '2026-09-08T01:15:00Z',
+  }
+  const edit = () => editMessage({ id: 'original:input', content: 'Changed', clientId })
+  const lost = new TypeError('connection lost')
+
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it.each(['prompt', 'answer', 'regenerate', 'continue'] as const)('checks the new ID without repeating the %s write', async (kind) => {
+    const saved = kind === 'answer' ? { ...snapshot, status: 'completed' } : snapshot
+    mocks.apiRequest.mockRejectedValueOnce(lost).mockResolvedValueOnce(saved)
+    const result = kind === 'regenerate' ? regenerateResponse('original', 'model', {}, clientId)
+      : kind === 'continue' ? continueResponse('original', clientId)
+        : kind === 'answer' ? editMessage({ id: 'original', content: 'Saved text', clientId })
+          : edit()
+    await expect(result).resolves.toEqual(saved)
+    expect(mocks.apiRequest).toHaveBeenCalledTimes(2)
+    expect(mocks.apiRequest.mock.calls[0]![1]).toMatchObject({ idempotencyKey: clientId, body: { clientId } })
+    expect(mocks.apiRequest.mock.calls[1]).toEqual([`/api/responses/${clientId}`, { timeoutMs: 3000 }])
+    expect(mocks.receiveSnapshot).toHaveBeenCalledExactlyOnceWith(saved)
+    expect(mocks.queueOfflineMutation).not.toHaveBeenCalled()
+  })
+
+  it('accepts a live event for the generated ID without waiting on a second request', async () => {
+    const live = { ...snapshot, sequence: 5, status: 'in_progress' as const }
+    vi.spyOn(useRealtimeStore, 'getState').mockReturnValue({ ...useRealtimeStore.getState(), snapshots: { [clientId]: live } })
+    mocks.apiRequest.mockRejectedValueOnce(lost)
+    await expect(edit()).resolves.toEqual(live)
+    expect(mocks.apiRequest).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the first server event if it arrives while the confirmation read fails', async () => {
+    const live = { ...snapshot, sequence: 1, status: 'in_progress' as const }
+    mocks.apiRequest.mockRejectedValueOnce(lost).mockImplementationOnce(async () => {
+      vi.spyOn(useRealtimeStore, 'getState').mockReturnValue({ ...useRealtimeStore.getState(), snapshots: { [clientId]: live } })
+      throw new TypeError('offline')
+    })
+    await expect(edit()).resolves.toEqual(live)
+    expect(mocks.apiRequest).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['queued', 'completed'] as const)('does not confuse a %s local preview with server confirmation', async (status) => {
+    vi.spyOn(useRealtimeStore, 'getState').mockReturnValue({
+      ...useRealtimeStore.getState(), snapshots: { [clientId]: { ...snapshot, status } },
+    })
+    mocks.apiRequest.mockRejectedValueOnce(lost).mockRejectedValueOnce(new ApiError(404, 'not_found', 'No such response'))
+    await expect(edit()).rejects.toBe(lost)
+    expect(mocks.apiRequest).toHaveBeenCalledTimes(2)
+    expect(mocks.receiveSnapshot).not.toHaveBeenCalled()
+  })
+
+  it.each([null, { responseId: clientId }, { ...snapshot, responseId: 'a5a8626e-c9b1-451f-8741-1575d6e361d0' }])(
+    'retains the original failure for an unconfirmed read (%j)', async (body) => {
+      mocks.apiRequest.mockRejectedValueOnce(lost).mockResolvedValueOnce(body)
+      await expect(edit()).rejects.toBe(lost)
+      expect(mocks.apiRequest).toHaveBeenCalledTimes(2)
+      expect(mocks.receiveSnapshot).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not look up or retry a refused request', async () => {
+    const refused = new ApiError(422, 'invalid_input', 'Refused')
+    mocks.apiRequest.mockRejectedValueOnce(refused)
+    await expect(edit()).rejects.toBe(refused)
+    expect(mocks.apiRequest).toHaveBeenCalledOnce()
+    expect(mocks.receiveSnapshot).not.toHaveBeenCalled()
+  })
+
+  it.each(['write', 'lookup'])('does not confirm a different session’s edit after switching during the %s', async (phase) => {
+    const session = useSessionStore.getState()
+    const changeSession = () => vi.spyOn(useSessionStore, 'getState').mockReturnValue({ ...session, token: 'changed' })
+    mocks.apiRequest.mockImplementationOnce(async () => {
+      if (phase === 'write') changeSession()
+      throw lost
+    }).mockImplementationOnce(async () => {
+      changeSession()
+      return snapshot
+    })
+    await expect(edit()).rejects.toBe(lost)
+    expect(mocks.apiRequest).toHaveBeenCalledTimes(phase === 'write' ? 1 : 2)
+    expect(mocks.receiveSnapshot).not.toHaveBeenCalled()
+  })
+})
+
 describe('response regeneration', () => {
   it('sends the current Agent and preset selections', async () => {
     const snapshot = {
@@ -557,7 +647,6 @@ describe('stopping a response', () => {
   })
 
   it('queues the cancel when Pulpo does not know a turn whose start still waits in the queue', async () => {
-    const { ApiError } = await import('../../api/client')
     mocks.apiRequest.mockRejectedValueOnce(new ApiError(404, 'not_found', 'Response not found'))
     mocks.pendingOutbox.mockResolvedValueOnce([{ entityKey: 'response:response-1' }])
     await stopResponse('response-1')
@@ -565,7 +654,6 @@ describe('stopping a response', () => {
   })
 
   it('reports a cancel Pulpo refuses for a turn that is not queued', async () => {
-    const { ApiError } = await import('../../api/client')
     mocks.apiRequest.mockRejectedValueOnce(new ApiError(404, 'not_found', 'Response not found'))
     await expect(stopResponse('response-1')).rejects.toThrow('Response not found')
     expect(mocks.queueOfflineMutation).not.toHaveBeenCalled()
