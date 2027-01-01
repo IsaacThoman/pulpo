@@ -437,6 +437,14 @@ type ChatScrollViewProps = ScrollViewProps & {
   keyboardOffset: number;
 };
 
+// Fabric captures the old frame before a commit and adjusts the offset after it.
+// Turning tracking off between touches lets the next touch reuse a stale frame,
+// moving the version control out from under the finger. While following, track
+// the fixed list header instead. Apply this below FlatList so it doesn't also
+// shift its render window when new messages arrive.
+const IOS_TRANSCRIPT_ORIGIN = Platform.OS === 'ios' ? <View /> : null;
+const IOS_FOLLOW_POSITION = Platform.OS === 'ios' ? { minIndexForVisible: 0 } : undefined;
+
 const ChatScrollView = forwardRef<KeyboardChatScrollViewRef, ChatScrollViewProps>(({
   blankSpace,
   composerPadding,
@@ -450,6 +458,7 @@ const ChatScrollView = forwardRef<KeyboardChatScrollViewRef, ChatScrollViewProps
     blankSpace={blankSpace}
     extraContentPadding={composerPadding}
     contentInsetAdjustmentBehavior="never"
+    maintainVisibleContentPosition={props.maintainVisibleContentPosition ?? IOS_FOLLOW_POSITION}
     freeze={freezeKeyboardLayout}
     keyboardLiftBehavior="whenAtEnd"
     offset={keyboardOffset}
@@ -6810,7 +6819,7 @@ const ChatTranscript = memo(function ChatTranscript({
       scrollsChildToFocus={Platform.OS === 'android' ? hardwareKeyboard && !inverted : undefined}
       testID={`chat-transcript-${chatId ?? 'unsaved-chat'}`}
       keyExtractor={messageKeyExtractor}
-      ListHeaderComponent={listHeader}
+      ListHeaderComponent={listHeader ?? IOS_TRANSCRIPT_ORIGIN}
       ListHeaderComponentStyle={SINGLE_TRANSCRIPT_LIST ? transcriptListStyles.fill : undefined}
       ref={listRef}
       scrollEventThrottle={16}

@@ -1,0 +1,14 @@
+appId: com.isaacthoman.pulpo
+---
+- assertVisible: Version 1 of 2
+- repeat:
+    times: 4
+    commands:
+      - tapOn: Next version
+      - extendedWaitUntil:
+          visible: Version 2 of 2
+          timeout: 4000
+      - tapOn: Previous version
+      - extendedWaitUntil:
+          visible: Version 1 of 2
+          timeout: 4000
