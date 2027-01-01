@@ -26,10 +26,14 @@ http.createServer(async (req, res) => {
   const last = [...(Array.isArray(body.input) ? body.input : [])].reverse().find((item) => item.role === 'user')
   const prompt = typeof body.input === 'string' ? body.input : typeof last?.content === 'string' ? last.content
     : (last?.content ?? []).filter((item) => item.type === 'input_text').map((item) => item.text).join(' ')
-  requests.push({ prompt, model: body.model, input: body.input, at: Date.now() })
+  const effort = body.reasoning?.effort
+  requests.push({ prompt, model: body.model, input: body.input, effort, at: Date.now() })
   const requestId = requests.length
   const id = `resp_${randomUUID()}`
-  const text = prompt === "PARITY RICH" ? "# Rich response\n\nThis is **bold**, *italic*, and `inline code`.\n\n- First item\n- Second item\n\n| Platform | Result |\n| --- | --- |\n| Android | Ready |\n| iOS | Ready |\n\n```js\nconst parity = true;\nconsole.log(parity);\n```\n\n[Open example](https://example.com)\n\n> A quoted paragraph.\n\nFinal paragraph after the table and code block." : `Completed: ${prompt}`
+  const settings = `Reasoning received: ${effort ?? 'none'}.`
+  const text = prompt.startsWith('Check ') ? `${settings} Prompt: ${prompt}`
+    : prompt === "PARITY RICH" ? "# Rich response\n\nThis is **bold**, *italic*, and `inline code`.\n\n- First item\n- Second item\n\n| Platform | Result |\n| --- | --- |\n| Android | Ready |\n| iOS | Ready |\n\n```js\nconst parity = true;\nconsole.log(parity);\n```\n\n[Open example](https://example.com)\n\n> A quoted paragraph.\n\nFinal paragraph after the table and code block."
+      : `Completed: ${prompt}`
   const item = { id: `msg_${randomUUID()}`, type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] }
   const response = { id, object: 'response', created_at: Math.floor(Date.now() / 1000), status: 'completed', model: body.model,
     output: [item], usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 } }
@@ -70,6 +74,7 @@ http.createServer(async (req, res) => {
   else if (prompt.startsWith('LIVE ')) {
     held.set(requestId, finish)
     const version = requests.filter((request) => request.prompt === prompt).length
-    append(`Version ${version} is streaming.`)
+    const detail = prompt.startsWith('LIVE Check ') ? ` ${settings}` : ''
+    append(`Version ${version} is streaming.${detail}`)
   } else setTimeout(finish, 300)
 }).listen(8092, '127.0.0.1', () => console.log('Queue fixture listening on 8092'))

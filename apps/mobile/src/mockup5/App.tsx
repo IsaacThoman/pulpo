@@ -85,6 +85,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -737,6 +738,12 @@ type Message = {
   agentMode?: boolean;
   canContinue?: boolean;
   presetSelections?: GenerationSelections;
+};
+type GenerationSelection = {
+  chatId: string | null;
+  modelId: string;
+  presetSelections: GenerationSelections;
+  agentMode: boolean;
 };
 type SendOptions = {
   presetSelections: GenerationSelections; agentEnabled: boolean; temporary: boolean; autoExpire: boolean;
@@ -3487,12 +3494,11 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     }
   };
 
-  const regenerateMessage = useCallback((message: Message) => {
+  const generationControlRef = useRef<GenerationSelection | null>(null);
+  const regenerateMessage = useCallback((message: Message, selection = generationControlRef.current) => {
     const chatId = message.chatId ?? activeChatId;
-    if (!chatId || !productionUserId) return;
-    const modelId = selectedModel.id;
-    const selections = { ...presetSelections };
-    const agentMode = Boolean((usePreferencesStore.getState().agentModes[modelId] ?? true) && agentAvailable && selectedPrototypeModel?.agentEnabled);
+    if (!chatId || !productionUserId || selection?.chatId !== chatId) return;
+    const { modelId, presetSelections: selections, agentMode } = selection;
     const namespace = cacheNamespace(productionInstanceUrl, productionUserId);
     const responseId = Crypto.randomUUID();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
@@ -3508,9 +3514,9 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       createdAt: Date.now(),
       request: () => regenerateServerResponse(message.id, modelId, selections, responseId, agentMode),
     }).catch((error) => {
-      reportChatFailure('Couldn’t regenerate response', error, () => regenerateMessageRef.current(message));
+      reportChatFailure('Couldn’t regenerate response', error, () => regenerateMessageRef.current(message, selection));
     });
-  }, [activeChatId, agentAvailable, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, selectedPrototypeModel?.agentEnabled]);
+  }, [activeChatId, productionInstanceUrl, productionUserId, queryClient]);
   const regenerateMessageRef = useRef(regenerateMessage);
   regenerateMessageRef.current = regenerateMessage;
 
@@ -3821,6 +3827,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             models={availableModels}
             prototypeModel={selectedPrototypeModel}
             presetSelections={presetSelections}
+            generationControlRef={generationControlRef}
             composerInputRef={composerInputRef}
             composerFocusSuppressed={composerFocusSuppressed}
             composerFocusRequest={composerFocusRequest}
@@ -6785,6 +6792,7 @@ const ChatTranscript = memo(function ChatTranscript({
 });
 
 const ChatView = memo(function ChatView({
+  generationControlRef,
   acceptIncomingFiles, title, chatId, chatModelId, onTranscriptReady, openingChatId, draftNamespace, keyboardLayoutEnabled, transcriptTransitionActive, model, models, prototypeModel, presetSelections: defaultPresetSelections, composerInputRef, composerFocusSuppressed, composerFocusRequest, onSend, onRemoteChatStarted,
   onEdit, onRegenerate, onContinue, onActivateBranch, onOpenChat, onStop, onTogglePanel, onSelectModel, onSavePresetDefault, onNewChat, onSaveTemporary, persistentSidebar, sidebarVisible, sidebarWidth, foldMargin, temporary, autoExpire, expirationPeriod, showAutoExpirationControl, expired, savingTemporary, onTemporaryChange, onAutoExpirationChange, stopShortcutEnabled, escapeActionRef,
 }: {
@@ -6802,6 +6810,7 @@ const ChatView = memo(function ChatView({
   models: Model[];
   prototypeModel?: PrototypeModel;
   presetSelections: GenerationSelections;
+  generationControlRef: RefObject<GenerationSelection | null>;
   composerInputRef: RefObject<TextInput | null>;
   composerFocusSuppressed: boolean;
   composerFocusRequest: { revision: number; target: 'composer' | 'content' };
@@ -7006,6 +7015,11 @@ const ChatView = memo(function ChatView({
     setAgentSelection((current) => current.enabled === enabled ? current : { ...current, enabled });
   }, []);
   const activeAgentEnabled = canUseAgent && agentEnabled;
+  // A memoized row can outlive several changes to the composer controls.
+  // Capture the visible chat's settings at Regenerate, as the web composer does.
+  useImperativeHandle(generationControlRef, () => ({
+    chatId, modelId: model.id, presetSelections: { ...presetSelections }, agentMode: activeAgentEnabled,
+  }), [activeAgentEnabled, chatId, model.id, presetSelections]);
   // What the agent may do with Files here; the message's own Files references live in its draft.
   const filesNamespace = useFilesNamespace();
   const filesAccess = useChatFilesAccess(chatId, temporary);

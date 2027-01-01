@@ -68,6 +68,12 @@ curl -X POST 'http://localhost:8092/add?id=FIRST&text=%20Still%20here.'
 3. Edit the live answer and save. Only the original should still be generating. Edit the **prompt** and save it with the `LIVE ` prefix. Check for two open requests with different prompts. Stop the edited prompt and ensure the original can still finish.
 4. To check a failure with no text, start a `HOLD ` prompt and use `curl -X POST 'http://localhost:8092/fail?id=ID'` with its request ID. Verify a readable error and **Try again**. Finish any remaining requests with `curl -X POST http://localhost:8092/release`.
 
+### Check the chat's generation options
+
+Give the fixture model a Reasoning preset with Low as the default and High as a second choice. Allow the `reasoning` parameter and set each choice's `reasoning.effort` to its lowercase name.
+
+Start a chat with `LIVE Check options`, select High in the existing chat and regenerate. Both versions should be live. The fixture reports the actual effort on each version, Low on the original and High on the new one. A prompt beginning with `Check ` echoes the same setting and completes without waiting. Use it to compare edits, ordinary sends and regenerations.
+
 ## Fault-injection and cross-client QA
 
 See [qa-sync-report.md](qa-sync-report.md) for the detailed run and reproduced failures.
