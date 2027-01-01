@@ -381,7 +381,7 @@ import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, build
 import { answerPhoneConfirmation, beginPhoneSession, buildPhoneSelection, endPhoneSession, trackPhoneSessionForResponse, usePhoneToolsStore } from '../features/phone-tools';
 import { useWorkspaceScreenViewer } from '../features/workspace-screen/store';
 import { toolActivityPresentation } from '../features/chat/toolActivityPresentation';
-import { CHAT_RESUME_FOLLOW_THRESHOLD, CHAT_SCROLL_TO_BOTTOM_THRESHOLD, type ChatViewportMetrics, chatBottomDistance, chatLandingKeyboardTranslation, chatKeyboardBlankSpace, isNearChatBottom, resolveKeyboardLayoutProgress, shouldFollowChatContent, shouldResumeChatFollow } from '../features/chat/viewport';
+import { CHAT_RESUME_FOLLOW_THRESHOLD, CHAT_SCROLL_TO_BOTTOM_THRESHOLD, type ChatViewportMetrics, chatBottomDistance, chatLandingKeyboardTranslation, chatKeyboardBlankSpace, chatTailOffset, isNearChatBottom, resolveKeyboardLayoutProgress, shouldFollowChatContent, shouldResumeChatFollow } from '../features/chat/viewport';
 import {
   nextChatStartsTemporary,
   resolveChatHeaderAction,
@@ -7296,6 +7296,13 @@ const ChatView = memo(function ChatView({
     return () => { cancelled = true; };
   }, []);
   const keyboardSafeAreaOffset = Math.max(insets.bottom, 10) - 8;
+  // Keep the follow callback stable when a drawer takes over the keyboard.
+  // Changing it also resets the reader's scroll state for a new transcript.
+  const tailKeyboardOffset = useRef<number | null>(null);
+  const extraComposerHeight = useRef(0);
+  useLayoutEffect(() => {
+    tailKeyboardOffset.current = keyboardLayoutEnabled ? keyboardSafeAreaOffset : null;
+  }, [keyboardLayoutEnabled, keyboardSafeAreaOffset]);
   const keyboardOffset = useMemo(
     () => ({ closed: 0, opened: keyboardSafeAreaOffset }),
     [keyboardSafeAreaOffset],
@@ -8608,10 +8615,17 @@ const ChatView = memo(function ChatView({
   }, []);
 
   const scrollToMeasuredTail = useCallback((animated: boolean) => {
-    // scrollToEnd relies on VirtualizedList's last-cell estimate, which can be
-    // stale for one very tall native Markdown row. The measured content height
-    // is clamped by the native scroll view and reliably reaches the real tail.
-    listRef.current?.scrollToOffset({ animated, offset: bottomAnchored ? -transcriptTopInset.current : measuredContentHeight.current });
+    // Use the measured Markdown height instead of VirtualizedList's last-cell
+    // estimate. On iOS the previous blank-space inset can outlive a row resize.
+    if (bottomAnchored) {
+      listRef.current?.scrollToOffset({ animated, offset: -transcriptTopInset.current });
+      return;
+    }
+    const keyboardOffset = tailKeyboardOffset.current;
+    const lift = keyboardOffset !== null && KeyboardController.isVisible()
+      ? Math.max(0, KeyboardController.state().height - keyboardOffset) : 0;
+    const offset = chatTailOffset(chatViewportHeight.current, measuredContentHeight.current, lift, extraComposerHeight.current);
+    listRef.current?.scrollToOffset({ animated, offset });
   }, [bottomAnchored]);
 
   const scheduleTailSettle = useCallback(() => {
@@ -9249,7 +9263,8 @@ const ChatView = memo(function ChatView({
             const reserve = Platform.OS === 'android'
               ? composerTranscriptReserve(layout.height, CHAT_COMPOSER_MESSAGE_GAP, CHAT_COMPOSER_BOTTOM_PADDING)
               : CHAT_COMPOSER_BOTTOM_PADDING;
-            composerPadding.value = Math.max(0, layout.height + CHAT_COMPOSER_MESSAGE_GAP - reserve);
+            extraComposerHeight.current = Math.max(0, layout.height + CHAT_COMPOSER_MESSAGE_GAP - reserve);
+            composerPadding.value = extraComposerHeight.current;
             if (Platform.OS === 'android') setMeasuredComposerReserve(reserve);
             composerHeight.value = layout.height;
             reportComposerHeight(layout.height);

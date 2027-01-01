@@ -6,6 +6,7 @@ import {
   chatBottomDistance,
   chatKeyboardBlankSpace,
   chatLandingKeyboardTranslation,
+  chatTailOffset,
   isNearChatBottom,
   resolveKeyboardLayoutProgress,
   shouldFollowChatContent,
@@ -82,6 +83,26 @@ describe('chat viewport following', () => {
   it('waits for valid measurements before applying keyboard blank space', () => {
     expect(chatKeyboardBlankSpace(0, 460)).toBe(0)
     expect(chatKeyboardBlankSpace(800, 0)).toBe(0)
+  })
+
+  it('keeps a short chat at the top as a reply gains an error card and version controls', () => {
+    for (const keyboardLift of [0, 300]) {
+      expect([395, 470, 501, 395].map(height => chatTailOffset(874, height, keyboardLift, 0)))
+        .toEqual([0, 0, 0, 0])
+    }
+  })
+
+  it('moves only the part of a growing reply obscured by the keyboard or expanded composer', () => {
+    expect(chatTailOffset(874, 520, 300, 54)).toBe(0)
+    expect(chatTailOffset(874, 595, 300, 54)).toBe(75)
+    expect(chatTailOffset(874, 595, 0, 54)).toBe(0)
+    expect(chatTailOffset(874, 2_000, 300, 54)).toBe(1_480)
+    expect(chatTailOffset(874, 2_000, 0, 0)).toBe(1_126)
+  })
+
+  it('does not scroll before the list and its content are both measured', () => {
+    expect(chatTailOffset(0, 520, 300, 54)).toBe(0)
+    expect(chatTailOffset(300, 0, 300, 54)).toBe(0)
   })
 })
 
