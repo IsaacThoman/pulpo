@@ -74,9 +74,10 @@ export function mobileShelf(namespace: string): ShelfSync {
 export function bindMobileShelfSocket(namespace: string, socket: PulpoSocket): () => void {
   const shelf = mobileShelf(namespace)
   const sync = () => { void shelf.sync() }
-  const changed = (event: { scopes?: string[] }) => { if (!event.scopes?.length || event.scopes.includes('shelved-drafts')) sync() }
-  socket.on('connect', sync); socket.on('account.revision', changed)
+  // The connection manager pairs account revisions with their chat changes
+  // before deciding whether a shelf refresh is necessary.
+  socket.on('connect', sync)
   const appState = AppState.addEventListener('change', (state) => { if (state === 'active') sync() })
   void shelf.hydrate().then(sync).catch(() => undefined)
-  return () => { socket.off('connect', sync); socket.off('account.revision', changed); appState.remove() }
+  return () => { socket.off('connect', sync); appState.remove() }
 }
