@@ -3,7 +3,7 @@ import { speechPlayback, readAloud } from '../features/speech/playback';
 import { canReadMessageAloud } from '../features/speech/availability';
 import { saveSpeechToFiles, shareSpeechAudio } from '../features/speech/save';
 import { SPEECH_SEEK_SECONDS, nextSpeechRate, speechRateLabel, speechTimeLabel, type SpeechProgress } from '@pulpo/client-core';
-import { INITIAL_TRANSCRIPT_ROWS, hasLargeInitialMessage, transcriptListMessages, usesBottomAnchoredTranscript } from '../features/chat/transcriptWindow';
+import { INITIAL_TRANSCRIPT_ROWS, hasLargeInitialMessage, transcriptLayout, transcriptListMessages, usesBottomAnchoredTranscript } from '../features/chat/transcriptWindow';
 import { timelineSegmentKeys } from '../features/chat/timelineKeys';
 import { createReaderAnchor, type ReaderAnchor } from '../features/chat/readerAnchor';
 import { reportChatFailure } from '../features/chat/failureNotice';
@@ -7064,7 +7064,7 @@ const ChatView = memo(function ChatView({
   const tailSettleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const submittedTurnFollowRevision = useRef(0);
   const measuredContentHeight = useRef(0);
-  const bottomAnchored = usesBottomAnchoredTranscript(messageCount, SINGLE_TRANSCRIPT_LIST);
+  const { key: transcriptKey, bottomAnchored } = transcriptLayout(draftNamespace, chatId, messageCount, SINGLE_TRANSCRIPT_LIST);
 
   const keyboardBlankSpace = useSharedValue(0);
   const composerPadding = useSharedValue(0);
@@ -8756,7 +8756,12 @@ const ChatView = memo(function ChatView({
     if (chatId && chatLoaded && measuredTranscriptId.current === chatId) onTranscriptReady(chatId);
   }, [chatId, chatLoaded, followContentIfNeeded, keyboardBlankSpace, onTranscriptReady]);
 
-  useEffect(() => {
+  const previousList = useRef({ transcriptKey, bottomAnchored });
+  useLayoutEffect(() => {
+    // A fresh inverted list starts at the tail. A retained list still has
+    // its offset from the opposite orientation, including the keyboard lift.
+    const flipped = previousList.current.transcriptKey === transcriptKey && previousList.current.bottomAnchored !== bottomAnchored;
+    previousList.current = { transcriptKey, bottomAnchored };
     submittedTurnFollowRevision.current += 1;
     isNearBottom.current = true;
     shouldAutoFollow.current = true;
@@ -8764,15 +8769,15 @@ const ChatView = memo(function ChatView({
     readerTouching.current = false;
     viewportMetrics.current = null;
     jumpingToBottom.current = false;
-    chatTailPending.current = !bottomAnchored;
+    chatTailPending.current = !bottomAnchored || flipped;
     setMaintainReaderAnchor(false);
     setScrollToBottomVisible(false);
     measuredContentHeight.current = 0;
     keyboardBlankSpace.value = 0;
     cancelPendingFollow();
     cancelTailSettle();
-    if (!bottomAnchored) scheduleTailSettle();
-  }, [bottomAnchored, cancelPendingFollow, cancelTailSettle, chatId, draftNamespace, keyboardBlankSpace, scheduleTailSettle, setMaintainReaderAnchor, setScrollToBottomVisible]);
+    if (chatTailPending.current) scheduleTailSettle();
+  }, [bottomAnchored, cancelPendingFollow, cancelTailSettle, keyboardBlankSpace, scheduleTailSettle, setMaintainReaderAnchor, setScrollToBottomVisible, transcriptKey]);
 
   useEffect(() => () => {
     cancelPendingFollow();
@@ -9190,7 +9195,7 @@ const ChatView = memo(function ChatView({
               <ChatColumnWidthContext.Provider value={chatColumnWidth}>
                 <MessageReportsContext.Provider value={!expired}>
                   <ChatTranscript
-                    key={`${draftNamespace}:${chatId ?? 'unsaved-chat'}:${bottomAnchored}`}
+                    key={transcriptKey}
                     chatId={chatId}
                     chatModelId={chatModelId}
                     openingTransition={transcriptTransitionActive && openingChatId === chatId}
