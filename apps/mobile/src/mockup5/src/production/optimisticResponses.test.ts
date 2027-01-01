@@ -9,6 +9,7 @@ import {
   cacheOptimisticTurn,
   clearPendingOptimisticResponses,
   discardOptimisticChat,
+  detachRejectedTurn,
   failOptimisticTurn,
   pendingOptimisticChatIds,
   reconcileOptimisticResponses,
@@ -220,6 +221,37 @@ describe('optimistic response reconciliation', () => {
     expect(cached?.responses).toEqual([])
     expect(realtime.snapshots['response-1']).toBeUndefined()
     expect(pendingOptimisticChatIds(namespace)).toEqual(new Set())
+  })
+
+  it('restores a refused turn and its uploaded files when its replacement fails', () => {
+    const queryClient = new QueryClient()
+    seed(queryClient)
+    const error = { code: 'insufficient_balance', message: 'Usage limit reached' }
+    failOptimisticTurn({ queryClient, namespace, responseId: 'response-1', error })
+
+    const restore = detachRejectedTurn({ queryClient, namespace, responseId: 'response-1' })
+    expect(realtime.snapshots['response-1']).toBeUndefined()
+    seed(queryClient, 'chat-1', 'replacement')
+    expect(queryClient.getQueryData<ServerChat>(chatKey('chat-1'))?.responses?.map((item) => item.id)).toEqual(['replacement'])
+    rejectOptimisticTurn({ queryClient, namespace, responseId: 'replacement', discardChat: false })
+    queryClient.setQueryData(chatKey('chat-1'), staleChat())
+    restore?.()
+
+    expect(queryClient.getQueryData(chatKey('chat-1'))).toMatchObject({
+      activeBranchLeafId: 'response-1', responses: [{ id: 'response-1', status: 'failed', error }],
+      attachments: [{ id: 'attachment-1' }],
+    })
+    expect(realtime.snapshots['response-1']).toMatchObject({ error, status: 'failed' })
+    expect(pendingOptimisticChatIds(namespace)).toEqual(new Set(['chat-1']))
+  })
+
+  it('never detaches another account’s turn or a live response', () => {
+    const queryClient = new QueryClient()
+    seed(queryClient)
+    expect(detachRejectedTurn({ queryClient, namespace, responseId: 'response-1' })).toBeUndefined()
+    failOptimisticTurn({ queryClient, namespace, responseId: 'response-1', error: { message: 'Limit' } })
+    expect(detachRejectedTurn({ queryClient, namespace: 'other', responseId: 'response-1' })).toBeUndefined()
+    expect(pendingOptimisticChatIds(namespace)).toEqual(new Set(['chat-1']))
   })
 
   it('keeps a turn refused for a usage limit as a failed response that chat reads can’t drop', () => {
