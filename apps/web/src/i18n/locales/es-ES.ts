@@ -91,6 +91,12 @@ const esES = {
   chat: {
     usageLimitReached: 'Has alcanzado tu límite de uso.',
     usageLimitBillingHint: 'Gestiona tu plan o añade créditos para seguir chateando.',
+    imageLowBalanceWarning: 'Tu saldo era demasiado bajo para generar una imagen.',
+    toolLowBalanceWarning: 'Tu saldo era demasiado bajo para completar una llamada de herramienta.',
+    toolLowBalanceBillingHint: 'Añade créditos o gestiona tu plan para intentarlo de nuevo.',
+    imageDailyLimitWarning: 'Has alcanzado el límite de uso de hoy, por lo que no se pudo generar la imagen.',
+    toolDailyLimitWarning: 'Has alcanzado el límite de uso de hoy, por lo que no se pudo ejecutar una llamada de herramienta.',
+    toolDailyLimitBillingHint: 'Consulta la facturación para revisar tu límite de uso diario.',
     viewBilling: 'Ver facturación',
     addCaption: 'Añade una descripción…',
     addFavorite: 'Añadir a favoritos',

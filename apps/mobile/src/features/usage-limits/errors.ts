@@ -1,3 +1,5 @@
+import type { ResponseStatus, ToolUsageLimitFailure } from '@pulpo/contracts'
+
 /**
  * Plan limit errors in the app's own words. The server's messages can mention balances and dollar
  * amounts, which the native apps show only where features/credits allows.
@@ -38,9 +40,42 @@ export function nativeUsageErrorMessage(code: string | undefined, message: strin
   return message
 }
 
-/** The text for a failed response's stored error, in the app's wording for plan limits. */
-export function responseErrorMessage(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object' || !('message' in error)) return undefined
+/**
+ * Low-balance / daily-limit warning shown below a response when a tool (such as image generation)
+ * couldn't run. Mentions credits only where the app shows them (`credits === true`).
+ */
+export function toolUsageLimitNoticeText(failure: ToolUsageLimitFailure, credits = false): string {
+  const isImage = failure.tool === 'generate_image'
+  if (failure.code === 'daily_spend_limit_reached') {
+    return isImage
+      ? 'You’ve reached today’s usage limit, so the image couldn’t be generated. It resets at midnight UTC.'
+      : 'You’ve reached today’s usage limit, so a tool call couldn’t run. It resets at midnight UTC.'
+  }
+  if (credits) {
+    return isImage
+      ? 'Not enough usage or credits to generate an image.'
+      : 'Not enough usage or credits to complete a tool call.'
+  }
+  return isImage
+    ? 'Not enough usage remaining to generate an image.'
+    : 'Not enough usage remaining to complete a tool call.'
+}
+
+function storedErrorMessage(error: unknown): string | undefined {
+  if (typeof error === 'string') return nativeUsageErrorMessage(undefined, error.trim()) || undefined
+  if (!error || typeof error !== 'object') return undefined
   const { message, code } = error as { message?: unknown; code?: unknown }
-  return nativeUsageErrorMessage(typeof code === 'string' ? code : undefined, String(message ?? ''))
+  return nativeUsageErrorMessage(
+    typeof code === 'string' ? code : undefined,
+    typeof message === 'string' ? message.trim() : '',
+  ) || undefined
+}
+
+/** Failed responses always need a visible notice and a retry action, even before the first token. */
+export function responseErrorMessage(error: unknown, status?: ResponseStatus, storedError?: unknown): string | undefined {
+  // A retried or cancelled attempt can retain the worker's last error.
+  if (status && status !== 'failed' && status !== 'incomplete') return undefined
+  return storedErrorMessage(error) ?? (status === 'failed'
+    ? storedErrorMessage(storedError) ?? 'The response couldn’t be generated.'
+    : undefined)
 }

@@ -85,6 +85,12 @@ const enUS = {
   chat: {
     usageLimitReached: 'You’ve reached your usage limit.',
     usageLimitBillingHint: 'Manage your plan or add credits to keep chatting.',
+    imageLowBalanceWarning: 'Your balance was too low to generate an image.',
+    toolLowBalanceWarning: 'Your balance was too low to complete a tool call.',
+    toolLowBalanceBillingHint: 'Add credits or manage your plan to try again.',
+    imageDailyLimitWarning: 'You’ve reached today’s usage limit, so the image couldn’t be generated.',
+    toolDailyLimitWarning: 'You’ve reached today’s usage limit, so a tool call couldn’t run.',
+    toolDailyLimitBillingHint: 'View billing to check your daily usage limit.',
     viewBilling: 'View billing',
     addCaption: 'Add a caption…',
     addFavorite: 'Add to favorites',

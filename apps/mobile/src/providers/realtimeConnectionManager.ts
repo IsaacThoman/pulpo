@@ -9,7 +9,7 @@ import {
   type SyncResult,
 } from '@pulpo/contracts'
 import { mergeRevisionInvalidation, type RevisionInvalidationBatch } from '@pulpo/client-core'
-import { bindMobileShelfSocket } from '../features/chat/shelf'
+import { bindMobileShelfSocket, mobileShelf } from '../features/chat/shelf'
 import { createOutboxScheduler } from '../data/outboxScheduler'
 import { subscribeToOutboxChanges } from '../data/outboxNotifications'
 import { bindMobileComposerSocket } from '../features/chat/composerSync'
@@ -170,6 +170,7 @@ function openRealtimeConnection({ instanceUrl, token, userId, namespace, queryCl
   let lastInboundAt = 0
   const noteInbound = () => { lastInboundAt = Date.now() }
   let pendingRevision: RevisionInvalidationBatch | undefined
+  const completedChats = new Set<string>()
   let cursorWriteTail: Promise<void> = Promise.resolve()
   const pendingEvents = new Map<string, ResponseEvent[]>()
   const pendingCursors = new Map<string, number>()
@@ -309,27 +310,38 @@ function openRealtimeConnection({ instanceUrl, token, userId, namespace, queryCl
     revisionTimer = undefined
     const batch = pendingRevision
     pendingRevision = undefined
-    if (!batch) return
-    if (batch.chatIds.length || batch.accountOnlyRevisions.length) {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.chats(namespace) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.deletedChats(namespace) })
+    const accountChanged = Boolean(batch?.accountOnlyRevisions.length)
+    const scopes = new Set(batch?.scopes)
+    const chatIds = new Set(batch?.chatIds)
+    const refreshTrash = accountChanged || chatIds.size > 0
+    for (const id of completedChats) chatIds.add(id)
+    completedChats.clear()
+    // The chats scope already includes both lists and Files trash. A
+    // completion alone only affects the live list and its conversation.
+    if (!scopes.has('chats')) {
+      if (chatIds.size || accountChanged) void queryClient.invalidateQueries({ queryKey: queryKeys.chats(namespace) })
+      if (refreshTrash) void queryClient.invalidateQueries({ queryKey: queryKeys.deletedChats(namespace) })
     }
-    for (const chatId of batch.chatIds) {
+    for (const chatId of chatIds) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.chat(namespace, chatId) })
     }
-    for (const scope of batch.scopes) invalidateScope(scope)
-    if (batch.accountOnlyRevisions.length) {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.settings(namespace) })
-    }
+    if (accountChanged) scopes.add('settings')
+    if (accountChanged || scopes.has('shelved-drafts')) void mobileShelf(namespace).sync()
+    for (const scope of scopes) invalidateScope(scope)
   }
   const queueRevisionInvalidation = (event: {
     revision: number
     chatId?: string
     scopes?: SyncResult['invalidate']
   }) => {
+    if (disposed) return
     stateRevision = Math.max(stateRevision, event.revision)
+    // Don't make a selection or edit wait behind the slower completion batch.
+    if (!pendingRevision) {
+      if (revisionTimer) clearTimeout(revisionTimer)
+      revisionTimer = setTimeout(flushRevisionInvalidations, 16)
+    }
     pendingRevision = mergeRevisionInvalidation(pendingRevision, event)
-    revisionTimer ??= setTimeout(flushRevisionInvalidations, 16)
   }
   const applySync = (result: SyncResult, activeChatId?: string) => {
     stateRevision = Math.max(stateRevision, result.accountRevision)
@@ -452,8 +464,11 @@ function openRealtimeConnection({ instanceUrl, token, userId, namespace, queryCl
     if (!disposed && socket.connected && appStateValue === 'active') mobileChatStarted.receive(namespace, event)
   })
   socket.on('response.completed', ({ chatId }) => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.chat(namespace, chatId) })
-    void queryClient.invalidateQueries({ queryKey: queryKeys.chats(namespace) })
+    if (disposed) return
+    // The snapshot already updated the row. Coalesce follow-up HTTP reads for
+    // versions finishing in the same render interval, without delaying output.
+    completedChats.add(chatId)
+    revisionTimer ??= setTimeout(flushRevisionInvalidations, REALTIME_RENDER_INTERVAL_MS)
   })
   socket.on('chat.changed', ({ chatId, revision }) => {
     queueRevisionInvalidation({ chatId, revision })

@@ -7,7 +7,7 @@ import { readEpisodicMemorySettings } from './settings.js'
 import { EPISODIC_MEMORY_PROFILES } from './profiles.js'
 import { OllamaClient } from './ollama.js'
 import { EPISODIC_MEMORY_AUDIT_ACTIONS } from './audit.js'
-import { watchCancellation } from './cancellation.js'
+import { watchCancellation } from '../lib/cancellation.js'
 import { measureEpisodicMemoryOperation } from './metrics.js'
 import { CHAT_INDEX_VERSION } from './chunks.js'
 import {
@@ -87,7 +87,7 @@ export async function processEmbeddingJob(job: EmbeddingJob): Promise<void> {
       const [generation] = await db.select({ cancelRequestedAt: episodicMemoryGenerations.cancelRequestedAt })
         .from(episodicMemoryGenerations).where(eq(episodicMemoryGenerations.id, generationId)).limit(1)
       return Boolean(generation?.cancelRequestedAt)
-    })
+    }, 'Episodic memory indexing was cancelled')
     const client = new OllamaClient(undefined, undefined, cancellation.signal)
     const status = await client.status()
     if (!status.healthy) throw new Error(status.error ?? 'Ollama is unavailable')

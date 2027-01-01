@@ -14,6 +14,17 @@ export function usesBottomAnchoredTranscript(rowCount: number, singleListMode = 
 }
 
 /**
+ * Changing versions can cross the short-list boundary in either direction.
+ * Keep the native scroll view (and its open keyboard inset) for the same chat.
+ */
+export function transcriptLayout(namespace: string | null, chatId: string | null, rowCount: number, singleListMode: boolean) {
+  return {
+    key: `${namespace}:${chatId ?? 'unsaved-chat'}`,
+    bottomAnchored: usesBottomAnchoredTranscript(rowCount, singleListMode),
+  }
+}
+
+/**
  * FlatList's inverted coordinates start at the latest message. Older virtualized
  * cells extend away from the viewport instead of being prepended above it.
  * Reverse only the list adapter, preserving document order and message identity.

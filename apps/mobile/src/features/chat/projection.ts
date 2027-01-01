@@ -169,6 +169,10 @@ function resolvedResponseSnapshot(
 ): ResponseSnapshot {
   const embedded = hydrateEmbeddedResponseSnapshot(response.snapshot, response.output)
   const live = liveSnapshots[response.id]
+  // A stub's sequence dates its metadata. Its fallback text may predate
+  // the matching socket event, even when both timestamps are equal.
+  if (response.detailAvailable === false && live && live.output.length > 0
+    && live.sequence === embedded.sequence && live.status === embedded.status) return live
   return live ? mergeResponseSnapshots(embedded, live) : embedded
 }
 
@@ -235,7 +239,7 @@ export function createChatProjector() {
           sizeBytes: attachment.sizeBytes, generated: false,
         }] : []
       })
-      const errorMessage = responseErrorMessage(error)
+      const errorMessage = responseErrorMessage(error, status, response.status === 'failed' ? response.error : undefined)
       const projected: DisplayMessage[] = [{
         id: `${response.id}:input`, responseId: response.id, role: 'user', text: inputText(response.input),
         modelId: response.displayModelId ?? response.modelId, status: 'completed', createdAt: response.createdAt,

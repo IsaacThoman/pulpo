@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentMessage } from '@earendil-works/pi-agent-core'
-import { agentRunDisplayState, INTERRUPTED_TOOL_RESULT_TEXT, resolveAgentParentMessages, resumableAgentMessages, resumedRunContinues, withoutMemoryToolMessages, type AgentHistoryResponse } from './history.js'
+import { agentRunDisplayState, INTERRUPTED_TOOL_RESULT_TEXT, prepareContinuedAgentRun, resolveAgentParentMessages, resumableAgentMessages, resumedRunContinues, withoutMemoryToolMessages, type AgentHistoryResponse } from './history.js'
 
 const now = new Date('2026-08-08T12:00:00.000Z')
 
@@ -204,5 +204,105 @@ describe('resumableAgentMessages', () => {
     ]) {
       expect(resumableAgentMessages([user, last])).toEqual({ messages: [user, last], interruptedToolCalls: [], continues: false })
     }
+  })
+})
+
+describe('prepareContinuedAgentRun', () => {
+  const user = { role: 'user', content: 'Mac mini M5 Pro 48GB price', timestamp: 1 } as AgentMessage
+  const assistant = (content: unknown[], stopReason = 'toolUse', extra: Record<string, unknown> = {}) => ({
+    role: 'assistant', content, stopReason, timestamp: 2, ...extra,
+  }) as unknown as AgentMessage
+  const toolResult = (id: string, name: string, text: string, isError = false) => ({
+    role: 'toolResult', toolCallId: id, toolName: name, content: [{ type: 'text', text }], isError, timestamp: 3,
+  }) as AgentMessage
+
+  it('strips a trailing balance-error turn and preserves completed agent work', () => {
+    const turn1 = assistant([
+      { type: 'thinking', thinking: 'Investigating Mac Mini Pricing' },
+      { type: 'toolCall', id: 'search-1', name: 'web_search', arguments: { query: 'Mac mini M5 Pro' } },
+    ])
+    const turn2Error = assistant([], 'error', { errorMessage: 'Insufficient balance for input and the minimum output allowance' })
+    const output = [
+      { id: 'agent:1:0:reasoning', type: 'reasoning', status: 'completed', agent_turn: 1, durationMs: 900, summary: [{ type: 'summary_text', text: 'Investigating Mac Mini Pricing' }] },
+      { id: 'search-1', type: 'pulpo_tool', tool: 'web_search', status: 'completed', output: 'Mac mini M5 Pro $2,499' },
+    ]
+    const prepared = prepareContinuedAgentRun({
+      sourceResponseId: 'resp-1',
+      context: {
+        messages: [user, turn1, toolResult('search-1', 'web_search', 'Mac mini M5 Pro $2,499'), turn2Error],
+        displayStart: 0,
+        archivedMessages: [],
+        promptRecorded: true,
+      },
+      output,
+      now: 10,
+    })
+
+    expect(prepared).not.toBeNull()
+    expect(prepared!.modelTurns).toBe(1)
+    expect(prepared!.toolCalls).toBe(1)
+    expect(prepared!.context.continuedFromResponseId).toBe('resp-1')
+    expect(prepared!.context.initialModelTurns).toBe(1)
+    expect(prepared!.context.initialToolCalls).toBe(1)
+    expect(prepared!.context.messages).toHaveLength(3)
+    expect(prepared!.output).toEqual(output)
+  })
+
+  it('annotates trailing tool results that failed from insufficient balance so the agent knows it can retry them', () => {
+    const turn1 = assistant([{ type: 'toolCall', id: 'fetch-1', name: 'web_fetch', arguments: { url: 'https://apple.com' } }])
+    const turn2Error = assistant([], 'error', { errorMessage: 'Insufficient balance' })
+    const prepared = prepareContinuedAgentRun({
+      sourceResponseId: 'resp-1',
+      context: {
+        messages: [user, turn1, toolResult('fetch-1', 'web_fetch', 'Insufficient balance for the requested web tool', true), turn2Error],
+        displayStart: 0,
+        archivedMessages: [],
+        promptRecorded: true,
+      },
+      output: [{ id: 'fetch-1', type: 'pulpo_tool', tool: 'web_fetch', status: 'failed', isError: true, output: 'Insufficient balance' }],
+    })
+
+    expect(prepared).not.toBeNull()
+    const lastResult = prepared!.context.messages.at(-1) as { content: Array<{ text?: string }> }
+    expect(lastResult.content.map((part) => part.text).join('\n')).toContain('usage/credits have since been updated')
+  })
+
+  it('marks interrupted in-flight tools as failed in both context and seeded output', () => {
+    const turn1 = assistant([{ type: 'toolCall', id: 'bash-1', name: 'bash', arguments: { command: 'sleep 10' } }])
+    const prepared = prepareContinuedAgentRun({
+      sourceResponseId: 'resp-1',
+      context: {
+        messages: [user, turn1],
+        displayStart: 0,
+        archivedMessages: [],
+        promptRecorded: true,
+      },
+      output: [{ id: 'bash-1', type: 'pulpo_tool', tool: 'bash', status: 'running', output: '' }],
+      now: 42,
+    })
+
+    expect(prepared).not.toBeNull()
+    expect(prepared!.context.messages).toHaveLength(3)
+    expect(prepared!.output).toEqual([
+      { id: 'bash-1', type: 'pulpo_tool', tool: 'bash', status: 'failed', isError: true, output: INTERRUPTED_TOOL_RESULT_TEXT },
+    ])
+  })
+
+  it('returns null when no agent turn completed before the failure', () => {
+    const failedTurn1 = assistant([], 'error', { errorMessage: 'Insufficient balance' })
+    expect(prepareContinuedAgentRun({
+      sourceResponseId: 'resp-1',
+      context: { messages: [user, failedTurn1], displayStart: 0, archivedMessages: [], promptRecorded: true },
+      output: [],
+    })).toBeNull()
+  })
+
+  it('returns null when the run already ended with a completed assistant reply', () => {
+    const finished = assistant([{ type: 'text', text: 'All done.' }], 'stop')
+    expect(prepareContinuedAgentRun({
+      sourceResponseId: 'resp-1',
+      context: { messages: [user, finished], displayStart: 0, archivedMessages: [], promptRecorded: true },
+      output: [],
+    })).toBeNull()
   })
 })

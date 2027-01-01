@@ -159,6 +159,42 @@ describe('insufficient balance notice', () => {
     expect(view.getByRole('alert').textContent).toBe('Provider unavailable')
     expect(view.queryByRole('link')).toBeNull()
   })
+
+  it('shows a low-balance warning with Add credits below a completed response when image generation ran out of credits', async () => {
+    const { MessageItem } = await import('./MessageItem')
+    const client = new QueryClient()
+    const outputItems = [
+      { id: 'img-1', type: 'pulpo_tool', tool: 'generate_image', status: 'failed', isError: true, errorCode: 'insufficient_balance', output: 'Insufficient balance to generate an image' },
+      { type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'I couldn’t generate the image because your balance is too low.' }] },
+    ]
+    const page = (message: Message) => <QueryClientProvider client={client}><MemoryRouter initialEntries={['/chat']}><Routes>
+      <Route path="/chat" element={<MessageItem chat={chat} message={message} streaming={!message.done} onRegenerate={() => undefined} />} />
+      <Route path="/billing" element={<p>Billing destination</p>} />
+    </Routes></MemoryRouter></QueryClientProvider>
+    const view = render(page(assistant({ done: false, content: '', outputItems })))
+    expect(view.queryByRole('alert')).toBeNull()
+
+    view.rerender(page(assistant({ done: true, content: 'I couldn’t generate the image because your balance is too low.', outputItems })))
+    const alert = view.getByRole('alert')
+    expect(alert.textContent).toContain('Your balance was too low to generate an image.')
+    expect(alert.textContent).toContain('Add credits or manage your plan to try again.')
+    const addCreditsLink = view.getByRole('link', { name: 'Add credits' })
+    expect(addCreditsLink.getAttribute('href')).toBe('/billing?topup=1')
+    expect(view.getByRole('link', { name: 'View billing' }).getAttribute('href')).toBe('/billing')
+  })
+
+  it('omits billing links from the tool low-balance warning when billing is disabled', async () => {
+    const { useAuth } = await import('@/stores/auth')
+    useAuth.setState({ billingEnabled: false })
+    const { MessageItem } = await import('./MessageItem')
+    const outputItems = [
+      { id: 'img-1', type: 'pulpo_tool', tool: 'generate_image', status: 'failed', isError: true, errorCode: 'insufficient_balance', output: 'Insufficient balance to generate an image' },
+      { type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'Could not generate image.' }] },
+    ]
+    const view = renderLiveFailure(MessageItem, assistant({ content: 'Could not generate image.', outputItems }))
+    expect(view.getByRole('alert').textContent).toContain('Your balance was too low to generate an image.')
+    expect(view.queryByRole('link')).toBeNull()
+  })
 })
 
 describe('assistant response metadata', () => {
@@ -1226,5 +1262,114 @@ describe('the workspace screen on a reply', () => {
 
     await act(async () => { await offered(false) })
     expect(offers(reply({}))).toBe(false)
+  })
+})
+
+describe('continuing failed or stopped agent responses', () => {
+  const chat = { id: 'chat-1', expired: false, modelId: 'model-1' }
+  const toolItem = {
+    id: 'call-1',
+    type: 'pulpo_tool',
+    tool: 'web_search',
+    arguments: { query: 'Mac mini M5 Pro' },
+    status: 'completed',
+    output: 'Apple Store pricing',
+  }
+
+  it('offers Continue and Start over beside View billing when an agent run runs out of credits mid-loop', async () => {
+    const { MessageItem } = await import('./MessageItem')
+    const { MemoryRouter } = await import('react-router-dom')
+    const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query')
+    const { useAuth } = await import('@/stores/auth')
+    const previousBilling = useAuth.getState().billingEnabled
+    useAuth.setState({ billingEnabled: true })
+    onTestFinished(() => { useAuth.setState({ billingEnabled: previousBilling }) })
+
+    const onContinue = vi.fn()
+    const onRegenerate = vi.fn()
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <MessageItem
+            chat={chat}
+            message={{
+              id: 'resp-1',
+              role: 'assistant',
+              content: '',
+              modelId: 'model-1',
+              timestamp: 1,
+              done: true,
+              status: 'failed',
+              agentMode: true,
+              canContinue: true,
+              error: 'Insufficient balance for input and the minimum output allowance',
+              outputItems: [toolItem],
+            }}
+            streaming={false}
+            onContinue={onContinue}
+            onRegenerate={onRegenerate}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    fireEvent.click(view.getByRole('button', { name: 'Continue' }))
+    expect(onContinue).toHaveBeenCalledWith('resp-1')
+    expect(view.getByRole('link', { name: 'View billing' })).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: 'Start over' }))
+    expect(onRegenerate).toHaveBeenCalledWith('resp-1')
+    view.unmount()
+  })
+
+  it('offers Continue and Start over on non-balance errors and stopped runs with saved progress, but not without progress', async () => {
+    const { MessageItem } = await import('./MessageItem')
+    const onContinue = vi.fn()
+    const onRegenerate = vi.fn()
+
+    const stoppedView = render(
+      <MessageItem
+        chat={chat}
+        message={{
+          id: 'resp-stopped',
+          role: 'assistant',
+          content: '',
+          modelId: 'model-1',
+          timestamp: 1,
+          done: true,
+          status: 'cancelled',
+          agentMode: true,
+          outputItems: [toolItem],
+        }}
+        streaming={false}
+        onContinue={onContinue}
+        onRegenerate={onRegenerate}
+      />,
+    )
+    expect(stoppedView.getByText('Response stopped before completion.')).toBeTruthy()
+    fireEvent.click(stoppedView.getByRole('button', { name: 'Continue' }))
+    expect(onContinue).toHaveBeenCalledWith('resp-stopped')
+    stoppedView.unmount()
+
+    const noProgressView = render(
+      <MessageItem
+        chat={chat}
+        message={{
+          id: 'resp-empty',
+          role: 'assistant',
+          content: '',
+          modelId: 'model-1',
+          timestamp: 1,
+          done: true,
+          status: 'failed',
+          error: 'Upstream timed out',
+          outputItems: [],
+        }}
+        streaming={false}
+        onContinue={onContinue}
+        onRegenerate={onRegenerate}
+      />,
+    )
+    expect(noProgressView.queryByRole('button', { name: 'Continue' })).toBeNull()
+    noProgressView.unmount()
   })
 })

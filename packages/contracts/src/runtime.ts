@@ -183,6 +183,51 @@ export function findCostLimitItem(output: readonly unknown[] | undefined): CostL
   return latest
 }
 
+export type ToolUsageLimitErrorCode = 'insufficient_balance' | 'daily_spend_limit_reached'
+
+export interface ToolUsageLimitFailure {
+  tool: string
+  code: ToolUsageLimitErrorCode
+}
+
+const BILLABLE_TOOL_NAMES = new Set(['generate_image', 'web_search', 'web_fetch'])
+
+function toolUsageLimitErrorCode(item: Record<string, unknown>): ToolUsageLimitErrorCode | undefined {
+  if (item.errorCode === 'insufficient_balance' || item.errorCode === 'daily_spend_limit_reached') {
+    return item.errorCode
+  }
+  // Compatibility for responses saved before errorCode was persisted on pulpo_tool items.
+  if (typeof item.tool !== 'string' || !BILLABLE_TOOL_NAMES.has(item.tool)) return undefined
+  if (typeof item.output !== 'string') return undefined
+  if (/daily usage limit/i.test(item.output)) return 'daily_spend_limit_reached'
+  if (/insufficient balance/i.test(item.output)) return 'insufficient_balance'
+  return undefined
+}
+
+/**
+ * Returns the latest failed billable tool call that stopped because of insufficient balance
+ * or the daily spend limit, unless a later call to the same tool succeeded in the same response.
+ */
+export function findToolUsageLimitFailure(output: readonly unknown[] | undefined): ToolUsageLimitFailure | undefined {
+  if (!output?.length) return undefined
+  const succeededTools = new Set<string>()
+  for (let i = output.length - 1; i >= 0; i -= 1) {
+    const raw = output[i]
+    if (!raw || typeof raw !== 'object') continue
+    const item = raw as Record<string, unknown>
+    if (item.type !== 'pulpo_tool' || typeof item.tool !== 'string') continue
+    const failed = item.isError === true || item.status === 'failed'
+    if (!failed) {
+      if (item.status === 'completed') succeededTools.add(item.tool)
+      continue
+    }
+    if (succeededTools.has(item.tool)) continue
+    const code = toolUsageLimitErrorCode(item)
+    if (code) return { tool: item.tool, code }
+  }
+  return undefined
+}
+
 type DeltaTarget = {
   item_id?: unknown
   itemId?: unknown
@@ -658,6 +703,14 @@ export function mergeResponseSnapshots(current: ResponseSnapshot, incoming: Resp
       winner = current
     } else if (incoming.updatedAt === current.updatedAt) {
       winner = current.output.length === 0 && incoming.output.length > 0 ? incoming : current
+      // An active-only history read can have the terminal clock but omit
+      // the error and usage. A full replay can supply them even with no text.
+      if (currentTerminal && current.status === incoming.status) {
+        const other = winner === current ? incoming : current
+        const error = winner.error ?? other.error
+        const usage = winner.usage ?? other.usage
+        if (error !== winner.error || usage !== winner.usage) winner = { ...winner, error, usage }
+      }
     } else {
       winner = incoming
       keepCurrentOutput = incoming.output.length === 0 && current.output.length > 0
@@ -682,4 +735,59 @@ export function mergeResponseSnapshots(current: ResponseSnapshot, incoming: Resp
 /** Fits a title within the API limit without splitting a surrogate pair. */
 export function truncateChatTitle(title: string): string {
   return title.trim().slice(0, CHAT_TITLE_MAX_LENGTH).replace(/[\uD800-\uDBFF]$/, '').trimEnd()
+}
+
+/**
+ * Whether a failed or stopped response recorded agent-loop progress (tool calls, attachments,
+ * or mid-run compaction) worth continuing from where it left off instead of starting over.
+ */
+export function canContinueAgentOutput(input: {
+  status: string | undefined
+  output: readonly unknown[] | undefined
+}): boolean {
+  if (input.status !== 'failed' && input.status !== 'cancelled') return false
+  if (!input.output?.length) return false
+  return input.output.some((raw) => {
+    if (!raw || typeof raw !== 'object') return false
+    const item = raw as { type?: unknown; phase?: unknown; status?: unknown }
+    if (item.type === 'pulpo_tool' || item.type === 'pulpo_attachment') return true
+    return item.type === 'pulpo_compaction' && item.phase === 'agent_mid_run' && item.status === 'completed'
+  })
+}
+
+/**
+ * Copies the completed timeline items from a failed/stopped agent response so a continuation
+ * starts with the prior work already visible and without stale pause/decision prompts.
+ */
+export function seedContinuedAgentOutput(output: readonly unknown[] | undefined): unknown[] {
+  if (!output?.length) return []
+  const seeded: unknown[] = []
+  for (const raw of output) {
+    if (!raw || typeof raw !== 'object') continue
+    const item = raw as Record<string, unknown>
+    const type = item.type
+    if (type === 'pulpo_file_changes' || type === 'pulpo_computer_changes') continue
+    if (type === 'pulpo_workspace') {
+      if (item.state === 'ready') seeded.push({ ...item })
+      continue
+    }
+    if (type === 'pulpo_compaction') {
+      if (item.status === 'completed') seeded.push({ ...item })
+      continue
+    }
+    if (type === 'pulpo_cost_limit') {
+      seeded.push(item.status === 'awaiting_confirmation' ? { ...item, status: 'continued' } : { ...item })
+      continue
+    }
+    if (type === 'pulpo_files_permission' || type === 'pulpo_phone_confirmation') {
+      seeded.push(item.status === 'awaiting_decision' ? { ...item, status: 'expired' } : { ...item })
+      continue
+    }
+    if (type === 'reasoning' || type === 'message') {
+      seeded.push({ ...item, status: 'completed' })
+      continue
+    }
+    seeded.push({ ...item })
+  }
+  return seeded
 }

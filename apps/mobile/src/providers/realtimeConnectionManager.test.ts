@@ -5,6 +5,7 @@ import { create } from 'zustand'
 const mocks = vi.hoisted(() => ({
   platform: 'android',
   appState: 'background',
+  syncShelf: vi.fn(),
   replayOutbox: vi.fn(async (..._args: unknown[]) => ({ replayed: 0, rejected: 0 })),
   io: vi.fn(),
   bindPhoneTools: vi.fn(),
@@ -25,7 +26,10 @@ vi.mock('expo-network', () => ({
 vi.mock('socket.io-client', () => ({ io: mocks.io }))
 vi.mock('../store/session', () => ({ useSessionStore: session }))
 vi.mock('../api/client', () => ({ apiOrigin: () => 'https://pulpo.test', mobileApi: { me: vi.fn() } }))
-vi.mock('../features/chat/shelf', () => ({ bindMobileShelfSocket: () => () => {} }))
+vi.mock('../features/chat/shelf', () => ({
+  bindMobileShelfSocket: () => () => {},
+  mobileShelf: () => ({ sync: mocks.syncShelf }),
+}))
 vi.mock('../features/chat/composerSync', () => ({ bindMobileComposerSocket: () => () => {} }))
 vi.mock('../features/files/realtime', () => ({ bindMobileFilesSocket: () => () => {} }))
 vi.mock('../features/chat/chatStarted', () => ({ mobileChatStarted: { receive: vi.fn() } }))
@@ -77,6 +81,7 @@ beforeEach(() => {
   mocks.platform = 'android'
   mocks.appState = 'background'
   mocks.replayOutbox.mockClear()
+  mocks.syncShelf.mockClear()
   sockets = []
   mocks.io.mockReset().mockImplementation(() => { const socket = fakeSocket(); sockets.push(socket); return socket })
   mocks.bindPhoneTools.mockReset().mockImplementation(() => mocks.unbindPhoneTools)
@@ -227,6 +232,82 @@ describe('acquireRealtimeConnection', () => {
 
     release()
     vi.useRealTimers()
+  })
+})
+
+describe('chat refreshes on iOS', () => {
+  let release: () => void
+  let socket: FakeSocket
+  const namespace = options().namespace
+  const keys = () => queryClient.invalidateQueries.mock.calls.map(([input]) => input.queryKey)
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mocks.platform = 'ios'
+    release = acquireRealtimeConnection(options())
+    socket = sockets[0]!
+    queryClient.invalidateQueries.mockClear()
+  })
+  afterEach(() => { release(); vi.useRealTimers() })
+
+  it('refreshes each chat once when parallel responses finish together', async () => {
+    socket.fire('response.completed', { chatId: 'a', responseId: '1' })
+    await vi.advanceTimersByTimeAsync(42)
+    socket.fire('response.completed', { chatId: 'a', responseId: '2' })
+    socket.fire('response.completed', { chatId: 'b', responseId: '3' })
+    await vi.advanceTimersByTimeAsync(58)
+    expect(keys()).toEqual([['chats', namespace], ['chat', namespace, 'a'], ['chat', namespace, 'b']])
+    expect(mocks.syncShelf).not.toHaveBeenCalled()
+    queryClient.invalidateQueries.mockClear()
+    socket.fire('response.completed', { chatId: 'a', responseId: '4' })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(keys()).toEqual([['chats', namespace], ['chat', namespace, 'a']])
+  })
+
+  it('delivers the next branch selection promptly and skips unrelated shelf reads', async () => {
+    socket.fire('response.completed', { chatId: 'a', responseId: '1' })
+    socket.fire('account.revision', { revision: 4 })
+    socket.fire('chat.changed', { chatId: 'a', revision: 4 })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(keys()).toEqual([['chats', namespace], ['deleted-chats', namespace], ['chat', namespace, 'a']])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(keys()).toHaveLength(3)
+    expect(mocks.syncShelf).not.toHaveBeenCalled()
+  })
+
+  it('syncs explicit shelf changes and unpaired account revisions even with simultaneous chat changes', async () => {
+    socket.fire('account.revision', { revision: 4, scopes: ['shelved-drafts'] })
+    socket.fire('account.revision', { revision: 5 })
+    socket.fire('chat.changed', { chatId: 'chat', revision: 5 })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(mocks.syncShelf).toHaveBeenCalledTimes(1)
+    socket.fire('account.revision', { revision: 6 })
+    socket.fire('account.revision', { revision: 7 })
+    socket.fire('chat.changed', { chatId: 'chat', revision: 7 })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(mocks.syncShelf).toHaveBeenCalledTimes(2)
+  })
+
+  it('deduplicates list and settings scopes while preserving the Files trash refresh', async () => {
+    socket.fire('account.revision', { revision: 4, scopes: ['chats', 'settings'] })
+    socket.fire('chat.changed', { chatId: 'a', revision: 4 })
+    socket.fire('account.revision', { revision: 5 })
+    await vi.advanceTimersByTimeAsync(20)
+    expect(keys()).toHaveLength(5)
+    expect(keys()).toEqual(expect.arrayContaining([
+      ['chats', namespace], ['deleted-chats', namespace], ['files', namespace, 'trash'],
+      ['chat', namespace, 'a'], ['settings', namespace],
+    ]))
+  })
+
+  it('cancels queued refreshes on sign out', async () => {
+    socket.fire('response.completed', { chatId: 'a', responseId: '1' })
+    socket.fire('account.revision', { revision: 4, scopes: ['shelved-drafts'] })
+    release()
+    socket.fire('response.completed', { chatId: 'a', responseId: '2' })
+    socket.fire('account.revision', { revision: 5 })
+    await vi.advanceTimersByTimeAsync(200)
+    expect(keys()).toEqual([])
+    expect(mocks.syncShelf).not.toHaveBeenCalled()
   })
 })
 

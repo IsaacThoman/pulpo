@@ -3316,6 +3316,8 @@ const esUi: Record<string, string> = {
   "Cleared spend": "Gasto borrado",
   "Used {{date}}": "Usado el {{date}}",
   "Revoked {{date}}": "Revocado el {{date}}",
+  "Start over": "Empezar de nuevo",
+  "Response stopped before completion.": "La respuesta se detuvo antes de completarse.",
 }
 
 export default esUi

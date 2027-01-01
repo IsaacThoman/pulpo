@@ -15,4 +15,34 @@ describe('forward workspace history', () => {
     expect(canContinueWorkspaceScope({ ...continuation, parentResponseId: 'older' })).toBe(false)
     expect(canContinueWorkspaceScope({ ...continuation, parentResponseId: null })).toBe(false)
   })
+  it('continues the workspace scope when continuing the active failed or cancelled response', () => {
+    expect(canContinueWorkspaceScope({
+      branchReason: 'continue',
+      parentResponseId: 'parent',
+      activeResponseId: 'failed-1',
+      predecessorStatus: 'failed',
+      continuedFromResponseId: 'failed-1',
+    })).toBe(true)
+    expect(canContinueWorkspaceScope({
+      branchReason: 'continue',
+      parentResponseId: 'parent',
+      activeResponseId: 'cancelled-1',
+      predecessorStatus: 'cancelled',
+      continuedFromResponseId: 'cancelled-1',
+    })).toBe(true)
+    expect(canContinueWorkspaceScope({
+      branchReason: 'continue',
+      parentResponseId: 'parent',
+      activeResponseId: 'other-leaf',
+      predecessorStatus: 'failed',
+      continuedFromResponseId: 'failed-1',
+    })).toBe(false)
+    expect(canContinueWorkspaceScope({
+      branchReason: 'continue',
+      parentResponseId: 'parent',
+      activeResponseId: 'failed-1',
+      predecessorStatus: 'completed',
+      continuedFromResponseId: 'failed-1',
+    })).toBe(false)
+  })
 })

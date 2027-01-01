@@ -21,6 +21,21 @@ export function chatKeyboardBlankSpace(
   return Math.max(viewportHeight - contentHeight, 0)
 }
 
+/**
+ * The non-inverted list already includes space for the resting composer. Only
+ * scroll by the overflow above the keyboard and any extra composer height.
+ * The native bottom inset can still include the previous row's blank space.
+ */
+export function chatTailOffset(
+  viewportHeight: number,
+  contentHeight: number,
+  keyboardLift: number,
+  extraComposerHeight: number,
+): number {
+  if (viewportHeight <= 0 || contentHeight <= 0) return 0
+  return Math.max(0, contentHeight + keyboardLift + extraComposerHeight - viewportHeight)
+}
+
 /** Distance between the viewport and the transcript tail; short transcripts are already there. */
 export function chatBottomDistance(metrics: ChatViewportMetrics): number {
   if (metrics.inverted) return metrics.offsetY + (metrics.insetTop ?? 0)
@@ -59,6 +74,17 @@ export function shouldFollowChatContent(
   forceTail = false,
 ): boolean {
   return !readerInteracting && (forceTail || nearBottom)
+}
+
+/** Static Markdown briefly reports an estimated height when a version changes. */
+export function chatResizeTiming(
+  bottomAnchored: boolean,
+  establishingTail: boolean,
+  generating: boolean,
+): 'native' | 'frame' | 'settle' {
+  if (establishingTail) return 'frame'
+  if (bottomAnchored) return 'native'
+  return generating ? 'frame' : 'settle'
 }
 
 /** Keep background chat chrome at its resting position while another surface owns the keyboard. */

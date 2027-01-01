@@ -1,5 +1,6 @@
+import { EventEmitter } from 'node:events'
 import { afterEach, expect, it, vi } from 'vitest'
-import { durableShelfAttachments, shelfComposerAttachments, mobileShelf, clearMobileShelf } from './shelf'
+import { bindMobileShelfSocket, durableShelfAttachments, shelfComposerAttachments, mobileShelf, clearMobileShelf } from './shelf'
 
 const fixture = vi.hoisted(() => ({ files: new Set<string>(['cache://one']), copies: [] as string[], rows: new Map<string, unknown>(), saves: vi.fn() }))
 vi.mock('react-native', () => ({ Appearance: { setColorScheme() {} }, AppState: { addEventListener: () => ({ remove() {} }) } }))
@@ -25,6 +26,21 @@ vi.mock('../../data/database', () => ({
   saveShelfCheckpoint: async (namespace: string, checkpoint: unknown, composer: unknown) => { fixture.rows.set(`${namespace}:shelved-drafts`, structuredClone(checkpoint)); fixture.saves(namespace, checkpoint, composer) },
 }))
 afterEach(() => { clearMobileShelf('account'); fixture.rows.clear(); fixture.copies.length = 0; fixture.saves.mockClear() })
+
+it('hydrates and reconnects the shelf without racing the chat revision batch', async () => {
+  const socket = new EventEmitter()
+  const sync = vi.spyOn(mobileShelf('account'), 'sync').mockResolvedValue(undefined)
+  const unbind = bindMobileShelfSocket('account', socket as never)
+  await vi.waitFor(() => expect(sync).toHaveBeenCalledOnce())
+  socket.emit('account.revision', { revision: 2 })
+  socket.emit('chat.changed', { revision: 2, chatId: 'chat' })
+  expect(sync).toHaveBeenCalledOnce()
+  socket.emit('connect')
+  expect(sync).toHaveBeenCalledTimes(2)
+  unbind()
+  socket.emit('connect')
+  expect(sync).toHaveBeenCalledTimes(2)
+})
 
 it('copies pending files into account-scoped durable storage before shelving', () => {
   const result = durableShelfAttachments('account', [{ localId: 'local', name: 'one.txt', mimeType: 'text/plain', uri: 'cache://one', state: 'uploading', size: 2 }])

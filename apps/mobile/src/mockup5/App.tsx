@@ -1,17 +1,17 @@
-import { imageBatchNeedsWorkspace, DEFAULT_FILE_ACCESS_MODE, DEFAULT_MAX_INLINE_IMAGES } from '@pulpo/contracts';
+import { findToolUsageLimitFailure, imageBatchNeedsWorkspace, DEFAULT_FILE_ACCESS_MODE, DEFAULT_MAX_INLINE_IMAGES, type ToolUsageLimitFailure } from '@pulpo/contracts';
 import { speechPlayback, readAloud } from '../features/speech/playback';
 import { canReadMessageAloud } from '../features/speech/availability';
 import { saveSpeechToFiles, shareSpeechAudio } from '../features/speech/save';
 import { SPEECH_SEEK_SECONDS, nextSpeechRate, speechRateLabel, speechTimeLabel, type SpeechProgress } from '@pulpo/client-core';
-import { INITIAL_TRANSCRIPT_ROWS, hasLargeInitialMessage, transcriptListMessages, usesBottomAnchoredTranscript } from '../features/chat/transcriptWindow';
+import { INITIAL_TRANSCRIPT_ROWS, hasLargeInitialMessage, transcriptLayout, transcriptListMessages, usesBottomAnchoredTranscript } from '../features/chat/transcriptWindow';
 import { timelineSegmentKeys } from '../features/chat/timelineKeys';
 import { createReaderAnchor, type ReaderAnchor } from '../features/chat/readerAnchor';
 import { reportChatFailure } from '../features/chat/failureNotice';
 import { hasChatSelectionObserver, recordChatSelection, hasTranscriptPositionObserver, recordTranscriptPosition } from '../features/chat/selectionTiming';
-import { isOutOfUsageMessage, isUsageLimitMessage, isUsageLimitRejection, responseErrorMessage, usageLimitNoticeText } from '../features/usage-limits/errors';
+import { isOutOfUsageMessage, isUsageLimitMessage, isUsageLimitRejection, responseErrorMessage, toolUsageLimitNoticeText, usageLimitNoticeText } from '../features/usage-limits/errors';
 import { SignupPromoChatAction } from '../features/credits/SignupPromoChatAction';
 import { SignupPromoBanner } from '../features/credits/SignupPromoBanner';
-import { useCreditsAvailable } from '../features/credits/useCredits';
+import { useCreditsAvailable, useOpenWebBilling } from '../features/credits/useCredits';
 import { prepareChatSelection } from '../data/prepareChat';
 import { createDrawerTransition } from '../features/chat/drawerTransition';
 import { protectTranscript } from '../data/transcriptResidency';
@@ -72,6 +72,7 @@ import { shareLocalFile } from '../native/shareFile';
 import { enqueueMessage, mutateQueuedMessage, shouldQueueMessage } from '../features/chat/messageQueue';
 import type { MobileQueuedMessage } from '../types';
 import { mobileComposerSync } from '../features/chat/composerSync';
+import { composerDraftModel } from '../features/chat/composerDraftModel';
 import { useComposerSync } from '../features/chat/useComposerSync';
 import { temporaryChatColors } from '../features/chat/temporaryColors';
 import { submitComposerDraft } from '../features/chat/composerSubmission';
@@ -85,13 +86,13 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ComponentProps,
-  type ReactElement,
   type RefObject,
   type ReactNode,
   type SetStateAction,
@@ -256,8 +257,8 @@ import { apiRequest, ApiError } from '../api/client';
 import { useFollowStartedChat } from '../features/chat/useFollowStartedChat';
 import { clearProductionScope, hydrateProductionChatPreview, hydrateProductionScope, insertDuplicatedChat, ProductionBridge, refetchChatDetail, refetchChatList, refetchModelCatalog } from './src/production/ProductionBridge';
 import { productionActions, runProductionAction } from './src/production/productionActions';
-import { applyConfirmedMessageDeletion, cacheOptimisticBranch, cacheOptimisticTurn, discardOptimisticChat, failOptimisticTurn, rejectOptimisticTurn } from './src/production/optimisticResponses';
-import { activateOptimisticBranch } from './src/production/optimisticBranches';
+import { applyConfirmedMessageDeletion, cacheOptimisticTurn, discardOptimisticChat, failOptimisticTurn, rejectOptimisticTurn } from './src/production/optimisticResponses';
+import { activateOptimisticBranch, createOptimisticBranch } from './src/production/optimisticBranches';
 import { cacheNamespace, cacheOpenedChat, deleteResponseCursor, loadDraft, saveDraft } from '../data/database';
 import { queryKeys } from '../data/queries';
 import { enqueueCacheWrite } from '../data/writeBehind';
@@ -267,9 +268,9 @@ import { useShareLinkInbox } from '../features/chat/shareLinks';
 import { drawerPanDecision, modalDrawerTranslation } from '../features/chat/drawerGesture';
 import { LAST_LOCATION_RESTORE_DEADLINE_MS, forgetLastLocation, lastLocationScreen, rememberLastLocation, takeLastLocation, type LastLocation } from '../features/chat/lastLocation';
 import { useSubpageBack } from '../platform/useSubpageBack';
-import { activateBranch as activateServerBranch, answerFilesPermission, continuePastCostLimit, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, cachedAttachmentThumbnailUri, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, evictCachedAttachmentThumbnail, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, stopResponse, uploadAttachment } from '../features/chat/api';
+import { activateBranch as activateServerBranch, answerFilesPermission, continuePastCostLimit, continueResponse as continueServerResponse, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, cachedAttachmentThumbnailUri, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, evictCachedAttachmentThumbnail, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, stopResponse, uploadAttachment } from '../features/chat/api';
 import { attachmentUploadErrorMessage } from '../features/chat/attachmentUploadError';
-import { subscribeToResponse, useRealtimeStore } from '../providers/realtimeStore';
+import { useRealtimeStore } from '../providers/realtimeStore';
 import { shouldShowConnectionBanner } from '../providers/realtimeConnection';
 import { ConnectionStatus } from '../features/chat/ConnectionStatus';
 import { existingChatFocusTarget, startComposerFocusTransition } from '../providers/composerAutoFocus';
@@ -278,12 +279,13 @@ import { FAVORITES_SECTION, resolveModelMenu } from '../features/chat/modelMenu'
 import { ModelSearchSheet } from '../features/chat/ModelSearchSheet';
 import { matchHistoryChats, useHistoryMessageSearch } from '../features/chat/historySearch';
 import { ComposerExpandedEditor } from '../features/chat/ComposerExpandedEditor';
+import { ResponseEditSheet } from '../features/chat/ResponseEditSheet';
 import { COMPACT_CHAT_WINDOW_HEIGHT, composerInputMaxHeight, composerTranscriptReserve } from '../features/chat/composerSizing';
 import { aiIconSource, useCatalogIconCacheRevision } from './src/production/AiIconAssets';
 import { SafeMarkdown } from '../components/SafeMarkdown';
 import { ChatColumnWidthContext } from '../components/chatColumnWidth';
 import { CalculatorSendContext } from '../features/calculator/send';
-import { citationKey, responseWebSources } from '@pulpo/contracts';
+import { canContinueAgentOutput, citationKey, responseWebSources, seedContinuedAgentOutput } from '@pulpo/contracts';
 import { AssistantMarkdown } from '../features/quiz/AssistantMarkdown';
 import { QuizComposerContext } from '../features/quiz/composer';
 import { ReplyComposerContext } from '../features/chat/replyQuote';
@@ -352,6 +354,8 @@ import {
   type CoordinatedUploadState,
 } from '../features/chat/attachmentUploadCoordinator';
 import { agentModeRestriction } from '../features/chat/agentRequirement';
+import { rejectedTurnForMessage, sendTarget } from '../features/chat/rejectedSends';
+import { detachRejectedTurn } from './src/production/optimisticResponses';
 import { imagePreviewGroup, initialNativeImageSource, previewFallbackMessage, previewSource } from '../features/chat/attachmentPreviewPolicy';
 import {
   createOptimisticSendIdentity,
@@ -360,6 +364,7 @@ import {
   stagedTranscriptAttachments,
 } from '../features/chat/optimisticAttachmentSend';
 import { chatGenerationSelections, discardPendingStart, enterDraftPresets, generationDefaultsWithChoice, settlePendingStart, type PendingStart, generationSummary, resolveGenerationSelections, type GenerationSelections } from '../features/chat/generationOptions';
+import { beginResponseStart } from '../features/chat/responseStarts';
 import { composerGenerationAction, selectedAssistantStatus, selectedInFlightResponseId } from '../features/chat/generationControls';
 import {
   cacheComposerDraft,
@@ -381,7 +386,7 @@ import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, build
 import { answerPhoneConfirmation, beginPhoneSession, buildPhoneSelection, endPhoneSession, trackPhoneSessionForResponse, usePhoneToolsStore } from '../features/phone-tools';
 import { useWorkspaceScreenViewer } from '../features/workspace-screen/store';
 import { toolActivityPresentation } from '../features/chat/toolActivityPresentation';
-import { CHAT_RESUME_FOLLOW_THRESHOLD, CHAT_SCROLL_TO_BOTTOM_THRESHOLD, type ChatViewportMetrics, chatBottomDistance, chatLandingKeyboardTranslation, chatKeyboardBlankSpace, isNearChatBottom, resolveKeyboardLayoutProgress, shouldFollowChatContent, shouldResumeChatFollow } from '../features/chat/viewport';
+import { CHAT_RESUME_FOLLOW_THRESHOLD, CHAT_SCROLL_TO_BOTTOM_THRESHOLD, type ChatViewportMetrics, chatResizeTiming, chatBottomDistance, chatLandingKeyboardTranslation, chatKeyboardBlankSpace, chatTailOffset, isNearChatBottom, resolveKeyboardLayoutProgress, shouldFollowChatContent, shouldResumeChatFollow } from '../features/chat/viewport';
 import {
   nextChatStartsTemporary,
   resolveChatHeaderAction,
@@ -433,6 +438,14 @@ type ChatScrollViewProps = ScrollViewProps & {
   keyboardOffset: number;
 };
 
+// Fabric captures the old frame before a commit and adjusts the offset after it.
+// Turning tracking off between touches lets the next touch reuse a stale frame,
+// moving the version control out from under the finger. While following, track
+// the fixed list header instead. Apply this below FlatList so it doesn't also
+// shift its render window when new messages arrive.
+const IOS_TRANSCRIPT_ORIGIN = Platform.OS === 'ios' ? <View /> : null;
+const IOS_FOLLOW_POSITION = Platform.OS === 'ios' ? { minIndexForVisible: 0 } : undefined;
+
 const ChatScrollView = forwardRef<KeyboardChatScrollViewRef, ChatScrollViewProps>(({
   blankSpace,
   composerPadding,
@@ -446,6 +459,7 @@ const ChatScrollView = forwardRef<KeyboardChatScrollViewRef, ChatScrollViewProps
     blankSpace={blankSpace}
     extraContentPadding={composerPadding}
     contentInsetAdjustmentBehavior="never"
+    maintainVisibleContentPosition={props.maintainVisibleContentPosition ?? IOS_FOLLOW_POSITION}
     freeze={freezeKeyboardLayout}
     keyboardLiftBehavior="whenAtEnd"
     offset={keyboardOffset}
@@ -735,7 +749,14 @@ type Message = {
   branches?: ResponseBranch[];
   activeBranch?: number;
   agentMode?: boolean;
+  canContinue?: boolean;
   presetSelections?: GenerationSelections;
+};
+type GenerationSelection = {
+  chatId: string | null;
+  modelId: string;
+  presetSelections: GenerationSelections;
+  agentMode: boolean;
 };
 type SendOptions = {
   presetSelections: GenerationSelections; agentEnabled: boolean; temporary: boolean; autoExpire: boolean;
@@ -755,6 +776,7 @@ type RejectedSend = {
   /** The send would have started the chat, which the server therefore never created. */
   startsChat: boolean;
 };
+const RejectedSendContext = createContext<(message: Message) => (() => void) | undefined>(() => undefined);
 
 function automaticExpirationDeadline(preference: 'disabled' | '24h' | '7d', now = Date.now()): number | null {
   if (preference === '24h') return now + 86_400_000;
@@ -845,6 +867,7 @@ function prototypeMessageToLegacy(message: PrototypeMessage, chatId: string, cha
     branches: message.branches,
     activeBranch: message.activeBranch,
     agentMode: message.agentMode,
+    canContinue: message.canContinue,
     presetSelections: message.presetSelections,
   };
   legacyMessageCache.set(message, { chatId, chatModelId, value });
@@ -897,7 +920,9 @@ function NativeComposerIconButton({
   const prominentForeground = colorScheme === 'dark' || disabled ? '#1c1c1e' : '#ffffff';
   return (
     <SwiftUIHost ignoreSafeArea="all" style={styles.nativeComposerActionHost}>
+      {/* Reusing a pressed glass button across Send and Stop can clip the next symbol on iOS 26. */}
       <SwiftUIButton
+        key={systemImage}
         label={label}
         onPress={onPress}
         systemImage={systemImage}
@@ -1844,9 +1869,7 @@ function NativeObjectContextMenu({
 
 /** What VoiceOver says when a response fails: the error itself, not just that it stopped. */
 function responseFailedAnnouncement(error: unknown) {
-  const message = typeof error === 'string' ? error
-    : error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string' ? (error as { message: string }).message
-      : '';
+  const message = responseErrorMessage(error);
   return message ? `Response failed: ${message}` : 'Response failed';
 }
 
@@ -2253,14 +2276,8 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   useEffect(() => { speechPlayback.stop(); return speechPlayback.stop; }, [activeChatId]);
   const [newChatTemporary, setNewChatTemporary] = useState(false);
   const [savingTemporaryChatId, setSavingTemporaryChatId] = useState<string | null>(null);
-  const [assistantStatus, setAssistantStatus] = useState<'idle' | 'thinking' | 'streaming'>('idle');
-  const assistantStatusRef = useRef(assistantStatus);
-  assistantStatusRef.current = assistantStatus;
   const activeChatIdRef = useRef(activeChatId);
   activeChatIdRef.current = activeChatId;
-  const thinkingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const activeResponseId = useRef<string | null>(null);
-  const activeResponseSubscription = useRef<(() => void) | null>(null);
   const projectHistory = useMemo(() => {
     // Discard cached summary ownership when the account or instance changes.
     void productionInstanceUrl;
@@ -2271,15 +2288,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     chatId: string;
     promise: ReturnType<typeof startServerChat>;
   } | null>(null);
-
-  const trackActiveResponse = useCallback((response: { responseId: string; status: string; sequence: number }) => {
-    activeResponseSubscription.current?.();
-    activeResponseSubscription.current = null;
-    const active = response.status === 'queued' || response.status === 'in_progress';
-    activeResponseId.current = active ? response.responseId : null;
-    if (active) activeResponseSubscription.current = subscribeToResponse(response.responseId, response.sequence);
-    return active;
-  }, []);
 
   useEffect(() => {
     if (!persistentSidebar) return;
@@ -2307,28 +2315,21 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     if (nextModelId !== selectedModelId) setSelectedModelId(nextModelId);
   }, [defaultModelId, prototypeModels, selectedModelId]);
 
-  useEffect(() => useRealtimeStore.subscribe((state) => {
-    const responseId = activeResponseId.current;
+  // ProductionBridge follows every active sibling. Only announce the one the
+  // user is looking at, regardless of the order their requests were accepted.
+  useEffect(() => useRealtimeStore.subscribe((state, previous) => {
+    if (state.snapshots === previous.snapshots) return;
+    const responseId = selectedInFlightResponseId(selectChatMessages(usePrototypeStore.getState(), activeChatIdRef.current));
     if (!responseId) return;
+    const before = previous.snapshots[responseId]?.status;
+    if (before !== 'queued' && before !== 'in_progress') return;
     const status = state.snapshots[responseId]?.status;
     if (!status || status === 'queued' || status === 'in_progress') return;
-    activeResponseId.current = null;
-    activeResponseSubscription.current?.();
-    activeResponseSubscription.current = null;
-    setAssistantStatus('idle');
     announce(status === 'completed' ? 'Response complete'
       : status === 'failed' ? responseFailedAnnouncement(state.snapshots[responseId]?.error)
         : 'Response stopped');
     if (status === 'completed') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
   }), []);
-
-  useEffect(() => {
-    return () => {
-      if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
-      activeResponseSubscription.current?.();
-      activeResponseSubscription.current = null;
-    };
-  }, []);
 
   useEffect(() => {
     const requestedChatId = route.params?.chatId;
@@ -2346,7 +2347,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     setActiveChatId(requestedChatId);
     const requestedChat = storedChats.find((chat) => chat.id === requestedChatId);
     if (requestedChat?.modelId) setSelectedModelId(requestedChat.modelId);
-    setAssistantStatus('idle');
     navigation.setParams({ chatId: undefined });
   }, [drawerTransition, navigation, route.params?.chatId, slideX, storedChats]);
 
@@ -2717,7 +2717,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     composerFollowsDefaultModel.current = false;
     remoteStartedChatId.current = chatId;
     setActiveChatId(chatId);
-    setAssistantStatus('idle');
     // Keep the mounted TextInput and keyboard focused. ProductionBridge loads
     // and subscribes to the selected chat while its composer changes draft scope.
   }, []);
@@ -2734,11 +2733,9 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     }
     setDraftAutoExpire(enabled);
   }, [activePrototypeChat]);
-  const currentAssistantStatus = useCallback((targetChatId: string | null = activeChatIdRef.current) => {
-    const remoteStatus = selectedAssistantStatus(selectChatMessages(usePrototypeStore.getState(), targetChatId));
-    if (productionUserId) return remoteStatus;
-    return assistantStatusRef.current === 'idle' ? remoteStatus : assistantStatusRef.current;
-  }, [productionUserId]);
+  const currentAssistantStatus = useCallback((targetChatId: string | null = activeChatIdRef.current) => (
+    selectedAssistantStatus(selectChatMessages(usePrototypeStore.getState(), targetChatId))
+  ), []);
 
   const abandonActiveTemporaryChat = useCallback(() => {
     if (!activeChatId) return;
@@ -2766,8 +2763,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     timedSelection.current = chat.id;
     recordChatSelection(chat.id, 'tap', selectChatDetailLoaded(usePrototypeStore.getState(), chat.id));
     drawerTransition.cancel();
-    if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
-    thinkingTimer.current = null;
     setComposerFocusSuppressed(true);
     dismissComposer();
     chatPreparation.current?.cancel();
@@ -2801,7 +2796,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         startTransition(() => {
           setActiveChatId(selected.id);
           setSelectedModelId(selected.modelId);
-          setAssistantStatus('idle');
           composerFocusRevision.current += 1;
           setComposerFocusRequest({ revision: composerFocusRevision.current, target: existingChatFocusTarget(hardwareKeyboardAttached()) });
         });
@@ -2872,10 +2866,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
 
   const newChat = useCallback((temporaryByDefault = false) => {
     interruptDrawerTransition();
-    if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
-    thinkingTimer.current = null;
     abandonActiveTemporaryChat();
-    setAssistantStatus('idle');
     setActiveChatId(null);
     setNewChatTemporary(temporaryByDefault);
     composerFollowsDefaultModel.current = true;
@@ -3231,12 +3222,18 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   }, []);
 
   const rejectedSends = useRef(new Map<string, RejectedSend>());
-  // Drop a refused turn from the transcript, once the chat moves on or Try again sends it again.
-  const dropRejectedSend = (responseId: string, rejected: RejectedSend) => {
+  // A refusal has no server message to delete. Sending again temporarily removes
+  // it too, but a failed replacement must give the user the original turn back.
+  const dropRejectedSend = useCallback((responseId: string, rejected: RejectedSend, deleting = false) => {
     rejectedSends.current.delete(responseId);
-    if (productionUserId) {
-      rejectOptimisticTurn({ queryClient, namespace: cacheNamespace(productionInstanceUrl, productionUserId), responseId, discardChat: false });
+    const namespace = productionUserId ? cacheNamespace(productionInstanceUrl, productionUserId) : null;
+    if (deleting && rejected.startsChat) {
+      if (namespace) rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: true });
+      discardStoredChat(rejected.chatId);
+      setActiveChatId((current) => current === rejected.chatId ? null : current);
+      return;
     }
+    const restore = namespace ? detachRejectedTurn({ queryClient, namespace, responseId }) : undefined;
     usePrototypeStore.setState((state) => {
       const currentMessages = selectChatMessages(state, rejected.chatId);
       const filtered = currentMessages.filter((message) => message.id !== responseId && message.id !== rejected.inputMessageId);
@@ -3244,7 +3241,20 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         messagesByChatId: { ...state.messagesByChatId, [rejected.chatId]: filtered },
       };
     });
-  };
+    return () => {
+      if (!usePrototypeStore.getState().chats.some((chat) => chat.id === rejected.chatId)) return;
+      rejectedSends.current.set(responseId, rejected);
+      restore?.();
+    };
+  }, [discardStoredChat, productionInstanceUrl, productionUserId, queryClient]);
+
+  const rejectedSendDeletion = useCallback((message: Message) => {
+    const match = rejectedTurnForMessage(rejectedSends.current, message);
+    if (!match) return undefined;
+    return () => {
+      if (rejectedSends.current.get(match.responseId) === match.turn) dropRejectedSend(match.responseId, match.turn, true);
+    };
+  }, [dropRejectedSend]);
 
   const sendMessage = async (
     value = '',
@@ -3274,10 +3284,9 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
     // Turns refused for a usage limit give way to the next send. If one of them was meant to start
     // this chat, the server never created it, so this send starts it under the same id.
-    const rejectedHere = activePrototypeChat ? [...rejectedSends.current.entries()].filter(([, item]) => item.chatId === activePrototypeChat.id) : [];
-    const startsChat = !activePrototypeChat || rejectedHere.some(([, item]) => item.startsChat);
-    const rejectedIds = new Set(rejectedHere.flatMap(([responseId, item]) => [responseId, item.inputMessageId]));
-    for (const [rejectedId, item] of rejectedHere) dropRejectedSend(rejectedId, item);
+    const activeChatMessages = activePrototypeChat ? selectChatMessages(storeSnapshot, activePrototypeChat.id) : EMPTY_PROTOTYPE_MESSAGES;
+    const { startsChat, parentResponseId, rejected } = sendTarget(activePrototypeChat?.id, activeChatMessages, rejectedSends.current);
+    const restoreRejected = rejected.map(([id, item]) => dropRejectedSend(id, item));
     const timestamp = Date.now();
     const identity = createOptimisticSendIdentity({
       activeChatId: activePrototypeChat?.id,
@@ -3287,9 +3296,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     });
     const { chatId: key, responseId, inputMessageId, title } = identity;
     const modelId = selectedModel.id;
-    const activeChatMessages = activePrototypeChat ? selectChatMessages(usePrototypeStore.getState(), activePrototypeChat.id) : EMPTY_PROTOTYPE_MESSAGES;
-    const parentResponseId = startsChat ? null
-      : activeChatMessages.filter((message) => message.role === 'assistant' && !rejectedIds.has(message.id)).at(-1)?.id ?? null;
     const agentMode = Boolean(options?.agentEnabled && agentAvailable && selectedPrototypeModel?.agentEnabled);
     const selections = options?.presetSelections ?? presetSelections;
     const initialExpiresAt = options?.temporary
@@ -3342,8 +3348,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       agentMode,
       presetSelections: selections,
     });
-    activeResponseId.current = responseId;
-    setAssistantStatus('thinking');
+    const finishStart = beginResponseStart(responseId);
     let serverChatCreated = !startsChat;
     let prepared: PreparedAttachment[] = [];
     try {
@@ -3423,7 +3428,8 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           serverChatId = started.chat.id;
           response = started.response;
           serverChatCreated = true;
-          setActiveChatId(serverChatId);
+          // A late acknowledgement must not reopen a chat the user left.
+          setActiveChatId((current) => current === key ? started.chat.id : current);
         } else {
           response = await sendServerMessage({
             clientId: responseId,
@@ -3450,25 +3456,19 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             : response.status === 'cancelled' || response.status === 'incomplete' ? 'stopped'
               : response.status === 'queued' ? 'queued' : 'streaming',
         outputItems: response.output,
-        error: responseErrorMessage(response.error),
+        canContinue: canContinueAgentOutput({ status: response.status, output: response.output }),
+        error: responseErrorMessage(response.error, response.status),
       });
-      const responseActive = trackActiveResponse(response);
       if (phoneSelection) trackPhoneSessionForResponse(response.responseId, phoneSelection.sessionId);
-      setAssistantStatus(responseActive ? 'streaming' : 'idle');
       if (productionNamespace) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.chats(productionNamespace) });
         void queryClient.invalidateQueries({ queryKey: queryKeys.chat(productionNamespace, serverChatId) });
       }
       return true;
     } catch (error) {
-      activeResponseId.current = null;
-      activeResponseSubscription.current?.();
-      activeResponseSubscription.current = null;
-      setAssistantStatus('idle');
+      finishStart(false);
       // Like the web, a send refused for a usage limit stays in the chat with the error under it.
       if (isUsageLimitRejection(error) && productionNamespace) {
-        failOptimisticTurn({ queryClient, namespace: productionNamespace, responseId, error: { code: error.code, message: error.message } });
-        updateStoredMessage(key, responseId, { status: 'failed', error: error.message });
         const { onStartDiscarded: _discarded, ...retryOptions } = options ?? {};
         rejectedSends.current.set(responseId, {
           chatId: key,
@@ -3478,33 +3478,27 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           options: options ? retryOptions as Omit<SendOptions, 'onStartDiscarded'> : undefined,
           startsChat: !serverChatCreated,
         });
+        failOptimisticTurn({ queryClient, namespace: productionNamespace, responseId, error: { code: error.code, message: error.message } });
+        updateStoredMessage(key, responseId, { status: 'failed', error: error.message });
         return true;
       }
       // Must run before the chat is removed and navigation returns, so ChatView can restore the draft's presets.
-      if (startsChat && !serverChatCreated) options?.onStartDiscarded?.();
+      const discardChat = startsChat && !serverChatCreated && !restoreRejected.length;
+      if (discardChat) options?.onStartDiscarded?.();
       if (productionNamespace) {
         rejectOptimisticTurn({
           queryClient,
           namespace: productionNamespace,
           responseId,
-          discardChat: startsChat && !serverChatCreated,
+          discardChat,
         });
       }
+      if (discardChat) {
+        discardStoredChat(key);
+        setActiveChatId((current) => current === key ? null : current);
+        throw error;
+      }
       usePrototypeStore.setState((state) => {
-        if (startsChat && !serverChatCreated) {
-          const nextMessages = { ...state.messagesByChatId };
-          delete nextMessages[key];
-          const nextDetailLoaded = { ...state.detailLoadedByChatId };
-          delete nextDetailLoaded[key];
-          const nextQueued = { ...state.queuedMessagesByChatId };
-          delete nextQueued[key];
-          return {
-            chats: state.chats.filter((chat) => chat.id !== key),
-            messagesByChatId: nextMessages,
-            detailLoadedByChatId: nextDetailLoaded,
-            queuedMessagesByChatId: nextQueued,
-          };
-        }
         const filteredMessages = selectChatMessages(state, key).filter((message) => message.id !== inputMessageId && message.id !== responseId);
         const markExpired = error instanceof ApiError && (error.code === 'temporary_chat_expired' || error.status === 404);
         const targetChat = state.chats.find((chat) => chat.id === key);
@@ -3516,20 +3510,20 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           } : {}),
         };
       });
-      if (startsChat && !serverChatCreated) setActiveChatId((current) => current === key ? null : current);
+      for (const restore of restoreRejected) restore?.();
       throw error;
     }
   };
 
-  const regenerateMessage = useCallback((message: Message) => {
+  const generationControlRef = useRef<GenerationSelection | null>(null);
+  const regenerateMessage = useCallback((message: Message, selection = generationControlRef.current) => {
     const chatId = message.chatId ?? activeChatId;
-    if (!chatId || !productionUserId || currentAssistantStatus(chatId) !== 'idle') return;
-    const modelId = selectedModel.id;
-    const selections = { ...presetSelections };
-    const agentMode = Boolean((usePreferencesStore.getState().agentModes[modelId] ?? true) && agentAvailable && selectedPrototypeModel?.agentEnabled);
+    if (!chatId || !productionUserId || selection?.chatId !== chatId) return;
+    const { modelId, presetSelections: selections, agentMode } = selection;
     const namespace = cacheNamespace(productionInstanceUrl, productionUserId);
     const responseId = Crypto.randomUUID();
-    const optimistic = cacheOptimisticBranch({
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
+    void createOptimisticBranch({
       queryClient,
       namespace,
       chatId,
@@ -3539,26 +3533,43 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       presetSelections: selections,
       agentMode,
       createdAt: Date.now(),
-    });
-    setAssistantStatus('thinking');
-    if (optimistic) trackActiveResponse(optimistic.snapshot);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
-    void regenerateServerResponse(message.id, modelId, selections, responseId, agentMode).then((response) => {
-      const responseActive = trackActiveResponse(response);
-      setAssistantStatus(responseActive ? (response.status === 'queued' ? 'thinking' : 'streaming') : 'idle');
-      void queryClient.invalidateQueries({ queryKey: queryKeys.chats(namespace) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.chat(namespace, chatId) });
+      request: () => regenerateServerResponse(message.id, modelId, selections, responseId, agentMode),
     }).catch((error) => {
-      activeResponseId.current = null;
-      activeResponseSubscription.current?.();
-      activeResponseSubscription.current = null;
-      rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: false });
-      setAssistantStatus('idle');
-      reportChatFailure('Couldn’t regenerate response', error, () => regenerateMessageRef.current(message));
+      reportChatFailure('Couldn’t regenerate response', error, () => regenerateMessageRef.current(message, selection));
     });
-  }, [activeChatId, agentAvailable, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, selectedPrototypeModel?.agentEnabled, trackActiveResponse]);
+  }, [activeChatId, productionInstanceUrl, productionUserId, queryClient]);
   const regenerateMessageRef = useRef(regenerateMessage);
   regenerateMessageRef.current = regenerateMessage;
+
+  const continueMessage = useCallback((message: Message) => {
+    if (rejectedSends.current.has(message.id)) return;
+    const chatId = message.chatId ?? activeChatId;
+    if (!chatId || !productionUserId || currentAssistantStatus(chatId) !== 'idle') return;
+    const modelId = message.modelId ?? selectedModel.id;
+    const selections = message.presetSelections ? { ...message.presetSelections } : { ...presetSelections };
+    const agentMode = Boolean(message.agentMode);
+    const namespace = cacheNamespace(productionInstanceUrl, productionUserId);
+    const responseId = Crypto.randomUUID();
+    const initialOutput = seedContinuedAgentOutput(message.outputItems);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
+    void createOptimisticBranch({
+      queryClient,
+      namespace,
+      chatId,
+      sourceResponseId: message.id,
+      responseId,
+      modelId,
+      presetSelections: selections,
+      initialOutput,
+      agentMode,
+      createdAt: Date.now(),
+      request: () => continueServerResponse(message.id, responseId),
+    }).catch((error) => {
+      reportChatFailure('Couldn’t continue response', error, () => continueMessageRef.current(message));
+    });
+  }, [activeChatId, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id]);
+  const continueMessageRef = useRef(continueMessage);
+  continueMessageRef.current = continueMessage;
 
   // Try again on a turn refused for a usage limit sends it again; other failed turns regenerate.
   const sendMessageRef = useRef(sendMessage);
@@ -3570,9 +3581,9 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     prepareAttachments?: PrepareAttachments,
   ) => sendMessageRef.current(value, attachments, options, prepareAttachments), []);
   const regenerateOrResend = useCallback((message: Message) => {
-    const rejected = rejectedSends.current.get(message.id);
+    const rejected = rejectedTurnForMessage(rejectedSends.current, message)?.turn;
     if (!rejected) return regenerateMessage(message);
-    if (currentAssistantStatus(message.chatId ?? activeChatId) !== 'idle') return;
+    if (rejected.chatId !== activeChatId || currentAssistantStatus(rejected.chatId) !== 'idle') return;
     void sendMessageRef.current(rejected.value, rejected.attachments, rejected.options)
       .catch((error) => reportChatFailure('Couldn’t send message', error));
   }, [activeChatId, currentAssistantStatus, regenerateMessage]);
@@ -3583,63 +3594,59 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     attachments: PreparedAttachment[] = [],
     agentMode = Boolean(message.agentMode),
   ): Promise<boolean> => {
+    const draftSelections = message.role === 'user' ? message.presetSelections ?? presetSelections : presetSelections;
+    const rejected = rejectedTurnForMessage(rejectedSends.current, message)?.turn;
+    if (rejected) {
+      if (message.role !== 'user' || !productionUserId || rejected.chatId !== activeChatIdRef.current) return false;
+      return sendMessageRef.current(content, attachments, {
+        temporary: false, autoExpire: false, ...rejected.options,
+        presetSelections: draftSelections, agentEnabled: agentMode,
+      });
+    }
     const chatId = message.chatId ?? activeChatId;
-    if (!chatId || !productionUserId || (message.role !== 'user' && currentAssistantStatus(chatId) !== 'idle')) return false;
+    if (!chatId || !productionUserId) return false;
     const modelId = selectedModel.id;
-    const selections = { ...presetSelections };
+    const selections = { ...draftSelections };
     const namespace = cacheNamespace(productionInstanceUrl, productionUserId);
     const responseId = Crypto.randomUUID();
     const sourceResponseId = message.id.endsWith(':input') ? message.id.slice(0, -6) : message.id;
-    const optimistic = cacheOptimisticBranch({
-      queryClient,
-      namespace,
-      chatId,
-      sourceResponseId,
-      responseId,
-      modelId,
-      presetSelections: selections,
-      ...(message.role === 'user' ? { editedInput: content } : { editedOutput: content }),
-      ...(message.role === 'user' ? {
-        editedAttachments: attachments.map((attachment) => ({
-          id: attachment.serverId,
-          name: attachment.name,
-          mimeType: attachment.mimeType,
-          sizeBytes: attachment.size ?? 0,
-        })),
-        agentMode,
-      } : {}),
-      createdAt: Date.now(),
-    });
-    if (message.role === 'user') {
-      setAssistantStatus('thinking');
-      if (optimistic) trackActiveResponse(optimistic.snapshot);
-    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
     try {
-      const response = await editServerMessage({
-        id: message.id,
-        content,
+      await createOptimisticBranch({
+        queryClient,
+        namespace,
+        chatId,
+        sourceResponseId,
+        responseId,
         modelId,
         presetSelections: selections,
-        attachmentIds: message.role === 'user' ? attachments.map((attachment) => attachment.serverId) : undefined,
-        agentMode: message.role === 'user' ? agentMode : undefined,
-        clientId: responseId,
+        ...(message.role === 'user' ? {
+          editedInput: content,
+          editedAttachments: attachments.map((attachment) => ({
+            id: attachment.serverId,
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            sizeBytes: attachment.size ?? 0,
+          })),
+          agentMode,
+        } : { editedOutput: content }),
+        createdAt: Date.now(),
+        request: () => editServerMessage({
+          id: message.id,
+          content,
+          modelId,
+          presetSelections: selections,
+          attachmentIds: message.role === 'user' ? attachments.map((attachment) => attachment.serverId) : undefined,
+          agentMode: message.role === 'user' ? agentMode : undefined,
+          clientId: responseId,
+        }),
       });
-      const responseActive = trackActiveResponse(response);
-      setAssistantStatus(responseActive ? (response.status === 'queued' ? 'thinking' : 'streaming') : 'idle');
-      void queryClient.invalidateQueries({ queryKey: queryKeys.chats(namespace) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.chat(namespace, chatId) });
       return true;
     } catch (error) {
-      activeResponseId.current = null;
-      activeResponseSubscription.current?.();
-      activeResponseSubscription.current = null;
-      rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: false });
-      setAssistantStatus('idle');
       reportChatFailure(message.role === 'user' ? 'Couldn’t edit message' : 'Couldn’t edit response', error);
       return false;
     }
-  }, [activeChatId, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, trackActiveResponse]);
+  }, [activeChatId, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id]);
 
   const activateMessageBranch = useCallback(async (message: Message, branchId: string) => {
     const chatId = message.chatId ?? activeChatId;
@@ -3658,31 +3665,23 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     });
   }, [activeChatId, productionInstanceUrl, productionUserId, queryClient]);
 
+  const stoppingResponses = useRef(new Set<string>());
   const stopGeneration = useCallback(() => {
-    if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
-    thinkingTimer.current = null;
-    setAssistantStatus('idle');
+    const chatId = activeChatIdRef.current;
+    if (!chatId) return;
     const store = usePrototypeStore.getState();
-    const activeMessages = selectChatMessages(store, activeChatIdRef.current);
-    const selectedResponseId = selectedInFlightResponseId(activeMessages);
-    const responseId = selectedResponseId ?? activeResponseId.current;
-    if (activeResponseId.current === responseId) {
-      activeResponseId.current = null;
-      activeResponseSubscription.current?.();
-      activeResponseSubscription.current = null;
-    }
-    if (responseId) {
-      const targetChatId = activeChatIdRef.current && activeMessages.some((message) => message.id === responseId)
-        ? activeChatIdRef.current
-        : Object.entries(store.messagesByChatId).find(([, list]) => list.some((message) => message.id === responseId))?.[0]
-          ?? store.chats.find((candidate) => candidate.messages.some((message) => message.id === responseId))?.id;
-      if (targetChatId) store.updateMessage(targetChatId, responseId, { status: 'stopped' });
-      void stopResponse(responseId).catch(() => undefined).finally(() => {
-        if (activeResponseId.current === responseId) activeResponseId.current = null;
-      });
-    }
-    AccessibilityInfo.announceForAccessibility('Response stopped');
+    const responseId = selectedInFlightResponseId(selectChatMessages(store, chatId));
+    if (!responseId || stoppingResponses.current.has(responseId)) return;
+    stoppingResponses.current.add(responseId);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    void stopResponse(responseId).then((result) => {
+      // Online, the cancellation snapshot drives the row and announcement.
+      if (result === 'queued') {
+        store.updateMessage(chatId, responseId, { status: 'stopped' });
+        AccessibilityInfo.announceForAccessibility('Stop queued');
+      }
+    }).catch((error) => reportChatFailure('Couldn’t stop response', error))
+      .finally(() => stoppingResponses.current.delete(responseId));
   }, []);
 
   const handleSaveTemporary = useCallback(() => {
@@ -3844,6 +3843,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           {/* The open drawer covers the chat, so Tab and the arrow keys stay out of it too. */}
           <FocusGate closed={!persistentSidebar && panelOpen} style={styles.flex}>
           <View collapsable={false} style={styles.flex} importantForAccessibility={!persistentSidebar && panelOpen ? 'no-hide-descendants' : 'auto'} accessibilityElementsHidden={!persistentSidebar && panelOpen}>
+          <RejectedSendContext.Provider value={rejectedSendDeletion}>
           <ChatView
             acceptIncomingFiles={!activeChatId && productionScopeReady && isFocused}
             title={activePrototypeChat?.title}
@@ -3858,6 +3858,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             models={availableModels}
             prototypeModel={selectedPrototypeModel}
             presetSelections={presetSelections}
+            generationControlRef={generationControlRef}
             composerInputRef={composerInputRef}
             composerFocusSuppressed={composerFocusSuppressed}
             composerFocusRequest={composerFocusRequest}
@@ -3865,9 +3866,8 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             onSend={stableSendMessage}
             onRemoteChatStarted={openStartedChat}
             onStop={stopGeneration}
-            localAssistantStatus={assistantStatus}
-            useRemoteAssistantStatus={Boolean(productionUserId)}
             onRegenerate={regenerateOrResend}
+            onContinue={continueMessage}
             onEdit={editMessage}
             onActivateBranch={activateMessageBranch}
             onOpenChat={openRecalledChat}
@@ -3890,6 +3890,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             stopShortcutEnabled={isFocused && (persistentSidebar || !panelOpen)}
             escapeActionRef={chatEscapeAction}
           />
+          </RejectedSendContext.Provider>
           </View>
           </FocusGate>
           {materialDrawer && !persistentSidebar ? <Reanimated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.drawerScrim, scrimAnimatedStyle]} /> : null}
@@ -3936,6 +3937,7 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
   // The open chat's draft, which Android's Reply quotes into; there is none to quote into in a chat
   // that can't be continued, or while a sent message is being edited.
   const quoteInComposer = useContext(ReplyComposerContext);
+  const rejectedSendDeletion = useContext(RejectedSendContext);
   const refresh = useCallback(() => {
     if (!message.chatId || !userId) return;
     const namespace = cacheNamespace(instanceUrl, userId);
@@ -3943,7 +3945,9 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
     void queryClient.invalidateQueries({ queryKey: queryKeys.chat(namespace, message.chatId) });
   }, [instanceUrl, message.chatId, queryClient, userId]);
 
-  return useCallback(function runAction(action: MessageAction): void {
+  const runAction = useCallback((action: MessageAction): void => {
+    // The user row can be memoized before the assistant row receives its 402.
+    const discardRejected = rejectedSendDeletion(message);
     if (['edit', 'delete', 'regenerate'].includes(action)) speechPlayback.stop();
     // Copies, shares, and quotes leave out the links to the Files items a message mentions; edits keep them.
     const readable = sentMessageReadableText(message.role, message.text);
@@ -3957,7 +3961,7 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
     }
     if (action === 'share-options') {
       const choices: { label: string; action: MessageAction }[] = [
-        ...(message.chatId ? [{ label: 'Share chat link', action: 'share-chat' as const }] : []),
+        ...(message.chatId && !discardRejected ? [{ label: 'Share chat link', action: 'share-chat' as const }] : []),
         { label: 'Share as text', action: 'share' },
         { label: 'Print', action: 'print' },
       ];
@@ -3984,12 +3988,13 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
     }
     if (action === 'delete') {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-      const explanation = message.role === 'user'
+      const explanation = discardRejected ? 'This removes the unsent message from this device.' : message.role === 'user'
         ? 'This removes the message and every response that follows from it. This cannot be undone.'
         : 'This removes this version of the response and every message that follows from it. This cannot be undone.';
       showAlert(message.role === 'user' ? 'Delete message?' : 'Delete this version?', explanation, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: () => {
+          if (discardRejected) return discardRejected();
           if (!message.chatId) return;
           void deleteServerMessage(message.id)
             .then(() => {
@@ -4009,7 +4014,7 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
     if (action === 'edit') {
       const chatId = message.chatId;
       if (!chatId) return;
-      if (message.role === 'user') {
+      if (message.role === 'user' || Platform.OS === 'ios') {
         onEdit(message, message.text);
         return;
       }
@@ -4056,7 +4061,8 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
       regenerate: 'Regenerate response',
     } as const;
     showAlert(labels[action], readable.slice(0, 120));
-  }, [instanceUrl, message, onEdit, onRegenerate, queryClient, quoteInComposer, refresh, userId]);
+  }, [instanceUrl, message, onEdit, onRegenerate, queryClient, quoteInComposer, refresh, rejectedSendDeletion, userId]);
+  return { runAction, refusedResponse: message.role === 'assistant' && Boolean(rejectedSendDeletion(message)) };
 }
 
 /** The long-press message actions' state, shared by the context menu and its screen reader actions. */
@@ -4077,12 +4083,12 @@ function useMessageMenu({ message, onEdit, onRegenerate }: {
   const canSpeak = canReadMessageAloud(message, readable);
   const speak = useCallback(() => { void readAloud(speechKey, readable).then(() => { const error = speechPlayback.getSnapshot().error; if (error) showAlert('Read aloud', error); }).catch(error => showAlert('Read aloud', error.message)); }, [readable, speechKey]);
   const speechLabel = speaking ? (speechPhase === 'loading' ? 'Stop preparing speech' : 'Stop reading') : 'Read aloud';
-  const runAction = useMessageActionRunner({ message, onEdit, onRegenerate });
+  const { runAction, refusedResponse } = useMessageActionRunner({ message, onEdit, onRegenerate });
   const canReport = useCanReportMessage(message);
   // A response can only be deleted as one of several versions; the user message owns the last one.
   const canDelete = message.role === 'user' || (message.branches?.length ?? 0) > 1;
   const deleteLabel = message.role === 'user' ? 'Delete message' : 'Delete version';
-  return { canDelete, canReport, canSpeak, deleteLabel, readable, runAction, speak, speaking, speechKey, speechLabel };
+  return { canDelete, canReport, canSpeak, deleteLabel, readable, refusedResponse, runAction, speak, speaking, speechKey, speechLabel };
 }
 
 /**
@@ -4091,14 +4097,17 @@ function useMessageMenu({ message, onEdit, onRegenerate }: {
  */
 function messageAccessibilityActions(message: Message, menu: MessageMenu, enabled: boolean) {
   const { canDelete, canReport, canSpeak, deleteLabel, runAction, speak, speechLabel } = menu;
-  if (!enabled) return {};
-  const actions: { name: string; label: string; run: () => void }[] = [
+  const waiting = !enabled && message.role === 'assistant' && Platform.OS === 'ios'
+    && (message.status === 'queued' || message.status === 'streaming');
+  if (!enabled && !waiting) return {};
+  const regenerate = { name: 'regenerate', label: 'Regenerate response', run: () => runAction('regenerate') };
+  const actions: { name: string; label: string; run: () => void }[] = waiting ? [regenerate] : [
     { name: 'copy', label: 'Copy', run: () => runAction('copy') },
     { name: 'share', label: 'Share', run: () => runAction(Platform.OS === 'ios' ? 'share-options' : 'share') },
     ...(Platform.OS === 'ios' ? [] : [{ name: 'print', label: 'Print', run: () => runAction('print') }]),
     { name: 'reply', label: 'Reply', run: () => runAction('reply') },
     { name: 'edit', label: message.role === 'user' ? 'Edit message' : 'Edit response', run: () => runAction('edit') },
-    ...(message.role === 'assistant' ? [{ name: 'regenerate', label: 'Regenerate response', run: () => runAction('regenerate') }] : []),
+    ...(message.role === 'assistant' ? [regenerate] : []),
     ...(canSpeak ? [{ name: 'read-aloud', label: speechLabel, run: speak }] : []),
     ...(canReport ? [{ name: 'report', label: 'Report message', run: () => runAction('report') }] : []),
     ...(canDelete ? [{ name: 'delete', label: deleteLabel, run: () => runAction('delete') }] : []),
@@ -4232,6 +4241,7 @@ function MessageContextMenu({
   menu,
   onSelectText,
   inert = false,
+  pending = false,
   children,
 }: {
   message: Message;
@@ -4242,6 +4252,8 @@ function MessageContextMenu({
   onSelectText?: () => void;
   /** Android: no menu, while a long press belongs to the text selected in place. */
   inert?: boolean;
+  /** No text to copy, share or edit before the first token. */
+  pending?: boolean;
   children: ReactNode;
 }) {
   const { styles } = useChatStyles();
@@ -4269,13 +4281,17 @@ function MessageContextMenu({
     </View>
   ), [message.role, model, previewText, streaming, styles]);
 
+  // The notice already offers Try again. There is no saved answer to edit, share or report.
+  if (menu.refusedResponse) return <>{children}</>;
   return (
     <NativeObjectContextMenu
       fillWidth={message.role === 'assistant'}
       androidActions={Platform.OS === 'android' && !inert ? androidContextMenuActions(message, androidMessageActions(message, menu, onSelectText ?? (() => setSelecting(true)))) : undefined}
       style={message.role === 'user' ? styles.userMessageContextHost : styles.assistantMessageContextHost}
       preview={preview}
-      items={(
+      items={pending ? (
+        <SwiftUIButton label="Regenerate response" systemImage="arrow.clockwise" onPress={() => runAction('regenerate')} />
+      ) : (
         <>
           <SwiftUIControlGroup>
             <SwiftUIButton label="Copy" systemImage="doc.on.doc" onPress={() => runAction('copy')} />
@@ -4508,7 +4524,7 @@ function SentAttachmentContextMenu({ attachment, message, onEdit, onOpen, onRege
   children: ReactNode;
 }) {
   const { styles } = useChatStyles();
-  const runMessageAction = useMessageActionRunner({ message, onEdit, onRegenerate });
+  const { runAction: runMessageAction } = useMessageActionRunner({ message, onEdit, onRegenerate });
   // Mentioned Files items show beside the attachments, not as text.
   const attachmentOnly = message.role === 'user' && !sentMessageParts(message.role, message.text).text;
   // Message attachments carry their server id; optimistic ones are uploading until `ready`.
@@ -5366,26 +5382,68 @@ function AssistantFrame({ children, model, sideRail, time, spokenTime = time, he
 }
 
 /**
- * A failed response's error with Try again, plus View Usage when a plan's usage limit stopped it, and
- * Claim when the signup promo would let it continue (only where the app shows credits), which retries
- * the response once the credits are in.
+ * A failed response's error with Continue (when saved agent progress exists) or Try again, plus
+ * View Usage when a plan's usage limit stopped it, and Claim when the signup promo would let it
+ * continue (only where the app shows credits), which continues or retries once the credits are in.
  */
-function ResponseErrorNotice({ message, onRetry }: { message: Message; onRetry: (message: Message) => void }) {
+function ResponseErrorNotice({ message, onRetry, onContinue }: { message: Message; onRetry: (message: Message) => void; onContinue?: (message: Message) => void }) {
   const { styles, COLORS } = useChatStyles();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const credits = useCreditsAvailable();
   const limited = isUsageLimitMessage(message.error);
   const errorText = limited && message.error ? usageLimitNoticeText(message.error, credits) : message.error;
+  const resumable = Boolean(message.canContinue && onContinue);
   return <View style={styles.responseError}>
     <Icon name="exclamationmark.triangle" size={15} color={COLORS.critical} />
     <View style={styles.responseErrorBody}>
       <Text accessibilityLabel={`Response failed: ${errorText ?? ''}`} style={styles.responseErrorMessage}>{errorText}</Text>
       <View style={styles.responseErrorActions}>
+        {resumable ? <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onContinue!(message)}>
+          <Text style={styles.tryAgainText}>Continue</Text>
+        </AppPressable> : null}
         {limited ? <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => { Keyboard.dismiss(); navigation.navigate('SettingsDetail', { section: 'usage' }); }}>
           <Text style={styles.tryAgainText}>View Usage</Text>
         </AppPressable> : null}
-        {credits && isOutOfUsageMessage(message.error) ? <SignupPromoChatAction style={styles.textButton} textStyle={styles.tryAgainText} hitSlop={TEXT_BUTTON_HIT_SLOP} onClaimed={() => onRetry(message)} /> : null}
-        <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRetry(message)}><Text style={styles.tryAgainText}>Try again</Text></AppPressable>
+        {credits && isOutOfUsageMessage(message.error) ? <SignupPromoChatAction style={styles.textButton} textStyle={styles.tryAgainText} hitSlop={TEXT_BUTTON_HIT_SLOP} onClaimed={() => (resumable ? onContinue!(message) : onRetry(message))} /> : null}
+        <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRetry(message)}><Text style={styles.tryAgainText}>{resumable ? 'Start over' : 'Try again'}</Text></AppPressable>
+      </View>
+    </View>
+  </View>;
+}
+
+/**
+ * Low-balance / daily-limit warning shown below a completed response when a billable tool (such as
+ * image generation) couldn't run. Only offers Add Credits / promo claim where `useCreditsAvailable` allows.
+ */
+function ToolUsageLimitNotice({ failure, message, onRetry }: { failure: ToolUsageLimitFailure; message: Message; onRetry: (message: Message) => void }) {
+  const { styles, COLORS } = useChatStyles();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const credits = useCreditsAvailable();
+  const webBilling = useOpenWebBilling();
+  const text = toolUsageLimitNoticeText(failure, credits);
+  const canAddCredits = credits && failure.code === 'insufficient_balance';
+  return <View style={styles.responseWarning}>
+    <Icon name="exclamationmark.triangle" size={15} color={COLORS.warning} />
+    <View style={styles.responseErrorBody}>
+      <Text style={styles.responseWarningMessage}>{text}</Text>
+      <View style={styles.responseErrorActions}>
+        {canAddCredits ? <AppPressable
+          accessibilityRole="button"
+          accessibilityState={{ disabled: webBilling.opening !== null, busy: webBilling.opening === 'topup' }}
+          disabled={webBilling.opening !== null}
+          hitSlop={TEXT_BUTTON_HIT_SLOP}
+          style={styles.textButton}
+          onPress={() => { Keyboard.dismiss(); void webBilling.open({ addCredits: true }); }}
+        >
+          <Text style={styles.responseWarningActionText}>{webBilling.opening === 'topup' ? 'Opening…' : 'Add Credits'}</Text>
+        </AppPressable> : null}
+        {canAddCredits ? <SignupPromoChatAction style={styles.textButton} textStyle={styles.responseWarningActionText} hitSlop={TEXT_BUTTON_HIT_SLOP} onClaimed={() => onRetry(message)} /> : null}
+        <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => { Keyboard.dismiss(); navigation.navigate('SettingsDetail', { section: 'usage' }); }}>
+          <Text style={styles.responseWarningActionText}>View Usage</Text>
+        </AppPressable>
+        <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRetry(message)}>
+          <Text style={styles.responseWarningActionText}>Try again</Text>
+        </AppPressable>
       </View>
     </View>
   </View>;
@@ -5398,6 +5456,7 @@ const MessageRow = memo(function MessageRow({
   onPreviewFile,
   onPreviewImages,
   onRegenerate,
+  onContinue,
   onActivateBranch,
   onOpenChat,
   onStop,
@@ -5410,6 +5469,7 @@ const MessageRow = memo(function MessageRow({
   onPreviewFile: (attachment: Attachment) => void;
   onPreviewImages: (attachments: Attachment[], selected: Attachment, origin?: AttachmentImageTransitionOrigin) => void;
   onRegenerate: (message: Message) => void;
+  onContinue?: (message: Message) => void;
   onActivateBranch: (message: Message, branchId: string) => Promise<void>;
   onOpenChat: (chatId: string) => void;
   onStop: () => void;
@@ -5422,9 +5482,9 @@ const MessageRow = memo(function MessageRow({
   // A user message's last paragraph of links to Files items shows as cards beside its attachments.
   const sent = useMemo(() => sentMessageParts(message.role, message.text), [message.role, message.text]);
   const menu = useMessageMenu({ message, onEdit, onRegenerate });
-  const headerActions = messageAccessibilityActions(message, menu, message.role === 'user'
+  const headerActions = messageAccessibilityActions(message, menu, !menu.refusedResponse && (message.role === 'user'
     ? message.text.length > 0
-    : Boolean(message.text || message.error || message.outputItems?.length || message.status === 'stopped'));
+    : Boolean(message.text || message.error || message.outputItems?.length || message.status === 'stopped')));
   // Token counts only accompany answer text, but a settled cost shows even when a reply stopped or failed
   // before writing any, as on web. Android shows token counts only with costs, under the action row.
   const metaLabel = message.role === 'assistant' ? responseMetaLabel(message.text ? message.meta : undefined, message.costMicros, showResponseCost, Platform.OS !== 'android' || showResponseCost) : undefined;
@@ -5466,6 +5526,7 @@ const MessageRow = memo(function MessageRow({
     return true;
   }, [sources]);
   const costLimit = useMemo(() => findCostLimitItem(message.outputItems), [message.outputItems]);
+  const toolUsageLimit = useMemo(() => !message.error ? findToolUsageLimitFailure(message.outputItems) : undefined, [message.error, message.outputItems]);
   const [costLimitPending, setCostLimitPending] = useState(false);
   const costLimitKey = costLimit ? `${costLimit.limit_micros}:${costLimit.status}` : undefined;
   useEffect(() => setCostLimitPending(false), [costLimitKey]);
@@ -5640,9 +5701,14 @@ const MessageRow = memo(function MessageRow({
               </AssistantTimelineMenu>
             ) : message.error ? (
               <MessageContextMenu message={message} model={model} menu={menu}>
-                <ResponseErrorNotice message={message} onRetry={onRegenerate} />
+                <ResponseErrorNotice message={message} onRetry={onRegenerate} onContinue={onContinue} />
               </MessageContextMenu>
-            ) : streaming ? <ResponsePendingIndicator /> : null}
+            ) : streaming ? (
+              // Give the SwiftUI host a new measurement when text replaces the dots.
+              <AssistantTimelineMenu key="pending" message={message} model={model} menu={menu} pending>
+                <View style={styles.assistantContent}><ResponsePendingIndicator /></View>
+              </AssistantTimelineMenu>
+            ) : null}
             {screenChatId && screenActivityIndex < 0 ? <OpenScreenButton chatId={screenChatId} /> : null}
             {extraOutput.map((item, index) => (
               <ExtraOutputRow key={`${String(item.type)}:${index}`} item={item} />
@@ -5695,8 +5761,30 @@ const MessageRow = memo(function MessageRow({
             )}
             {filesPermission && (Platform.OS === 'android' || !filesPermissionExpired) ? <FilesPermissionPrompt key={filesPermission.id} responseId={message.id} item={filesPermission} expired={filesPermissionExpired} /> : null}
             {phoneConfirmation && (Platform.OS === 'android' || !phoneConfirmationExpired) ? <PhoneConfirmationPrompt key={phoneConfirmation.id} responseId={message.id} item={phoneConfirmation} expired={phoneConfirmationExpired} /> : null}
-            {message.error && timeline.length > 0 && <ResponseErrorNotice message={message} onRetry={onRegenerate} />}
-            {!message.error && message.status === 'stopped' && <MessageContextMenu message={message} model={model} menu={menu}><View style={styles.responseError}><Icon name="stop.circle" size={15} color={COLORS.muted} /><Text style={styles.responseErrorText}>Response stopped before completion.</Text><AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRegenerate(message)}><Text style={styles.tryAgainText}>Try again</Text></AppPressable></View></MessageContextMenu>}
+            {message.error && timeline.length > 0 && <ResponseErrorNotice message={message} onRetry={onRegenerate} onContinue={onContinue} />}
+            {!streaming && !message.error && toolUsageLimit ? <ToolUsageLimitNotice failure={toolUsageLimit} message={message} onRetry={onRegenerate} /> : null}
+            {!message.error && message.status === 'stopped' && (
+              <MessageContextMenu message={message} model={model} menu={menu}>
+                {message.canContinue && onContinue ? (
+                  <View style={styles.responseError}>
+                    <Icon name="stop.circle" size={15} color={COLORS.muted} />
+                    <View style={styles.responseErrorBody}>
+                      <Text style={styles.responseErrorMessage}>Response stopped before completion.</Text>
+                      <View style={styles.responseErrorActions}>
+                        <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onContinue(message)}>
+                          <Text style={styles.tryAgainText}>Continue</Text>
+                        </AppPressable>
+                        <AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRegenerate(message)}>
+                          <Text style={styles.tryAgainText}>Start over</Text>
+                        </AppPressable>
+                      </View>
+                    </View>
+                  </View>
+                ) : (
+                  <View style={styles.responseError}><Icon name="stop.circle" size={15} color={COLORS.muted} /><Text style={styles.responseErrorText}>Response stopped before completion.</Text><AppPressable accessibilityRole="button" hitSlop={TEXT_BUTTON_HIT_SLOP} style={styles.textButton} onPress={() => onRegenerate(message)}><Text style={styles.tryAgainText}>Try again</Text></AppPressable></View>
+                )}
+              </MessageContextMenu>
+            )}
             {message.agentMode && streaming && capacityWorkspace?.state === 'waiting' && canContinueWithoutAgent && (
               <AppPressable
                 accessibilityRole="button"
@@ -6661,7 +6749,6 @@ type ChatTranscriptProps = Pick<FlatListProps<Message>,
   readerAnchor: ReaderAnchor;
   listRef: RefObject<FlatList<Message> | null>;
   /** Shown after the latest message while a reply is pending and has no row of its own. */
-  pendingContent: ReactElement | null;
   /** Android: the height a short chat leaves free under its latest message, 0 once it fills the screen. */
   onFreeSpaceChange?: (height: number) => void;
 };
@@ -6671,7 +6758,7 @@ type ChatTranscriptProps = Pick<FlatListProps<Message>,
  * so a streamed update re-renders the list and its growing row, not the header or composer.
  */
 const ChatTranscript = memo(function ChatTranscript({
-  chatId, chatModelId, openingTransition, measuredTranscriptId, readerAnchor, listRef, pendingContent, onFreeSpaceChange, contentContainerStyle, ...listProps
+  chatId, chatModelId, openingTransition, measuredTranscriptId, readerAnchor, listRef, onFreeSpaceChange, contentContainerStyle, ...listProps
 }: ChatTranscriptProps) {
   const { styles } = useChatStyles();
   const prototypeMessages = usePrototypeStore((state) => selectChatMessages(state, chatId));
@@ -6695,14 +6782,9 @@ const ChatTranscript = memo(function ChatTranscript({
   }, [onFreeSpaceChange]);
   // A transcript that is gone leaves no free space behind for the next one to inherit.
   useLayoutEffect(() => () => onFreeSpaceChange?.(0), [onFreeSpaceChange]);
-  // Drawn upright inside the inverted list: the pending reply sits under the latest message, the
-  // free space below it.
   const listHeader = useMemo(() => SINGLE_TRANSCRIPT_LIST ? (
-    <View style={transcriptListStyles.fill}>
-      {pendingContent}
-      <View onLayout={reportFreeSpace} style={transcriptListStyles.fill} />
-    </View>
-  ) : inverted ? pendingContent : null, [inverted, pendingContent, reportFreeSpace]);
+    <View onLayout={reportFreeSpace} style={transcriptListStyles.fill} />
+  ) : null, [reportFreeSpace]);
   if (openingTransition && measuredTranscriptId.current !== chatId && hasLargeInitialMessage(messages)) return null;
   return (
     <InvertedWheelView inverted={inverted} style={styles.flex}>
@@ -6731,16 +6813,17 @@ const ChatTranscript = memo(function ChatTranscript({
       // Android has no interactive dismissal: a drag closes the keyboard, a finger resting on a message doesn't.
       // Typing on a hardware keyboard carries on in the composer while the chat scrolls.
       keyboardDismissMode={Platform.OS === 'android' ? (hardwareKeyboard ? 'none' : 'on-drag') : 'interactive'}
-      keyboardShouldPersistTaps="handled"
+      // iOS handles dismissal at touch end. Otherwise the list can claim the
+      // first tap before Try again inside a SwiftUI context menu receives it.
+      keyboardShouldPersistTaps={Platform.OS === 'ios' ? 'always' : 'handled'}
       // Android scrolls a newly focused row into view. Message text takes focus to be selected, and
       // must not move under the finger then; an inverted list's flip also throws the sums off. Tab
       // from a hardware keyboard still brings a row into view.
       scrollsChildToFocus={Platform.OS === 'android' ? hardwareKeyboard && !inverted : undefined}
       testID={`chat-transcript-${chatId ?? 'unsaved-chat'}`}
       keyExtractor={messageKeyExtractor}
-      ListHeaderComponent={listHeader}
+      ListHeaderComponent={listHeader ?? IOS_TRANSCRIPT_ORIGIN}
       ListHeaderComponentStyle={SINGLE_TRANSCRIPT_LIST ? transcriptListStyles.fill : undefined}
-      ListFooterComponent={inverted ? null : pendingContent}
       ref={listRef}
       scrollEventThrottle={16}
       style={styles.flex}
@@ -6750,8 +6833,9 @@ const ChatTranscript = memo(function ChatTranscript({
 });
 
 const ChatView = memo(function ChatView({
-  acceptIncomingFiles, title, chatId, chatModelId, onTranscriptReady, openingChatId, draftNamespace, keyboardLayoutEnabled, transcriptTransitionActive, model, models, prototypeModel, presetSelections: defaultPresetSelections, composerInputRef, composerFocusSuppressed, composerFocusRequest, onSend, onRemoteChatStarted, localAssistantStatus, useRemoteAssistantStatus,
-  onEdit, onRegenerate, onActivateBranch, onOpenChat, onStop, onTogglePanel, onSelectModel, onSavePresetDefault, onNewChat, onSaveTemporary, persistentSidebar, sidebarVisible, sidebarWidth, foldMargin, temporary, autoExpire, expirationPeriod, showAutoExpirationControl, expired, savingTemporary, onTemporaryChange, onAutoExpirationChange, stopShortcutEnabled, escapeActionRef,
+  generationControlRef,
+  acceptIncomingFiles, title, chatId, chatModelId, onTranscriptReady, openingChatId, draftNamespace, keyboardLayoutEnabled, transcriptTransitionActive, model, models, prototypeModel, presetSelections: defaultPresetSelections, composerInputRef, composerFocusSuppressed, composerFocusRequest, onSend, onRemoteChatStarted,
+  onEdit, onRegenerate, onContinue, onActivateBranch, onOpenChat, onStop, onTogglePanel, onSelectModel, onSavePresetDefault, onNewChat, onSaveTemporary, persistentSidebar, sidebarVisible, sidebarWidth, foldMargin, temporary, autoExpire, expirationPeriod, showAutoExpirationControl, expired, savingTemporary, onTemporaryChange, onAutoExpirationChange, stopShortcutEnabled, escapeActionRef,
 }: {
   acceptIncomingFiles: boolean;
   /** The open chat's title, announced as the screen's heading. */
@@ -6767,15 +6851,15 @@ const ChatView = memo(function ChatView({
   models: Model[];
   prototypeModel?: PrototypeModel;
   presetSelections: GenerationSelections;
+  generationControlRef: RefObject<GenerationSelection | null>;
   composerInputRef: RefObject<TextInput | null>;
   composerFocusSuppressed: boolean;
   composerFocusRequest: { revision: number; target: 'composer' | 'content' };
   onRemoteChatStarted: (chatId: string) => void;
   onSend: (value?: string, attachments?: ComposerAttachment[], options?: SendOptions, prepareAttachments?: PrepareAttachments) => Promise<boolean>;
-  localAssistantStatus: 'idle' | 'thinking' | 'streaming';
-  useRemoteAssistantStatus: boolean;
   onEdit: (message: Message, content: string, attachments?: PreparedAttachment[], agentMode?: boolean) => Promise<boolean>;
   onRegenerate: (message: Message) => void;
+  onContinue?: (message: Message) => void;
   onActivateBranch: (message: Message, branchId: string) => Promise<void>;
   onOpenChat: (chatId: string) => void;
   onStop: () => void;
@@ -6809,7 +6893,7 @@ const ChatView = memo(function ChatView({
   const messageCount = usePrototypeStore((state) => selectChatMessages(state, chatId).length);
   const latestMessageId = usePrototypeStore((state) => hasTranscriptPositionObserver() ? selectChatMessages(state, chatId).at(-1)?.id : undefined);
   const modelsById = useMemo(() => buildDisplayModelMap(models), [models]);
-  const remoteAssistantStatus = usePrototypeStore((state) => selectedAssistantStatus(selectChatMessages(state, chatId)));
+  const assistantStatus = usePrototypeStore((state) => selectedAssistantStatus(selectChatMessages(state, chatId)));
   const queuedMessages = usePrototypeStore((state) => selectChatQueuedMessages(state, chatId) ?? EMPTY_MOBILE_QUEUE);
   const chatLoaded = usePrototypeStore((state) => selectChatDetailLoaded(state, chatId));
   const chatLoadIssue = usePrototypeStore((state) => Platform.OS === 'android' && chatId && state.chatLoadIssue?.chatId === chatId
@@ -6822,9 +6906,6 @@ const ChatView = memo(function ChatView({
     : modelCatalogStatus === 'error' ? 'Messages can’t be sent until models load.'
       : modelCatalogStatus === 'ready' ? 'No model is available to send to. Ask an administrator to enable one.'
         : null;
-  const assistantStatus = useRemoteAssistantStatus
-    ? remoteAssistantStatus
-    : localAssistantStatus === 'idle' ? remoteAssistantStatus : localAssistantStatus;
   const queueClient = useQueryClient();
   const [queueBusy, setQueueBusy] = useState(false);
   const queueEditRef = useRef<{ id: string; chatId: string; namespace: string; model: Model; presets: Record<string, GenerationSelections> } | null>(null);
@@ -6835,6 +6916,16 @@ const ChatView = memo(function ChatView({
     () => resolveGenerationSelections(prototypeModel, draftPresets[model.id] ?? defaultPresetSelections),
     [defaultPresetSelections, draftPresets, model.id, prototypeModel],
   );
+  // Keep the peer's model while the picker shows a local fallback.
+  const [unavailableDraftModel, setUnavailableDraftModel] = useState<ComposerState['model']>(null);
+  const { sharedPresets, sharedModel } = useMemo(
+    () => composerDraftModel(model.id, presetSelections, draftPresets[model.id], unavailableDraftModel),
+    [draftPresets, model.id, presetSelections, unavailableDraftModel],
+  );
+  const selectDraftModel = useCallback((selected: Model) => {
+    if (!queueEditRef.current) setUnavailableDraftModel(null);
+    onSelectModel(selected);
+  }, [onSelectModel]);
   const draftPresetsRef = useRef(draftPresets);
   draftPresetsRef.current = draftPresets;
   /** The draft scope whose presets are settled, so late-loading history no longer reseeds them. */
@@ -6864,9 +6955,10 @@ const ChatView = memo(function ChatView({
   };
   const onSelectPreset = useCallback((presetId: string, choiceId: string) => {
     const scope = activeDraftRef.current?.scope ?? null;
-    const selections = { ...presetSelections, [presetId]: choiceId };
+    const selections = { ...sharedPresets, [presetId]: choiceId };
     // A queue edit's choices belong to the queued message; restoreComposer puts the draft's back.
     if (!queueEditRef.current) {
+      setUnavailableDraftModel(null);
       settledPresetScopeRef.current = scope;
       // Chats only: new-chat drafts start fresh like web.
       if (scope && chatId) chosenPresetsRef.current.set(scope, { ...chosenPresetsRef.current.get(scope), [model.id]: selections });
@@ -6875,7 +6967,7 @@ const ChatView = memo(function ChatView({
     // Match web: regular new-chat choices become model defaults; existing and temporary chats stay scoped.
     if (!chatId && !temporary && !handoffBusyRef.current) onSavePresetDefault(model.id, presetId, choiceId);
     Haptics.selectionAsync();
-  }, [chatId, model.id, onSavePresetDefault, presetSelections, temporary]);
+  }, [chatId, model.id, onSavePresetDefault, sharedPresets, temporary]);
   const insets = useSafeAreaInsets();
   const colorScheme = useColorScheme();
   const { reduceMotion, reduceTransparency } = useAccessibilityPreferences();
@@ -6950,7 +7042,7 @@ const ChatView = memo(function ChatView({
   const tailSettleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const submittedTurnFollowRevision = useRef(0);
   const measuredContentHeight = useRef(0);
-  const bottomAnchored = usesBottomAnchoredTranscript(messageCount, SINGLE_TRANSCRIPT_LIST);
+  const { key: transcriptKey, bottomAnchored } = transcriptLayout(draftNamespace, chatId, messageCount, SINGLE_TRANSCRIPT_LIST);
 
   const keyboardBlankSpace = useSharedValue(0);
   const composerPadding = useSharedValue(0);
@@ -6975,6 +7067,11 @@ const ChatView = memo(function ChatView({
     setAgentSelection((current) => current.enabled === enabled ? current : { ...current, enabled });
   }, []);
   const activeAgentEnabled = canUseAgent && agentEnabled;
+  // A memoized row can outlive several changes to the composer controls.
+  // Capture the visible chat's settings at Regenerate, as the web composer does.
+  useImperativeHandle(generationControlRef, () => ({
+    chatId, modelId: model.id, presetSelections: { ...presetSelections }, agentMode: activeAgentEnabled,
+  }), [activeAgentEnabled, chatId, model.id, presetSelections]);
   // What the agent may do with Files here; the message's own Files references live in its draft.
   const filesNamespace = useFilesNamespace();
   const filesAccess = useChatFilesAccess(chatId, temporary);
@@ -7024,6 +7121,8 @@ const ChatView = memo(function ChatView({
     origin?: AttachmentImageTransitionOrigin;
   } | null>(null);
   const [messageEdit, setMessageEdit] = useState<MessageEditSession | null>(null);
+  const [responseEdit, setResponseEdit] = useState<Message | null>(null);
+  useLayoutEffect(() => { setResponseEdit(null); }, [chatId, draftNamespace]);
   const shelf = draftNamespace ? mobileShelf(draftNamespace) : null;
   const shelfRows = useSyncExternalStore(shelf?.subscribe ?? EMPTY_SHELF_SUBSCRIBE, shelf?.getSnapshot ?? EMPTY_SHELF_SNAPSHOT);
   const [shelfBusy, setShelfBusy] = useState(false);
@@ -7182,6 +7281,13 @@ const ChatView = memo(function ChatView({
     return () => { cancelled = true; };
   }, []);
   const keyboardSafeAreaOffset = Math.max(insets.bottom, 10) - 8;
+  // Keep the follow callback stable when a drawer takes over the keyboard.
+  // Changing it also resets the reader's scroll state for a new transcript.
+  const tailKeyboardOffset = useRef<number | null>(null);
+  const extraComposerHeight = useRef(0);
+  useLayoutEffect(() => {
+    tailKeyboardOffset.current = keyboardLayoutEnabled ? keyboardSafeAreaOffset : null;
+  }, [keyboardLayoutEnabled, keyboardSafeAreaOffset]);
   const keyboardOffset = useMemo(
     () => ({ closed: 0, opened: keyboardSafeAreaOffset }),
     [keyboardSafeAreaOffset],
@@ -7412,6 +7518,7 @@ const ChatView = memo(function ChatView({
     // Reset before hydration opens composer sync, which seeds unsaved drafts from current state.
     const entered = enterDraftPresets(pendingStartRef.current, { scope, draftId }, selectChatMessages(usePrototypeStore.getState(), chatId));
     pendingStartRef.current = entered.pending;
+    setUnavailableDraftModel(null);
     setDraftPresets({ ...entered.presets.presets, ...chosenPresetsRef.current.get(scope) });
     settledPresetScopeRef.current = entered.presets.settled ? scope : null;
     usedDictationRef.current = false;
@@ -7482,7 +7589,7 @@ const ChatView = memo(function ChatView({
     sharedState: {
       content: '',
       attachments: [],
-      model: { id: model.id, presets: presetSelections },
+      model: sharedModel,
       agentMode: agentEnabled,
       temporary,
       autoExpire,
@@ -7520,6 +7627,7 @@ const ChatView = memo(function ChatView({
         if (scope && chosen?.[remote.model.id]) chosenPresetsRef.current.set(scope, { ...chosen, [remote.model.id]: remote.model.presets });
         setDraftPresets((currentPresets) => ({ ...currentPresets, [remote.model!.id]: remote.model!.presets }));
         const selected = models.find((candidate) => candidate.id === remote.model!.id);
+        setUnavailableDraftModel(selected ? null : remote.model);
         if (selected && selected.id !== model.id) onSelectModel(selected);
       }
       if (!chatId) {
@@ -7531,6 +7639,12 @@ const ChatView = memo(function ChatView({
   const handleSharedModelConfirmed = useCallback(() => {
     settledPresetScopeRef.current = activeDraftRef.current?.scope ?? null;
   }, []);
+
+  useEffect(() => {
+    if (!unavailableDraftModel || messageEdit || hydratedComposerScope !== `${draftNamespace ?? 'local'}\u0000${currentLocalDraftId}`) return;
+    const restored = models.find((candidate) => candidate.id === unavailableDraftModel.id);
+    if (restored) selectDraftModel(restored);
+  }, [currentLocalDraftId, draftNamespace, hydratedComposerScope, messageEdit, models, selectDraftModel, unavailableDraftModel]);
 
   useEffect(() => {
     if (messageEditChatIdRef.current === chatId) return;
@@ -7623,6 +7737,12 @@ const ChatView = memo(function ChatView({
       // Editing would set the draft aside without the photos still on their way to it.
       if (isAttachmentPickPending()) return;
       beginMessageEdit(message);
+      return;
+    }
+    if (Platform.OS === 'ios') {
+      // Keep the editor outside the virtualized row. Saving replaces the row
+      // optimistically, before we know whether the server accepted the edit.
+      setResponseEdit(message);
       return;
     }
     void onEdit(message, content);
@@ -8326,7 +8446,7 @@ const ChatView = memo(function ChatView({
           return;
         }
         const accepted = await onEdit(
-          messageEdit.message,
+          { ...messageEdit.message, presetSelections },
           composerMessageText(submittedDraft.input),
           prepared as PreparedAttachment[],
           activeAgentEnabled,
@@ -8494,11 +8614,24 @@ const ChatView = memo(function ChatView({
   }, []);
 
   const scrollToMeasuredTail = useCallback((animated: boolean) => {
-    // scrollToEnd relies on VirtualizedList's last-cell estimate, which can be
-    // stale for one very tall native Markdown row. The measured content height
-    // is clamped by the native scroll view and reliably reaches the real tail.
-    listRef.current?.scrollToOffset({ animated, offset: bottomAnchored ? -transcriptTopInset.current : measuredContentHeight.current });
+    // Use the measured Markdown height instead of VirtualizedList's last-cell
+    // estimate. On iOS the previous blank-space inset can outlive a row resize.
+    if (bottomAnchored) {
+      listRef.current?.scrollToOffset({ animated, offset: -transcriptTopInset.current });
+      return;
+    }
+    const keyboardOffset = tailKeyboardOffset.current;
+    const lift = keyboardOffset !== null && KeyboardController.isVisible()
+      ? Math.max(0, KeyboardController.state().height - keyboardOffset) : 0;
+    const offset = chatTailOffset(chatViewportHeight.current, measuredContentHeight.current, lift, extraComposerHeight.current);
+    listRef.current?.scrollToOffset({ animated, offset });
   }, [bottomAnchored]);
+
+  const canFollowTail = useCallback(() => shouldFollowChatContent(
+    shouldAutoFollow.current && isNearBottom.current,
+    readerInteracting.current || readerTouching.current,
+    chatTailPending.current,
+  ), []);
 
   const scheduleTailSettle = useCallback(() => {
     cancelTailSettle();
@@ -8507,13 +8640,14 @@ const ChatView = memo(function ChatView({
     // then establish the true tail (including meta and branch controls).
     tailSettleTimer.current = setTimeout(() => {
       tailSettleTimer.current = null;
-      if (!chatTailPending.current || readerInteracting.current) return;
+      if (!canFollowTail()) return;
       scrollToMeasuredTail(false);
+      if (!chatTailPending.current) return;
       chatTailPending.current = false;
       isNearBottom.current = true;
       shouldAutoFollow.current = true;
     }, 180);
-  }, [cancelTailSettle, scrollToMeasuredTail]);
+  }, [canFollowTail, cancelTailSettle, scrollToMeasuredTail]);
 
   const beginReaderInteraction = useCallback(() => {
     if (chatId && hasTranscriptPositionObserver()) recordTranscriptPosition({ chatId, at: Date.now(), kind: 'readerStart' });
@@ -8561,25 +8695,17 @@ const ChatView = memo(function ChatView({
   }, [chatId, readerTailDistance, setMaintainReaderAnchor, updateBottomProximity]);
 
   const followContentIfNeeded = useCallback(() => {
-    const establishingChatTail = chatTailPending.current;
-    // Native anchoring owns long transcripts. Explicit sends can request the
-    // tail, but row measurement must never launch competing scroll corrections.
-    if (bottomAnchored && !establishingChatTail) return;
-    if (!shouldFollowChatContent(
-      shouldAutoFollow.current && isNearBottom.current,
-      readerInteracting.current || readerTouching.current,
-      establishingChatTail,
-    ) || pendingFollowFrame.current !== null) return;
+    const timing = chatResizeTiming(bottomAnchored, chatTailPending.current, assistantStatus !== 'idle');
+    if (timing === 'native' || !canFollowTail()) return;
+    // An iOS scroll animation started for an estimated height can outlive
+    // the correction to zero and leave the first prompt behind the header.
+    if (timing === 'settle' || chatTailPending.current) scheduleTailSettle();
+    if (timing === 'settle' || pendingFollowFrame.current !== null) return;
     pendingFollowFrame.current = requestAnimationFrame(() => {
       pendingFollowFrame.current = null;
-      if (!shouldFollowChatContent(
-        shouldAutoFollow.current && isNearBottom.current,
-        readerInteracting.current || readerTouching.current,
-        chatTailPending.current,
-      )) return;
-      scrollToMeasuredTail(chatTailPending.current ? false : assistantStatus === 'idle');
+      if (canFollowTail()) scrollToMeasuredTail(false);
     });
-  }, [assistantStatus, bottomAnchored, scrollToMeasuredTail]);
+  }, [assistantStatus, bottomAnchored, canFollowTail, scheduleTailSettle, scrollToMeasuredTail]);
 
   // Scroll events begin only once a finger moves, so a resting finger would
   // otherwise watch the reply keep scrolling beneath it. Android keeps the keyboard
@@ -8587,8 +8713,7 @@ const ChatView = memo(function ChatView({
   const beginReaderTouch = useCallback((event: GestureResponderEvent) => {
     // Android ends a text selection whenever the chat is touched away from it, so its toolbar never
     // lingers; the touch then selects, opens or scrolls as usual.
-    if (Platform.OS !== 'android') dismissOnScreenKeyboard();
-    else endTextSelectionForTouch(event.nativeEvent.pageX, event.nativeEvent.pageY);
+    if (Platform.OS === 'android') endTextSelectionForTouch(event.nativeEvent.pageX, event.nativeEvent.pageY);
     wheelScrollStartOffset.current = null;
     readerTouching.current = true;
     cancelPendingFollow();
@@ -8598,6 +8723,9 @@ const ChatView = memo(function ChatView({
   const endReaderTouch = useCallback(() => {
     if (!readerTouching.current) return;
     readerTouching.current = false;
+    // Dismissing on touch-down moves version buttons out from under the
+    // finger before Pressable can finish the tap.
+    if (Platform.OS !== 'android') dismissOnScreenKeyboard();
     // A drag that took over this touch reports next and decides on its own end.
     requestAnimationFrame(() => {
       if (readerTouching.current || readerInteracting.current) return;
@@ -8627,11 +8755,14 @@ const ChatView = memo(function ChatView({
     if (!SINGLE_TRANSCRIPT_LIST) keyboardBlankSpace.value = chatKeyboardBlankSpace(chatViewportHeight.current, height);
     followContentIfNeeded();
     if (chatId && chatLoaded && measuredTranscriptId.current === chatId) onTranscriptReady(chatId);
-    if (!chatTailPending.current) return;
-    scheduleTailSettle();
-  }, [chatId, chatLoaded, followContentIfNeeded, keyboardBlankSpace, onTranscriptReady, scheduleTailSettle]);
+  }, [chatId, chatLoaded, followContentIfNeeded, keyboardBlankSpace, onTranscriptReady]);
 
-  useEffect(() => {
+  const previousList = useRef({ transcriptKey, bottomAnchored });
+  useLayoutEffect(() => {
+    // A fresh inverted list starts at the tail. A retained list still has
+    // its offset from the opposite orientation, including the keyboard lift.
+    const flipped = previousList.current.transcriptKey === transcriptKey && previousList.current.bottomAnchored !== bottomAnchored;
+    previousList.current = { transcriptKey, bottomAnchored };
     submittedTurnFollowRevision.current += 1;
     isNearBottom.current = true;
     shouldAutoFollow.current = true;
@@ -8639,15 +8770,15 @@ const ChatView = memo(function ChatView({
     readerTouching.current = false;
     viewportMetrics.current = null;
     jumpingToBottom.current = false;
-    chatTailPending.current = !bottomAnchored;
+    chatTailPending.current = !bottomAnchored || flipped;
     setMaintainReaderAnchor(false);
     setScrollToBottomVisible(false);
     measuredContentHeight.current = 0;
     keyboardBlankSpace.value = 0;
     cancelPendingFollow();
     cancelTailSettle();
-    if (!bottomAnchored) scheduleTailSettle();
-  }, [bottomAnchored, cancelPendingFollow, cancelTailSettle, chatId, draftNamespace, keyboardBlankSpace, scheduleTailSettle, setMaintainReaderAnchor, setScrollToBottomVisible]);
+    if (chatTailPending.current) scheduleTailSettle();
+  }, [bottomAnchored, cancelPendingFollow, cancelTailSettle, keyboardBlankSpace, scheduleTailSettle, setMaintainReaderAnchor, setScrollToBottomVisible, transcriptKey]);
 
   useEffect(() => () => {
     cancelPendingFollow();
@@ -8665,6 +8796,7 @@ const ChatView = memo(function ChatView({
         onPreviewFile={openFilePreview}
         onPreviewImages={openImageViewer}
         onRegenerate={expired ? notifyExpiredTemporaryChat : onRegenerate}
+        onContinue={expired ? notifyExpiredTemporaryChat : onContinue}
         onActivateBranch={expired ? notifyExpiredTemporaryChatAsync : onActivateBranch}
         onOpenChat={onOpenChat}
         onStop={onStop}
@@ -8672,7 +8804,7 @@ const ChatView = memo(function ChatView({
         editingLocked={Boolean(messageEdit) || dictationBusy}
       />
     </View>
-  ), [assistantSideRail, expired, handleMessageEditAction, latestMessageId, messageEdit, dictationBusy, model, models, modelsById, onActivateBranch, onOpenChat, onRegenerate, onStop, openFilePreview, openImageViewer, styles.transcriptColumn]);
+  ), [assistantSideRail, expired, handleMessageEditAction, latestMessageId, messageEdit, dictationBusy, model, models, modelsById, onActivateBranch, onContinue, onOpenChat, onRegenerate, onStop, openFilePreview, openImageViewer, styles.transcriptColumn]);
 
   const empty = isEmptyConversation && assistantStatus === 'idle';
   const headerAction = resolveChatHeaderAction(chatId, messageCount, temporary);
@@ -8700,16 +8832,6 @@ const ChatView = memo(function ChatView({
     if (chatId && chatLoaded && messageCount === 0) onTranscriptReady(chatId);
     else if (chatId && chatLoaded && measuredTranscriptId.current === chatId && measuredContentHeight.current > 0) onTranscriptReady(chatId);
   }, [chatId, chatLoaded, messageCount, onTranscriptReady]);
-  // A response row in the transcript already shows its own pending state.
-  const hasPendingAssistant = remoteAssistantStatus !== 'idle';
-  const showPendingAssistant = assistantStatus === 'thinking' && !hasPendingAssistant;
-  const pendingAssistantContent = useMemo(() => showPendingAssistant ? (
-    <View style={[styles.assistantRow, styles.transcriptColumn]}>
-      <AssistantFrame model={model} sideRail={assistantSideRail} time="now">
-        <ResponsePendingIndicator />
-      </AssistantFrame>
-    </View>
-  ) : null, [assistantSideRail, model, showPendingAssistant, styles.assistantRow, styles.transcriptColumn]);
   // Not folded into hasAttachments below: a pending pick is not draft content yet, and counting
   // it would turn Stop into a disabled Send while a response is generating.
   const pendingDraftPicks = pendingAttachmentPicks(attachmentPicks.picks, {
@@ -8753,8 +8875,8 @@ const ChatView = memo(function ChatView({
   }), [dictationBusy, expired, messageEdit, queueBusy, queuedMessages, sending]);
   const selectWarnedModel = useCallback((id: string) => {
     const target = models.find((candidate) => candidate.id === id);
-    if (target) onSelectModel(target);
-  }, [models, onSelectModel]);
+    if (target) selectDraftModel(target);
+  }, [models, selectDraftModel]);
   const removeDraftReference = useCallback((id: string) => {
     updateComposerDraft(removeComposerReference(inputStore.get(), id));
   }, [inputStore, updateComposerDraft]);
@@ -8815,7 +8937,7 @@ const ChatView = memo(function ChatView({
     stableSubmitMessage();
     return true;
   }, [inputStore, stableSubmitMessage]);
-  const stopShortcutAvailable = stopShortcutEnabled && assistantStatus !== 'idle' && !messageEdit;
+  const stopShortcutAvailable = stopShortcutEnabled && assistantStatus !== 'idle' && !messageEdit && !responseEdit;
   useEffect(() => {
     setStopShortcutAvailable(stopShortcutAvailable);
     return () => setStopShortcutAvailable(false);
@@ -8958,9 +9080,9 @@ const ChatView = memo(function ChatView({
           />
           <Reanimated.View pointerEvents="box-none" style={[styles.modelTriggerWrap, verticalBar && styles.modelTriggerBelowCorner, modelTriggerAnimatedStyle]}>
             {Platform.OS === 'ios' ? (
-              <NativeModelMenu model={model} models={models} onSelectModel={onSelectModel} tinted={temporary} />
+              <NativeModelMenu model={model} models={models} onSelectModel={selectDraftModel} tinted={temporary} />
             ) : (
-              <AndroidModelMenu model={model} models={models} onSelectModel={onSelectModel} />
+              <AndroidModelMenu model={model} models={models} onSelectModel={selectDraftModel} />
             )}
           </Reanimated.View>
           <Reanimated.View
@@ -9064,7 +9186,7 @@ const ChatView = memo(function ChatView({
               <ChatColumnWidthContext.Provider value={chatColumnWidth}>
                 <MessageReportsContext.Provider value={!expired}>
                   <ChatTranscript
-                    key={`${draftNamespace}:${chatId ?? 'unsaved-chat'}:${bottomAnchored}`}
+                    key={transcriptKey}
                     chatId={chatId}
                     chatModelId={chatModelId}
                     openingTransition={transcriptTransitionActive && openingChatId === chatId}
@@ -9072,7 +9194,6 @@ const ChatView = memo(function ChatView({
                     readerAnchor={readerAnchor}
                     listRef={listRef}
                     contentContainerStyle={flatListContentContainerStyle}
-                    pendingContent={pendingAssistantContent}
                     onFreeSpaceChange={SINGLE_TRANSCRIPT_LIST ? updateTranscriptFreeSpace : undefined}
                     onContentSizeChange={handleContentSizeChange}
                     onLayout={handleTranscriptLayout}
@@ -9134,7 +9255,8 @@ const ChatView = memo(function ChatView({
             const reserve = Platform.OS === 'android'
               ? composerTranscriptReserve(layout.height, CHAT_COMPOSER_MESSAGE_GAP, CHAT_COMPOSER_BOTTOM_PADDING)
               : CHAT_COMPOSER_BOTTOM_PADDING;
-            composerPadding.value = Math.max(0, layout.height + CHAT_COMPOSER_MESSAGE_GAP - reserve);
+            extraComposerHeight.current = Math.max(0, layout.height + CHAT_COMPOSER_MESSAGE_GAP - reserve);
+            composerPadding.value = extraComposerHeight.current;
             if (Platform.OS === 'android') setMeasuredComposerReserve(reserve);
             composerHeight.value = layout.height;
             reportComposerHeight(layout.height);
@@ -9251,8 +9373,8 @@ const ChatView = memo(function ChatView({
                 draftNamespace={draftNamespace}
                 draftId={currentLocalDraftId}
                 attachments={attachments}
-                modelId={model.id}
-                presetSelections={presetSelections}
+                modelId={sharedModel.id}
+                presetSelections={sharedModel.presets}
                 agentEnabled={agentEnabled}
                 temporary={temporary}
                 autoExpire={autoExpire}
@@ -9397,6 +9519,14 @@ const ChatView = memo(function ChatView({
       </KeyboardStickyView>
       </View>
 
+      {responseEdit && responseEdit.chatId === chatId ? (
+        <ResponseEditSheet
+          key={responseEdit.id}
+          initialText={responseEdit.text}
+          onSave={(text) => onEdit(responseEdit, text)}
+          onClose={() => setResponseEdit((current) => current === responseEdit ? null : current)}
+        />
+      ) : null}
       {composerExpanded ? <ComposerExpandedEditor
         inputStore={inputStore}
         editable={composerEditable}
@@ -10512,11 +10642,14 @@ function createChatStyles(COLORS: ChatColors) { return StyleSheet.create({
   messageActionMeta: { flexShrink: 1, color: COLORS.muted, fontSize: 11, fontFamily: COLORS.mono, letterSpacing: -0.2, marginStart: 4 },
   selectTextContent: { paddingBottom: 24 },
   responseError: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,92,92,0.35)', backgroundColor: 'rgba(255,92,92,0.10)', borderRadius: 12, padding: 11, marginTop: 10 },
+  responseWarning: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(245,158,11,0.40)', backgroundColor: 'rgba(245,158,11,0.12)', borderRadius: 12, padding: 11, marginTop: 10 },
   responseErrorBody: { flex: 1, gap: 6 },
   responseErrorText: { color: COLORS.critical, flex: 1, fontSize: 12.5, lineHeight: 18 },
   responseErrorMessage: { color: COLORS.critical, fontSize: 12.5, lineHeight: 18 },
-  responseErrorActions: { flexDirection: 'row', gap: 16 },
+  responseWarningMessage: { color: COLORS.warning, fontSize: 12.5, lineHeight: 18 },
+  responseErrorActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 16, rowGap: 8 },
   tryAgainText: { color: COLORS.criticalAction, fontSize: 12.5, fontWeight: '700', lineHeight: 18 },
+  responseWarningActionText: { color: COLORS.warning, fontSize: 12.5, fontWeight: '700', lineHeight: 18 },
   // Android: a text button's own bounds reach 48 dp (see TEXT_BUTTON_HIT_SLOP); the negative margins keep its layout.
   textButton: Platform.OS === 'android' ? { minHeight: 48, justifyContent: 'center', paddingVertical: 15, marginVertical: -15, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 24 } : {},
   otherOutput: { borderWidth: StyleSheet.hairlineWidth, borderColor: COLORS.line, borderRadius: 12, padding: 10, gap: 7, marginTop: 6 },

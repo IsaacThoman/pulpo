@@ -4,9 +4,11 @@ import type { ServerChat, ServerResponse } from '../../../types'
 import {
   activateOptimisticBranch,
   clearOptimisticBranchSelections,
+  createOptimisticBranch,
   reconcileOptimisticBranchSelection,
 } from './optimisticBranches'
-import { cacheOptimisticBranch, clearPendingOptimisticResponses, reconcileOptimisticResponses } from './optimisticResponses'
+import { beginResponseStart, pendingResponseStart } from '../../../features/chat/responseStarts'
+import { acknowledgeOptimisticChatList, cacheOptimisticBranch, clearPendingOptimisticResponses, reconcileOptimisticResponses } from './optimisticResponses'
 
 const namespace = 'https://pulpo.test:user-1'
 const chatId = 'chat-1'
@@ -77,6 +79,144 @@ describe('optimistic branch activation', () => {
   beforeEach(() => {
     clearOptimisticBranchSelections()
     clearPendingOptimisticResponses()
+  })
+
+  it('keeps a regeneration ahead of an earlier activation that lands late', async () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(key, chat())
+    const first = deferred<{ activeBranchLeafId: string; responses: ServerResponse[] }>()
+    const selection = activateOptimisticBranch({ queryClient, namespace, chatId, selectedResponseId: 'a', request: () => first.promise })
+    const request = vi.fn(async () => undefined)
+    const creation = createOptimisticBranch({
+      queryClient, namespace, chatId, sourceResponseId: 'a', responseId: 'new',
+      modelId: 'model-1', presetSelections: {}, createdAt: Date.now(), request,
+    })
+    const visible = () => reconcileOptimisticBranchSelection(namespace, queryClient.getQueryData<ServerChat>(key)!)
+    expect(visible().activeBranchLeafId).toBe('new')
+    expect(request).not.toHaveBeenCalled()
+    first.resolve({ activeBranchLeafId: 'a', responses: chat().responses! })
+    await Promise.all([selection, creation])
+    expect(request).toHaveBeenCalledOnce()
+    expect(visible().responses?.map((response) => response.id)).toContain('new')
+    expect(visible().activeBranchLeafId).toBe('new')
+  })
+
+  it('selects the original immediately while a new branch is still being accepted', async () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(key, chat())
+    const first = deferred<void>()
+    const creation = createOptimisticBranch({
+      queryClient, namespace, chatId, sourceResponseId: 'c', responseId: 'new',
+      modelId: 'model-1', presetSelections: {}, createdAt: Date.now(), request: () => first.promise,
+    })
+    const request = vi.fn(async () => ({ activeBranchLeafId: 'c' }))
+    const selection = activateOptimisticBranch({ queryClient, namespace, chatId, selectedResponseId: 'c', request })
+    expect(queryClient.getQueryData<ServerChat>(key)?.activeBranchLeafId).toBe('c')
+    expect(request).not.toHaveBeenCalled()
+    first.resolve()
+    await Promise.all([selection, creation])
+    expect(request).toHaveBeenCalledOnce()
+    expect(queryClient.getQueryData<ServerChat>(key)?.activeBranchLeafId).toBe('c')
+  })
+
+  it('does not mistake a local manual edit for a persisted answer while its PATCH is pending', async () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(key, chat())
+    const first = deferred<void>()
+    const creation = createOptimisticBranch({
+      queryClient, namespace, chatId, sourceResponseId: 'c', responseId: 'new', editedOutput: 'Corrected',
+      modelId: 'model-1', presetSelections: {}, createdAt: Date.now(), request: () => first.promise,
+    })
+    const started = pendingResponseStart('new')
+    acknowledgeOptimisticChatList(namespace, new Set([chatId]))
+    reconcileOptimisticResponses(namespace, queryClient.getQueryData<ServerChat>(key)!, {})
+    expect(reconcileOptimisticResponses(namespace, chat(), {}).activeBranchLeafId).toBe('new')
+    first.reject(new Error('Edit refused'))
+    await expect(creation).rejects.toThrow('Edit refused')
+    await expect(started).resolves.toBe(false)
+    expect(queryClient.getQueryData<ServerChat>(key)?.activeBranchLeafId).toBe('c')
+    expect(pendingResponseStart('new')).toBeUndefined()
+  })
+
+  it('leaves the last accepted version selected when a user switches back to a rejected regeneration', async () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(key, chat())
+    const first = deferred<void>()
+    const creation = createOptimisticBranch({
+      queryClient, namespace, chatId, sourceResponseId: 'c', responseId: 'new',
+      modelId: 'model-1', presetSelections: {}, createdAt: Date.now(), request: () => first.promise,
+    })
+    const request = vi.fn(async (id: string) => ({ activeBranchLeafId: id }))
+    const away = activateOptimisticBranch({ queryClient, namespace, chatId, selectedResponseId: 'a', request })
+    const back = activateOptimisticBranch({ queryClient, namespace, chatId, selectedResponseId: 'new', request })
+    expect(queryClient.getQueryData<ServerChat>(key)?.activeBranchLeafId).toBe('new')
+    first.reject(new Error('Regeneration refused'))
+    await expect(creation).rejects.toThrow('Regeneration refused')
+    await Promise.all([away, back])
+    expect(request.mock.calls).toEqual([['a']])
+    const visible = reconcileOptimisticBranchSelection(namespace, queryClient.getQueryData<ServerChat>(key)!)
+    expect(visible.activeBranchLeafId).toBe('a')
+    expect(visible.responses?.map(item => item.id)).not.toContain('new')
+  })
+
+  it('keeps the last accepted selection through three failed taps', async () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(key, chat())
+    const request = async () => { throw new Error('offline') }
+    const taps = ['a', 'b', 'a'].map(selectedResponseId =>
+      activateOptimisticBranch({ queryClient, namespace, chatId, selectedResponseId, request }))
+    await expect(Promise.all(taps)).rejects.toThrow('offline')
+    expect(queryClient.getQueryData<ServerChat>(key)?.activeBranchLeafId).toBe('c')
+  })
+
+  it('activates a provisional version once the server accepts it', async () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(key, chat())
+    const first = deferred<void>()
+    const creation = createOptimisticBranch({
+      queryClient, namespace, chatId, sourceResponseId: 'c', responseId: 'new',
+      modelId: 'model-1', presetSelections: {}, createdAt: Date.now(), request: () => first.promise,
+    })
+    const request = vi.fn(async (id: string) => ({ activeBranchLeafId: id }))
+    const away = activateOptimisticBranch({ queryClient, namespace, chatId, selectedResponseId: 'a', request })
+    const back = activateOptimisticBranch({ queryClient, namespace, chatId, selectedResponseId: 'new', request })
+    expect(request).not.toHaveBeenCalled()
+    first.resolve()
+    await Promise.all([creation, away, back])
+    expect(request.mock.calls).toEqual([['a'], ['new']])
+    expect(queryClient.getQueryData<ServerChat>(key)?.activeBranchLeafId).toBe('new')
+  })
+
+  it('rolls a refused creation back past an earlier failed activation', async () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(key, chat())
+    const activation = activateOptimisticBranch({
+      queryClient, namespace, chatId, selectedResponseId: 'a', request: async () => { throw new Error('offline') },
+    })
+    const creation = createOptimisticBranch({
+      queryClient, namespace, chatId, sourceResponseId: 'a', responseId: 'new',
+      modelId: 'model-1', presetSelections: {}, createdAt: Date.now(), request: async () => { throw new Error('refused') },
+    })
+    await expect(Promise.all([activation, creation])).rejects.toThrow('refused')
+    expect(queryClient.getQueryData<ServerChat>(key)?.activeBranchLeafId).toBe('c')
+  })
+
+  it('waits for a delayed first send to exist and never edits a rejected source', async () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(key, chat())
+    const accepted = beginResponseStart('c')
+    const request = vi.fn(async () => undefined)
+    const creation = createOptimisticBranch({
+      queryClient, namespace, chatId, sourceResponseId: 'c', responseId: 'new', editedInput: 'Revised',
+      modelId: 'model-1', presetSelections: {}, createdAt: Date.now(), request,
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(request).not.toHaveBeenCalled()
+    accepted(false)
+    await expect(creation).rejects.toThrow('original message')
+    expect(request).not.toHaveBeenCalled()
+    expect(queryClient.getQueryData<ServerChat>(key)?.activeBranchLeafId).toBe('c')
   })
 
   it('selects the newest descendant immediately without waiting for the server', async () => {

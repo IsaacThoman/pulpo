@@ -3,8 +3,10 @@ import {
   applyResponseEventToSnapshot,
   applyResponseEventsToSnapshot,
   bannerCreateInputSchema,
+  canContinueAgentOutput,
   costLimitItemSchema,
   createChatSchema,
+  seedContinuedAgentOutput,
   truncateChatTitle,
   agentCostLimitMicros,
   parseAgentCostLimit,
@@ -724,6 +726,18 @@ describe('response snapshot accumulation', () => {
     expect(mergeResponseSnapshots(full, newerEmpty)).toEqual({ ...newerEmpty, output: full.output })
   })
 
+  it('repairs cached failures whose error was missing at the same sequence and time', () => {
+    const cached = { ...streamingSnapshot, status: 'failed' as const, sequence: 3 }
+    const error = { message: 'Model unavailable' }
+    const detail = { ...cached, error }
+    expect(mergeResponseSnapshots(cached, detail)).toMatchObject({ error })
+    expect(mergeResponseSnapshots(detail, cached)).toBe(detail)
+    const partial = { ...cached, output: [{ type: 'message', content: [{ text: 'Partial' }] }] }
+    expect(mergeResponseSnapshots(partial, detail)).toMatchObject({ error, output: partial.output })
+    expect(mergeResponseSnapshots(detail, partial)).toMatchObject({ error, output: partial.output })
+    expect(mergeResponseSnapshots(cached, { ...detail, sequence: 2 })).toBe(cached)
+  })
+
   it('keeps reasoning separate from assistant output', () => {
     const reasoned = applyResponseEventToSnapshot(streamingSnapshot, delta('response.reasoning_summary_text.delta', 'Think', 1))
     const answered = applyResponseEventToSnapshot(reasoned, delta('response.output_text.delta', 'Answer', 2))
@@ -1188,5 +1202,52 @@ describe('banner input', () => {
 
   it('only accepts the styles the app renders', () => {
     expect(bannerCreateInputSchema.safeParse({ content: 'Done', type: 'success' }).success).toBe(false)
+  })
+})
+
+describe('agent continuation helpers', () => {
+  it('detects failed or cancelled responses with saved agent progress', () => {
+    const tool = { id: 'call-1', type: 'pulpo_tool', tool: 'web_search', status: 'completed', output: 'ok' }
+    const attachment = { type: 'pulpo_attachment', attachment_id: 'att-1', name: 'chart.png' }
+    const midRunCompaction = { id: 'cmp-1', type: 'pulpo_compaction', phase: 'agent_mid_run', status: 'completed' }
+    const preCompaction = { id: 'cmp-0', type: 'pulpo_compaction', phase: 'pre_response', status: 'completed' }
+
+    expect(canContinueAgentOutput({ status: 'failed', output: [tool] })).toBe(true)
+    expect(canContinueAgentOutput({ status: 'cancelled', output: [tool] })).toBe(true)
+    expect(canContinueAgentOutput({ status: 'failed', output: [attachment] })).toBe(true)
+    expect(canContinueAgentOutput({ status: 'failed', output: [midRunCompaction] })).toBe(true)
+
+    expect(canContinueAgentOutput({ status: 'completed', output: [tool] })).toBe(false)
+    expect(canContinueAgentOutput({ status: 'in_progress', output: [tool] })).toBe(false)
+    expect(canContinueAgentOutput({ status: 'incomplete', output: [tool] })).toBe(false)
+    expect(canContinueAgentOutput({ status: 'failed', output: [] })).toBe(false)
+    expect(canContinueAgentOutput({ status: 'failed', output: [{ type: 'reasoning', summary: [{ type: 'summary_text', text: 'partial' }] }] })).toBe(false)
+    expect(canContinueAgentOutput({ status: 'failed', output: [preCompaction] })).toBe(false)
+  })
+
+  it('seeds continued output without stale interactive prompts or response-scoped change summaries', () => {
+    const seeded = seedContinuedAgentOutput([
+      { id: 'ws-1', type: 'pulpo_workspace', state: 'waiting' },
+      { id: 'ws-2', type: 'pulpo_workspace', state: 'ready' },
+      { id: 'cmp-1', type: 'pulpo_compaction', phase: 'agent_mid_run', status: 'failed' },
+      { id: 'cmp-2', type: 'pulpo_compaction', phase: 'agent_mid_run', status: 'completed' },
+      { id: 'agent:1:0:reasoning', type: 'reasoning', status: 'in_progress', summary: [{ type: 'summary_text', text: 'Checking prices' }], durationMs: 1200 },
+      { id: 'call-1', type: 'pulpo_tool', tool: 'web_search', status: 'completed', output: 'results' },
+      { id: 'cl-1', type: 'pulpo_cost_limit', status: 'awaiting_confirmation', limit_micros: 100_000 },
+      { id: 'fp-1', type: 'pulpo_files_permission', status: 'awaiting_decision' },
+      { id: 'pc-1', type: 'pulpo_phone_confirmation', status: 'awaiting_decision' },
+      { id: 'file-changes', type: 'pulpo_file_changes', count: 2 },
+      { id: 'computer-changes', type: 'pulpo_computer_changes', count: 1 },
+    ])
+
+    expect(seeded).toEqual([
+      { id: 'ws-2', type: 'pulpo_workspace', state: 'ready' },
+      { id: 'cmp-2', type: 'pulpo_compaction', phase: 'agent_mid_run', status: 'completed' },
+      { id: 'agent:1:0:reasoning', type: 'reasoning', status: 'completed', summary: [{ type: 'summary_text', text: 'Checking prices' }], durationMs: 1200 },
+      { id: 'call-1', type: 'pulpo_tool', tool: 'web_search', status: 'completed', output: 'results' },
+      { id: 'cl-1', type: 'pulpo_cost_limit', status: 'continued', limit_micros: 100_000 },
+      { id: 'fp-1', type: 'pulpo_files_permission', status: 'expired' },
+      { id: 'pc-1', type: 'pulpo_phone_confirmation', status: 'expired' },
+    ])
   })
 })

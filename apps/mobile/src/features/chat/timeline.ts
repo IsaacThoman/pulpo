@@ -20,6 +20,7 @@ export type ToolItem = {
   output?: string
   imagePreview?: ToolImagePreview
   isError?: boolean
+  errorCode?: string
   startedAt?: string
   durationMs?: number
 }

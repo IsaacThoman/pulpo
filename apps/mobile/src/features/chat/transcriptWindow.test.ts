@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { hasLargeInitialMessage, transcriptListMessages, usesBottomAnchoredTranscript } from './transcriptWindow'
+import { hasLargeInitialMessage, transcriptLayout, transcriptListMessages, usesBottomAnchoredTranscript } from './transcriptWindow'
 
 const rows = Array.from({ length: 2000 }, (_, index) => ({ id: String(index), text: `Message ${index}` }))
 
@@ -17,6 +17,20 @@ it('keeps short conversations in their existing order and layout', () => {
   expect(transcriptListMessages(short)).toBe(short)
   expect(usesBottomAnchoredTranscript(9)).toBe(true)
   expect(transcriptListMessages([])).toEqual([])
+})
+
+it('preserves the keyboard-aware scroll view when edits or sends reverse the list', () => {
+  const layouts = [6, 10, 6, 8, 9].map(count => transcriptLayout('account', 'chat', count, false))
+  expect(new Set(layouts.map(layout => layout.key)).size).toBe(1)
+  expect(layouts.map(layout => layout.bottomAnchored)).toEqual([false, true, false, false, true])
+})
+
+it('keeps different conversations, new chats and accounts in separate lists', () => {
+  const key = transcriptLayout('account', 'chat', 10, false).key
+  expect(transcriptLayout('account', 'another', 10, false).key).not.toBe(key)
+  expect(transcriptLayout('account', null, 10, false).key).not.toBe(key)
+  expect(transcriptLayout('other', 'chat', 10, false).key).not.toBe(key)
+  expect(transcriptLayout('account', 'chat', 6, true).bottomAnchored).toBe(true)
 })
 
 it('keeps every conversation in one inverted list in single list mode', () => {

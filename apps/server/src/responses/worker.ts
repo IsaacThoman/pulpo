@@ -1,10 +1,11 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { diagnosticFetch } from '../logging/diagnostic-fetch.js'
 import { diagnosticContext, withDiagnosticContext, recordReconstructedDiagnostic } from '../logging/provider-diagnostics.js'
 import { safeErrorMessage } from '../database/errors.js'
 import { toFile } from 'openai'
 import { isContextOverflow, type AssistantMessage, type Context, type Message } from '@earendil-works/pi-ai'
 import { and, eq, inArray, sql } from 'drizzle-orm'
-import { applyResponseEventToSnapshot, type CompactionItem, type RecallItem, type ResponseEvent, type ResponseSnapshot, type ResponseUsage } from '@pulpo/contracts'
+import type { CompactionItem, RecallItem, ResponseEvent, ResponseSnapshot, ResponseUsage } from '@pulpo/contracts'
 import { db } from '../database/client.js'
 import {
   chats,
@@ -21,6 +22,8 @@ import {
 import { createUpstreamTextClient, type UpstreamTextClient } from '../upstream/client.js'
 import { getConfig } from '../config.js'
 import { newId } from '../lib/ids.js'
+import { watchCancellation } from '../lib/cancellation.js'
+import { accumulateStreamOutput, outputFromProviderSnapshot } from './stream-output.js'
 import { isCancellationRequested, createResponseEventPublisher, publishSnapshot } from './events.js'
 import { getActivePricing, releaseBudget, resizeBudgetReservation, retainBudgetReservation, settleBudget, type ActivePricing } from '../accounting/service.js'
 import { lineageFromLeaf } from '../messages/branching.js'
@@ -86,16 +89,8 @@ import { calculateCostMicros, calculateRollingReservationMicros } from '../accou
 
 type UpstreamEvent = { type: string; [key: string]: unknown }
 
-function accumulateEventOutput(output: unknown[], event: ResponseEvent): unknown[] {
-  return applyResponseEventToSnapshot({
-    responseId: event.responseId,
-    status: 'in_progress',
-    sequence: event.sequence - 1,
-    output,
-    usage: null,
-    error: null,
-    updatedAt: event.emittedAt,
-  }, event).output
+function watchGenerationCancellation(responseId: string) {
+  return watchCancellation(() => isCancellationRequested(responseId), 'Generation cancelled')
 }
 
 function normalizeUsage(usage: unknown): ResponseUsage {
@@ -731,11 +726,6 @@ async function processCodexGenerationAttempt(
   })
   const context: Context = { systemPrompt, messages: [...compacted.conversation, currentMessage] }
   const contextItems: unknown[] = [...recall.recallItems, ...(compacted.item ? [compacted.item] : [])]
-  const controller = new AbortController()
-  const cancellationPoll = setInterval(() => {
-    void isCancellationRequested(responseId).then((cancelled) => { if (cancelled) controller.abort() }).catch(() => undefined)
-  }, 500)
-  cancellationPoll.unref()
   const messageId = `msg_${responseId}`
   let text = ''
   let reasoning = ''
@@ -746,6 +736,7 @@ async function processCodexGenerationAttempt(
   ]
   await db.update(responses).set({ status: 'in_progress', startedAt: record.response.startedAt ?? new Date(), output: output(), updatedAt: new Date() })
     .where(eq(responses.id, responseId))
+  const cancellation = watchGenerationCancellation(responseId)
   try {
     const pricing = options.pricing ?? await getActivePricing(record.model.id)
     const reservation = await resizeBudgetReservation({
@@ -761,7 +752,7 @@ async function processCodexGenerationAttempt(
       timeoutMs: record.provider.requestTimeoutMs,
       transport: 'auto',
       sessionId,
-      signal: controller.signal,
+      signal: cancellation.signal,
     })
     let finalMessage: AssistantMessage | undefined
     let lastSnapshot = Date.now()
@@ -802,6 +793,8 @@ async function processCodexGenerationAttempt(
       }
     }
     if (!finalMessage) finalMessage = await stream.result()
+    cancellation.stop()
+    if (cancellation.signal.aborted || await isCancellationRequested(responseId)) throw new Error('Generation cancelled')
     if (!text) text = finalMessage.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('')
     const usage = codexUsage(finalMessage)
     const terminalOutput = output().map((item) => {
@@ -847,12 +840,12 @@ async function processCodexGenerationAttempt(
     }), routing)
     return { status: finalStatus, output: terminalOutput, usage, openaiResponseId: finalMessage.responseId ?? null }
   } catch (error) {
-    if (controller.signal.aborted || await isCancellationRequested(responseId)) {
+    if (cancellation.signal.aborted || await isCancellationRequested(responseId)) {
       await publishResponseEvent.flush?.({ terminal: true }).catch(() => undefined)
       const completedAt = new Date()
       const cancelledOutput = output()
       const [cancelledRow] = await db.update(responses).set({
-        status: 'cancelled', output: cancelledOutput, lastSequence: sequence, completedAt, updatedAt: completedAt,
+        status: 'cancelled', error: null, output: cancelledOutput, lastSequence: sequence, completedAt, updatedAt: completedAt,
         searchVector: responseSearchVectorSql(record.response.input, cancelledOutput),
         compactionStrategy: responseCompactionStrategy(cancelledOutput, false),
       })
@@ -871,13 +864,20 @@ async function processCodexGenerationAttempt(
       return { status: 'cancelled', output: cancelledOutput, usage: null, openaiResponseId: null }
     }
     // Overflow texts mention tokens, which the reauthentication check would misread.
-    if (error instanceof ContextOverflowError) throw new ContextOverflowError(CODEX_CONTEXT_OVERFLOW_MESSAGE)
-    if (codexErrorRequiresReauthentication(error)) {
+    if (!(error instanceof ContextOverflowError) && codexErrorRequiresReauthentication(error)) {
       await markCodexReauthenticationRequired(record.response.userId, 'Your Codex connection needs to be renewed.')
     }
-    throw redactedCodexError(error)
+    const failure = error instanceof ContextOverflowError ? new ContextOverflowError(CODEX_CONTEXT_OVERFLOW_MESSAGE) : redactedCodexError(error)
+    if (!text && !reasoning) throw failure
+    await publishResponseEvent.flush?.({ terminal: true }).catch(() => undefined)
+    const partial = output()
+    await db.update(responses).set({
+      output: partial, lastSequence: sequence, updatedAt: new Date(),
+      searchVector: responseSearchVectorSql(record.response.input, partial),
+    }).where(eq(responses.id, responseId))
+    throw new GenerationAttemptError(failure.message, true, failure)
   } finally {
-    clearInterval(cancellationPoll)
+    cancellation.stop()
   }
 }
 
@@ -928,28 +928,30 @@ async function processGenerationAttempt(
       ['pulpo_recall', 'pulpo_compaction'].includes((item as { type?: string }).type ?? '')
     ))
     const recoveryInclude = responseIncludeParameter(record.response.parameters)
+    let recoveredOutput = record.response.output as unknown[]
     await db.update(responses).set({ status: 'in_progress', error: null, completedAt: null, updatedAt: new Date() }).where(eq(responses.id, responseId))
+    const cancellation = watchGenerationCancellation(responseId)
     try {
       try {
         const resumed = await resumable.responses.retrieve(openaiResponseId, {
           stream: true,
           starting_after: record.response.upstreamSequence,
           ...recoveryInclude as { include?: never },
-        })
+        }, { signal: cancellation.signal })
         let localSequence = record.response.lastSequence
-        let recoveredOutput = record.response.output as unknown[]
         let recoveredUsage = record.response.usage
         let recoveredUpstreamSequence = record.response.upstreamSequence
         let lastRecoverySnapshotAt = Date.now()
         let recoveryDirty = false
         try {
           for await (const rawEvent of resumed) {
+            cancellation.signal.throwIfAborted()
             const upstream = rawEvent as unknown as UpstreamEvent
             localSequence += 1
             const event: ResponseEvent = { responseId, sequence: localSequence, type: upstream.type, payload: upstream, emittedAt: new Date().toISOString() }
             await publishResponseEvent(event)
             const upstreamResponse = upstream.response as { output?: unknown[]; usage?: unknown } | undefined
-            recoveredOutput = upstreamResponse?.output ? [...contextItems, ...upstreamResponse.output] : accumulateEventOutput(recoveredOutput, event)
+            recoveredOutput = accumulateStreamOutput(recoveredOutput, event, contextItems)
             recoveredUsage = upstreamResponse?.usage ? normalizeUsage(upstreamResponse.usage) : recoveredUsage
             recoveredUpstreamSequence = Number(upstream.sequence_number ?? recoveredUpstreamSequence)
             recoveryDirty = true
@@ -983,18 +985,15 @@ async function processGenerationAttempt(
         // Retrieval polling below is the authoritative fallback when stream resumption is unavailable.
       }
       for (let attempt = 0; attempt < 1_800; attempt += 1) {
-        if (await isCancellationRequested(responseId)) {
-          await resumable.responses.cancel(openaiResponseId).catch(() => undefined)
-          await db.update(responses).set({ status: 'cancelled', completedAt: new Date(), updatedAt: new Date() }).where(eq(responses.id, responseId))
-          await releaseBudget(responseId)
-          return
-        }
-        const recovered = await resumable.responses.retrieve(openaiResponseId, recoveryInclude as { include?: never })
+        cancellation.signal.throwIfAborted()
+        const recovered = await resumable.responses.retrieve(openaiResponseId, recoveryInclude as { include?: never }, { signal: cancellation.signal })
+        cancellation.signal.throwIfAborted()
         if (recovered.status && ['queued', 'in_progress'].includes(recovered.status)) {
-          await new Promise((resolve) => setTimeout(resolve, 2_000))
+          await delay(2_000, undefined, { signal: cancellation.signal })
           continue
         }
-        const output = [...contextItems, ...(recovered.output as unknown[])]
+        cancellation.stop()
+        const output = outputFromProviderSnapshot(recoveredOutput, contextItems, recovered.output, recovered.status)
         const usage = normalizeUsage(recovered.usage)
         const providerCostMicros = record.model.useProviderCost ? providerReportedCostMicros(recovered.usage) : undefined
         let status: typeof responses.$inferSelect.status = recovered.status === 'completed' ? 'completed'
@@ -1034,6 +1033,15 @@ async function processGenerationAttempt(
       }
       throw new Error('Background response recovery timed out')
     } catch (error) {
+      if (cancellation.signal.aborted || await isCancellationRequested(responseId)) {
+        await resumable.responses.cancel(openaiResponseId, { maxRetries: 0, timeout: 5_000 }).catch(() => undefined)
+        const [cancelled] = await db.update(responses).set({
+          status: 'cancelled', error: null, completedAt: new Date(), updatedAt: new Date(),
+        }).where(eq(responses.id, responseId)).returning()
+        await releaseBudget(responseId)
+        if (cancelled) await publishSnapshot(toSnapshot(cancelled), routing)
+        return
+      }
       if (options.willRetry) throw new GenerationAttemptError(safeErrorMessage(error), false, error)
       await db.update(responses).set({
         status: 'failed', error: { message: safeErrorMessage(error) },
@@ -1041,6 +1049,8 @@ async function processGenerationAttempt(
       }).where(eq(responses.id, responseId))
       await releaseBudget(responseId)
       throw error
+    } finally {
+      cancellation.stop()
     }
   }
   const requestLog = options.preloaded?.requestLog ?? (await db.select({
@@ -1150,6 +1160,10 @@ async function processGenerationAttempt(
   }
   const controller = new AbortController()
   const firstToken = firstTokenTimeout(controller, record.model.firstTokenTimeoutEnabled ? record.model.firstTokenTimeoutSeconds * 1000 : undefined)
+  // A provider can be silent while connecting, between deltas or after the last one.
+  // Observe Stop independently of stream events and keep deadline aborts distinct.
+  const cancellation = watchGenerationCancellation(responseId)
+  const signal = AbortSignal.any([controller.signal, cancellation.signal])
   try {
     await db.update(responses).set({
       status: 'in_progress', error: null, completedAt: null, startedAt: new Date(), pricingVersionId: pricing.id, updatedAt: new Date(),
@@ -1196,25 +1210,11 @@ async function processGenerationAttempt(
       ...backgroundRequestParameter(record.response.executionMode),
       store: false as const,
     }
-    if (await isCancellationRequested(responseId)) {
-      controller.abort()
-      throw new Error('Generation cancelled')
-    }
-    const stream = await createUpstreamStream(client, upstreamPayload, { signal: controller.signal, headers: cacheOptions.headers }, responseId)
+    if (await isCancellationRequested(responseId)) throw new Error('Generation cancelled')
+    const stream = await createUpstreamStream(client, upstreamPayload, { signal, headers: cacheOptions.headers }, responseId)
     lastSnapshotAt = Date.now()
-    let lastCancelCheckAt = Date.now()
     for await (const rawEvent of stream) {
-      const nowMs = Date.now()
-      if (nowMs - lastCancelCheckAt >= 500) {
-        lastCancelCheckAt = nowMs
-        if (await isCancellationRequested(responseId)) {
-          if (record.response.executionMode === 'background' && upstreamResponseId && client.openai) {
-            await client.openai.responses.cancel(upstreamResponseId).catch(() => undefined)
-          }
-          controller.abort()
-          throw new Error('Generation cancelled')
-        }
-      }
+      signal.throwIfAborted()
       const upstream = rawEvent as unknown as UpstreamEvent
       sequence += 1
       const event: ResponseEvent = {
@@ -1238,7 +1238,7 @@ async function processGenerationAttempt(
         upstreamResponseId = upstreamResponse.id
         await db.update(responses).set({ openaiResponseId: upstreamResponse.id }).where(eq(responses.id, responseId))
       }
-      output = upstreamResponse?.output ? [...contextItems, ...upstreamResponse.output] : accumulateEventOutput(output, event)
+      output = accumulateStreamOutput(output, event, contextItems)
       outputStarted ||= firstToken.observe(upstream.type, upstream, output)
       if (upstreamResponse?.usage) {
         usage = normalizeUsage(upstreamResponse.usage)
@@ -1284,9 +1284,10 @@ async function processGenerationAttempt(
         }), routing)
       }
     }
+    cancellation.stop()
     firstToken.clear()
     firstToken.throwIfTimedOut()
-    if (await isCancellationRequested(responseId)) {
+    if (cancellation.signal.aborted || await isCancellationRequested(responseId)) {
       throw new Error('Generation cancelled')
     }
     await flushTelemetry(true)
@@ -1340,6 +1341,7 @@ async function processGenerationAttempt(
     }), routing)
     return { status: terminalStatus, output, usage, openaiResponseId: upstreamResponseId }
   } catch (caughtError) {
+    cancellation.stop()
     firstToken.clear()
     const error = firstToken.error ?? caughtError
     const attemptId = diagnosticContext.getStore()?.modelCallId
@@ -1352,14 +1354,22 @@ async function processGenerationAttempt(
     }
     await flushTelemetry(true).catch(() => undefined)
     await publishResponseEvent.flush?.({ terminal: true }).catch(() => undefined)
-    const cancelled = await isCancellationRequested(responseId)
+    const cancelled = cancellation.signal.aborted || await isCancellationRequested(responseId)
+    if (cancelled && record.response.executionMode === 'background' && upstreamResponseId && client.openai) {
+      await client.openai.responses.cancel(upstreamResponseId, { maxRetries: 0, timeout: 5_000 }).catch(() => undefined)
+    }
     const completedAt = new Date()
-    const errorBody = { message: safeErrorMessage(error), ...upstreamErrorFields(error) }
+    const errorBody = cancelled ? null : { message: safeErrorMessage(error), ...upstreamErrorFields(error) }
     const nextStatus: typeof responses.$inferSelect.status = cancelled ? 'cancelled' : options.willRetry ? 'queued' : 'failed'
     const [terminalRow] = await db.update(responses).set({
       status: nextStatus,
       error: errorBody,
+      // The cursor and the body must describe the same point in the stream.
+      // Deltas since the last periodic snapshot otherwise disappear on reload.
+      output,
+      usage,
       lastSequence: sequence,
+      upstreamSequence: latestUpstreamSequence,
       completedAt: cancelled || !options.willRetry ? completedAt : null,
       updatedAt: completedAt,
       ...(output.length > 0 ? { searchVector: responseSearchVectorSql(record.response.input, output) } : {}),
@@ -1571,7 +1581,8 @@ export async function processGeneration(responseId: string): Promise<void> {
         const [costRow] = await db.execute<{ cost: string }>(sql`select coalesce(sum(cost_micros), 0)::text as cost from usage_events where response_id = ${responseId}`)
         await db.transaction(async (tx) => {
           await tx.update(generationAttempts).set({
-            status: 'completed', durationMs: Date.now() - attemptStarted, upstreamResponseId: terminal?.openaiResponseId,
+            status: terminal?.status === 'cancelled' || terminal?.status === 'failed' ? terminal.status : 'completed',
+            durationMs: Date.now() - attemptStarted, upstreamResponseId: terminal?.openaiResponseId,
             inputTokens: usage?.inputTokens ?? 0, cachedInputTokens: usage?.cachedInputTokens ?? 0, cacheWriteTokens: usage?.cacheWriteTokens ?? 0,
             outputTokens: usage?.outputTokens ?? 0, reasoningTokens: usage?.reasoningTokens ?? 0,
             costMicros: Number(costRow?.cost ?? 0), completedAt: new Date(),

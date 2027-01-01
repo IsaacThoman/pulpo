@@ -9,10 +9,12 @@ import {
   cacheOptimisticTurn,
   clearPendingOptimisticResponses,
   discardOptimisticChat,
+  detachRejectedTurn,
   failOptimisticTurn,
   pendingOptimisticChatIds,
   reconcileOptimisticResponses,
   rejectOptimisticTurn,
+  releaseOptimisticLeaf,
 } from './optimisticResponses'
 
 const { realtime } = vi.hoisted(() => ({
@@ -221,6 +223,37 @@ describe('optimistic response reconciliation', () => {
     expect(pendingOptimisticChatIds(namespace)).toEqual(new Set())
   })
 
+  it('restores a refused turn and its uploaded files when its replacement fails', () => {
+    const queryClient = new QueryClient()
+    seed(queryClient)
+    const error = { code: 'insufficient_balance', message: 'Usage limit reached' }
+    failOptimisticTurn({ queryClient, namespace, responseId: 'response-1', error })
+
+    const restore = detachRejectedTurn({ queryClient, namespace, responseId: 'response-1' })
+    expect(realtime.snapshots['response-1']).toBeUndefined()
+    seed(queryClient, 'chat-1', 'replacement')
+    expect(queryClient.getQueryData<ServerChat>(chatKey('chat-1'))?.responses?.map((item) => item.id)).toEqual(['replacement'])
+    rejectOptimisticTurn({ queryClient, namespace, responseId: 'replacement', discardChat: false })
+    queryClient.setQueryData(chatKey('chat-1'), staleChat())
+    restore?.()
+
+    expect(queryClient.getQueryData(chatKey('chat-1'))).toMatchObject({
+      activeBranchLeafId: 'response-1', responses: [{ id: 'response-1', status: 'failed', error }],
+      attachments: [{ id: 'attachment-1' }],
+    })
+    expect(realtime.snapshots['response-1']).toMatchObject({ error, status: 'failed' })
+    expect(pendingOptimisticChatIds(namespace)).toEqual(new Set(['chat-1']))
+  })
+
+  it('never detaches another account’s turn or a live response', () => {
+    const queryClient = new QueryClient()
+    seed(queryClient)
+    expect(detachRejectedTurn({ queryClient, namespace, responseId: 'response-1' })).toBeUndefined()
+    failOptimisticTurn({ queryClient, namespace, responseId: 'response-1', error: { message: 'Limit' } })
+    expect(detachRejectedTurn({ queryClient, namespace: 'other', responseId: 'response-1' })).toBeUndefined()
+    expect(pendingOptimisticChatIds(namespace)).toEqual(new Set(['chat-1']))
+  })
+
   it('keeps a turn refused for a usage limit as a failed response that chat reads can’t drop', () => {
     const queryClient = new QueryClient()
     queryClient.setQueryData(chatKey('chat-1'), staleChat())
@@ -341,6 +374,91 @@ describe('optimistic response reconciliation', () => {
     expect(reconciled.activeBranchLeafId).toBe('response-2')
   })
 
+  it.each([
+    ['regeneration', {}],
+    ['prompt edit', { editedInput: 'Another question' }],
+    ['assistant edit', { editedOutput: 'My own answer' }],
+  ] as const)('keeps the finished %s selected while the original streams', (_, edit) => {
+    const queryClient = new QueryClient()
+    seed(queryClient)
+    const branch = cacheOptimisticBranch({
+      queryClient, namespace, chatId: 'chat-1', sourceResponseId: 'response-1', responseId: 'response-2',
+      modelId: 'model-1', presetSelections: {}, createdAt: Date.parse('2026-08-04T00:00:02.000Z'), ...edit,
+    })!
+    const cached = queryClient.getQueryData<ServerChat>(chatKey('chat-1'))!
+    const original = cached.responses![0]!
+    const completed: ResponseSnapshot = { ...branch.snapshot, output: branch.output, status: 'completed', sequence: 2 }
+    const server: ServerChat = {
+      ...cached,
+      responses: [original, { ...branch, status: 'completed', snapshot: completed }],
+    }
+    acknowledgeOptimisticChatList(namespace, new Set([server.id]))
+    reconcileOptimisticResponses(namespace, server, { [branch.id]: completed })
+    const streaming: ResponseSnapshot = {
+      ...original.snapshot, status: 'in_progress', sequence: 3, output: [{ type: 'message' }],
+    }
+    const reconciled = reconcileOptimisticResponses(namespace, server, {
+      [branch.id]: completed, [original.id]: streaming,
+    })
+    expect(reconciled.activeBranchLeafId).toBe(branch.id)
+    expect(reconciled.activeResponseId).toBe(branch.id)
+    expect(reconciled.responses?.map((item) => item.id)).toEqual([original.id, branch.id])
+  })
+
+  it('keeps a newer choice when an older branch is refused, then rolls back past that refusal', () => {
+    const queryClient = new QueryClient()
+    seed(queryClient)
+    for (const responseId of ['second', 'third']) {
+      cacheOptimisticBranch({
+        queryClient, namespace, chatId: 'chat-1', sourceResponseId: 'response-1', responseId,
+        modelId: 'model-1', presetSelections: {}, createdAt: Date.parse('2026-08-04T00:00:02.000Z'),
+      })
+    }
+    const active = () => queryClient.getQueryData<ServerChat>(chatKey('chat-1'))?.activeBranchLeafId
+    rejectOptimisticTurn({ queryClient, namespace, responseId: 'second', discardChat: false })
+    expect(active()).toBe('third')
+    rejectOptimisticTurn({ queryClient, namespace, responseId: 'third', discardChat: false })
+    expect(active()).toBe('response-1')
+  })
+
+  it('preserves an explicit version selection when a pending branch fails', () => {
+    const queryClient = new QueryClient()
+    seed(queryClient)
+    const add = (responseId: string) => cacheOptimisticBranch({
+      queryClient, namespace, chatId: 'chat-1', sourceResponseId: 'response-1', responseId,
+      modelId: 'model-1', presetSelections: {}, createdAt: Date.parse('2026-08-04T00:00:02.000Z'),
+    })
+    add('second')
+    add('third')
+    releaseOptimisticLeaf(namespace, 'chat-1')
+    queryClient.setQueryData<ServerChat>(chatKey('chat-1'), (chat) => ({
+      ...chat!, activeBranchLeafId: 'response-1', activeResponseId: 'response-1',
+    }))
+    rejectOptimisticTurn({ queryClient, namespace, responseId: 'third', discardChat: false })
+    expect(queryClient.getQueryData<ServerChat>(chatKey('chat-1'))?.activeBranchLeafId).toBe('response-1')
+  })
+
+  it('uses the source model for manual edits and never copies its charges onto new versions', () => {
+    const queryClient = new QueryClient()
+    seed(queryClient)
+    queryClient.setQueryData<ServerChat>(chatKey('chat-1'), (chat) => ({
+      ...chat!,
+      responses: chat!.responses!.map((response) => ({
+        ...response, presetSelections: { reasoning: 'high' }, costMicros: 500, inferenceReferenceCostMicros: 750,
+      })),
+    }))
+    const common = {
+      queryClient, namespace, chatId: 'chat-1', sourceResponseId: 'response-1',
+      modelId: 'model-2', presetSelections: { reasoning: 'low' }, createdAt: Date.now(),
+    }
+    expect(cacheOptimisticBranch({ ...common, responseId: 'manual', editedOutput: 'Corrected' })).toMatchObject({
+      modelId: 'model-1', presetSelections: { reasoning: 'high' }, costMicros: null, inferenceReferenceCostMicros: null,
+    })
+    expect(cacheOptimisticBranch({ ...common, responseId: 'regenerated' })).toMatchObject({
+      modelId: 'model-2', presetSelections: { reasoning: 'low' }, costMicros: null, inferenceReferenceCostMicros: null,
+    })
+  })
+
   it('restores the exact active descendant when an earlier-message edit is rejected', () => {
     const queryClient = new QueryClient()
     queryClient.setQueryData(chatKey('chat-1'), staleChat())
@@ -408,5 +526,28 @@ describe('optimistic response reconciliation', () => {
     expect(cached?.responses?.map((response) => response.id)).toEqual(['response-1', 'response-3'])
     expect(cached?.activeBranchLeafId).toBe('response-1')
     expect(cached?.responses?.[0]?.branches.assistant.ids).toEqual(['response-1', 'response-3'])
+  })
+
+  it('preserves seeded agent output when caching a continued optimistic branch', () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(chatKey('chat-1'), staleChat())
+    seed(queryClient)
+    const seededOutput = [{ id: 'tool-1', type: 'pulpo_tool', tool: 'web_search', status: 'completed', output: 'results' }]
+    const continued = cacheOptimisticBranch({
+      queryClient,
+      namespace,
+      chatId: 'chat-1',
+      sourceResponseId: 'response-1',
+      responseId: 'response-continue',
+      modelId: 'model-1',
+      presetSelections: {},
+      initialOutput: seededOutput,
+      agentMode: true,
+      createdAt: Date.parse('2026-08-04T00:00:02.000Z'),
+    })
+
+    expect(continued?.status).toBe('queued')
+    expect(continued?.output).toEqual(seededOutput)
+    expect(continued && 'output' in continued.snapshot ? continued.snapshot.output : undefined).toEqual(seededOutput)
   })
 })

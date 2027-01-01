@@ -157,7 +157,7 @@ must use the explicit `attachmentId` object; bare IDs, URLs, and paths outside
 access checks apply to both forms. Attachments
 must belong to the account and current chat. Workspace references use the existing
 authorized workspace manager. Pulpo validates decoded image content, rejects
-animation, and limits images to 20 MiB and 40 megapixels; prompts are limited to
+animation, and limits images to 20 MiB and 100 megapixels; prompts are limited to
 32,000 UTF-8 bytes. There is no tool field for choosing a model or supplying
 thinking text.
 
@@ -174,10 +174,11 @@ Before an edit is sent upstream, Pulpo re-encodes each reference as a standard
 single image in its validated JPEG, PNG, or WebP format. This applies EXIF
 orientation, converts colors to sRGB, and removes metadata and auxiliary images
 such as the HDR gain map in phone JPEG/MPO files. PNG and WebP retain transparency;
-JPEG is encoded at quality 95 and WebP losslessly. Dimensions are preserved after
-orientation, and the encoded result must also fit the 20 MiB limit. Original
-attachments and workspace files are unchanged. Both attachment IDs and workspace
-paths use this same normalization before any provider call.
+JPEG is encoded at quality 95 and WebP losslessly. Oversized references are
+downscaled proportionally to fit within 4,096 pixels on the longest edge and
+16 megapixels after orientation, and the encoded result must also fit the 20 MiB
+limit. Original attachments and workspace files are unchanged. Both attachment
+IDs and workspace paths use this same normalization before any provider call.
 
 `generate_image` saves the result only as a file under `/workspace/`. Its text-only
 output reports the path, name, MIME type, and size, and explicitly tells the model
