@@ -84,6 +84,49 @@ export async function deleteFolder(id: string): Promise<void> {
   await apiRequest(`/api/folders/${id}`, { method: 'DELETE' })
 }
 
+function sameResponseSession(session: ReturnType<typeof useSessionStore.getState>): boolean {
+  const current = useSessionStore.getState()
+  return Boolean(session.user) && current.instanceUrl === session.instanceUrl
+    && current.user?.id === session.user?.id && current.token === session.token
+}
+
+function confirmedResponseEvent(clientId: string): ResponseSnapshot | undefined {
+  // Local previews, including completed manual edits, always start at sequence zero.
+  const live = useRealtimeStore.getState().snapshots[clientId]
+  return live && live.responseId === clientId && live.sequence > 0 ? live : undefined
+}
+
+interface ResponseStartResult {
+  response: ResponseSnapshot
+  chat?: ServerChat
+}
+
+/**
+ * A server event can beat the HTTP reply by seconds. As soon as either confirms
+ * this ID, allow Stop and later edits to proceed. A late timeout must not replay
+ * an accepted send through the outbox or roll back a streaming version.
+ */
+async function requestResponseStart(
+  path: string, method: 'POST' | 'PATCH', clientId: string, body: Record<string, unknown>,
+): Promise<ResponseStartResult> {
+  const session = useSessionStore.getState()
+  let unsubscribe: (() => void) | undefined
+  const firstEvent = new Promise<ResponseStartResult>((resolve) => {
+    unsubscribe = useRealtimeStore.subscribe(() => {
+      const live = confirmedResponseEvent(clientId)
+      if (live && sameResponseSession(session)) resolve({ response: live })
+    })
+  })
+  try {
+    return await Promise.race([
+      apiRequest<ResponseStartResult>(path, { method, idempotencyKey: clientId, body }),
+      firstEvent,
+    ])
+  } finally {
+    unsubscribe?.()
+  }
+}
+
 export async function sendMessage(input: {
   clientId?: string
   chatId: string
@@ -98,6 +141,7 @@ export async function sendMessage(input: {
   /** Dictation produced some of the message text (analytics only). */
   usedDictation?: boolean
 }): Promise<ResponseSnapshot> {
+  const session = useSessionStore.getState()
   const responseId = input.clientId ?? Crypto.randomUUID()
   const path = `/api/chats/${input.chatId}/responses`
   const queued: ResponseSnapshot = {
@@ -122,22 +166,15 @@ export async function sendMessage(input: {
     ...(input.usedDictation ? { usedDictation: true } : {}),
   }
   try {
-    const result = await apiRequest<{ response: ResponseSnapshot }>(path, {
-      method: 'POST', idempotencyKey: responseId, body,
-    })
+    const result = await requestResponseStart(path, 'POST', responseId, body)
     started(true)
-    useRealtimeStore.getState().receiveSnapshot(result.response)
+    if (sameResponseSession(session)) useRealtimeStore.getState().receiveSnapshot(result.response)
     return useRealtimeStore.getState().snapshots[responseId] ?? result.response
   } catch (error) {
-    const { instanceUrl, user } = useSessionStore.getState()
-    if (input.temporary && isNetworkError(error)) {
+    const { instanceUrl, user } = session
+    if (!user || input.temporary || !isNetworkError(error) || !sameResponseSession(session)) {
       started(false)
-      useRealtimeStore.getState().removeSnapshot(responseId)
-      throw error
-    }
-    if (!user || !isNetworkError(error)) {
-      started(false)
-      useRealtimeStore.getState().removeSnapshot(responseId)
+      if (sameResponseSession(session)) useRealtimeStore.getState().removeSnapshot(responseId)
       throw error
     }
     try {
@@ -206,23 +243,34 @@ export async function startChat(input: {
       ...(input.usedDictation ? { usedDictation: true } : {}),
     },
   }
+  // The server may confirm the chat via a response event before sending its full metadata.
+  const localChat = (): ServerChat => ({
+    id: input.chatId,
+    title: input.title,
+    modelId: input.modelId,
+    pinned: false,
+    folderId: null,
+    sortOrder: 0,
+    temporary: input.temporary ?? false,
+    expiresAt: optimisticAutomaticExpiration(Boolean(input.autoExpire), Date.parse(now)),
+    activeResponseId: input.responseId,
+    activeBranchLeafId: input.responseId,
+    createdAt: now,
+    updatedAt: now,
+    responses: [],
+    attachments: [],
+    ...(input.fileChangeMode ? { fileChangeMode: input.fileChangeMode } : {}),
+  })
   try {
-    const result = await apiRequest<{ chat: ServerChat; response: ResponseSnapshot }>('/api/chats/start', {
-      method: 'POST', idempotencyKey: input.responseId, body,
-    })
+    const result = await requestResponseStart('/api/chats/start', 'POST', input.responseId, body)
     started(true)
-    useRealtimeStore.getState().receiveSnapshot(result.response)
-    return { ...result, response: useRealtimeStore.getState().snapshots[input.responseId] ?? result.response }
+    if (sameResponseSession(session)) useRealtimeStore.getState().receiveSnapshot(result.response)
+    return { chat: result.chat ?? localChat(), response: useRealtimeStore.getState().snapshots[input.responseId] ?? result.response }
   } catch (error) {
-    const { instanceUrl, user } = useSessionStore.getState()
-    if (input.temporary && isNetworkError(error)) {
+    const { instanceUrl, user } = session
+    if (!user || input.temporary || !isNetworkError(error) || !sameResponseSession(session)) {
       started(false)
-      useRealtimeStore.getState().removeSnapshot(input.responseId)
-      throw error
-    }
-    if (!user || !isNetworkError(error)) {
-      started(false)
-      useRealtimeStore.getState().removeSnapshot(input.responseId)
+      if (sameResponseSession(session)) useRealtimeStore.getState().removeSnapshot(input.responseId)
       throw error
     }
     try {
@@ -240,22 +288,7 @@ export async function startChat(input: {
       throw queueError
     }
     return {
-      chat: {
-        id: input.chatId,
-        title: input.title,
-        modelId: input.modelId,
-        pinned: false,
-        folderId: null,
-        sortOrder: 0,
-        temporary: input.temporary ?? false,
-        expiresAt: optimisticAutomaticExpiration(Boolean(input.autoExpire), Date.parse(now)),
-        activeResponseId: input.responseId,
-        activeBranchLeafId: input.responseId,
-        createdAt: now,
-        updatedAt: now,
-        responses: [],
-        attachments: [],
-      },
+      chat: localChat(),
       response: useRealtimeStore.getState().snapshots[input.responseId] ?? queued,
     }
   }
@@ -303,12 +336,6 @@ export async function stopResponse(id: string): Promise<void> {
   }
 }
 
-function confirmedBranchEvent(clientId: string): ResponseSnapshot | undefined {
-  // Local previews, including completed manual edits, always start at sequence zero.
-  const live = useRealtimeStore.getState().snapshots[clientId]
-  return live && live.responseId === clientId && live.sequence > 0 ? live : undefined
-}
-
 /**
  * A lost reply can hide a running generation. Confirm the client-generated ID
  * before rolling back. Never repeat the write to find out whether it succeeded.
@@ -320,31 +347,25 @@ async function requestMessageBranch(
   body: Record<string, unknown>,
 ): Promise<ResponseSnapshot> {
   const session = useSessionStore.getState()
-  const sameSession = () => {
-    const current = useSessionStore.getState()
-    return current.instanceUrl === session.instanceUrl && current.user?.id === session.user?.id && current.token === session.token
-  }
   let snapshot: ResponseSnapshot
   try {
-    const result = await apiRequest<{ response: ResponseSnapshot }>(path, {
-      method, idempotencyKey: clientId, body: { ...body, clientId, timeZone: deviceTimeZone() },
-    })
+    const result = await requestResponseStart(path, method, clientId, { ...body, clientId, timeZone: deviceTimeZone() })
     snapshot = result.response
   } catch (error) {
-    if (!isNetworkError(error) || !session.user || !sameSession()) throw error
-    const live = confirmedBranchEvent(clientId)
+    if (!isNetworkError(error) || !sameResponseSession(session)) throw error
+    const live = confirmedResponseEvent(clientId)
     if (live) return live
     const check = await apiRequest<unknown>(`/api/responses/${clientId}`, { timeoutMs: 3000 }).catch(() => null)
-    if (!sameSession()) throw error
+    if (!sameResponseSession(session)) throw error
     const parsed = responseSnapshotSchema.safeParse(check)
     if (!parsed.success || parsed.data.responseId !== clientId) {
-      const arrived = confirmedBranchEvent(clientId)
+      const arrived = confirmedResponseEvent(clientId)
       if (arrived) return arrived
       throw error
     }
     snapshot = parsed.data
   }
-  if (sameSession()) useRealtimeStore.getState().receiveSnapshot(snapshot)
+  if (sameResponseSession(session)) useRealtimeStore.getState().receiveSnapshot(snapshot)
   return snapshot
 }
 

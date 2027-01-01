@@ -80,6 +80,7 @@ vi.mock('../../data/database', () => ({
   removeCachedAttachment: mocks.removeCachedAttachment,
 }))
 vi.mock('../../data/mutations', () => ({ queueOfflineMutation: mocks.queueOfflineMutation }))
+const liveObservers = vi.hoisted(() => new Set<() => void>())
 vi.mock('../../providers/realtimeStore', () => ({
   useRealtimeStore: {
     getState: () => ({
@@ -87,6 +88,10 @@ vi.mock('../../providers/realtimeStore', () => ({
       receiveSnapshot: mocks.receiveSnapshot,
       removeSnapshot: mocks.removeSnapshot,
     }),
+    subscribe: (notify: () => void) => {
+      liveObservers.add(notify)
+      return () => liveObservers.delete(notify)
+    },
   },
 }))
 vi.mock('../../store/preferences', () => ({ usePreferencesStore: { getState: () => ({ attachmentCacheMb: 256 }) } }))
@@ -418,6 +423,63 @@ describe('a lost message branch acknowledgement', () => {
   const lost = new TypeError('connection lost')
 
   afterEach(() => { vi.restoreAllMocks() })
+
+  it.each(['first prompt', 'follow-up', 'regeneration', 'prompt edit'] as const)(
+    'settles the %s on its first event even when the HTTP reply never arrives', async (kind) => {
+      const send = { chatId: 'chat', content: 'Hike', modelId: 'model' }
+      const live = { ...snapshot, sequence: 2, status: 'in_progress' as const }
+      let reject!: (error: Error) => void
+      mocks.apiRequest.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+      const start = kind === 'first prompt' ? startChat({ ...send, title: 'Hike', responseId: clientId, temporary: true })
+        : kind === 'follow-up' ? sendMessage({ ...send, clientId })
+          : kind === 'regeneration' ? regenerateResponse('original', 'model', {}, clientId)
+            : edit()
+      const result = vi.fn()
+      void start.then(result)
+      const snapshots: ReturnType<typeof useRealtimeStore.getState>['snapshots'] = {
+        [clientId]: snapshot, other: { ...live, responseId: 'other' },
+      }
+      vi.spyOn(useRealtimeStore, 'getState').mockReturnValue({ ...useRealtimeStore.getState(), snapshots })
+      expect(liveObservers.size).toBe(1)
+      liveObservers.forEach((observe) => observe())
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(result).not.toHaveBeenCalled()
+      snapshots[clientId] = live
+      liveObservers.forEach((observe) => observe())
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(result).toHaveBeenCalledWith(kind === 'first prompt'
+        ? expect.objectContaining({ response: live, chat: expect.objectContaining({ id: 'chat', temporary: true }) })
+        : live)
+      expect(liveObservers.size).toBe(0)
+      reject(lost)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(mocks.apiRequest).toHaveBeenCalledOnce()
+      expect(mocks.queueOfflineMutation).not.toHaveBeenCalled()
+      expect(mocks.removeSnapshot).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['start', 'follow-up'] as const)('never replays a timed-out %s in a new session', async (kind) => {
+    const session = useSessionStore.getState()
+    const send = { chatId: 'chat', content: 'Hike', modelId: 'model' }
+    mocks.apiRequest.mockImplementationOnce(async () => {
+      vi.spyOn(useSessionStore, 'getState').mockReturnValue({ ...session, token: 'changed' })
+      throw lost
+    })
+    const writing = kind === 'start' ? startChat({ ...send, title: 'Hike', responseId: clientId })
+      : sendMessage({ ...send, clientId })
+    await expect(writing).rejects.toBe(lost)
+    expect(mocks.queueOfflineMutation).not.toHaveBeenCalled()
+    expect(liveObservers.size).toBe(0)
+  })
+
+  it('removes the stream observer after a confirmation or an HTTP refusal', async () => {
+    mocks.apiRequest.mockResolvedValueOnce({ response: snapshot }).mockRejectedValueOnce(new ApiError(422, 'invalid_input', 'Refused'))
+    await edit()
+    expect(liveObservers.size).toBe(0)
+    await expect(edit()).rejects.toThrow('Refused')
+    expect(liveObservers.size).toBe(0)
+  })
 
   it.each(['prompt', 'answer', 'regenerate', 'continue'] as const)('checks the new ID without repeating the %s write', async (kind) => {
     const saved = kind === 'answer' ? { ...snapshot, status: 'completed' } : snapshot
