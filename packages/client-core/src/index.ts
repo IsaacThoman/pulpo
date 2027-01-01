@@ -359,8 +359,16 @@ export function mergeCachedResponseDetails<T extends CacheableResponseDetail>(
     const existing = cachedById.get(response.id)
     let merged: T
 
-    if (existing === response || !existing || existing.detailAvailable === false) {
+    if (existing === response || !existing) {
       merged = response
+    } else if (existing.detailAvailable === false) {
+      // Another device may have selected a different answer while this one
+      // is still visible locally. Keep the last known prompt and partial body
+      // through repeated stubs. A full response always replaces the fallback.
+      merged = response.detailAvailable === false && !response.input.length && !response.output.length
+        && (existing.input.length || existing.output.length)
+        ? { ...response, input: existing.input, output: existing.output, presetSelections: existing.presetSelections }
+        : response
     } else {
       const incomingHasDetail = response.detailAvailable !== false
       const currentSnapshot = hydrateEmbeddedResponseSnapshot(existing.snapshot, existing.output)

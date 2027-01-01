@@ -162,9 +162,33 @@ describe('client core', () => {
     const hidden = mergeCachedResponseDetails<CacheableResponseDetail>([live], [stub])!
     expect(hidden[0]?.output).toEqual(['partial'])
     expect(responseLineageDetailsAvailable(hidden, 'answer')).toBe(false)
-    const [restored] = mergeCachedResponseDetails(hidden, [detail])!
+    const refreshed = mergeCachedResponseDetails(hidden, [stub])!
+    expect(refreshed[0]).toMatchObject({ input: live.input, output: live.output, detailAvailable: false })
+    const [restored] = mergeCachedResponseDetails(refreshed, [detail])!
     expect(restored).toMatchObject({ status, error, output: detail.output, detailAvailable: true })
     expect(restored!.snapshot.error).toEqual(error)
+  })
+
+  it('retains the local prompt and settings across successive hidden updates without certifying the cached text', () => {
+    const response: CacheableResponseDetail = {
+      id: 'answer', parentResponseId: null, input: ['prompt'], output: ['partial'], status: 'in_progress',
+      presetSelections: { reasoning: 'high' }, usage: null, error: null, detailAvailable: true,
+      snapshot: {
+        responseId: 'answer', status: 'in_progress', sequence: 1, updatedAt: '2026-08-01T00:00:01.000Z',
+        usage: null, error: null,
+      },
+    }
+    const stub = (sequence: number) => ({
+      ...response, input: [], output: [], presetSelections: {}, detailAvailable: false,
+      snapshot: { ...response.snapshot, sequence },
+    })
+    const hidden = mergeCachedResponseDetails([response], [stub(2)])
+    const refreshed = mergeCachedResponseDetails(hidden, [stub(3)])!
+    expect(refreshed[0]).toMatchObject({
+      input: response.input, output: response.output, presetSelections: response.presetSelections,
+      snapshot: { sequence: 3 }, detailAvailable: false,
+    })
+    expect(responseLineageDetailsAvailable(refreshed, 'answer')).toBe(false)
   })
 
   it('preserves a fetched failure when a later stub has no error or usage fields', () => {

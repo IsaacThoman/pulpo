@@ -176,6 +176,25 @@ describe('projectChat branch variants', () => {
     ])
   })
 
+  it('shows the live body when a peer selects a different version and this phone receives a stub', () => {
+    const row = response({ id: 'local', text: 'Prompt', output: 'Partial', branchIds: ['local', 'remote'], branchIndex: 0 })
+    const snapshot = {
+      responseId: row.id, sequence: 9, status: 'in_progress' as const,
+      updatedAt: row.createdAt, usage: null, error: null,
+    }
+    const chat = {
+      id: 'chat', activeBranchLeafId: row.id,
+      responses: [{ ...row, snapshot, status: snapshot.status, detailAvailable: false }],
+    } as ServerChat
+    const output = [{ type: 'message', content: [{ type: 'output_text', text: 'Partial and more' }] }]
+    const [prompt, reply] = projectChat(chat, { [row.id]: { ...snapshot, output } })
+    expect(prompt?.text).toBe('Prompt')
+    expect(reply?.text).toBe('Partial and more')
+    expect(reply?.branch.variants[0]?.text).toBe('Partial and more')
+    expect(projectChat(chat, {})[1]?.text).toBe('Partial')
+    expect(projectChat(chat, { [row.id]: { ...snapshot, output: [] } })[1]?.text).toBe('Partial')
+  })
+
   it('does not let an equal-version empty cached snapshot hide a fetched branch body', () => {
     const branchIds = ['response-a', 'response-b']
     const responses = [
