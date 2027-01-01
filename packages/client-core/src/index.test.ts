@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  type CacheableResponseDetail,
   attachmentUploadErrorMessage,
   attachmentValidationError,
   coalesceResponseEvents,
@@ -138,6 +139,74 @@ describe('client core', () => {
     })
     expect(merged?.snapshot).toMatchObject({ sequence: 3 })
     expect(mergeCachedResponseDetails(cached, incoming)).toHaveLength(1)
+  })
+
+  it.each(['failed', 'completed', 'cancelled', 'in_progress'] as const)('requires full details when a hidden stream advances to %s', (status) => {
+    const live = {
+      id: 'answer', parentResponseId: null, status: 'in_progress' as const,
+      input: ['prompt'], output: ['partial'], presetSelections: {}, detailAvailable: true,
+      usage: null, error: null, snapshot: {
+        responseId: 'answer', status: 'in_progress' as const, sequence: 1,
+        updatedAt: '2026-08-01T00:00:01.000Z', usage: null, error: null,
+      },
+    }
+    const stub = {
+      ...live, input: [], output: [], status, detailAvailable: false,
+      snapshot: { ...live.snapshot, status, sequence: 3, updatedAt: '2026-08-01T00:00:03.000Z' },
+    }
+    const error = status === 'failed' ? { message: 'The model stopped before finishing.' } : null
+    const detail = {
+      ...stub, input: ['prompt'], output: ['partial and more'], detailAvailable: true, error,
+      snapshot: { ...stub.snapshot, error },
+    }
+    const hidden = mergeCachedResponseDetails<CacheableResponseDetail>([live], [stub])!
+    expect(hidden[0]?.output).toEqual(['partial'])
+    expect(responseLineageDetailsAvailable(hidden, 'answer')).toBe(false)
+    const refreshed = mergeCachedResponseDetails(hidden, [stub])!
+    expect(refreshed[0]).toMatchObject({ input: live.input, output: live.output, detailAvailable: false })
+    const [restored] = mergeCachedResponseDetails(refreshed, [detail])!
+    expect(restored).toMatchObject({ status, error, output: detail.output, detailAvailable: true })
+    expect(restored!.snapshot.error).toEqual(error)
+  })
+
+  it('retains the local prompt and settings across successive hidden updates without certifying the cached text', () => {
+    const response: CacheableResponseDetail = {
+      id: 'answer', parentResponseId: null, input: ['prompt'], output: ['partial'], status: 'in_progress',
+      presetSelections: { reasoning: 'high' }, usage: null, error: null, detailAvailable: true,
+      snapshot: {
+        responseId: 'answer', status: 'in_progress', sequence: 1, updatedAt: '2026-08-01T00:00:01.000Z',
+        usage: null, error: null,
+      },
+    }
+    const stub = (sequence: number) => ({
+      ...response, input: [], output: [], presetSelections: {}, detailAvailable: false,
+      snapshot: { ...response.snapshot, sequence },
+    })
+    const hidden = mergeCachedResponseDetails([response], [stub(2)])
+    const refreshed = mergeCachedResponseDetails(hidden, [stub(3)])!
+    expect(refreshed[0]).toMatchObject({
+      input: response.input, output: response.output, presetSelections: response.presetSelections,
+      snapshot: { sequence: 3 }, detailAvailable: false,
+    })
+    expect(responseLineageDetailsAvailable(refreshed, 'answer')).toBe(false)
+  })
+
+  it('preserves a fetched failure when a later stub has no error or usage fields', () => {
+    const error = { message: 'Provider rejected the request' }
+    const usage = { inputTokens: 10, outputTokens: 1, totalTokens: 11, cachedInputTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 }
+    const detailed = {
+      id: 'answer', parentResponseId: null, status: 'failed' as const, input: ['prompt'], output: [],
+      error, usage, presetSelections: {}, detailAvailable: true, snapshot: {
+        responseId: 'answer', status: 'failed' as const, sequence: 3, error, usage, updatedAt: '2026-08-01T00:00:01.000Z',
+      },
+    }
+    const stub = {
+      ...detailed, input: [], error: null, usage: null, detailAvailable: false,
+      snapshot: { ...detailed.snapshot, error: null, usage: null, updatedAt: '2026-08-01T00:00:02.000Z' },
+    }
+    expect(mergeCachedResponseDetails<CacheableResponseDetail>([detailed], [stub])![0]).toMatchObject({
+      detailAvailable: true, error, usage, snapshot: { error, usage },
+    })
   })
 
   it('does not let an older full response replace a newer cached snapshot', () => {

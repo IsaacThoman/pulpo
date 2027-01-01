@@ -37,6 +37,39 @@ function response(input: {
   }
 }
 
+describe('projectChat response errors', () => {
+  const row = response({ id: 'first', text: 'Question', output: 'Partial', branchIds: ['first'], branchIndex: 0 })
+  const project = (status: ResponseSnapshot['status'], error: unknown, stored: ServerResponse['error'] = null, output: unknown[] = []) => {
+    const snapshot = { ...row.snapshot, status, error, output }
+    return projectChat({
+      id: 'chat', title: 'Responses', modelId: row.modelId, pinned: false, folderId: null, sortOrder: 0, temporary: false,
+      activeResponseId: row.id, activeBranchLeafId: row.id, createdAt: row.createdAt, updatedAt: row.createdAt,
+      responses: [{ ...row, status, snapshot, error: stored, output }],
+    }, {})[1]!
+  }
+
+  it('shows a retryable failure without output even when the error is missing or malformed', () => {
+    for (const error of [null, undefined, ' ', {}, { message: '  ' }, { message: { detail: 'Unavailable' } }]) {
+      expect(project('failed', error)).toMatchObject({ text: '', status: 'failed', error: 'The response couldn’t be generated.' })
+    }
+  })
+
+  it('uses a stored message if the snapshot omitted the error and keeps any partial answer', () => {
+    expect(project('failed', null, { message: 'Model unavailable' }, row.output)).toMatchObject({
+      text: 'Partial', error: 'Model unavailable',
+    })
+    expect(project('failed', '  Model timed out  ').error).toBe('Model timed out')
+    expect(project('failed', { code: 'insufficient_balance' }).error).toMatch(/plan’s usage limit/)
+  })
+
+  it('does not show a failure for a stopped response, a retry in progress or a successful answer', () => {
+    for (const status of ['cancelled', 'queued', 'in_progress', 'completed'] as const) {
+      expect(project(status, { message: 'Generation cancelled' }).error).toBeUndefined()
+    }
+    expect(project('incomplete', null).error).toBeUndefined()
+  })
+})
+
 describe('projectChat branch variants', () => {
   it('carries the settled response cost with any API-equivalent reference', () => {
     const settled = { ...response({ id: 'response-cost', text: 'Hi', output: 'Hello', branchIds: ['response-cost'], branchIndex: 0 }), costMicros: 4_200, inferenceReferenceCostMicros: 800 }
@@ -141,6 +174,25 @@ describe('projectChat branch variants', () => {
       'First generation',
       'Streaming second generation',
     ])
+  })
+
+  it('shows the live body when a peer selects a different version and this phone receives a stub', () => {
+    const row = response({ id: 'local', text: 'Prompt', output: 'Partial', branchIds: ['local', 'remote'], branchIndex: 0 })
+    const snapshot = {
+      responseId: row.id, sequence: 9, status: 'in_progress' as const,
+      updatedAt: row.createdAt, usage: null, error: null,
+    }
+    const chat = {
+      id: 'chat', activeBranchLeafId: row.id,
+      responses: [{ ...row, snapshot, status: snapshot.status, detailAvailable: false }],
+    } as ServerChat
+    const output = [{ type: 'message', content: [{ type: 'output_text', text: 'Partial and more' }] }]
+    const [prompt, reply] = projectChat(chat, { [row.id]: { ...snapshot, output } })
+    expect(prompt?.text).toBe('Prompt')
+    expect(reply?.text).toBe('Partial and more')
+    expect(reply?.branch.variants[0]?.text).toBe('Partial and more')
+    expect(projectChat(chat, {})[1]?.text).toBe('Partial')
+    expect(projectChat(chat, { [row.id]: { ...snapshot, output: [] } })[1]?.text).toBe('Partial')
   })
 
   it('does not let an equal-version empty cached snapshot hide a fetched branch body', () => {
