@@ -138,6 +138,69 @@ describe('optimistic branch activation', () => {
     expect(pendingResponseStart('new')).toBeUndefined()
   })
 
+  it('leaves the last accepted version selected when a user switches back to a rejected regeneration', async () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(key, chat())
+    const first = deferred<void>()
+    const creation = createOptimisticBranch({
+      queryClient, namespace, chatId, sourceResponseId: 'c', responseId: 'new',
+      modelId: 'model-1', presetSelections: {}, createdAt: Date.now(), request: () => first.promise,
+    })
+    const request = vi.fn(async (id: string) => ({ activeBranchLeafId: id }))
+    const away = activateOptimisticBranch({ queryClient, namespace, chatId, selectedResponseId: 'a', request })
+    const back = activateOptimisticBranch({ queryClient, namespace, chatId, selectedResponseId: 'new', request })
+    expect(queryClient.getQueryData<ServerChat>(key)?.activeBranchLeafId).toBe('new')
+    first.reject(new Error('Regeneration refused'))
+    await expect(creation).rejects.toThrow('Regeneration refused')
+    await Promise.all([away, back])
+    expect(request.mock.calls).toEqual([['a']])
+    const visible = reconcileOptimisticBranchSelection(namespace, queryClient.getQueryData<ServerChat>(key)!)
+    expect(visible.activeBranchLeafId).toBe('a')
+    expect(visible.responses?.map(item => item.id)).not.toContain('new')
+  })
+
+  it('keeps the last accepted selection through three failed taps', async () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(key, chat())
+    const request = async () => { throw new Error('offline') }
+    const taps = ['a', 'b', 'a'].map(selectedResponseId =>
+      activateOptimisticBranch({ queryClient, namespace, chatId, selectedResponseId, request }))
+    await expect(Promise.all(taps)).rejects.toThrow('offline')
+    expect(queryClient.getQueryData<ServerChat>(key)?.activeBranchLeafId).toBe('c')
+  })
+
+  it('activates a provisional version once the server accepts it', async () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(key, chat())
+    const first = deferred<void>()
+    const creation = createOptimisticBranch({
+      queryClient, namespace, chatId, sourceResponseId: 'c', responseId: 'new',
+      modelId: 'model-1', presetSelections: {}, createdAt: Date.now(), request: () => first.promise,
+    })
+    const request = vi.fn(async (id: string) => ({ activeBranchLeafId: id }))
+    const away = activateOptimisticBranch({ queryClient, namespace, chatId, selectedResponseId: 'a', request })
+    const back = activateOptimisticBranch({ queryClient, namespace, chatId, selectedResponseId: 'new', request })
+    expect(request).not.toHaveBeenCalled()
+    first.resolve()
+    await Promise.all([creation, away, back])
+    expect(request.mock.calls).toEqual([['a'], ['new']])
+    expect(queryClient.getQueryData<ServerChat>(key)?.activeBranchLeafId).toBe('new')
+  })
+
+  it('rolls a refused creation back past an earlier failed activation', async () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(key, chat())
+    const activation = activateOptimisticBranch({
+      queryClient, namespace, chatId, selectedResponseId: 'a', request: async () => { throw new Error('offline') },
+    })
+    const creation = createOptimisticBranch({
+      queryClient, namespace, chatId, sourceResponseId: 'a', responseId: 'new',
+      modelId: 'model-1', presetSelections: {}, createdAt: Date.now(), request: async () => { throw new Error('refused') },
+    })
+    await expect(Promise.all([activation, creation])).rejects.toThrow('refused')
+    expect(queryClient.getQueryData<ServerChat>(key)?.activeBranchLeafId).toBe('c')
+  })
+
   it('waits for a delayed first send to exist and never edits a rejected source', async () => {
     const queryClient = new QueryClient()
     queryClient.setQueryData(key, chat())

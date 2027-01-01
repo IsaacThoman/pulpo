@@ -454,6 +454,8 @@ export function rejectOptimisticTurn(input: {
   namespace: string
   responseId: string
   discardChat: boolean
+  /** A selection ahead of this branch may have settled since we created it. */
+  rollbackResponseId?: string | null
 }): void {
   const key = pendingKey(input.namespace, input.responseId)
   const pending = pendingResponses.get(key)
@@ -465,6 +467,7 @@ export function rejectOptimisticTurn(input: {
     input.queryClient.setQueryData<ServerChat[]>(chatsKey(input.namespace), (rows = []) => rows.filter((row) => row.id !== pending.chatId))
     return
   }
+  if (input.rollbackResponseId !== undefined) pending.rollbackResponseId = input.rollbackResponseId
   // A later branch may still be waiting on this one. Never roll it back
   // to a response the server refused, or override a later version choice.
   for (const next of pendingResponses.values()) {

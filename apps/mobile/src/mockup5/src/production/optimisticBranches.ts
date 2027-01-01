@@ -19,8 +19,12 @@ interface BranchSelection {
   namespace: string
   chatId: string
   leafId: string
-  previousLeafId: string | null
-  version: number
+}
+
+interface BranchMutations {
+  tail: Promise<unknown>
+  /** Last accepted selection, shared by every tap waiting on this chat. */
+  acceptedLeafId: string | null
 }
 
 interface ActivateOptimisticBranchInput {
@@ -33,8 +37,7 @@ interface ActivateOptimisticBranchInput {
 }
 
 const selections = new Map<string, BranchSelection>()
-const selectionVersions = new Map<string, number>()
-const mutationTails = new Map<string, Promise<unknown>>()
+const mutations = new Map<string, BranchMutations>()
 
 const detailKey = (namespace: string, chatId: string) => ['chat', namespace, chatId] as const
 const selectionKey = (namespace: string, chatId: string) => `${namespace}:${chatId}`
@@ -47,12 +50,19 @@ function setActiveLeaf(queryClient: QueryClient, namespace: string, chatId: stri
   } : chat)
 }
 
-function enqueueBranchMutation<T>(key: string, operation: () => Promise<T>): Promise<T> {
-  const previous = mutationTails.get(key) ?? Promise.resolve()
-  const result = previous.catch(() => undefined).then(operation)
-  mutationTails.set(key, result)
+function branchMutations(key: string, cached: ServerChat | undefined): BranchMutations {
+  return mutations.get(key) ?? {
+    tail: Promise.resolve(),
+    acceptedLeafId: cached?.activeBranchLeafId ?? cached?.activeResponseId ?? null,
+  }
+}
+
+function enqueueBranchMutation<T>(key: string, queue: BranchMutations, operation: () => Promise<T>): Promise<T> {
+  const result = queue.tail.catch(() => undefined).then(operation)
+  queue.tail = result
+  mutations.set(key, queue)
   const cleanup = () => {
-    if (mutationTails.get(key) === result) mutationTails.delete(key)
+    if (mutations.get(key)?.tail === result) mutations.delete(key)
   }
   void result.then(cleanup, cleanup)
   return result
@@ -68,24 +78,26 @@ export async function createOptimisticBranch(input: CacheOptimisticBranchInput &
 }): Promise<void> {
   const { namespace, chatId, responseId, queryClient } = input
   const key = selectionKey(namespace, chatId)
+  const queue = branchMutations(key, queryClient.getQueryData(detailKey(namespace, chatId)))
   const sourceStart = pendingResponseStart(input.sourceResponseId)
   const started = beginResponseStart(responseId)
   try {
     selections.delete(key)
     const optimistic = cacheOptimisticBranch(input)
-    await enqueueBranchMutation(key, async () => {
+    await enqueueBranchMutation(key, queue, async () => {
       if (sourceStart && !await sourceStart) throw new Error('The original message wasn’t sent.')
       if (optimistic && !pendingOptimisticResponseIds(namespace, chatId).includes(responseId)) {
         throw new Error('This chat is no longer available.')
       }
       await input.request()
+      queue.acceptedLeafId = responseId
     })
     started(true)
     void queryClient.invalidateQueries({ queryKey: ['chats', namespace] })
     void queryClient.invalidateQueries({ queryKey: detailKey(namespace, chatId) })
   } catch (error) {
     started(false)
-    rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: false })
+    rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: false, rollbackResponseId: queue.acceptedLeafId })
     throw error
   }
 }
@@ -98,11 +110,8 @@ export async function createOptimisticBranch(input: CacheOptimisticBranchInput &
 export async function activateOptimisticBranch(input: ActivateOptimisticBranchInput): Promise<void> {
   const key = selectionKey(input.namespace, input.chatId)
   const cached = input.queryClient.getQueryData<ServerChat>(detailKey(input.namespace, input.chatId))
-  const currentSelection = selections.get(key)
-  const previousLeafId = currentSelection?.leafId
-    ?? cached?.activeBranchLeafId
-    ?? cached?.activeResponseId
-    ?? null
+  const queue = branchMutations(key, cached)
+  const selectedStart = pendingResponseStart(input.selectedResponseId)
   const responses = cached?.responses
   const selectedExists = Boolean(responses?.some((response) => response.id === input.selectedResponseId))
   const leafId = selectedExists && responses
@@ -111,29 +120,31 @@ export async function activateOptimisticBranch(input: ActivateOptimisticBranchIn
   const selectedDetailAvailable = responses
     ? responseLineageDetailsAvailable(responses, leafId)
     : false
-  const version = (selectionVersions.get(key) ?? 0) + 1
-  selectionVersions.set(key, version)
   releaseOptimisticLeaf(input.namespace, input.chatId)
-  selections.set(key, {
-    namespace: input.namespace,
-    chatId: input.chatId,
-    leafId,
-    previousLeafId,
-    version,
-  })
+  const selection = { namespace: input.namespace, chatId: input.chatId, leafId }
+  selections.set(key, selection)
   if (selectedDetailAvailable) setActiveLeaf(input.queryClient, input.namespace, input.chatId, leafId)
 
+  const rollback = () => {
+    if (selections.get(key) !== selection) return false
+    selections.delete(key)
+    setActiveLeaf(input.queryClient, input.namespace, input.chatId, queue.acceptedLeafId)
+    return true
+  }
   try {
-    const result = await enqueueBranchMutation(key, () => input.request(input.selectedResponseId))
+    const activate = () => input.request(input.selectedResponseId)
+    const result = await enqueueBranchMutation(key, queue, () => selectedStart
+      ? selectedStart.then((accepted) => accepted ? activate() : null)
+      : activate())
+    // The failed creation already explains the rejection. Activating its
+    // provisional id would cover that explanation with a second 404 dialog.
+    if (!result) { rollback(); return }
+    queue.acceptedLeafId = result.activeBranchLeafId
     input.queryClient.setQueryData<ServerChat>(detailKey(input.namespace, input.chatId), (chat) => chat ? reconcileOptimisticResponses(input.namespace, {
       ...chat,
       responses: mergeCachedResponseDetails(chat.responses, result.responses),
     }) : chat)
-    const current = selections.get(key)
-    if (current?.version !== version) {
-      // A newer visible choice is waiting behind this request. Record the
-      // server leaf it should return to if that newer request fails.
-      if (current) selections.set(key, { ...current, previousLeafId: result.activeBranchLeafId })
+    if (selections.get(key) !== selection) {
       const updatedCache = input.queryClient.getQueryData<ServerChat>(detailKey(input.namespace, input.chatId))
       if (updatedCache) input.onCacheUpdated?.(updatedCache)
       return
@@ -149,16 +160,7 @@ export async function activateOptimisticBranch(input: ActivateOptimisticBranchIn
     const updatedCache = input.queryClient.getQueryData<ServerChat>(detailKey(input.namespace, input.chatId))
     if (updatedCache) input.onCacheUpdated?.(updatedCache)
   } catch (error) {
-    const current = selections.get(key)
-    if (current?.version !== version) {
-      // The failed older selection never became authoritative, so preserve its
-      // own fallback as the newer selection's rollback target.
-      if (current) selections.set(key, { ...current, previousLeafId })
-      return
-    }
-    selections.delete(key)
-    setActiveLeaf(input.queryClient, input.namespace, input.chatId, current.previousLeafId)
-    throw error
+    if (rollback()) throw error
   }
 }
 
@@ -179,5 +181,4 @@ export function clearOptimisticBranchSelections(namespace?: string): void {
   for (const [key, selection] of selections) {
     if (!namespace || selection.namespace === namespace) selections.delete(key)
   }
-  if (!namespace) selectionVersions.clear()
 }
