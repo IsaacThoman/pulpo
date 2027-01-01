@@ -3,7 +3,7 @@ import { speechPlayback, readAloud } from '../features/speech/playback';
 import { canReadMessageAloud } from '../features/speech/availability';
 import { saveSpeechToFiles, shareSpeechAudio } from '../features/speech/save';
 import { SPEECH_SEEK_SECONDS, nextSpeechRate, speechRateLabel, speechTimeLabel, type SpeechProgress } from '@pulpo/client-core';
-import { INITIAL_TRANSCRIPT_ROWS, hasLargeInitialMessage, transcriptListMessages, usesBottomAnchoredTranscript } from '../features/chat/transcriptWindow';
+import { INITIAL_TRANSCRIPT_ROWS, hasLargeInitialMessage, transcriptLayout, transcriptListMessages, usesBottomAnchoredTranscript } from '../features/chat/transcriptWindow';
 import { timelineSegmentKeys } from '../features/chat/timelineKeys';
 import { createReaderAnchor, type ReaderAnchor } from '../features/chat/readerAnchor';
 import { reportChatFailure } from '../features/chat/failureNotice';
@@ -384,7 +384,7 @@ import { activityDurationMs, activityUsesApps, buildLegacyMessageTimeline, build
 import { answerPhoneConfirmation, beginPhoneSession, buildPhoneSelection, endPhoneSession, trackPhoneSessionForResponse, usePhoneToolsStore } from '../features/phone-tools';
 import { useWorkspaceScreenViewer } from '../features/workspace-screen/store';
 import { toolActivityPresentation } from '../features/chat/toolActivityPresentation';
-import { CHAT_RESUME_FOLLOW_THRESHOLD, CHAT_SCROLL_TO_BOTTOM_THRESHOLD, type ChatViewportMetrics, chatBottomDistance, chatLandingKeyboardTranslation, chatKeyboardBlankSpace, isNearChatBottom, resolveKeyboardLayoutProgress, shouldFollowChatContent, shouldResumeChatFollow } from '../features/chat/viewport';
+import { CHAT_RESUME_FOLLOW_THRESHOLD, CHAT_SCROLL_TO_BOTTOM_THRESHOLD, type ChatViewportMetrics, chatResizeTiming, chatBottomDistance, chatLandingKeyboardTranslation, chatKeyboardBlankSpace, chatTailOffset, isNearChatBottom, resolveKeyboardLayoutProgress, shouldFollowChatContent, shouldResumeChatFollow } from '../features/chat/viewport';
 import {
   nextChatStartsTemporary,
   resolveChatHeaderAction,
@@ -7018,7 +7018,7 @@ const ChatView = memo(function ChatView({
   const tailSettleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const submittedTurnFollowRevision = useRef(0);
   const measuredContentHeight = useRef(0);
-  const bottomAnchored = usesBottomAnchoredTranscript(messageCount, SINGLE_TRANSCRIPT_LIST);
+  const { key: transcriptKey, bottomAnchored } = transcriptLayout(draftNamespace, chatId, messageCount, SINGLE_TRANSCRIPT_LIST);
 
   const keyboardBlankSpace = useSharedValue(0);
   const composerPadding = useSharedValue(0);
@@ -7255,6 +7255,13 @@ const ChatView = memo(function ChatView({
     return () => { cancelled = true; };
   }, []);
   const keyboardSafeAreaOffset = Math.max(insets.bottom, 10) - 8;
+  // Keep the follow callback stable when a drawer takes over the keyboard.
+  // Changing it also resets the reader's scroll state for a new transcript.
+  const tailKeyboardOffset = useRef<number | null>(null);
+  const extraComposerHeight = useRef(0);
+  useLayoutEffect(() => {
+    tailKeyboardOffset.current = keyboardLayoutEnabled ? keyboardSafeAreaOffset : null;
+  }, [keyboardLayoutEnabled, keyboardSafeAreaOffset]);
   const keyboardOffset = useMemo(
     () => ({ closed: 0, opened: keyboardSafeAreaOffset }),
     [keyboardSafeAreaOffset],
@@ -8567,11 +8574,24 @@ const ChatView = memo(function ChatView({
   }, []);
 
   const scrollToMeasuredTail = useCallback((animated: boolean) => {
-    // scrollToEnd relies on VirtualizedList's last-cell estimate, which can be
-    // stale for one very tall native Markdown row. The measured content height
-    // is clamped by the native scroll view and reliably reaches the real tail.
-    listRef.current?.scrollToOffset({ animated, offset: bottomAnchored ? -transcriptTopInset.current : measuredContentHeight.current });
+    // Use the measured Markdown height instead of VirtualizedList's last-cell
+    // estimate. On iOS the previous blank-space inset can outlive a row resize.
+    if (bottomAnchored) {
+      listRef.current?.scrollToOffset({ animated, offset: -transcriptTopInset.current });
+      return;
+    }
+    const keyboardOffset = tailKeyboardOffset.current;
+    const lift = keyboardOffset !== null && KeyboardController.isVisible()
+      ? Math.max(0, KeyboardController.state().height - keyboardOffset) : 0;
+    const offset = chatTailOffset(chatViewportHeight.current, measuredContentHeight.current, lift, extraComposerHeight.current);
+    listRef.current?.scrollToOffset({ animated, offset });
   }, [bottomAnchored]);
+
+  const canFollowTail = useCallback(() => shouldFollowChatContent(
+    shouldAutoFollow.current && isNearBottom.current,
+    readerInteracting.current || readerTouching.current,
+    chatTailPending.current,
+  ), []);
 
   const scheduleTailSettle = useCallback(() => {
     cancelTailSettle();
@@ -8580,13 +8600,14 @@ const ChatView = memo(function ChatView({
     // then establish the true tail (including meta and branch controls).
     tailSettleTimer.current = setTimeout(() => {
       tailSettleTimer.current = null;
-      if (!chatTailPending.current || readerInteracting.current) return;
+      if (!canFollowTail()) return;
       scrollToMeasuredTail(false);
+      if (!chatTailPending.current) return;
       chatTailPending.current = false;
       isNearBottom.current = true;
       shouldAutoFollow.current = true;
     }, 180);
-  }, [cancelTailSettle, scrollToMeasuredTail]);
+  }, [canFollowTail, cancelTailSettle, scrollToMeasuredTail]);
 
   const beginReaderInteraction = useCallback(() => {
     if (chatId && hasTranscriptPositionObserver()) recordTranscriptPosition({ chatId, at: Date.now(), kind: 'readerStart' });
@@ -8634,25 +8655,17 @@ const ChatView = memo(function ChatView({
   }, [chatId, readerTailDistance, setMaintainReaderAnchor, updateBottomProximity]);
 
   const followContentIfNeeded = useCallback(() => {
-    const establishingChatTail = chatTailPending.current;
-    // Native anchoring owns long transcripts. Explicit sends can request the
-    // tail, but row measurement must never launch competing scroll corrections.
-    if (bottomAnchored && !establishingChatTail) return;
-    if (!shouldFollowChatContent(
-      shouldAutoFollow.current && isNearBottom.current,
-      readerInteracting.current || readerTouching.current,
-      establishingChatTail,
-    ) || pendingFollowFrame.current !== null) return;
+    const timing = chatResizeTiming(bottomAnchored, chatTailPending.current, assistantStatus !== 'idle');
+    if (timing === 'native' || !canFollowTail()) return;
+    // An iOS scroll animation started for an estimated height can outlive
+    // the correction to zero and leave the first prompt behind the header.
+    if (timing === 'settle' || chatTailPending.current) scheduleTailSettle();
+    if (timing === 'settle' || pendingFollowFrame.current !== null) return;
     pendingFollowFrame.current = requestAnimationFrame(() => {
       pendingFollowFrame.current = null;
-      if (!shouldFollowChatContent(
-        shouldAutoFollow.current && isNearBottom.current,
-        readerInteracting.current || readerTouching.current,
-        chatTailPending.current,
-      )) return;
-      scrollToMeasuredTail(chatTailPending.current ? false : assistantStatus === 'idle');
+      if (canFollowTail()) scrollToMeasuredTail(false);
     });
-  }, [assistantStatus, bottomAnchored, scrollToMeasuredTail]);
+  }, [assistantStatus, bottomAnchored, canFollowTail, scheduleTailSettle, scrollToMeasuredTail]);
 
   // Scroll events begin only once a finger moves, so a resting finger would
   // otherwise watch the reply keep scrolling beneath it. Android keeps the keyboard
@@ -8702,11 +8715,14 @@ const ChatView = memo(function ChatView({
     if (!SINGLE_TRANSCRIPT_LIST) keyboardBlankSpace.value = chatKeyboardBlankSpace(chatViewportHeight.current, height);
     followContentIfNeeded();
     if (chatId && chatLoaded && measuredTranscriptId.current === chatId) onTranscriptReady(chatId);
-    if (!chatTailPending.current) return;
-    scheduleTailSettle();
-  }, [chatId, chatLoaded, followContentIfNeeded, keyboardBlankSpace, onTranscriptReady, scheduleTailSettle]);
+  }, [chatId, chatLoaded, followContentIfNeeded, keyboardBlankSpace, onTranscriptReady]);
 
-  useEffect(() => {
+  const previousList = useRef({ transcriptKey, bottomAnchored });
+  useLayoutEffect(() => {
+    // A fresh inverted list starts at the tail. A retained list still has
+    // its offset from the opposite orientation, including the keyboard lift.
+    const flipped = previousList.current.transcriptKey === transcriptKey && previousList.current.bottomAnchored !== bottomAnchored;
+    previousList.current = { transcriptKey, bottomAnchored };
     submittedTurnFollowRevision.current += 1;
     isNearBottom.current = true;
     shouldAutoFollow.current = true;
@@ -8714,15 +8730,15 @@ const ChatView = memo(function ChatView({
     readerTouching.current = false;
     viewportMetrics.current = null;
     jumpingToBottom.current = false;
-    chatTailPending.current = !bottomAnchored;
+    chatTailPending.current = !bottomAnchored || flipped;
     setMaintainReaderAnchor(false);
     setScrollToBottomVisible(false);
     measuredContentHeight.current = 0;
     keyboardBlankSpace.value = 0;
     cancelPendingFollow();
     cancelTailSettle();
-    if (!bottomAnchored) scheduleTailSettle();
-  }, [bottomAnchored, cancelPendingFollow, cancelTailSettle, chatId, draftNamespace, keyboardBlankSpace, scheduleTailSettle, setMaintainReaderAnchor, setScrollToBottomVisible]);
+    if (chatTailPending.current) scheduleTailSettle();
+  }, [bottomAnchored, cancelPendingFollow, cancelTailSettle, keyboardBlankSpace, scheduleTailSettle, setMaintainReaderAnchor, setScrollToBottomVisible, transcriptKey]);
 
   useEffect(() => () => {
     cancelPendingFollow();
@@ -9130,7 +9146,7 @@ const ChatView = memo(function ChatView({
               <ChatColumnWidthContext.Provider value={chatColumnWidth}>
                 <MessageReportsContext.Provider value={!expired}>
                   <ChatTranscript
-                    key={`${draftNamespace}:${chatId ?? 'unsaved-chat'}:${bottomAnchored}`}
+                    key={transcriptKey}
                     chatId={chatId}
                     chatModelId={chatModelId}
                     openingTransition={transcriptTransitionActive && openingChatId === chatId}
@@ -9199,7 +9215,8 @@ const ChatView = memo(function ChatView({
             const reserve = Platform.OS === 'android'
               ? composerTranscriptReserve(layout.height, CHAT_COMPOSER_MESSAGE_GAP, CHAT_COMPOSER_BOTTOM_PADDING)
               : CHAT_COMPOSER_BOTTOM_PADDING;
-            composerPadding.value = Math.max(0, layout.height + CHAT_COMPOSER_MESSAGE_GAP - reserve);
+            extraComposerHeight.current = Math.max(0, layout.height + CHAT_COMPOSER_MESSAGE_GAP - reserve);
+            composerPadding.value = extraComposerHeight.current;
             if (Platform.OS === 'android') setMeasuredComposerReserve(reserve);
             composerHeight.value = layout.height;
             reportComposerHeight(layout.height);

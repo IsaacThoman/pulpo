@@ -6,6 +6,8 @@ import {
   chatBottomDistance,
   chatKeyboardBlankSpace,
   chatLandingKeyboardTranslation,
+  chatResizeTiming,
+  chatTailOffset,
   isNearChatBottom,
   resolveKeyboardLayoutProgress,
   shouldFollowChatContent,
@@ -13,6 +15,22 @@ import {
 } from './viewport'
 
 describe('chat viewport following', () => {
+  it('waits out a branch replacement that briefly measures taller than the phone', () => {
+    // iOS 26.5, switching from one answer to an answer with a follow-up.
+    expect(chatResizeTiming(false, false, false)).toBe('settle')
+    expect(chatTailOffset(874, 1372, 0, 4)).toBe(502)
+    expect(chatTailOffset(874, 806, 0, 4)).toBe(0)
+    expect(chatTailOffset(874, 806, 275, 4)).toBe(211)
+  })
+
+  it('keeps streaming and explicit sends responsive without fighting native anchoring', () => {
+    expect(chatResizeTiming(false, false, true)).toBe('frame')
+    expect(chatResizeTiming(false, true, false)).toBe('frame')
+    expect(chatResizeTiming(true, true, false)).toBe('frame')
+    expect(chatResizeTiming(true, false, true)).toBe('native')
+    expect(chatResizeTiming(true, false, false)).toBe('native')
+  })
+
   it('follows short transcripts and readers already near the end', () => {
     expect(isNearChatBottom({ offsetY: 0, contentHeight: 500, viewportHeight: 700 })).toBe(true)
     expect(isNearChatBottom({ offsetY: 1210, contentHeight: 2000, viewportHeight: 700 })).toBe(true)
@@ -82,6 +100,26 @@ describe('chat viewport following', () => {
   it('waits for valid measurements before applying keyboard blank space', () => {
     expect(chatKeyboardBlankSpace(0, 460)).toBe(0)
     expect(chatKeyboardBlankSpace(800, 0)).toBe(0)
+  })
+
+  it('keeps a short chat at the top as a reply gains an error card and version controls', () => {
+    for (const keyboardLift of [0, 300]) {
+      expect([395, 470, 501, 395].map(height => chatTailOffset(874, height, keyboardLift, 0)))
+        .toEqual([0, 0, 0, 0])
+    }
+  })
+
+  it('moves only the part of a growing reply obscured by the keyboard or expanded composer', () => {
+    expect(chatTailOffset(874, 520, 300, 54)).toBe(0)
+    expect(chatTailOffset(874, 595, 300, 54)).toBe(75)
+    expect(chatTailOffset(874, 595, 0, 54)).toBe(0)
+    expect(chatTailOffset(874, 2_000, 300, 54)).toBe(1_480)
+    expect(chatTailOffset(874, 2_000, 0, 0)).toBe(1_126)
+  })
+
+  it('does not scroll before the list and its content are both measured', () => {
+    expect(chatTailOffset(0, 520, 300, 54)).toBe(0)
+    expect(chatTailOffset(300, 0, 300, 54)).toBe(0)
   })
 })
 
