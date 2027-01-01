@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PrototypeModel } from '../../mockup5/src/domain'
 import { chatGenerationSelections, enterDraftPresets, generationDefaultsWithChoice, generationSummary, resolveGenerationSelections, discardPendingStart, settlePendingStart, type PendingStart } from './generationOptions'
+import { composerDraftModel } from './composerDraftModel'
 
 const model = {
   id: 'model-1',
@@ -29,6 +30,28 @@ describe('generation options', () => {
       reasoning: 'high',
       speed: 'fast',
     })
+  })
+
+  it('keeps unknown shared keys and choices out of local requests without writing fallbacks back to other devices', () => {
+    const draft = { reasoning: 'extra-high', verbosity: 'short' }
+    const local = resolveGenerationSelections(model, draft)
+    expect(local).toEqual({ reasoning: 'medium', speed: 'fast' })
+    const { sharedPresets: shared } = composerDraftModel(model.id, local, draft)
+    expect(shared).toEqual({ reasoning: 'extra-high', speed: 'fast', verbosity: 'short' })
+    expect(composerDraftModel(model.id, resolveGenerationSelections(model, shared), shared).sharedModel.presets).toEqual(shared)
+    expect(composerDraftModel(model.id, resolveGenerationSelections(undefined, shared), shared).sharedModel.presets).toEqual(shared)
+  })
+
+  it('converges when clients have disjoint preset catalogs', () => {
+    const older = { ...model, presets: [model.presets[0]!] }
+    const newer = { ...model, presets: [model.presets[1]!] }
+    const apply = (catalog: PrototypeModel, draft?: Record<string, string>) =>
+      composerDraftModel(model.id, resolveGenerationSelections(catalog, draft), draft).sharedModel.presets
+    const first = apply(older)
+    const both = apply(newer, first)
+    expect(both).toEqual({ reasoning: 'medium', speed: 'fast' })
+    const edited = { ...both, speed: 'quality' }
+    expect(apply(newer, apply(older, edited))).toEqual(edited)
   })
 
   it('summarizes every active preset like the web composer', () => {
