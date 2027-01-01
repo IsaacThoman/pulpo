@@ -5,7 +5,15 @@ import {
 } from '@pulpo/client-core'
 import type { QueryClient } from '@tanstack/react-query'
 import type { BranchActivationResult, ServerChat } from '../../../types'
-import { releaseOptimisticLeaf } from './optimisticResponses'
+import { beginResponseStart, pendingResponseStart } from '../../../features/chat/responseStarts'
+import {
+  cacheOptimisticBranch,
+  type CacheOptimisticBranchInput,
+  pendingOptimisticResponseIds,
+  reconcileOptimisticResponses,
+  rejectOptimisticTurn,
+  releaseOptimisticLeaf,
+} from './optimisticResponses'
 
 interface BranchSelection {
   namespace: string
@@ -51,6 +59,38 @@ function enqueueBranchMutation<T>(key: string, operation: () => Promise<T>): Pro
 }
 
 /**
+ * Creation and activation both change the selected version. Order their HTTP
+ * acknowledgements, never the model runs: a 202 leaves its generation running.
+ * Register the start before even the optimistic row can be stopped.
+ */
+export async function createOptimisticBranch(input: CacheOptimisticBranchInput & {
+  request: () => Promise<unknown>
+}): Promise<void> {
+  const { namespace, chatId, responseId, queryClient } = input
+  const key = selectionKey(namespace, chatId)
+  const sourceStart = pendingResponseStart(input.sourceResponseId)
+  const started = beginResponseStart(responseId)
+  try {
+    selections.delete(key)
+    const optimistic = cacheOptimisticBranch(input)
+    await enqueueBranchMutation(key, async () => {
+      if (sourceStart && !await sourceStart) throw new Error('The original message wasn’t sent.')
+      if (optimistic && !pendingOptimisticResponseIds(namespace, chatId).includes(responseId)) {
+        throw new Error('This chat is no longer available.')
+      }
+      await input.request()
+    })
+    started(true)
+    void queryClient.invalidateQueries({ queryKey: ['chats', namespace] })
+    void queryClient.invalidateQueries({ queryKey: detailKey(namespace, chatId) })
+  } catch (error) {
+    started(false)
+    rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: false })
+    throw error
+  }
+}
+
+/**
  * Select a cached branch synchronously, then reconcile the server mutation in
  * the background. Mutations are serialized per chat so rapid taps reach the
  * server in the same order as the user's visible selections.
@@ -85,10 +125,10 @@ export async function activateOptimisticBranch(input: ActivateOptimisticBranchIn
 
   try {
     const result = await enqueueBranchMutation(key, () => input.request(input.selectedResponseId))
-    input.queryClient.setQueryData<ServerChat>(detailKey(input.namespace, input.chatId), (chat) => chat ? {
+    input.queryClient.setQueryData<ServerChat>(detailKey(input.namespace, input.chatId), (chat) => chat ? reconcileOptimisticResponses(input.namespace, {
       ...chat,
       responses: mergeCachedResponseDetails(chat.responses, result.responses),
-    } : chat)
+    }) : chat)
     const current = selections.get(key)
     if (current?.version !== version) {
       // A newer visible choice is waiting behind this request. Record the

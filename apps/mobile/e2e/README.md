@@ -53,6 +53,21 @@ Build/run the iOS app with `EXPO_PUBLIC_DEFAULT_INSTANCE_URL=http://localhost:80
 
 See [validation.md](validation.md) for the recorded run and screenshots. Stop the fixture/API/worker and remove only the dedicated test Redis container/database when finished.
 
+## Live response versions
+
+Use a new prompt starting with `LIVE ` (including the space). The provider streams a numbered first line, then waits. Use `HOLD ` to wait before the first token.
+
+1. Long-press the answer or waiting dots on iOS and choose **Regenerate response**. Check that `curl http://localhost:8092/live` shows two request IDs for the same prompt. Switch between the two versions. Each should have a Stop button.
+2. Replace `FIRST` and `SECOND` below with those IDs. While viewing version 2, finish it first and send more text to version 1. The selected version should stay at 2. Version 1 should still be receiving text when you switch back to it.
+
+```sh
+curl -X POST 'http://localhost:8092/release?id=SECOND'
+curl -X POST 'http://localhost:8092/add?id=FIRST&text=%20Still%20here.'
+```
+
+3. Edit the live answer and save. Only the original should still be generating. Edit the **prompt** and save it with the `LIVE ` prefix. Check for two open requests with different prompts. Stop the edited prompt and ensure the original can still finish.
+4. To check a failure with no text, start a `HOLD ` prompt and use `curl -X POST 'http://localhost:8092/fail?id=ID'` with its request ID. Verify a readable error and **Try again**. Finish any remaining requests with `curl -X POST http://localhost:8092/release`.
+
 ## Fault-injection and cross-client QA
 
 See [qa-sync-report.md](qa-sync-report.md) for the detailed run and reproduced failures.

@@ -91,7 +91,6 @@ import {
   useState,
   useSyncExternalStore,
   type ComponentProps,
-  type ReactElement,
   type RefObject,
   type ReactNode,
   type SetStateAction,
@@ -256,8 +255,8 @@ import { apiRequest, ApiError } from '../api/client';
 import { useFollowStartedChat } from '../features/chat/useFollowStartedChat';
 import { clearProductionScope, hydrateProductionChatPreview, hydrateProductionScope, insertDuplicatedChat, ProductionBridge, refetchChatDetail, refetchChatList, refetchModelCatalog } from './src/production/ProductionBridge';
 import { productionActions, runProductionAction } from './src/production/productionActions';
-import { applyConfirmedMessageDeletion, cacheOptimisticBranch, cacheOptimisticTurn, discardOptimisticChat, failOptimisticTurn, rejectOptimisticTurn } from './src/production/optimisticResponses';
-import { activateOptimisticBranch } from './src/production/optimisticBranches';
+import { applyConfirmedMessageDeletion, cacheOptimisticTurn, discardOptimisticChat, failOptimisticTurn, rejectOptimisticTurn } from './src/production/optimisticResponses';
+import { activateOptimisticBranch, createOptimisticBranch } from './src/production/optimisticBranches';
 import { cacheNamespace, cacheOpenedChat, deleteResponseCursor, loadDraft, saveDraft } from '../data/database';
 import { queryKeys } from '../data/queries';
 import { enqueueCacheWrite } from '../data/writeBehind';
@@ -269,7 +268,7 @@ import { LAST_LOCATION_RESTORE_DEADLINE_MS, forgetLastLocation, lastLocationScre
 import { useSubpageBack } from '../platform/useSubpageBack';
 import { activateBranch as activateServerBranch, answerFilesPermission, continuePastCostLimit, continueResponse as continueServerResponse, continueWithoutAgent, deleteMessageCascade as deleteServerMessage, cachedAttachmentThumbnailUri, deleteUnreferencedAttachment, downloadAttachment, downloadAttachmentThumbnail, duplicateChat as duplicateServerChat, editMessage as editServerMessage, evictCachedAttachmentThumbnail, persistChat as persistServerChat, regenerateResponse as regenerateServerResponse, reportMessage as reportServerMessage, sendMessage as sendServerMessage, shareAttachment as shareServerAttachment, startChat as startServerChat, stopResponse, uploadAttachment } from '../features/chat/api';
 import { attachmentUploadErrorMessage } from '../features/chat/attachmentUploadError';
-import { subscribeToResponse, useRealtimeStore } from '../providers/realtimeStore';
+import { useRealtimeStore } from '../providers/realtimeStore';
 import { shouldShowConnectionBanner } from '../providers/realtimeConnection';
 import { ConnectionStatus } from '../features/chat/ConnectionStatus';
 import { existingChatFocusTarget, startComposerFocusTransition } from '../providers/composerAutoFocus';
@@ -360,6 +359,7 @@ import {
   stagedTranscriptAttachments,
 } from '../features/chat/optimisticAttachmentSend';
 import { chatGenerationSelections, discardPendingStart, enterDraftPresets, generationDefaultsWithChoice, settlePendingStart, type PendingStart, generationSummary, resolveGenerationSelections, type GenerationSelections } from '../features/chat/generationOptions';
+import { beginResponseStart } from '../features/chat/responseStarts';
 import { composerGenerationAction, selectedAssistantStatus, selectedInFlightResponseId } from '../features/chat/generationControls';
 import {
   cacheComposerDraft,
@@ -2255,14 +2255,8 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   useEffect(() => { speechPlayback.stop(); return speechPlayback.stop; }, [activeChatId]);
   const [newChatTemporary, setNewChatTemporary] = useState(false);
   const [savingTemporaryChatId, setSavingTemporaryChatId] = useState<string | null>(null);
-  const [assistantStatus, setAssistantStatus] = useState<'idle' | 'thinking' | 'streaming'>('idle');
-  const assistantStatusRef = useRef(assistantStatus);
-  assistantStatusRef.current = assistantStatus;
   const activeChatIdRef = useRef(activeChatId);
   activeChatIdRef.current = activeChatId;
-  const thinkingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const activeResponseId = useRef<string | null>(null);
-  const activeResponseSubscription = useRef<(() => void) | null>(null);
   const projectHistory = useMemo(() => {
     // Discard cached summary ownership when the account or instance changes.
     void productionInstanceUrl;
@@ -2273,15 +2267,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     chatId: string;
     promise: ReturnType<typeof startServerChat>;
   } | null>(null);
-
-  const trackActiveResponse = useCallback((response: { responseId: string; status: string; sequence: number }) => {
-    activeResponseSubscription.current?.();
-    activeResponseSubscription.current = null;
-    const active = response.status === 'queued' || response.status === 'in_progress';
-    activeResponseId.current = active ? response.responseId : null;
-    if (active) activeResponseSubscription.current = subscribeToResponse(response.responseId, response.sequence);
-    return active;
-  }, []);
 
   useEffect(() => {
     if (!persistentSidebar) return;
@@ -2309,28 +2294,21 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     if (nextModelId !== selectedModelId) setSelectedModelId(nextModelId);
   }, [defaultModelId, prototypeModels, selectedModelId]);
 
-  useEffect(() => useRealtimeStore.subscribe((state) => {
-    const responseId = activeResponseId.current;
+  // ProductionBridge follows every active sibling. Only announce the one the
+  // user is looking at, regardless of the order their requests were accepted.
+  useEffect(() => useRealtimeStore.subscribe((state, previous) => {
+    if (state.snapshots === previous.snapshots) return;
+    const responseId = selectedInFlightResponseId(selectChatMessages(usePrototypeStore.getState(), activeChatIdRef.current));
     if (!responseId) return;
+    const before = previous.snapshots[responseId]?.status;
+    if (before !== 'queued' && before !== 'in_progress') return;
     const status = state.snapshots[responseId]?.status;
     if (!status || status === 'queued' || status === 'in_progress') return;
-    activeResponseId.current = null;
-    activeResponseSubscription.current?.();
-    activeResponseSubscription.current = null;
-    setAssistantStatus('idle');
     announce(status === 'completed' ? 'Response complete'
       : status === 'failed' ? responseFailedAnnouncement(state.snapshots[responseId]?.error)
         : 'Response stopped');
     if (status === 'completed') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success, Haptics.AndroidHaptics.No_Haptics);
   }), []);
-
-  useEffect(() => {
-    return () => {
-      if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
-      activeResponseSubscription.current?.();
-      activeResponseSubscription.current = null;
-    };
-  }, []);
 
   useEffect(() => {
     const requestedChatId = route.params?.chatId;
@@ -2348,7 +2326,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     setActiveChatId(requestedChatId);
     const requestedChat = storedChats.find((chat) => chat.id === requestedChatId);
     if (requestedChat?.modelId) setSelectedModelId(requestedChat.modelId);
-    setAssistantStatus('idle');
     navigation.setParams({ chatId: undefined });
   }, [drawerTransition, navigation, route.params?.chatId, slideX, storedChats]);
 
@@ -2719,7 +2696,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     composerFollowsDefaultModel.current = false;
     remoteStartedChatId.current = chatId;
     setActiveChatId(chatId);
-    setAssistantStatus('idle');
     // Keep the mounted TextInput and keyboard focused. ProductionBridge loads
     // and subscribes to the selected chat while its composer changes draft scope.
   }, []);
@@ -2736,11 +2712,9 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     }
     setDraftAutoExpire(enabled);
   }, [activePrototypeChat]);
-  const currentAssistantStatus = useCallback((targetChatId: string | null = activeChatIdRef.current) => {
-    const remoteStatus = selectedAssistantStatus(selectChatMessages(usePrototypeStore.getState(), targetChatId));
-    if (productionUserId) return remoteStatus;
-    return assistantStatusRef.current === 'idle' ? remoteStatus : assistantStatusRef.current;
-  }, [productionUserId]);
+  const currentAssistantStatus = useCallback((targetChatId: string | null = activeChatIdRef.current) => (
+    selectedAssistantStatus(selectChatMessages(usePrototypeStore.getState(), targetChatId))
+  ), []);
 
   const abandonActiveTemporaryChat = useCallback(() => {
     if (!activeChatId) return;
@@ -2768,8 +2742,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     timedSelection.current = chat.id;
     recordChatSelection(chat.id, 'tap', selectChatDetailLoaded(usePrototypeStore.getState(), chat.id));
     drawerTransition.cancel();
-    if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
-    thinkingTimer.current = null;
     setComposerFocusSuppressed(true);
     dismissComposer();
     chatPreparation.current?.cancel();
@@ -2803,7 +2775,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         startTransition(() => {
           setActiveChatId(selected.id);
           setSelectedModelId(selected.modelId);
-          setAssistantStatus('idle');
           composerFocusRevision.current += 1;
           setComposerFocusRequest({ revision: composerFocusRevision.current, target: existingChatFocusTarget(hardwareKeyboardAttached()) });
         });
@@ -2874,10 +2845,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
 
   const newChat = useCallback((temporaryByDefault = false) => {
     interruptDrawerTransition();
-    if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
-    thinkingTimer.current = null;
     abandonActiveTemporaryChat();
-    setAssistantStatus('idle');
     setActiveChatId(null);
     setNewChatTemporary(temporaryByDefault);
     composerFollowsDefaultModel.current = true;
@@ -3344,8 +3312,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       agentMode,
       presetSelections: selections,
     });
-    activeResponseId.current = responseId;
-    setAssistantStatus('thinking');
+    const finishStart = beginResponseStart(responseId);
     let serverChatCreated = !startsChat;
     let prepared: PreparedAttachment[] = [];
     try {
@@ -3425,7 +3392,8 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           serverChatId = started.chat.id;
           response = started.response;
           serverChatCreated = true;
-          setActiveChatId(serverChatId);
+          // A late acknowledgement must not reopen a chat the user left.
+          setActiveChatId((current) => current === key ? started.chat.id : current);
         } else {
           response = await sendServerMessage({
             clientId: responseId,
@@ -3455,19 +3423,14 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         canContinue: canContinueAgentOutput({ status: response.status, output: response.output }),
         error: responseErrorMessage(response.error),
       });
-      const responseActive = trackActiveResponse(response);
       if (phoneSelection) trackPhoneSessionForResponse(response.responseId, phoneSelection.sessionId);
-      setAssistantStatus(responseActive ? 'streaming' : 'idle');
       if (productionNamespace) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.chats(productionNamespace) });
         void queryClient.invalidateQueries({ queryKey: queryKeys.chat(productionNamespace, serverChatId) });
       }
       return true;
     } catch (error) {
-      activeResponseId.current = null;
-      activeResponseSubscription.current?.();
-      activeResponseSubscription.current = null;
-      setAssistantStatus('idle');
+      finishStart(false);
       // Like the web, a send refused for a usage limit stays in the chat with the error under it.
       if (isUsageLimitRejection(error) && productionNamespace) {
         failOptimisticTurn({ queryClient, namespace: productionNamespace, responseId, error: { code: error.code, message: error.message } });
@@ -3526,13 +3489,14 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
 
   const regenerateMessage = useCallback((message: Message) => {
     const chatId = message.chatId ?? activeChatId;
-    if (!chatId || !productionUserId || currentAssistantStatus(chatId) !== 'idle') return;
+    if (!chatId || !productionUserId) return;
     const modelId = selectedModel.id;
     const selections = { ...presetSelections };
     const agentMode = Boolean((usePreferencesStore.getState().agentModes[modelId] ?? true) && agentAvailable && selectedPrototypeModel?.agentEnabled);
     const namespace = cacheNamespace(productionInstanceUrl, productionUserId);
     const responseId = Crypto.randomUUID();
-    const optimistic = cacheOptimisticBranch({
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
+    void createOptimisticBranch({
       queryClient,
       namespace,
       chatId,
@@ -3542,24 +3506,11 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       presetSelections: selections,
       agentMode,
       createdAt: Date.now(),
-    });
-    setAssistantStatus('thinking');
-    if (optimistic) trackActiveResponse(optimistic.snapshot);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
-    void regenerateServerResponse(message.id, modelId, selections, responseId, agentMode).then((response) => {
-      const responseActive = trackActiveResponse(response);
-      setAssistantStatus(responseActive ? (response.status === 'queued' ? 'thinking' : 'streaming') : 'idle');
-      void queryClient.invalidateQueries({ queryKey: queryKeys.chats(namespace) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.chat(namespace, chatId) });
+      request: () => regenerateServerResponse(message.id, modelId, selections, responseId, agentMode),
     }).catch((error) => {
-      activeResponseId.current = null;
-      activeResponseSubscription.current?.();
-      activeResponseSubscription.current = null;
-      rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: false });
-      setAssistantStatus('idle');
       reportChatFailure('Couldn’t regenerate response', error, () => regenerateMessageRef.current(message));
     });
-  }, [activeChatId, agentAvailable, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, selectedPrototypeModel?.agentEnabled, trackActiveResponse]);
+  }, [activeChatId, agentAvailable, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, selectedPrototypeModel?.agentEnabled]);
   const regenerateMessageRef = useRef(regenerateMessage);
   regenerateMessageRef.current = regenerateMessage;
 
@@ -3573,7 +3524,8 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     const namespace = cacheNamespace(productionInstanceUrl, productionUserId);
     const responseId = Crypto.randomUUID();
     const initialOutput = seedContinuedAgentOutput(message.outputItems);
-    const optimistic = cacheOptimisticBranch({
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
+    void createOptimisticBranch({
       queryClient,
       namespace,
       chatId,
@@ -3584,24 +3536,11 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       initialOutput,
       agentMode,
       createdAt: Date.now(),
-    });
-    setAssistantStatus('thinking');
-    if (optimistic) trackActiveResponse(optimistic.snapshot);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
-    void continueServerResponse(message.id, responseId).then((response) => {
-      const responseActive = trackActiveResponse(response);
-      setAssistantStatus(responseActive ? (response.status === 'queued' ? 'thinking' : 'streaming') : 'idle');
-      void queryClient.invalidateQueries({ queryKey: queryKeys.chats(namespace) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.chat(namespace, chatId) });
+      request: () => continueServerResponse(message.id, responseId),
     }).catch((error) => {
-      activeResponseId.current = null;
-      activeResponseSubscription.current?.();
-      activeResponseSubscription.current = null;
-      rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: false });
-      setAssistantStatus('idle');
       reportChatFailure('Couldn’t continue response', error, () => continueMessageRef.current(message));
     });
-  }, [activeChatId, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, trackActiveResponse]);
+  }, [activeChatId, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id]);
   const continueMessageRef = useRef(continueMessage);
   continueMessageRef.current = continueMessage;
 
@@ -3629,62 +3568,49 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     agentMode = Boolean(message.agentMode),
   ): Promise<boolean> => {
     const chatId = message.chatId ?? activeChatId;
-    if (!chatId || !productionUserId || (message.role !== 'user' && currentAssistantStatus(chatId) !== 'idle')) return false;
+    if (!chatId || !productionUserId) return false;
     const modelId = selectedModel.id;
     const selections = { ...presetSelections };
     const namespace = cacheNamespace(productionInstanceUrl, productionUserId);
     const responseId = Crypto.randomUUID();
     const sourceResponseId = message.id.endsWith(':input') ? message.id.slice(0, -6) : message.id;
-    const optimistic = cacheOptimisticBranch({
-      queryClient,
-      namespace,
-      chatId,
-      sourceResponseId,
-      responseId,
-      modelId,
-      presetSelections: selections,
-      ...(message.role === 'user' ? { editedInput: content } : { editedOutput: content }),
-      ...(message.role === 'user' ? {
-        editedAttachments: attachments.map((attachment) => ({
-          id: attachment.serverId,
-          name: attachment.name,
-          mimeType: attachment.mimeType,
-          sizeBytes: attachment.size ?? 0,
-        })),
-        agentMode,
-      } : {}),
-      createdAt: Date.now(),
-    });
-    if (message.role === 'user') {
-      setAssistantStatus('thinking');
-      if (optimistic) trackActiveResponse(optimistic.snapshot);
-    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
     try {
-      const response = await editServerMessage({
-        id: message.id,
-        content,
+      await createOptimisticBranch({
+        queryClient,
+        namespace,
+        chatId,
+        sourceResponseId,
+        responseId,
         modelId,
         presetSelections: selections,
-        attachmentIds: message.role === 'user' ? attachments.map((attachment) => attachment.serverId) : undefined,
-        agentMode: message.role === 'user' ? agentMode : undefined,
-        clientId: responseId,
+        ...(message.role === 'user' ? {
+          editedInput: content,
+          editedAttachments: attachments.map((attachment) => ({
+            id: attachment.serverId,
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            sizeBytes: attachment.size ?? 0,
+          })),
+          agentMode,
+        } : { editedOutput: content }),
+        createdAt: Date.now(),
+        request: () => editServerMessage({
+          id: message.id,
+          content,
+          modelId,
+          presetSelections: selections,
+          attachmentIds: message.role === 'user' ? attachments.map((attachment) => attachment.serverId) : undefined,
+          agentMode: message.role === 'user' ? agentMode : undefined,
+          clientId: responseId,
+        }),
       });
-      const responseActive = trackActiveResponse(response);
-      setAssistantStatus(responseActive ? (response.status === 'queued' ? 'thinking' : 'streaming') : 'idle');
-      void queryClient.invalidateQueries({ queryKey: queryKeys.chats(namespace) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.chat(namespace, chatId) });
       return true;
     } catch (error) {
-      activeResponseId.current = null;
-      activeResponseSubscription.current?.();
-      activeResponseSubscription.current = null;
-      rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: false });
-      setAssistantStatus('idle');
       reportChatFailure(message.role === 'user' ? 'Couldn’t edit message' : 'Couldn’t edit response', error);
       return false;
     }
-  }, [activeChatId, currentAssistantStatus, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id, trackActiveResponse]);
+  }, [activeChatId, presetSelections, productionInstanceUrl, productionUserId, queryClient, selectedModel.id]);
 
   const activateMessageBranch = useCallback(async (message: Message, branchId: string) => {
     const chatId = message.chatId ?? activeChatId;
@@ -3703,31 +3629,23 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     });
   }, [activeChatId, productionInstanceUrl, productionUserId, queryClient]);
 
+  const stoppingResponses = useRef(new Set<string>());
   const stopGeneration = useCallback(() => {
-    if (thinkingTimer.current) clearTimeout(thinkingTimer.current);
-    thinkingTimer.current = null;
-    setAssistantStatus('idle');
+    const chatId = activeChatIdRef.current;
+    if (!chatId) return;
     const store = usePrototypeStore.getState();
-    const activeMessages = selectChatMessages(store, activeChatIdRef.current);
-    const selectedResponseId = selectedInFlightResponseId(activeMessages);
-    const responseId = selectedResponseId ?? activeResponseId.current;
-    if (activeResponseId.current === responseId) {
-      activeResponseId.current = null;
-      activeResponseSubscription.current?.();
-      activeResponseSubscription.current = null;
-    }
-    if (responseId) {
-      const targetChatId = activeChatIdRef.current && activeMessages.some((message) => message.id === responseId)
-        ? activeChatIdRef.current
-        : Object.entries(store.messagesByChatId).find(([, list]) => list.some((message) => message.id === responseId))?.[0]
-          ?? store.chats.find((candidate) => candidate.messages.some((message) => message.id === responseId))?.id;
-      if (targetChatId) store.updateMessage(targetChatId, responseId, { status: 'stopped' });
-      void stopResponse(responseId).catch(() => undefined).finally(() => {
-        if (activeResponseId.current === responseId) activeResponseId.current = null;
-      });
-    }
-    AccessibilityInfo.announceForAccessibility('Response stopped');
+    const responseId = selectedInFlightResponseId(selectChatMessages(store, chatId));
+    if (!responseId || stoppingResponses.current.has(responseId)) return;
+    stoppingResponses.current.add(responseId);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    void stopResponse(responseId).then((result) => {
+      // Online, the cancellation snapshot drives the row and announcement.
+      if (result === 'queued') {
+        store.updateMessage(chatId, responseId, { status: 'stopped' });
+        AccessibilityInfo.announceForAccessibility('Stop queued');
+      }
+    }).catch((error) => reportChatFailure('Couldn’t stop response', error))
+      .finally(() => stoppingResponses.current.delete(responseId));
   }, []);
 
   const handleSaveTemporary = useCallback(() => {
@@ -3910,8 +3828,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             onSend={stableSendMessage}
             onRemoteChatStarted={openStartedChat}
             onStop={stopGeneration}
-            localAssistantStatus={assistantStatus}
-            useRemoteAssistantStatus={Boolean(productionUserId)}
             onRegenerate={regenerateOrResend}
             onContinue={continueMessage}
             onEdit={editMessage}
@@ -4137,14 +4053,17 @@ function useMessageMenu({ message, onEdit, onRegenerate }: {
  */
 function messageAccessibilityActions(message: Message, menu: MessageMenu, enabled: boolean) {
   const { canDelete, canReport, canSpeak, deleteLabel, runAction, speak, speechLabel } = menu;
-  if (!enabled) return {};
-  const actions: { name: string; label: string; run: () => void }[] = [
+  const waiting = !enabled && message.role === 'assistant' && Platform.OS === 'ios'
+    && (message.status === 'queued' || message.status === 'streaming');
+  if (!enabled && !waiting) return {};
+  const regenerate = { name: 'regenerate', label: 'Regenerate response', run: () => runAction('regenerate') };
+  const actions: { name: string; label: string; run: () => void }[] = waiting ? [regenerate] : [
     { name: 'copy', label: 'Copy', run: () => runAction('copy') },
     { name: 'share', label: 'Share', run: () => runAction(Platform.OS === 'ios' ? 'share-options' : 'share') },
     ...(Platform.OS === 'ios' ? [] : [{ name: 'print', label: 'Print', run: () => runAction('print') }]),
     { name: 'reply', label: 'Reply', run: () => runAction('reply') },
     { name: 'edit', label: message.role === 'user' ? 'Edit message' : 'Edit response', run: () => runAction('edit') },
-    ...(message.role === 'assistant' ? [{ name: 'regenerate', label: 'Regenerate response', run: () => runAction('regenerate') }] : []),
+    ...(message.role === 'assistant' ? [regenerate] : []),
     ...(canSpeak ? [{ name: 'read-aloud', label: speechLabel, run: speak }] : []),
     ...(canReport ? [{ name: 'report', label: 'Report message', run: () => runAction('report') }] : []),
     ...(canDelete ? [{ name: 'delete', label: deleteLabel, run: () => runAction('delete') }] : []),
@@ -4278,6 +4197,7 @@ function MessageContextMenu({
   menu,
   onSelectText,
   inert = false,
+  pending = false,
   children,
 }: {
   message: Message;
@@ -4288,6 +4208,8 @@ function MessageContextMenu({
   onSelectText?: () => void;
   /** Android: no menu, while a long press belongs to the text selected in place. */
   inert?: boolean;
+  /** No text to copy, share or edit before the first token. */
+  pending?: boolean;
   children: ReactNode;
 }) {
   const { styles } = useChatStyles();
@@ -4321,7 +4243,9 @@ function MessageContextMenu({
       androidActions={Platform.OS === 'android' && !inert ? androidContextMenuActions(message, androidMessageActions(message, menu, onSelectText ?? (() => setSelecting(true)))) : undefined}
       style={message.role === 'user' ? styles.userMessageContextHost : styles.assistantMessageContextHost}
       preview={preview}
-      items={(
+      items={pending ? (
+        <SwiftUIButton label="Regenerate response" systemImage="arrow.clockwise" onPress={() => runAction('regenerate')} />
+      ) : (
         <>
           <SwiftUIControlGroup>
             <SwiftUIButton label="Copy" systemImage="doc.on.doc" onPress={() => runAction('copy')} />
@@ -5733,7 +5657,12 @@ const MessageRow = memo(function MessageRow({
               <MessageContextMenu message={message} model={model} menu={menu}>
                 <ResponseErrorNotice message={message} onRetry={onRegenerate} onContinue={onContinue} />
               </MessageContextMenu>
-            ) : streaming ? <ResponsePendingIndicator /> : null}
+            ) : streaming ? (
+              // Give the SwiftUI host a new measurement when text replaces the dots.
+              <AssistantTimelineMenu key="pending" message={message} model={model} menu={menu} pending>
+                <View style={styles.assistantContent}><ResponsePendingIndicator /></View>
+              </AssistantTimelineMenu>
+            ) : null}
             {screenChatId && screenActivityIndex < 0 ? <OpenScreenButton chatId={screenChatId} /> : null}
             {extraOutput.map((item, index) => (
               <ExtraOutputRow key={`${String(item.type)}:${index}`} item={item} />
@@ -6774,7 +6703,6 @@ type ChatTranscriptProps = Pick<FlatListProps<Message>,
   readerAnchor: ReaderAnchor;
   listRef: RefObject<FlatList<Message> | null>;
   /** Shown after the latest message while a reply is pending and has no row of its own. */
-  pendingContent: ReactElement | null;
   /** Android: the height a short chat leaves free under its latest message, 0 once it fills the screen. */
   onFreeSpaceChange?: (height: number) => void;
 };
@@ -6784,7 +6712,7 @@ type ChatTranscriptProps = Pick<FlatListProps<Message>,
  * so a streamed update re-renders the list and its growing row, not the header or composer.
  */
 const ChatTranscript = memo(function ChatTranscript({
-  chatId, chatModelId, openingTransition, measuredTranscriptId, readerAnchor, listRef, pendingContent, onFreeSpaceChange, contentContainerStyle, ...listProps
+  chatId, chatModelId, openingTransition, measuredTranscriptId, readerAnchor, listRef, onFreeSpaceChange, contentContainerStyle, ...listProps
 }: ChatTranscriptProps) {
   const { styles } = useChatStyles();
   const prototypeMessages = usePrototypeStore((state) => selectChatMessages(state, chatId));
@@ -6808,14 +6736,9 @@ const ChatTranscript = memo(function ChatTranscript({
   }, [onFreeSpaceChange]);
   // A transcript that is gone leaves no free space behind for the next one to inherit.
   useLayoutEffect(() => () => onFreeSpaceChange?.(0), [onFreeSpaceChange]);
-  // Drawn upright inside the inverted list: the pending reply sits under the latest message, the
-  // free space below it.
   const listHeader = useMemo(() => SINGLE_TRANSCRIPT_LIST ? (
-    <View style={transcriptListStyles.fill}>
-      {pendingContent}
-      <View onLayout={reportFreeSpace} style={transcriptListStyles.fill} />
-    </View>
-  ) : inverted ? pendingContent : null, [inverted, pendingContent, reportFreeSpace]);
+    <View onLayout={reportFreeSpace} style={transcriptListStyles.fill} />
+  ) : null, [reportFreeSpace]);
   if (openingTransition && measuredTranscriptId.current !== chatId && hasLargeInitialMessage(messages)) return null;
   return (
     <InvertedWheelView inverted={inverted} style={styles.flex}>
@@ -6853,7 +6776,6 @@ const ChatTranscript = memo(function ChatTranscript({
       keyExtractor={messageKeyExtractor}
       ListHeaderComponent={listHeader}
       ListHeaderComponentStyle={SINGLE_TRANSCRIPT_LIST ? transcriptListStyles.fill : undefined}
-      ListFooterComponent={inverted ? null : pendingContent}
       ref={listRef}
       scrollEventThrottle={16}
       style={styles.flex}
@@ -6863,7 +6785,7 @@ const ChatTranscript = memo(function ChatTranscript({
 });
 
 const ChatView = memo(function ChatView({
-  acceptIncomingFiles, title, chatId, chatModelId, onTranscriptReady, openingChatId, draftNamespace, keyboardLayoutEnabled, transcriptTransitionActive, model, models, prototypeModel, presetSelections: defaultPresetSelections, composerInputRef, composerFocusSuppressed, composerFocusRequest, onSend, onRemoteChatStarted, localAssistantStatus, useRemoteAssistantStatus,
+  acceptIncomingFiles, title, chatId, chatModelId, onTranscriptReady, openingChatId, draftNamespace, keyboardLayoutEnabled, transcriptTransitionActive, model, models, prototypeModel, presetSelections: defaultPresetSelections, composerInputRef, composerFocusSuppressed, composerFocusRequest, onSend, onRemoteChatStarted,
   onEdit, onRegenerate, onContinue, onActivateBranch, onOpenChat, onStop, onTogglePanel, onSelectModel, onSavePresetDefault, onNewChat, onSaveTemporary, persistentSidebar, sidebarVisible, sidebarWidth, foldMargin, temporary, autoExpire, expirationPeriod, showAutoExpirationControl, expired, savingTemporary, onTemporaryChange, onAutoExpirationChange, stopShortcutEnabled, escapeActionRef,
 }: {
   acceptIncomingFiles: boolean;
@@ -6885,8 +6807,6 @@ const ChatView = memo(function ChatView({
   composerFocusRequest: { revision: number; target: 'composer' | 'content' };
   onRemoteChatStarted: (chatId: string) => void;
   onSend: (value?: string, attachments?: ComposerAttachment[], options?: SendOptions, prepareAttachments?: PrepareAttachments) => Promise<boolean>;
-  localAssistantStatus: 'idle' | 'thinking' | 'streaming';
-  useRemoteAssistantStatus: boolean;
   onEdit: (message: Message, content: string, attachments?: PreparedAttachment[], agentMode?: boolean) => Promise<boolean>;
   onRegenerate: (message: Message) => void;
   onContinue?: (message: Message) => void;
@@ -6923,7 +6843,7 @@ const ChatView = memo(function ChatView({
   const messageCount = usePrototypeStore((state) => selectChatMessages(state, chatId).length);
   const latestMessageId = usePrototypeStore((state) => hasTranscriptPositionObserver() ? selectChatMessages(state, chatId).at(-1)?.id : undefined);
   const modelsById = useMemo(() => buildDisplayModelMap(models), [models]);
-  const remoteAssistantStatus = usePrototypeStore((state) => selectedAssistantStatus(selectChatMessages(state, chatId)));
+  const assistantStatus = usePrototypeStore((state) => selectedAssistantStatus(selectChatMessages(state, chatId)));
   const queuedMessages = usePrototypeStore((state) => selectChatQueuedMessages(state, chatId) ?? EMPTY_MOBILE_QUEUE);
   const chatLoaded = usePrototypeStore((state) => selectChatDetailLoaded(state, chatId));
   const chatLoadIssue = usePrototypeStore((state) => Platform.OS === 'android' && chatId && state.chatLoadIssue?.chatId === chatId
@@ -6936,9 +6856,6 @@ const ChatView = memo(function ChatView({
     : modelCatalogStatus === 'error' ? 'Messages can’t be sent until models load.'
       : modelCatalogStatus === 'ready' ? 'No model is available to send to. Ask an administrator to enable one.'
         : null;
-  const assistantStatus = useRemoteAssistantStatus
-    ? remoteAssistantStatus
-    : localAssistantStatus === 'idle' ? remoteAssistantStatus : localAssistantStatus;
   const queueClient = useQueryClient();
   const [queueBusy, setQueueBusy] = useState(false);
   const queueEditRef = useRef<{ id: string; chatId: string; namespace: string; model: Model; presets: Record<string, GenerationSelections> } | null>(null);
@@ -8701,8 +8618,7 @@ const ChatView = memo(function ChatView({
   const beginReaderTouch = useCallback((event: GestureResponderEvent) => {
     // Android ends a text selection whenever the chat is touched away from it, so its toolbar never
     // lingers; the touch then selects, opens or scrolls as usual.
-    if (Platform.OS !== 'android') dismissOnScreenKeyboard();
-    else endTextSelectionForTouch(event.nativeEvent.pageX, event.nativeEvent.pageY);
+    if (Platform.OS === 'android') endTextSelectionForTouch(event.nativeEvent.pageX, event.nativeEvent.pageY);
     wheelScrollStartOffset.current = null;
     readerTouching.current = true;
     cancelPendingFollow();
@@ -8712,6 +8628,9 @@ const ChatView = memo(function ChatView({
   const endReaderTouch = useCallback(() => {
     if (!readerTouching.current) return;
     readerTouching.current = false;
+    // Dismissing on touch-down moves version buttons out from under the
+    // finger before Pressable can finish the tap.
+    if (Platform.OS !== 'android') dismissOnScreenKeyboard();
     // A drag that took over this touch reports next and decides on its own end.
     requestAnimationFrame(() => {
       if (readerTouching.current || readerInteracting.current) return;
@@ -8815,16 +8734,6 @@ const ChatView = memo(function ChatView({
     if (chatId && chatLoaded && messageCount === 0) onTranscriptReady(chatId);
     else if (chatId && chatLoaded && measuredTranscriptId.current === chatId && measuredContentHeight.current > 0) onTranscriptReady(chatId);
   }, [chatId, chatLoaded, messageCount, onTranscriptReady]);
-  // A response row in the transcript already shows its own pending state.
-  const hasPendingAssistant = remoteAssistantStatus !== 'idle';
-  const showPendingAssistant = assistantStatus === 'thinking' && !hasPendingAssistant;
-  const pendingAssistantContent = useMemo(() => showPendingAssistant ? (
-    <View style={[styles.assistantRow, styles.transcriptColumn]}>
-      <AssistantFrame model={model} sideRail={assistantSideRail} time="now">
-        <ResponsePendingIndicator />
-      </AssistantFrame>
-    </View>
-  ) : null, [assistantSideRail, model, showPendingAssistant, styles.assistantRow, styles.transcriptColumn]);
   // Not folded into hasAttachments below: a pending pick is not draft content yet, and counting
   // it would turn Stop into a disabled Send while a response is generating.
   const pendingDraftPicks = pendingAttachmentPicks(attachmentPicks.picks, {
@@ -9187,7 +9096,6 @@ const ChatView = memo(function ChatView({
                     readerAnchor={readerAnchor}
                     listRef={listRef}
                     contentContainerStyle={flatListContentContainerStyle}
-                    pendingContent={pendingAssistantContent}
                     onFreeSpaceChange={SINGLE_TRANSCRIPT_LIST ? updateTranscriptFreeSpace : undefined}
                     onContentSizeChange={handleContentSizeChange}
                     onLayout={handleTranscriptLayout}

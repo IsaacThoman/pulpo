@@ -1,6 +1,7 @@
 import { mergeResponseSnapshots, type ResponseSnapshot } from '@pulpo/contracts'
 import { hydrateEmbeddedResponseSnapshot } from '@pulpo/client-core'
 import type { QueryClient } from '@tanstack/react-query'
+import { pendingResponseStart } from '../../../features/chat/responseStarts'
 import { useRealtimeStore } from '../../../providers/realtimeStore'
 import type { ServerAttachment, ServerChat, ServerResponse } from '../../../types'
 
@@ -41,7 +42,7 @@ interface CacheOptimisticTurnInput {
   createdAt: number
 }
 
-interface CacheOptimisticBranchInput {
+export interface CacheOptimisticBranchInput {
   queryClient: QueryClient
   namespace: string
   chatId: string
@@ -202,6 +203,7 @@ export function cacheOptimisticTurn(input: CacheOptimisticTurnInput): void {
       assistant: { ids: [input.responseId], index: 0 },
     },
   }
+  releaseOptimisticLeaf(input.namespace, input.chatId)
   pendingResponses.set(pendingKey(input.namespace, input.responseId), {
     namespace: input.namespace,
     chatId: input.chatId,
@@ -285,14 +287,16 @@ export function cacheOptimisticBranch(input: CacheOptimisticBranchInput): Server
     id: input.responseId,
     previousResponseId: source.parentResponseId,
     userMessageId: input.editedInput === undefined ? source.userMessageId : `${input.responseId}:input`,
-    modelId: input.modelId,
-    displayModelId: input.modelId,
+    modelId: isAssistantEdit ? source.modelId : input.modelId,
+    displayModelId: isAssistantEdit ? source.displayModelId : input.modelId,
     status: snapshot.status,
     input: input.editedInput === undefined
       ? source.input
       : replaceInputUserContent(source.input, input.editedInput, input.editedAttachments ?? []),
     output,
-    presetSelections: input.presetSelections,
+    presetSelections: isAssistantEdit ? source.presetSelections : input.presetSelections,
+    costMicros: null,
+    inferenceReferenceCostMicros: null,
     usage: null,
     error: null,
     createdAt,
@@ -304,6 +308,7 @@ export function cacheOptimisticBranch(input: CacheOptimisticBranchInput): Server
     },
     agentMode: input.agentMode ?? source.agentMode,
   }
+  releaseOptimisticLeaf(input.namespace, input.chatId)
   pendingResponses.set(pendingKey(input.namespace, input.responseId), {
     namespace: input.namespace,
     chatId: input.chatId,
@@ -316,7 +321,7 @@ export function cacheOptimisticBranch(input: CacheOptimisticBranchInput): Server
   })
   input.queryClient.setQueryData<ServerChat>(chatKey(input.namespace, input.chatId), {
     ...existing,
-    modelId: input.modelId,
+    modelId: response.displayModelId ?? response.modelId,
     updatedAt: createdAt,
     activeResponseId: response.id,
     activeBranchLeafId: response.id,
@@ -338,7 +343,7 @@ export function cacheOptimisticBranch(input: CacheOptimisticBranchInput): Server
 export function reconcileOptimisticResponses(
   namespace: string,
   chat: ServerChat,
-  snapshots: Record<string, ResponseSnapshot>,
+  snapshots: Record<string, ResponseSnapshot> = useRealtimeStore.getState().snapshots,
 ): ServerChat {
   const pending = [...pendingResponses.values()]
     .filter((item) => item.namespace === namespace && item.chatId === chat.id)
@@ -369,7 +374,8 @@ export function reconcileOptimisticResponses(
     if (server) {
       const optimisticTerminal = optimistic.status !== 'queued' && optimistic.status !== 'in_progress'
       const serverTerminal = server.status !== 'queued' && server.status !== 'in_progress'
-      if (optimisticTerminal && serverTerminal) {
+      // A manual edit looks complete immediately, even before its PATCH succeeds.
+      if (optimisticTerminal && serverTerminal && !pendingResponseStart(item.response.id)) {
         item.terminalDetailSeen = true
         if (item.chatListed) pendingResponses.delete(pendingKey(namespace, item.response.id))
       }
@@ -459,13 +465,25 @@ export function rejectOptimisticTurn(input: {
     input.queryClient.setQueryData<ServerChat[]>(chatsKey(input.namespace), (rows = []) => rows.filter((row) => row.id !== pending.chatId))
     return
   }
+  // A later branch may still be waiting on this one. Never roll it back
+  // to a response the server refused, or override a later version choice.
+  for (const next of pendingResponses.values()) {
+    if (next.namespace === input.namespace && next.chatId === pending.chatId && next.rollbackResponseId === input.responseId) {
+      next.rollbackResponseId = pending.rollbackResponseId
+    }
+  }
   input.queryClient.setQueryData<ServerChat>(chatKey(input.namespace, pending.chatId), (chat) => {
     if (!chat?.responses) return chat
     const responses = chat.responses.filter((response) => response.id !== input.responseId)
+    const selected = (chat.activeBranchLeafId ?? chat.activeResponseId) === input.responseId
+    if (selected && pending.pinsLeaf && pending.rollbackResponseId) {
+      const previous = pendingResponses.get(pendingKey(input.namespace, pending.rollbackResponseId))
+      if (previous) previous.pinsLeaf = true
+    }
     return {
       ...chat,
-      activeResponseId: pending.rollbackResponseId,
-      activeBranchLeafId: pending.rollbackResponseId,
+      activeResponseId: selected ? pending.rollbackResponseId : chat.activeResponseId,
+      activeBranchLeafId: selected ? pending.rollbackResponseId : chat.activeBranchLeafId,
       responses: withBranchMetadata(responses),
     }
   })
