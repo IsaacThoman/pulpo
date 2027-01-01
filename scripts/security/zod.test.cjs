@@ -29,11 +29,11 @@ for (const consumer of ['apps/server', 'apps/web', 'apps/cli', 'packages/contrac
   })
 }
 
-test('Expo CLI uses the patched Zod and still validates plugins, output, and MCP commands', () => {
-  const { z } = expoRequire('zod')
-  assert.equal(z, require('zod').z)
-  const { PluginSchema, DevToolsPluginOutputSchema } = expoRequire('./build/src/start/server/DevToolsPlugin.schema.js')
-  const { createMCPDevToolsExtensionSchema } = expoRequire('./build/src/start/server/createMCPDevToolsExtensionSchema.js')
+test('Expo CLI no longer bundles Zod 3 and MCP schema builder works with Zod 4', () => {
+  const expoPkg = require('@expo/cli/package.json')
+  assert.equal(expoPkg.dependencies?.zod, undefined)
+  const { z } = require('zod')
+  const { createMCPDevToolsExtensionSchema } = expoRequire('./build/src/start/server/mcp/createMCPDevToolsExtensionSchema.js')
   const plugin = {
     packageName: 'test-plugin',
     packageRoot: '/tmp/test-plugin',
@@ -50,9 +50,7 @@ test('Expo CLI uses the patched Zod and still validates plugins, output, and MCP
       }],
     },
   }
-  assert.equal(PluginSchema.safeParse(plugin).success, true)
-  assert.equal(PluginSchema.safeParse({ ...plugin, packageName: '' }).success, false)
-  const schema = createMCPDevToolsExtensionSchema(plugin)
+  const schema = createMCPDevToolsExtensionSchema(plugin, z)
   const args = { command: 'inspect', target: 'app', count: 2, confirm: true }
   assert.deepEqual(schema.parse(args), args)
   assert.equal(schema.safeParse({ command: 'unknown' }).success, false)
@@ -61,11 +59,4 @@ test('Expo CLI uses the patched Zod and still validates plugins, output, and MCP
   const jsonSchema = z.toJSONSchema(schema)
   assert.deepEqual(jsonSchema.properties.command.enum, ['inspect'])
   assert.equal(jsonSchema.additionalProperties, false)
-  const output = [
-    { type: 'text', text: 'ok', level: 'info' },
-    { type: 'audio', url: 'https://example.com/audio.mp3' },
-    { type: 'image', url: 'https://example.com/image.png' },
-  ]
-  assert.deepEqual(DevToolsPluginOutputSchema.parse(output), output)
-  assert.equal(DevToolsPluginOutputSchema.safeParse([{ type: 'text', text: 1 }]).success, false)
 })

@@ -3,6 +3,44 @@
 Run `npm run test:dependency-security`. These tests also run at the start of
 `npm test` and exercise the installed dependencies through their consumers.
 
+## WebSocket, tar/node-gyp, js-yaml, and server security updates
+
+- **`ws`**: Updated to `8.23.4` (and `7.5.16` for React Native / Metro / DevTools)
+  to address [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234),
+  [GHSA-w7p6-25gg-jppr](https://github.com/advisories/GHSA-w7p6-25gg-jppr),
+  [GHSA-8862-65x6-997w](https://github.com/advisories/GHSA-8862-65x6-997w), and
+  [GHSA-25qv-j4h4-x525](https://github.com/advisories/GHSA-25qv-j4h4-x525).
+  `engine.io-client@6.6.9` now declares `ws ^8.23.0` natively, so the earlier
+  scoped `engine.io-client` override was removed.
+- **`node-gyp` and `tar`**: Replaced the temporary GitHub commit archive pin
+  from node-gyp PR #3396 with a scoped `@electron/rebuild` override selecting
+  published `node-gyp@^13.2.0`, resolving `tar@8.2.3` to address
+  [GHSA-q6pp-gp3x-fc7h](https://github.com/advisories/GHSA-q6pp-gp3x-fc7h),
+  [GHSA-qxp6-2fh7-hvwj](https://github.com/advisories/GHSA-qxp6-2fh7-hvwj), and
+  the accompanying moderate/low `node-tar` advisories. Remove the override once
+  `@electron/rebuild` updates its `node-gyp` range past `^12.2.0`.
+- **`js-yaml`**: Updated to `4.3.3` for
+  [GHSA-2xrw-5p2q-h55j](https://github.com/advisories/GHSA-2xrw-5p2q-h55j).
+- **`semver`**: `bullmq@5.81.6` pins `semver 7.8.5`; a scoped `bullmq` override
+  selects `^7.8.6` so root `semver` resolves to `7.8.6` (with `6.3.2` and
+  `5.7.3` for older consumers) to address
+  [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6).
+- **Server and toolchain moderate/low fixes**: Updated `stream-json` to `^3.9.1`
+  (migrating `apps/server/src/admin/restore-archive.ts` to the 3.x API with a
+  `__proto__` regression test), `fastify` to `^5.12.10`, `fast-uri` to `3.1.9` /
+  `4.2.4`, `music-metadata` to `^11.16.1`, `nodemailer` to `^10.6.11`,
+  `ip-address` to `10.7.8`, `terser` to `5.51.4`, `ua-parser-js` to `0.7.42`,
+  and `vitest` to `^4.1.12`.
+- **Retired temporary workarounds**:
+  - Removed `scripts/security/audit.mjs` and restored `npm audit --audit-level=high`
+    in CI now that npm no longer reports withdrawn Picomatch advisory
+    [GHSA-fc5q-39xc-vjpf](https://github.com/advisories/GHSA-fc5q-39xc-vjpf).
+  - Removed the `node-forge` GitHub archive override now that Expo resolves
+    published `node-forge@1.7.0` natively (retained `node-forge.test.cjs`).
+  - Removed the `@expo/cli` `zod` override (Expo CLI `57.0.35` no longer
+    depends on Zod 3) and the `xcode` `uuid` override (`xcode@4.0.0` dropped
+    `uuid`).
+
 ## Plist default-export wrapper and DOM selector updates
 
 Electron Packager, `@electron/osx-sign`, `@electron/universal`, and
@@ -25,33 +63,7 @@ The scoped `jsdom` override selects `parse5@^8.1.1` alongside
 and `es-toolkit` is updated to `1.54.0`
 ([GHSA-mc5p-3gj7-h877](https://github.com/advisories/GHSA-mc5p-3gj7-h877)).
 
-## Withdrawn Picomatch advisory
-
-GitHub withdrew [GHSA-fc5q-39xc-vjpf](https://github.com/advisories/GHSA-fc5q-39xc-vjpf)
-on November 18, 2026. npm's audit feed still reports it and marks Picomatch's
-dependents high severity. The CI audit accepts that result only when it is the
-sole high or critical advisory and the GitHub Advisory API confirms the
-withdrawal. Remove `audit.mjs` and restore the direct
-`npm audit --audit-level=high` command once npm stops reporting this advisory.
-
-## Temporary node-gyp pin for tar 8
-
-Published node-gyp still uses tar 7. The tar 8 extraction API takes the
-download stream as an input option, so overriding tar alone breaks Node and
-Electron header downloads. The scoped `@electron/rebuild` override pins the
-source archive from [node-gyp PR #3396](https://github.com/nodejs/node-gyp/pull/3396).
-That proposed patch adapts the download path to the tar 8 API and requires
-tar 8.0.2 or later. Remove the pin once Electron Rebuild resolves a published
-node-gyp release with the tar 8 migration.
-
-## Engine.IO client WebSocket dependency
-
-Engine.IO Client 6.6.8 still declares `ws ~8.21.0`. The scoped root override
-selects `ws ^8.23.0` to address
-[GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr).
-Remove it once the client can resolve a patched ws release on its own.
-
-## Zod collection validation and Expo compatibility
+## Zod collection validation
 
 Direct consumers now require Zod 4.6.7 or later to address
 [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5).
@@ -59,17 +71,11 @@ Oversized arrays, maps, and sets with upper size bounds are rejected before
 validating their elements. Unconstrained collections still need application
 limits; upgrading does not impose a universal collection-size limit.
 
-Expo CLI 57.0.17 still requests Zod `^3.25.76`, which has no patched release.
-The scoped `@expo/cli` override selects Zod `^4.6.7`. The CLI's runtime Zod
-consumers use APIs supported by both major versions: devtools plugin metadata,
-plugin output validation, and MCP command schema construction. Regression tests
-load those actual CLI modules and cover valid and invalid metadata, text/audio/
-image output, typed command parameters, command enums, strict objects, and JSON
-Schema conversion. They also verify early rejection through each direct
-consumer's installed Zod, synchronously and asynchronously. Recheck these paths
-when Expo CLI changes, and remove the scoped override when Expo requests a
-patched Zod version itself. The collection regression parses elements beyond
-the upper bound against the previous Zod 4.4.3 release.
+Regression tests verify early rejection through each direct consumer's installed
+Zod, synchronously and asynchronously, and confirm `@expo/cli` no longer bundles
+Zod 3 while its MCP schema helper still works with Zod 4. The collection
+regression parses elements beyond the upper bound against the previous Zod
+4.4.3 release.
 
 ## Undici response handling
 
@@ -190,24 +196,12 @@ boundaries, plus a fragmented 252-byte boundary mismatch. Each parser runs in
 a child process with a timeout so a synchronous
 boundary-search infinite loop fails safely.
 
-## Temporary node-forge pin
+## node-forge RSA signature verification
 
-As of October 2, 2026, node-forge 1.4.0 is the latest published release and is
-affected by [CVE-2026-85393 / GHSA-86w9-cpqp-85rv](https://github.com/advisories/GHSA-86w9-cpqp-85rv).
-It accepts unconsumed elements in the nested DigestAlgorithm sequence during
-RSA PKCS#1 v1.5 signature verification. npm reports this high-severity issue
-through node-forge, @expo/cli, @expo/code-signing-certificates, expo, and
-react-native-passkeys.
-
-The root override temporarily selects the source archive for
-[`ceba34402e329f0365134f23fe19898756527d65`](https://github.com/digitalbazaar/forge/commit/ceba34402e329f0365134f23fe19898756527d65)
-from [upstream PR #1152](https://github.com/digitalbazaar/forge/pull/1152).
-**This is an unmerged proposed fix, not a published or maintainer-approved
-release.** Compared with v1.4.0, its only runtime change checks the nested
-sequence's element count; the other changes are a regression test, changelog,
-and prerelease version. The full commit and lockfile SHA-512 integrity pin the
-archive. Installation needs neither Git nor a patch lifecycle script, including
-when CI uses `npm ci --ignore-scripts`.
+Published `node-forge@1.7.0` fixes
+[CVE-2026-85393 / GHSA-86w9-cpqp-85rv](https://github.com/advisories/GHSA-86w9-cpqp-85rv)
+and is resolved natively by `@expo/cli` and `@expo/code-signing-certificates`
+without an override.
 
 The regression tests resolve node-forge separately from both Expo consumers.
 They reject extra nested elements with and without NULL parameters, duplicate
@@ -215,11 +209,7 @@ NULL parameters, and extra outer elements. They also accept legitimate SHA-256
 signatures with and without NULL parameters, reject a mismatched digest, and
 exercise Expo certificate generation, validation, and signing with independent
 verification using Node's crypto API. The malformed nested cases fail against
-the previously installed 1.4.0 release.
+the previously vulnerable 1.4.0 release.
 
-Audit results are advisory/version metadata, not proof that an unreleased
-revision is secure. Keep these behavior tests even when npm audit reports no
-high or critical findings. Replace the archive override with a published fixed
-release when one is available, rerun the tests and both full and production
-audits, and remove the override if Expo's dependency ranges resolve that release
-without it. Moderate findings are outside this change's scope.
+Keep these behavior tests even when npm audit reports no high or critical
+findings.

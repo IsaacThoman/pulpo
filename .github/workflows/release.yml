@@ -38,9 +38,7 @@ jobs:
           cache: npm
 
       - name: Report high and critical vulnerabilities
-        run: node scripts/security/audit.mjs
-        env:
-          GH_TOKEN: ${{ github.token }}
+        run: npm audit --audit-level=high
 
   checks:
     name: Checks / ${{ matrix.name }}
