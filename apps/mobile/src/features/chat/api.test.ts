@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { startChatSchema } from '@pulpo/contracts'
+import { QueryClient } from '@tanstack/react-query'
+import { startChatSchema, type ResponseSnapshot } from '@pulpo/contracts'
+import { beginResponseStart, pendingResponseStart } from './responseStarts'
 import { createOptimisticSendIdentity } from './optimisticAttachmentSend'
 
 const mocks = vi.hoisted(() => ({
+  snapshots: {} as Record<string, ResponseSnapshot>,
   apiRequest: vi.fn(),
   thumbnailFetch: vi.fn(),
   fileWrite: vi.fn(),
@@ -83,7 +86,7 @@ vi.mock('../../data/mutations', () => ({ queueOfflineMutation: mocks.queueOfflin
 vi.mock('../../providers/realtimeStore', () => ({
   useRealtimeStore: {
     getState: () => ({
-      snapshots: {},
+      snapshots: mocks.snapshots,
       receiveSnapshot: mocks.receiveSnapshot,
       removeSnapshot: mocks.removeSnapshot,
     }),
@@ -94,11 +97,15 @@ vi.mock('../../store/session', () => ({
   useSessionStore: { getState: () => ({ instanceUrl: 'https://example.com', user: { id: 'user-1' } }) },
 }))
 
+import { createOptimisticBranch } from '../../mockup5/src/production/optimisticBranches'
+import { clearPendingOptimisticResponses } from '../../mockup5/src/production/optimisticResponses'
 import { runAccountCleanups } from '../../store/accountCleanup'
 import { UPLOAD_STALL_TIMEOUT_MS } from './nativeUpload'
 import { cachedAttachmentThumbnailUri, continueResponse, downloadAttachmentThumbnail, evictCachedAttachmentThumbnail, cacheUploadedAttachment, deleteUnreferencedAttachment, editMessage, persistChat, regenerateResponse, safeAttachmentFilename, sendMessage, startChat, stopResponse, uploadAttachment } from './api'
 
 beforeEach(() => {
+  clearPendingOptimisticResponses()
+  mocks.snapshots = {}
   mocks.apiRequest.mockReset().mockRejectedValue(new TypeError('offline'))
   mocks.queueOfflineMutation.mockReset()
   mocks.removeSnapshot.mockReset()
@@ -532,6 +539,56 @@ describe('stopping a response', () => {
     expect(mocks.apiRequest).toHaveBeenCalledWith('/api/responses/response-1/cancel', { method: 'POST' })
     expect(mocks.receiveSnapshot).toHaveBeenCalledWith(snapshot)
     expect(mocks.queueOfflineMutation).not.toHaveBeenCalled()
+  })
+
+  it('stops immediately without dropping text when the cancel acknowledgement trails the live stream', async () => {
+    const live: ResponseSnapshot = {
+      responseId: 'answer', status: 'in_progress', sequence: 5, output: [{ type: 'message' }],
+      usage: null, error: null, updatedAt: '2026-08-01T00:00:01.000Z',
+    }
+    mocks.snapshots.answer = live
+    const updatedAt = '2026-08-01T00:00:02.000Z'
+    mocks.apiRequest.mockResolvedValueOnce({ ...live, sequence: 0, status: 'cancelled', output: [], updatedAt })
+    await stopResponse('answer')
+    expect(mocks.receiveSnapshot).toHaveBeenCalledWith({ ...live, status: 'cancelled', updatedAt })
+  })
+
+  it.each(['edit', 'regenerate', 'continue'] as const)('orders Stop after a pending %s request', async (operation) => {
+    const queryClient = new QueryClient()
+    let finish!: (result: unknown) => void
+    const accepted = new Promise((resolve) => { finish = resolve })
+    mocks.apiRequest.mockReturnValueOnce(accepted).mockResolvedValueOnce({ responseId: 'second', status: 'cancelled' })
+    const creating = createOptimisticBranch({
+      queryClient, namespace: 'test', chatId: 'one', sourceResponseId: 'first', responseId: 'second',
+      modelId: 'model', presetSelections: {}, createdAt: Date.now(),
+      request: () => operation === 'regenerate' ? regenerateResponse('first', 'model', {}, 'second')
+        : operation === 'continue' ? continueResponse('first', 'second')
+          : editMessage({ id: 'first:input', content: 'Edited', clientId: 'second' }),
+    })
+    const stopping = stopResponse('second')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(mocks.apiRequest).toHaveBeenCalledOnce()
+    expect(mocks.apiRequest.mock.calls[0]![0]).toContain('/api/messages/first')
+    finish({ response: { responseId: 'second', status: 'queued' } })
+    await Promise.all([creating, stopping])
+    expect(mocks.apiRequest).toHaveBeenCalledTimes(2)
+    expect(mocks.apiRequest).toHaveBeenLastCalledWith('/api/responses/second/cancel', { method: 'POST' })
+  })
+
+  it('keeps a Stop during attachment preparation waiting through the eventual send', async () => {
+    beginResponseStart('upload')
+    const stopping = stopResponse('upload')
+    await Promise.resolve()
+    expect(mocks.apiRequest).not.toHaveBeenCalled()
+    mocks.apiRequest.mockResolvedValueOnce({ response: { responseId: 'upload', status: 'queued' } })
+      .mockResolvedValueOnce({ responseId: 'upload', status: 'cancelled' })
+    await sendMessage({ clientId: 'upload', chatId: 'chat', modelId: 'model', content: 'Photo', attachmentIds: ['photo'] })
+    await stopping
+    expect(mocks.apiRequest.mock.calls.map(([path]) => path)).toEqual([
+      '/api/chats/chat/responses', '/api/responses/upload/cancel',
+    ])
+    expect(pendingResponseStart('upload')).toBeUndefined()
   })
 
   it('queues the cancel behind a turn that was queued offline', async () => {

@@ -12,6 +12,7 @@ import { cacheNamespace, cachedAttachmentUri, pendingOutbox, recordCachedAttachm
 import { queueOfflineMutation } from '../../data/mutations'
 import { shareLocalFile } from '../../native/shareFile'
 import type { AttachmentDraft, BranchActivationResult, ServerAttachment, ServerChat, ServerFolder } from '../../types'
+import { beginResponseStart, pendingResponseStart } from './responseStarts'
 import { useRealtimeStore } from '../../providers/realtimeStore'
 import { registerAccountCleanup } from '../../store/accountCleanup'
 import { usePreferencesStore } from '../../store/preferences'
@@ -263,20 +264,16 @@ export async function startChat(input: {
 
 export async function cancelResponse(id: string): Promise<ResponseSnapshot> {
   const snapshot = await apiRequest<ResponseSnapshot>(`/api/responses/${id}/cancel`, { method: 'POST' })
-  useRealtimeStore.getState().receiveSnapshot(snapshot)
-  return snapshot
-}
-
-/** Responses whose start request is on its way, settling true once it reached Pulpo or the offline queue. */
-const responseStarts = new Map<string, Promise<boolean>>()
-
-function beginResponseStart(responseId: string): (startedOrQueued: boolean) => void {
-  let settle: (startedOrQueued: boolean) => void = () => undefined
-  responseStarts.set(responseId, new Promise<boolean>((resolve) => { settle = resolve }))
-  return (startedOrQueued) => {
-    responseStarts.delete(responseId)
-    settle(startedOrQueued)
-  }
+  const realtime = useRealtimeStore.getState()
+  const live = realtime.snapshots[id]
+  // The cancel endpoint acknowledges the persisted row. Its sequence can
+  // trail live deltas until the worker flushes, especially on a quiet stream.
+  const result = snapshot.status === 'cancelled' && live && live.sequence > snapshot.sequence
+    && (live.status === 'queued' || live.status === 'in_progress')
+    ? { ...live, status: snapshot.status, updatedAt: snapshot.updatedAt }
+    : snapshot
+  realtime.receiveSnapshot(result)
+  return result
 }
 
 /**
@@ -285,8 +282,11 @@ function beginResponseStart(responseId: string): (startedOrQueued: boolean) => v
  * in order, so a turn started offline is cancelled as soon as it is created instead of running (and being billed).
  * Pulpo not knowing the response yet, while its start still waits in the queue, is answered the same way.
  */
-export async function stopResponse(id: string): Promise<void> {
-  if (await responseStarts.get(id) === false) return
+export async function stopResponse(id: string): Promise<'queued' | void> {
+  const session = useSessionStore.getState()
+  if (await pendingResponseStart(id) === false) return
+  const current = useSessionStore.getState()
+  if (current.instanceUrl !== session.instanceUrl || current.user?.id !== session.user?.id) return
   try {
     await cancelResponse(id)
   } catch (error) {
@@ -300,6 +300,7 @@ export async function stopResponse(id: string): Promise<void> {
       namespace, entityKey: `response-cancel:${id}`,
       method: 'POST', path: `/api/responses/${id}/cancel`,
     })
+    return 'queued'
   }
 }
 

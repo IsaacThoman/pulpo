@@ -7,7 +7,7 @@ interface GenerationMessage {
 }
 
 export function selectedInFlightResponseId(messages: readonly GenerationMessage[]): string | undefined {
-  return [...messages].reverse().find((message) => (
+  return messages.findLast((message) => (
     message.role === 'assistant' && (message.status === 'queued' || message.status === 'streaming')
   ))?.id
 }
