@@ -1,0 +1,18 @@
+appId: com.isaacthoman.pulpo
+---
+- assertVisible: Try again
+- tapOn: Message…
+- tapOn: Try again
+- extendedWaitUntil:
+    visible: Version 2 of 2
+    timeout: 4000
+- tapOn: Stop generating
+- extendedWaitUntil:
+    visible: Try again
+    timeout: 4000
+- tapOn: Message…
+- tapOn: Try again
+- extendedWaitUntil:
+    visible: Version 3 of 3
+    timeout: 4000
+- tapOn: Stop generating

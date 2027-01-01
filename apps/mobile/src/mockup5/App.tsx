@@ -6774,7 +6774,9 @@ const ChatTranscript = memo(function ChatTranscript({
       // Android has no interactive dismissal: a drag closes the keyboard, a finger resting on a message doesn't.
       // Typing on a hardware keyboard carries on in the composer while the chat scrolls.
       keyboardDismissMode={Platform.OS === 'android' ? (hardwareKeyboard ? 'none' : 'on-drag') : 'interactive'}
-      keyboardShouldPersistTaps="handled"
+      // iOS handles dismissal at touch end. Otherwise the list can claim the
+      // first tap before Try again inside a SwiftUI context menu receives it.
+      keyboardShouldPersistTaps={Platform.OS === 'ios' ? 'always' : 'handled'}
       // Android scrolls a newly focused row into view. Message text takes focus to be selected, and
       // must not move under the finger then; an inverted list's flip also throws the sums off. Tab
       // from a hardware keyboard still brings a row into view.

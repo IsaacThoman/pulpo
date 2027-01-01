@@ -68,6 +68,10 @@ curl -X POST 'http://localhost:8092/add?id=FIRST&text=%20Still%20here.'
 3. Edit the live answer and save. Only the original should still be generating. Edit the **prompt** and save it with the `LIVE ` prefix. Check for two open requests with different prompts. Stop the edited prompt and ensure the original can still finish.
 4. To check a failure with no text, start a `HOLD ` prompt and use `curl -X POST 'http://localhost:8092/fail?id=ID'` with its request ID. Verify a readable error and **Try again**. Finish any remaining requests with `curl -X POST http://localhost:8092/release`.
 
+### Retry with the iOS keyboard open
+
+Start with a single failed `HOLD ` response from step 4 or a single stopped `LIVE ` response, an empty composer and no keyboard. Run [ios-retry-keyboard.yaml](parity/ios-retry-keyboard.yaml). Opening the keyboard and tapping **Try again** once should start version 2. Check for one new request per tap in `GET /requests`. The flow stops version 2 and repeats from the stopped notice to start version 3.
+
 ### Check the chat's generation options
 
 Give the fixture model a Reasoning preset with Low as the default and High as a second choice. Allow the `reasoning` parameter and set each choice's `reasoning.effort` to its lowercase name.
