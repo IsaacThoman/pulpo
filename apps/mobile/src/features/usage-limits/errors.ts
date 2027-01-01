@@ -1,4 +1,4 @@
-import type { ToolUsageLimitFailure } from '@pulpo/contracts'
+import type { ResponseStatus, ToolUsageLimitFailure } from '@pulpo/contracts'
 
 /**
  * Plan limit errors in the app's own words. The server's messages can mention balances and dollar
@@ -61,9 +61,21 @@ export function toolUsageLimitNoticeText(failure: ToolUsageLimitFailure, credits
     : 'Not enough usage remaining to complete a tool call.'
 }
 
-/** The text for a failed response's stored error, in the app's wording for plan limits. */
-export function responseErrorMessage(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object' || !('message' in error)) return undefined
+function storedErrorMessage(error: unknown): string | undefined {
+  if (typeof error === 'string') return nativeUsageErrorMessage(undefined, error.trim()) || undefined
+  if (!error || typeof error !== 'object') return undefined
   const { message, code } = error as { message?: unknown; code?: unknown }
-  return nativeUsageErrorMessage(typeof code === 'string' ? code : undefined, String(message ?? ''))
+  return nativeUsageErrorMessage(
+    typeof code === 'string' ? code : undefined,
+    typeof message === 'string' ? message.trim() : '',
+  ) || undefined
+}
+
+/** Failed responses always need a visible notice and a retry action, even before the first token. */
+export function responseErrorMessage(error: unknown, status?: ResponseStatus, storedError?: unknown): string | undefined {
+  // A retried or cancelled attempt can retain the worker's last error.
+  if (status && status !== 'failed' && status !== 'incomplete') return undefined
+  return storedErrorMessage(error) ?? (status === 'failed'
+    ? storedErrorMessage(storedError) ?? 'The response couldn’t be generated.'
+    : undefined)
 }

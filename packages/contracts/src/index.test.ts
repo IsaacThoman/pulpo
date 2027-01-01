@@ -726,6 +726,18 @@ describe('response snapshot accumulation', () => {
     expect(mergeResponseSnapshots(full, newerEmpty)).toEqual({ ...newerEmpty, output: full.output })
   })
 
+  it('repairs cached failures whose error was missing at the same sequence and time', () => {
+    const cached = { ...streamingSnapshot, status: 'failed' as const, sequence: 3 }
+    const error = { message: 'Model unavailable' }
+    const detail = { ...cached, error }
+    expect(mergeResponseSnapshots(cached, detail)).toMatchObject({ error })
+    expect(mergeResponseSnapshots(detail, cached)).toBe(detail)
+    const partial = { ...cached, output: [{ type: 'message', content: [{ text: 'Partial' }] }] }
+    expect(mergeResponseSnapshots(partial, detail)).toMatchObject({ error, output: partial.output })
+    expect(mergeResponseSnapshots(detail, partial)).toMatchObject({ error, output: partial.output })
+    expect(mergeResponseSnapshots(cached, { ...detail, sequence: 2 })).toBe(cached)
+  })
+
   it('keeps reasoning separate from assistant output', () => {
     const reasoned = applyResponseEventToSnapshot(streamingSnapshot, delta('response.reasoning_summary_text.delta', 'Think', 1))
     const answered = applyResponseEventToSnapshot(reasoned, delta('response.output_text.delta', 'Answer', 2))

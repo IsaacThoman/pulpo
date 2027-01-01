@@ -1846,9 +1846,7 @@ function NativeObjectContextMenu({
 
 /** What VoiceOver says when a response fails: the error itself, not just that it stopped. */
 function responseFailedAnnouncement(error: unknown) {
-  const message = typeof error === 'string' ? error
-    : error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string' ? (error as { message: string }).message
-      : '';
+  const message = responseErrorMessage(error);
   return message ? `Response failed: ${message}` : 'Response failed';
 }
 
@@ -3453,7 +3451,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
               : response.status === 'queued' ? 'queued' : 'streaming',
         outputItems: response.output,
         canContinue: canContinueAgentOutput({ status: response.status, output: response.output }),
-        error: responseErrorMessage(response.error),
+        error: responseErrorMessage(response.error, response.status),
       });
       const responseActive = trackActiveResponse(response);
       if (phoneSelection) trackPhoneSessionForResponse(response.responseId, phoneSelection.sessionId);

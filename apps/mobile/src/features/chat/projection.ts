@@ -235,7 +235,7 @@ export function createChatProjector() {
           sizeBytes: attachment.sizeBytes, generated: false,
         }] : []
       })
-      const errorMessage = responseErrorMessage(error)
+      const errorMessage = responseErrorMessage(error, status, response.status === 'failed' ? response.error : undefined)
       const projected: DisplayMessage[] = [{
         id: `${response.id}:input`, responseId: response.id, role: 'user', text: inputText(response.input),
         modelId: response.displayModelId ?? response.modelId, status: 'completed', createdAt: response.createdAt,

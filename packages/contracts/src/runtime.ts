@@ -703,6 +703,14 @@ export function mergeResponseSnapshots(current: ResponseSnapshot, incoming: Resp
       winner = current
     } else if (incoming.updatedAt === current.updatedAt) {
       winner = current.output.length === 0 && incoming.output.length > 0 ? incoming : current
+      // An active-only history read can have the terminal clock but omit
+      // the error and usage. A full replay can supply them even with no text.
+      if (currentTerminal && current.status === incoming.status) {
+        const other = winner === current ? incoming : current
+        const error = winner.error ?? other.error
+        const usage = winner.usage ?? other.usage
+        if (error !== winner.error || usage !== winner.usage) winner = { ...winner, error, usage }
+      }
     } else {
       winner = incoming
       keepCurrentOutput = incoming.output.length === 0 && current.output.length > 0

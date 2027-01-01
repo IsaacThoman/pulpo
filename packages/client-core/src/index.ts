@@ -364,11 +364,24 @@ export function mergeCachedResponseDetails<T extends CacheableResponseDetail>(
     } else {
       const incomingHasDetail = response.detailAvailable !== false
       const currentSnapshot = hydrateEmbeddedResponseSnapshot(existing.snapshot, existing.output)
-      const incomingSnapshot = hydrateEmbeddedResponseSnapshot(
-        response.snapshot,
-        incomingHasDetail ? response.output : existing.output,
-      )
+      const currentActive = currentSnapshot.status === 'queued' || currentSnapshot.status === 'in_progress'
+      const incomingSnapshot = incomingHasDetail
+        ? hydrateEmbeddedResponseSnapshot(response.snapshot, response.output)
+        : {
+          ...response.snapshot,
+          output: existing.output,
+          // The server deliberately omits these fields from hidden versions.
+          ...(response.snapshot.status === currentSnapshot.status && !currentActive
+            ? { error: currentSnapshot.error, usage: currentSnapshot.usage }
+            : {}),
+        }
       const mergedSnapshot = mergeResponseSnapshots(currentSnapshot, incomingSnapshot)
+      // A stub can move the stream past deltas we never received. It must
+      // not make that partial body eligible for selection or realtime replay.
+      const streamAdvancedWithoutDetail = !incomingHasDetail && currentActive && (
+        mergedSnapshot.sequence > currentSnapshot.sequence
+        || (mergedSnapshot.status !== 'queued' && mergedSnapshot.status !== 'in_progress')
+      )
 
       if (
         incomingHasDetail
@@ -387,8 +400,8 @@ export function mergeCachedResponseDetails<T extends CacheableResponseDetail>(
         if (mergedSnapshot === currentSnapshot && !('output' in existing.snapshot)) {
           output = existing.output
           snapshot = existing.snapshot
-        } else if (mergedSnapshot === incomingSnapshot && !('output' in response.snapshot)) {
-          output = incomingHasDetail ? response.output : existing.output
+        } else if (incomingHasDetail && mergedSnapshot === incomingSnapshot && !('output' in response.snapshot)) {
+          output = response.output
           snapshot = response.snapshot
         } else {
           const { output: mergedOutput, ...embedded } = mergedSnapshot
@@ -404,7 +417,7 @@ export function mergeCachedResponseDetails<T extends CacheableResponseDetail>(
           usage: mergedSnapshot.usage,
           error: mergedSnapshot.error,
           snapshot,
-          detailAvailable: true,
+          detailAvailable: !streamAdvancedWithoutDetail,
         } as T
       }
     }
