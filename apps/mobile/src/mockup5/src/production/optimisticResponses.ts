@@ -507,6 +507,23 @@ export function failOptimisticTurn(input: {
   } : chat)
 }
 
+/** Take the refused rows out while resending. A transport error leaves the original turn editable. */
+export function detachRejectedTurn(input: { queryClient: QueryClient; namespace: string; responseId: string }) {
+  const key = pendingKey(input.namespace, input.responseId)
+  const pending = pendingResponses.get(key)
+  if (pending?.response.status !== 'failed') return undefined
+  const detailKey = chatKey(input.namespace, pending.chatId)
+  const original = input.queryClient.getQueryData<ServerChat>(detailKey)
+  rejectOptimisticTurn({ ...input, discardChat: false })
+  return () => {
+    pendingResponses.set(key, pending)
+    useRealtimeStore.getState().receiveSnapshot(hydrateEmbeddedResponseSnapshot(pending.response.snapshot, pending.response.output))
+    input.queryClient.setQueryData<ServerChat>(detailKey, (chat) => (
+      chat ? reconcileOptimisticResponses(input.namespace, chat, {}) : original
+    ))
+  }
+}
+
 function deletionIds(responses: ServerResponse[], selected: ServerResponse, includeUserVariant: boolean): Set<string> {
   const deleting = new Set(includeUserVariant
     ? responses.filter((response) => response.parentResponseId === selected.parentResponseId

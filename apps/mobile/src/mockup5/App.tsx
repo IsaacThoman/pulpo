@@ -352,6 +352,8 @@ import {
   type CoordinatedUploadState,
 } from '../features/chat/attachmentUploadCoordinator';
 import { agentModeRestriction } from '../features/chat/agentRequirement';
+import { rejectedTurnForMessage, sendTarget } from '../features/chat/rejectedSends';
+import { detachRejectedTurn } from './src/production/optimisticResponses';
 import { imagePreviewGroup, initialNativeImageSource, previewFallbackMessage, previewSource } from '../features/chat/attachmentPreviewPolicy';
 import {
   createOptimisticSendIdentity,
@@ -756,6 +758,7 @@ type RejectedSend = {
   /** The send would have started the chat, which the server therefore never created. */
   startsChat: boolean;
 };
+const RejectedSendContext = createContext<(message: Message) => (() => void) | undefined>(() => undefined);
 
 function automaticExpirationDeadline(preference: 'disabled' | '24h' | '7d', now = Date.now()): number | null {
   if (preference === '24h') return now + 86_400_000;
@@ -3233,12 +3236,18 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
   }, []);
 
   const rejectedSends = useRef(new Map<string, RejectedSend>());
-  // Drop a refused turn from the transcript, once the chat moves on or Try again sends it again.
-  const dropRejectedSend = (responseId: string, rejected: RejectedSend) => {
+  // A refusal has no server message to delete. Sending again temporarily removes
+  // it too, but a failed replacement must give the user the original turn back.
+  const dropRejectedSend = useCallback((responseId: string, rejected: RejectedSend, deleting = false) => {
     rejectedSends.current.delete(responseId);
-    if (productionUserId) {
-      rejectOptimisticTurn({ queryClient, namespace: cacheNamespace(productionInstanceUrl, productionUserId), responseId, discardChat: false });
+    const namespace = productionUserId ? cacheNamespace(productionInstanceUrl, productionUserId) : null;
+    if (deleting && rejected.startsChat) {
+      if (namespace) rejectOptimisticTurn({ queryClient, namespace, responseId, discardChat: true });
+      discardStoredChat(rejected.chatId);
+      setActiveChatId((current) => current === rejected.chatId ? null : current);
+      return;
     }
+    const restore = namespace ? detachRejectedTurn({ queryClient, namespace, responseId }) : undefined;
     usePrototypeStore.setState((state) => {
       const currentMessages = selectChatMessages(state, rejected.chatId);
       const filtered = currentMessages.filter((message) => message.id !== responseId && message.id !== rejected.inputMessageId);
@@ -3246,7 +3255,20 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
         messagesByChatId: { ...state.messagesByChatId, [rejected.chatId]: filtered },
       };
     });
-  };
+    return () => {
+      if (!usePrototypeStore.getState().chats.some((chat) => chat.id === rejected.chatId)) return;
+      rejectedSends.current.set(responseId, rejected);
+      restore?.();
+    };
+  }, [discardStoredChat, productionInstanceUrl, productionUserId, queryClient]);
+
+  const rejectedSendDeletion = useCallback((message: Message) => {
+    const match = rejectedTurnForMessage(rejectedSends.current, message);
+    if (!match) return undefined;
+    return () => {
+      if (rejectedSends.current.get(match.responseId) === match.turn) dropRejectedSend(match.responseId, match.turn, true);
+    };
+  }, [dropRejectedSend]);
 
   const sendMessage = async (
     value = '',
@@ -3276,10 +3298,9 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
     // Turns refused for a usage limit give way to the next send. If one of them was meant to start
     // this chat, the server never created it, so this send starts it under the same id.
-    const rejectedHere = activePrototypeChat ? [...rejectedSends.current.entries()].filter(([, item]) => item.chatId === activePrototypeChat.id) : [];
-    const startsChat = !activePrototypeChat || rejectedHere.some(([, item]) => item.startsChat);
-    const rejectedIds = new Set(rejectedHere.flatMap(([responseId, item]) => [responseId, item.inputMessageId]));
-    for (const [rejectedId, item] of rejectedHere) dropRejectedSend(rejectedId, item);
+    const activeChatMessages = activePrototypeChat ? selectChatMessages(storeSnapshot, activePrototypeChat.id) : EMPTY_PROTOTYPE_MESSAGES;
+    const { startsChat, parentResponseId, rejected } = sendTarget(activePrototypeChat?.id, activeChatMessages, rejectedSends.current);
+    const restoreRejected = rejected.map(([id, item]) => dropRejectedSend(id, item));
     const timestamp = Date.now();
     const identity = createOptimisticSendIdentity({
       activeChatId: activePrototypeChat?.id,
@@ -3289,9 +3310,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     });
     const { chatId: key, responseId, inputMessageId, title } = identity;
     const modelId = selectedModel.id;
-    const activeChatMessages = activePrototypeChat ? selectChatMessages(usePrototypeStore.getState(), activePrototypeChat.id) : EMPTY_PROTOTYPE_MESSAGES;
-    const parentResponseId = startsChat ? null
-      : activeChatMessages.filter((message) => message.role === 'assistant' && !rejectedIds.has(message.id)).at(-1)?.id ?? null;
     const agentMode = Boolean(options?.agentEnabled && agentAvailable && selectedPrototypeModel?.agentEnabled);
     const selections = options?.presetSelections ?? presetSelections;
     const initialExpiresAt = options?.temporary
@@ -3470,8 +3488,6 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
       setAssistantStatus('idle');
       // Like the web, a send refused for a usage limit stays in the chat with the error under it.
       if (isUsageLimitRejection(error) && productionNamespace) {
-        failOptimisticTurn({ queryClient, namespace: productionNamespace, responseId, error: { code: error.code, message: error.message } });
-        updateStoredMessage(key, responseId, { status: 'failed', error: error.message });
         const { onStartDiscarded: _discarded, ...retryOptions } = options ?? {};
         rejectedSends.current.set(responseId, {
           chatId: key,
@@ -3481,33 +3497,27 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           options: options ? retryOptions as Omit<SendOptions, 'onStartDiscarded'> : undefined,
           startsChat: !serverChatCreated,
         });
+        failOptimisticTurn({ queryClient, namespace: productionNamespace, responseId, error: { code: error.code, message: error.message } });
+        updateStoredMessage(key, responseId, { status: 'failed', error: error.message });
         return true;
       }
       // Must run before the chat is removed and navigation returns, so ChatView can restore the draft's presets.
-      if (startsChat && !serverChatCreated) options?.onStartDiscarded?.();
+      const discardChat = startsChat && !serverChatCreated && !restoreRejected.length;
+      if (discardChat) options?.onStartDiscarded?.();
       if (productionNamespace) {
         rejectOptimisticTurn({
           queryClient,
           namespace: productionNamespace,
           responseId,
-          discardChat: startsChat && !serverChatCreated,
+          discardChat,
         });
       }
+      if (discardChat) {
+        discardStoredChat(key);
+        setActiveChatId((current) => current === key ? null : current);
+        throw error;
+      }
       usePrototypeStore.setState((state) => {
-        if (startsChat && !serverChatCreated) {
-          const nextMessages = { ...state.messagesByChatId };
-          delete nextMessages[key];
-          const nextDetailLoaded = { ...state.detailLoadedByChatId };
-          delete nextDetailLoaded[key];
-          const nextQueued = { ...state.queuedMessagesByChatId };
-          delete nextQueued[key];
-          return {
-            chats: state.chats.filter((chat) => chat.id !== key),
-            messagesByChatId: nextMessages,
-            detailLoadedByChatId: nextDetailLoaded,
-            queuedMessagesByChatId: nextQueued,
-          };
-        }
         const filteredMessages = selectChatMessages(state, key).filter((message) => message.id !== inputMessageId && message.id !== responseId);
         const markExpired = error instanceof ApiError && (error.code === 'temporary_chat_expired' || error.status === 404);
         const targetChat = state.chats.find((chat) => chat.id === key);
@@ -3519,7 +3529,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           } : {}),
         };
       });
-      if (startsChat && !serverChatCreated) setActiveChatId((current) => current === key ? null : current);
+      for (const restore of restoreRejected) restore?.();
       throw error;
     }
   };
@@ -3615,9 +3625,9 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     prepareAttachments?: PrepareAttachments,
   ) => sendMessageRef.current(value, attachments, options, prepareAttachments), []);
   const regenerateOrResend = useCallback((message: Message) => {
-    const rejected = rejectedSends.current.get(message.id);
+    const rejected = rejectedTurnForMessage(rejectedSends.current, message)?.turn;
     if (!rejected) return regenerateMessage(message);
-    if (currentAssistantStatus(message.chatId ?? activeChatId) !== 'idle') return;
+    if (rejected.chatId !== activeChatId || currentAssistantStatus(rejected.chatId) !== 'idle') return;
     void sendMessageRef.current(rejected.value, rejected.attachments, rejected.options)
       .catch((error) => reportChatFailure('Couldn’t send message', error));
   }, [activeChatId, currentAssistantStatus, regenerateMessage]);
@@ -3628,10 +3638,19 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
     attachments: PreparedAttachment[] = [],
     agentMode = Boolean(message.agentMode),
   ): Promise<boolean> => {
+    const draftSelections = message.role === 'user' ? message.presetSelections ?? presetSelections : presetSelections;
+    const rejected = rejectedTurnForMessage(rejectedSends.current, message)?.turn;
+    if (rejected) {
+      if (message.role !== 'user' || !productionUserId || rejected.chatId !== activeChatIdRef.current) return false;
+      return sendMessageRef.current(content, attachments, {
+        temporary: false, autoExpire: false, ...rejected.options,
+        presetSelections: draftSelections, agentEnabled: agentMode,
+      });
+    }
     const chatId = message.chatId ?? activeChatId;
     if (!chatId || !productionUserId || (message.role !== 'user' && currentAssistantStatus(chatId) !== 'idle')) return false;
     const modelId = selectedModel.id;
-    const selections = { ...presetSelections };
+    const selections = { ...draftSelections };
     const namespace = cacheNamespace(productionInstanceUrl, productionUserId);
     const responseId = Crypto.randomUUID();
     const sourceResponseId = message.id.endsWith(':input') ? message.id.slice(0, -6) : message.id;
@@ -3889,6 +3908,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
           {/* The open drawer covers the chat, so Tab and the arrow keys stay out of it too. */}
           <FocusGate closed={!persistentSidebar && panelOpen} style={styles.flex}>
           <View collapsable={false} style={styles.flex} importantForAccessibility={!persistentSidebar && panelOpen ? 'no-hide-descendants' : 'auto'} accessibilityElementsHidden={!persistentSidebar && panelOpen}>
+          <RejectedSendContext.Provider value={rejectedSendDeletion}>
           <ChatView
             acceptIncomingFiles={!activeChatId && productionScopeReady && isFocused}
             title={activePrototypeChat?.title}
@@ -3936,6 +3956,7 @@ function AppContent({ navigation, route }: NativeStackScreenProps<RootStackParam
             stopShortcutEnabled={isFocused && (persistentSidebar || !panelOpen)}
             escapeActionRef={chatEscapeAction}
           />
+          </RejectedSendContext.Provider>
           </View>
           </FocusGate>
           {materialDrawer && !persistentSidebar ? <Reanimated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.drawerScrim, scrimAnimatedStyle]} /> : null}
@@ -3982,6 +4003,7 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
   // The open chat's draft, which Android's Reply quotes into; there is none to quote into in a chat
   // that can't be continued, or while a sent message is being edited.
   const quoteInComposer = useContext(ReplyComposerContext);
+  const rejectedSendDeletion = useContext(RejectedSendContext);
   const refresh = useCallback(() => {
     if (!message.chatId || !userId) return;
     const namespace = cacheNamespace(instanceUrl, userId);
@@ -3989,7 +4011,9 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
     void queryClient.invalidateQueries({ queryKey: queryKeys.chat(namespace, message.chatId) });
   }, [instanceUrl, message.chatId, queryClient, userId]);
 
-  return useCallback(function runAction(action: MessageAction): void {
+  const runAction = useCallback((action: MessageAction): void => {
+    // The user row can be memoized before the assistant row receives its 402.
+    const discardRejected = rejectedSendDeletion(message);
     if (['edit', 'delete', 'regenerate'].includes(action)) speechPlayback.stop();
     // Copies, shares, and quotes leave out the links to the Files items a message mentions; edits keep them.
     const readable = sentMessageReadableText(message.role, message.text);
@@ -4003,7 +4027,7 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
     }
     if (action === 'share-options') {
       const choices: { label: string; action: MessageAction }[] = [
-        ...(message.chatId ? [{ label: 'Share chat link', action: 'share-chat' as const }] : []),
+        ...(message.chatId && !discardRejected ? [{ label: 'Share chat link', action: 'share-chat' as const }] : []),
         { label: 'Share as text', action: 'share' },
         { label: 'Print', action: 'print' },
       ];
@@ -4030,12 +4054,13 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
     }
     if (action === 'delete') {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-      const explanation = message.role === 'user'
+      const explanation = discardRejected ? 'This removes the unsent message from this device.' : message.role === 'user'
         ? 'This removes the message and every response that follows from it. This cannot be undone.'
         : 'This removes this version of the response and every message that follows from it. This cannot be undone.';
       showAlert(message.role === 'user' ? 'Delete message?' : 'Delete this version?', explanation, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: () => {
+          if (discardRejected) return discardRejected();
           if (!message.chatId) return;
           void deleteServerMessage(message.id)
             .then(() => {
@@ -4102,7 +4127,8 @@ function useMessageActionRunner({ message, onEdit, onRegenerate }: {
       regenerate: 'Regenerate response',
     } as const;
     showAlert(labels[action], readable.slice(0, 120));
-  }, [instanceUrl, message, onEdit, onRegenerate, queryClient, quoteInComposer, refresh, userId]);
+  }, [instanceUrl, message, onEdit, onRegenerate, queryClient, quoteInComposer, refresh, rejectedSendDeletion, userId]);
+  return { runAction, refusedResponse: message.role === 'assistant' && Boolean(rejectedSendDeletion(message)) };
 }
 
 /** The long-press message actions' state, shared by the context menu and its screen reader actions. */
@@ -4123,12 +4149,12 @@ function useMessageMenu({ message, onEdit, onRegenerate }: {
   const canSpeak = canReadMessageAloud(message, readable);
   const speak = useCallback(() => { void readAloud(speechKey, readable).then(() => { const error = speechPlayback.getSnapshot().error; if (error) showAlert('Read aloud', error); }).catch(error => showAlert('Read aloud', error.message)); }, [readable, speechKey]);
   const speechLabel = speaking ? (speechPhase === 'loading' ? 'Stop preparing speech' : 'Stop reading') : 'Read aloud';
-  const runAction = useMessageActionRunner({ message, onEdit, onRegenerate });
+  const { runAction, refusedResponse } = useMessageActionRunner({ message, onEdit, onRegenerate });
   const canReport = useCanReportMessage(message);
   // A response can only be deleted as one of several versions; the user message owns the last one.
   const canDelete = message.role === 'user' || (message.branches?.length ?? 0) > 1;
   const deleteLabel = message.role === 'user' ? 'Delete message' : 'Delete version';
-  return { canDelete, canReport, canSpeak, deleteLabel, readable, runAction, speak, speaking, speechKey, speechLabel };
+  return { canDelete, canReport, canSpeak, deleteLabel, readable, refusedResponse, runAction, speak, speaking, speechKey, speechLabel };
 }
 
 /**
@@ -4315,6 +4341,8 @@ function MessageContextMenu({
     </View>
   ), [message.role, model, previewText, streaming, styles]);
 
+  // The notice already offers Try again. There is no saved answer to edit, share or report.
+  if (menu.refusedResponse) return <>{children}</>;
   return (
     <NativeObjectContextMenu
       fillWidth={message.role === 'assistant'}
@@ -4554,7 +4582,7 @@ function SentAttachmentContextMenu({ attachment, message, onEdit, onOpen, onRege
   children: ReactNode;
 }) {
   const { styles } = useChatStyles();
-  const runMessageAction = useMessageActionRunner({ message, onEdit, onRegenerate });
+  const { runAction: runMessageAction } = useMessageActionRunner({ message, onEdit, onRegenerate });
   // Mentioned Files items show beside the attachments, not as text.
   const attachmentOnly = message.role === 'user' && !sentMessageParts(message.role, message.text).text;
   // Message attachments carry their server id; optimistic ones are uploading until `ready`.
@@ -5512,9 +5540,9 @@ const MessageRow = memo(function MessageRow({
   // A user message's last paragraph of links to Files items shows as cards beside its attachments.
   const sent = useMemo(() => sentMessageParts(message.role, message.text), [message.role, message.text]);
   const menu = useMessageMenu({ message, onEdit, onRegenerate });
-  const headerActions = messageAccessibilityActions(message, menu, message.role === 'user'
+  const headerActions = messageAccessibilityActions(message, menu, !menu.refusedResponse && (message.role === 'user'
     ? message.text.length > 0
-    : Boolean(message.text || message.error || message.outputItems?.length || message.status === 'stopped'));
+    : Boolean(message.text || message.error || message.outputItems?.length || message.status === 'stopped')));
   // Token counts only accompany answer text, but a settled cost shows even when a reply stopped or failed
   // before writing any, as on web. Android shows token counts only with costs, under the action row.
   const metaLabel = message.role === 'assistant' ? responseMetaLabel(message.text ? message.meta : undefined, message.costMicros, showResponseCost, Platform.OS !== 'android' || showResponseCost) : undefined;
@@ -8440,7 +8468,7 @@ const ChatView = memo(function ChatView({
           return;
         }
         const accepted = await onEdit(
-          messageEdit.message,
+          { ...messageEdit.message, presetSelections },
           composerMessageText(submittedDraft.input),
           prepared as PreparedAttachment[],
           activeAgentEnabled,
